@@ -1,0 +1,63 @@
+# This repository is a fork of Boa
+
+This is **not the Boa project**, and it is **not affiliated with it**. It is a
+fork of [`boa-dev/boa`](https://github.com/boa-dev/boa), kept so that the
+browser in [`Preckster/project-sisu`](https://github.com/Preckster/project-sisu)
+can depend on a version of the Boa JavaScript engine that has a few changes of
+ours. If you want Boa, use Boa: <https://boajs.dev/>.
+
+The reasons for having a fork, and how the browser depends on it, are in
+decision record 0003 (`docs/decisions/0003-boa-and-wasmtime.md`) in
+`Preckster/project-sisu`.
+
+## Licences
+
+Boa's licences apply here unchanged: the Unlicense or the MIT licence, at your
+option. `LICENSE-UNLICENSE` and `LICENSE-MIT` are exactly as in Boa. Boa's
+authors keep the credit for their work; the history of Boa up to the tag
+`v0.22` is in this repository as it was.
+
+## Branches
+
+- `preck-0.22` is the default branch. It starts at the tag `v0.22`
+  (`337a3668a0dc86dd401ea20906e782249a64a228`, Boa 0.22.0), with our commits on
+  top.
+- The branch only moves forward: no forced pushes and no deletion, so that
+  every commit that the browser has pinned stays reachable.
+- A new release of Boa gets a new branch, for example `preck-0.23`, cut from
+  that release's tag. Each topic that is still needed is applied to it again as
+  one commit. The old branch stays.
+
+## Rules for changes
+
+- A change reaches `preck-*` only through a pull request in this repository,
+  reviewed before it is merged. The pull request says which of Boa's own tests
+  were run and gives the Test262 totals.
+- **One topic per change.** A topic has a short name, and every commit of it
+  starts its subject with that name in square brackets, for example
+  `[icu-range] Accept the ICU4X line that SpiderMonkey pins`. Every commit is
+  signed off (`git commit -s`).
+- `git log --oneline v0.22..preck-0.22` lists our changes, and
+  `git diff v0.22..preck-0.22` is the whole difference from Boa 0.22.0.
+- Edits to Boa's own files are kept small: no reformatting, no renaming, no
+  moving, no marker comments. New code goes into new files where the change
+  allows it.
+- A topic gets a Cargo feature of its own only if it changes what existing code
+  does, or what it costs at run time. With the feature off, the code then still
+  behaves as Boa 0.22.0.
+- A commit that starts or ends a topic changes that topic's row below in the
+  same commit.
+- Nothing is opened, commented on or reacted to in any repository of the Boa
+  project from here, and nothing is offered to the Boa project, unless the
+  owner of this repository has decided so.
+
+## Topics
+
+States: *ours only* (nobody has been asked), *not offered*, *offered*, *taken
+from upstream*, *dropped*.
+
+| Topic | What it does | Why we need it | Boa's project on the same subject | State |
+| --- | --- | --- | --- | --- |
+| `github` | Removes Boa's `.github` directory, with its workflows. | Workflows that arrive with another project's files would run here. | None. Ours by nature. | ours only; never offered |
+| `preck` | Adds this file, and a notice at the top of `README.md` that points to it. | So that nobody mistakes this repository for Boa. | None. Ours by nature. | ours only; never offered |
+| `icu-range` | Widens the seventeen ICU4X version requirements in the root `Cargo.toml` from `~2.3.0` and `~2.3.1` to `>=2.1.1, <2.4`. No source file changes. | The browser also contains SpiderMonkey, which pins ICU4X to the 2.1 line. Cargo keeps one copy of a crate per compatible line, so Boa's own requirement of 2.3 cannot be in the same lock file. This stays until SpiderMonkey leaves the browser. | None found. Boa pins one ICU4X line on purpose. | ours only; not offered |
