@@ -1,3 +1,9 @@
+> [!NOTE]
+>
+> This repository is a fork of Boa. It is **not the Boa project** and is not
+> affiliated with it. See [PRECK.md](./PRECK.md) for what is different here. If
+> you want Boa, go to [boa-dev/boa](https://github.com/boa-dev/boa).
+
 # Boa
 
 <p align="center">
