@@ -5,7 +5,7 @@
 //!
 //! This file belongs to the topic `gc-from-ref` of the Preckster fork of Boa (see `PRECK.md`).
 
-#![cfg(not(miri))]
+#![cfg(all(not(miri), target_pointer_width = "64"))]
 
 // The dependencies of `boa_gc` are only linked here, not used.
 use boa_gc as _;
@@ -57,7 +57,11 @@ fn deps_dir() -> PathBuf {
         .to_path_buf()
 }
 
-/// The newest `libboa_gc-*.rlib` in `deps`.
+/// The newest `libboa_gc-*.rlib` in `deps` that has `Gc::from_ref` in it.
+///
+/// A shared target directory can hold several builds of `boa_gc`, for example one made from a
+/// branch without `from_ref`; only a build whose metadata has the message of the assertion is one
+/// that this test is about.
 fn boa_gc_rlib(deps: &Path) -> PathBuf {
     fs::read_dir(deps)
         .expect("the dependency directory")
@@ -73,8 +77,15 @@ fn boa_gc_rlib(deps: &Path) -> PathBuf {
                             .is_some_and(|ext| ext.eq_ignore_ascii_case("rlib"))
                 })
         })
+        .filter(|path| {
+            fs::read(path).is_ok_and(|bytes| {
+                bytes
+                    .windows(MESSAGE.len())
+                    .any(|window| window == MESSAGE.as_bytes())
+            })
+        })
         .max_by_key(|path| fs::metadata(path).and_then(|m| m.modified()).ok())
-        .expect("libboa_gc-*.rlib next to the test; cargo builds it for an integration test")
+        .expect("a libboa_gc-*.rlib with Gc::from_ref next to the test; cargo builds it for an integration test")
 }
 
 fn compile(name: &str, align: usize) -> Output {

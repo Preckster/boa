@@ -2,6 +2,14 @@
 //!
 //! This file belongs to the topic `gc-from-ref` of the Preckster fork of Boa (see `PRECK.md`).
 //! It is not part of Boa 0.22.0.
+//!
+//! This file has content on 64-bit targets only. On a 32-bit target the header of a `GcBox` is
+//! 8 bytes and the table pointer 4, so the value is 12 bytes into the allocation for alignments 1
+//! to 4 and 16 bytes into it for 8 and 16: there is no single offset to find the allocation from a
+//! parent type, which the function promises. Rather than offer a weaker function there, the
+//! module is empty on 32-bit targets, and `boa_gc` compiles there as it did before.
+
+#![cfg(target_pointer_width = "64")]
 
 use std::ptr::NonNull;
 
@@ -56,6 +64,11 @@ impl<T: Trace + 'static> Gc<T> {
     /// [`Gc::cast_unchecked`]: a `#[repr(C)]` struct whose first field is a `T`, or a chain of
     /// such structs. The new handle then behaves as the one that `cast_unchecked` gives, since
     /// tracing, finalizing and dropping use the table of the allocated type.
+    ///
+    /// # Availability
+    ///
+    /// 64-bit targets only (`target_pointer_width = "64"`). On a 32-bit target the offset of the
+    /// value in the allocation depends on its alignment, so this function does not exist there.
     ///
     /// # Compile-time check
     ///
