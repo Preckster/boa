@@ -18,6 +18,7 @@
 extern crate self as boa_gc;
 
 mod cell;
+mod from_ref;
 mod pointers;
 mod trace;
 
