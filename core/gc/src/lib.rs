@@ -25,6 +25,7 @@ mod trace;
 pub(crate) mod internals;
 
 pub mod control;
+pub mod external_memory;
 
 use internals::{EphemeronBox, ErasedEphemeronBox, ErasedWeakMapBox, WeakMapBox};
 use pointers::{NonTraceable, RawWeakMap};
@@ -279,6 +280,7 @@ impl Collector {
         gc.strongs.shrink_to(gc.strongs.len() >> 2);
         gc.weaks.shrink_to(gc.weaks.len() >> 2);
         gc.weak_maps.shrink_to(gc.weak_maps.len() >> 2);
+        external_memory::count_after_collection(gc);
     }
 
     fn trace_non_roots(gc: &BoaGc) {
