@@ -71,7 +71,7 @@ pub fn set_growth(on: bool) {
 /// them: the sizes of the allocations of [`Gc`][crate::Gc] and of
 /// [`Ephemeron`][crate::Ephemeron] (which [`WeakGc`][crate::WeakGc] is made of), headers
 /// included. What a value owns outside its allocation, such as the buffer of a `Vec`, is not
-/// counted.
+/// counted, unless [`external_memory::add`][crate::external_memory::add] has put it in.
 ///
 /// This is the number that is compared with the threshold.
 #[must_use]
@@ -106,7 +106,9 @@ pub fn live_allocations() -> usize {
 ///
 /// Afterwards the heap is empty and can be used again: [`bytes_allocated`] and
 /// [`live_allocations`] are 0, and allocating works as in a new thread. The threshold, the growth
-/// rule and the count of collections stay as they are.
+/// rule and the count of collections stay as they are. Bytes of
+/// [`external_memory`][crate::external_memory] that are still held stay in the count too: with
+/// them, [`bytes_allocated`] is their number, not 0.
 ///
 /// Boa frees the heap when the thread ends, from the destructor of a thread-local, at a point
 /// among the thread's other destructors that the standard library does not promise. A value
@@ -138,6 +140,7 @@ pub unsafe fn shutdown() {
         // `dump` empties the lists but leaves the count as it was, because nothing reads it
         // after the heap is dropped. Here the heap goes on being used.
         gc.runtime.bytes_allocated = 0;
+        crate::external_memory::count_after_shutdown(&mut gc);
     });
 }
 
