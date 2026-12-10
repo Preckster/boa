@@ -24,6 +24,8 @@ mod trace;
 
 pub(crate) mod internals;
 
+pub mod control;
+
 use internals::{EphemeronBox, ErasedEphemeronBox, ErasedWeakMapBox, WeakMapBox};
 use pointers::{NonTraceable, RawWeakMap};
 use std::{
@@ -194,6 +196,7 @@ impl Allocator {
             // If the allocated bytes are still above the threshold, increase the threshold.
             if gc.runtime.bytes_allocated
                 > gc.config.threshold / 100 * gc.config.used_space_percentage
+                && control::growth()
             {
                 gc.config.threshold =
                     gc.runtime.bytes_allocated / gc.config.used_space_percentage * 100;
