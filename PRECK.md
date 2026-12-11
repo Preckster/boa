@@ -17,6 +17,10 @@ option. `LICENSE-UNLICENSE` and `LICENSE-MIT` are exactly as in Boa. Boa's
 authors keep the credit for their work; the history of Boa up to the tag
 `v0.22` is in this repository as it was.
 
+The browser in `Preckster/project-sisu` uses and passes on this code under the
+MIT licence. Our own changes in this repository are offered under both of
+Boa's licences, like the rest.
+
 ## Branches
 
 - `preck-0.22` is the default branch. It starts at the tag `v0.22`
