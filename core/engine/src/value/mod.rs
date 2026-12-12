@@ -45,6 +45,8 @@ mod hash;
 mod inner;
 mod integer;
 mod operations;
+#[cfg(not(feature = "jsvalue-enum"))]
+pub mod raw_handles;
 mod r#type;
 mod variant;
 
