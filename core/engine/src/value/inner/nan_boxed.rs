@@ -137,6 +137,8 @@ const _NAN_BOX_COMPAT_CHECK: () = const {
     );
 };
 
+mod raw_bits;
+
 /// Internal module for bit masks and constants.
 ///
 /// All bit magic is done here.
