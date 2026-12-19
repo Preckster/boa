@@ -14,6 +14,8 @@
 // The dependencies of `boa_gc` are only linked here, not used.
 use boa_gc as _;
 use boa_macros as _;
+#[cfg(feature = "crossbeam-channel")]
+use crossbeam_channel as _;
 use hashbrown as _;
 
 use std::{

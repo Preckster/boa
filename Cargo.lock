@@ -484,6 +484,7 @@ dependencies = [
  "arrayvec",
  "boa_macros",
  "boa_string",
+ "crossbeam-channel",
  "either",
  "hashbrown 0.17.1",
  "icu_locale_core",

@@ -20,6 +20,7 @@ extern crate self as boa_gc;
 mod cell;
 mod from_ref;
 mod pointers;
+mod std_types;
 mod trace;
 
 pub(crate) mod internals;
