@@ -10,7 +10,6 @@ use std::{
         NonZeroU16, NonZeroU32, NonZeroU64, NonZeroU128, NonZeroUsize,
     },
     path::{Path, PathBuf},
-    rc::Rc,
     sync::atomic,
     time::{Instant, SystemTime},
 };
@@ -197,7 +196,6 @@ simple_empty_finalize_trace![
     TypeId,
     String,
     str,
-    Rc<str>,
     Path,
     PathBuf,
     Instant,
@@ -519,14 +517,16 @@ where
     });
 }
 
-impl<T: Trace + Default> Finalize for Cell<T> {}
-// SAFETY: Taking and setting is done in a single action, and recursive traces should find a default
-// value instead of the original `T`, making this safe.
-unsafe impl<T: Trace + Default> Trace for Cell<T> {
+impl<T: Trace> Finalize for Cell<T> {}
+// SAFETY: A `Cell` is not `Sync`, and nothing that runs while the collector traces a value takes the
+// `Cell`'s contents out or replaces them (a `Trace` impl must not, and no other code runs then), so
+// the reference taken here is the only access to them. The contents are not taken out and put back
+// as before (`T: Default`): that needed a `Default` of every type of a cell, and the browser has
+// cells of `Copy` enums and handles that have none. See `std_types.rs` of the topic `gc-std-types`.
+unsafe impl<T: Trace> Trace for Cell<T> {
     custom_trace!(this, mark, {
-        let v = this.take();
-        mark(&v);
-        this.set(v);
+        // SAFETY: Please see the note above.
+        mark(unsafe { &*this.as_ptr() });
     });
 }
 

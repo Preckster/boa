@@ -21,6 +21,8 @@ boa_string = ["dep:boa_string"]
 either = ["dep:either"]
 # Enable default implementations of trace and finalize for the arrayvec crate
 arrayvec = ["dep:arrayvec"]
+# Enable default implementations of trace and finalize for crossbeam's `Sender` (topic `gc-std-types`)
+crossbeam-channel = ["dep:crossbeam-channel"]
 
 [dependencies]
 boa_macros.workspace = true
@@ -31,6 +33,7 @@ either = { workspace = true, optional = true }
 thin-vec = { workspace = true, optional = true }
 icu_locale_core = { workspace = true, optional = true }
 arrayvec = { workspace = true, optional = true }
+crossbeam-channel = { version = "0.5", optional = true }
 
 [lints]
 workspace = true
