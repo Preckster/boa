@@ -262,3 +262,42 @@ fn regexp_no_panic_on_empty_class_quantifier() {
     // It should return null without panicking.
     run_test_actions([TestAction::assert_eq("/[]*1/u.exec()", JsValue::null())]);
 }
+
+#[test]
+fn unicode_and_unicode_sets_flags_refuse_annex_b_patterns() {
+    // Annex B allows these patterns only without `u` and `v`; `v` has the strict grammar of `u`.
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function throwsSyntaxError(pattern, flags) {
+                try {
+                    new RegExp(pattern, flags);
+                } catch (e) {
+                    return e instanceof SyntaxError;
+                }
+                return false;
+            }
+            var lenient = ["a{", "a{1", "a{1,", "]", "}", "\\-", "\\a", "\\c"];
+            var valid = ["a\\{", "[\\-]", "a{1}", "\\p{L}"];
+        "#}),
+        TestAction::assert(indoc! {r#"
+            ["u", "v", "ui", "vi"].every(
+                (flags) => lenient.every((pattern) => throwsSyntaxError(pattern, flags))
+            )
+        "#}),
+        // Without the flags the same patterns stay valid (Annex B).
+        TestAction::assert(indoc! {r#"
+            ["", "i"].every(
+                (flags) => lenient.every((pattern) => !throwsSyntaxError(pattern, flags))
+            )
+        "#}),
+        // Valid patterns stay valid with the flags, and the set notation of `v` works.
+        TestAction::assert(indoc! {r#"
+            ["u", "v"].every((flags) => valid.every((pattern) => !throwsSyntaxError(pattern, flags)))
+                && !throwsSyntaxError("[\\p{L}--[a-z]]", "v")
+                && !throwsSyntaxError("[[a-z]&&[aeiou]]", "v")
+                && throwsSyntaxError("[(]", "v")
+        "#}),
+        // `v` folds case as `u` does: U+212A KELVIN SIGN folds to `k` under unicode case folding only.
+        TestAction::assert(r"/\u212a/vi.test('k') && /\u212a/ui.test('k') && !/\u212a/i.test('k')"),
+    ]);
+}

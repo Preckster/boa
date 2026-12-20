@@ -353,7 +353,8 @@ impl From<RegExpFlags> for Flags {
             icase: value.contains(RegExpFlags::IGNORE_CASE),
             multiline: value.contains(RegExpFlags::MULTILINE),
             dot_all: value.contains(RegExpFlags::DOT_ALL),
-            unicode: value.contains(RegExpFlags::UNICODE),
+            // `v` is `u` with set notation: the strict grammar of `u` applies to it too.
+            unicode: value.intersects(RegExpFlags::UNICODE | RegExpFlags::UNICODE_SETS),
             unicode_sets: value.contains(RegExpFlags::UNICODE_SETS),
             ..Self::default()
         }
