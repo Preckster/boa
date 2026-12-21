@@ -15,7 +15,7 @@ fn dtf_basic() {
             let formatter = new Intl.DateTimeFormat('en-US');
             let result = formatter.format(date);
         "}),
-        TestAction::assert_eq("result === '12/20/20'", true),
+        TestAction::assert_eq("result === '12/20/2020'", true),
     ]);
     run_test_actions([
         TestAction::run(indoc! {"
@@ -114,5 +114,88 @@ fn dtf_ctor_observable_behavior() {
         TestAction::assert_eq("expected.length === 2", true),
         TestAction::assert_eq("expected[0] === 'prototype-access'", true),
         TestAction::assert_eq("expected[1] === 'error-thrown'", true),
+    ]);
+}
+
+/// The numeric date has the text of SpiderMonkey and V8, which ask ICU for the skeleton `yMd`, `yM`
+/// or `Md`, not the short date pattern of the locale. The expected text is what `node` 22 (ICU 78,
+/// CLDR 48) gives.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_numeric_date() {
+    let cases = [
+        ("en-US", "{}", "1/15/2020"),
+        ("en-GB", "{}", "15/01/2020"),
+        ("en-CA", "{}", "2020-01-15"),
+        ("en-IN", "{}", "15/1/2020"),
+        ("de-DE", "{}", "15.1.2020"),
+        ("de-AT", "{}", "15.1.2020"),
+        ("fr-FR", "{}", "15/01/2020"),
+        ("es-ES", "{}", "15/1/2020"),
+        ("ja-JP", "{}", "2020/1/15"),
+        ("ko-KR", "{}", "2020. 1. 15."),
+        ("nl-NL", "{}", "15-1-2020"),
+        ("pt-BR", "{}", "15/01/2020"),
+        ("ru-RU", "{}", "15.01.2020"),
+        ("sv-SE", "{}", "2020-01-15"),
+        ("zh-CN", "{}", "2020/1/15"),
+        ("zh-HK", "{}", "15/1/2020"),
+        (
+            "de-DE",
+            "{ year: '2-digit', month: '2-digit', day: '2-digit' }",
+            "15.01.20",
+        ),
+        (
+            "en-US",
+            "{ year: '2-digit', month: '2-digit', day: '2-digit' }",
+            "01/15/20",
+        ),
+        ("en-US", "{ year: 'numeric', month: 'numeric' }", "1/2020"),
+        ("en-US", "{ month: 'numeric', day: 'numeric' }", "1/15"),
+        ("de-DE", "{ month: 'numeric', day: 'numeric' }", "15.1."),
+        ("de-DE", "{ year: 'numeric', month: 'numeric' }", "1/2020"),
+        (
+            "en-US",
+            "{ hour: 'numeric', minute: 'numeric', year: 'numeric', month: 'numeric', day: 'numeric' }",
+            "1/15/2020, 3:04 PM",
+        ),
+        (
+            "de-DE",
+            "{ hour: 'numeric', minute: 'numeric', second: 'numeric', year: 'numeric', month: 'numeric', day: 'numeric' }",
+            "15.1.2020, 15:04:05",
+        ),
+        (
+            "ko-KR",
+            "{ hour: 'numeric', minute: 'numeric', year: 'numeric', month: 'numeric', day: 'numeric' }",
+            "2020. 1. 15. 오후 3:04",
+        ),
+        // Text for the month, or a style: the patterns of ICU4X as before.
+        (
+            "en-US",
+            "{ month: 'long', day: 'numeric', year: 'numeric' }",
+            "January 15, 2020",
+        ),
+        ("en-US", "{ dateStyle: 'short' }", "1/15/20"),
+        ("de-DE", "{ dateStyle: 'short' }", "15.01.20"),
+    ];
+    for (locale, options, expected) in cases {
+        let script = format!(
+            "new Intl.DateTimeFormat('{locale}', Object.assign({{ timeZone: 'UTC' }}, {options})).format(new Date(Date.UTC(2020, 0, 15, 15, 4, 5)))"
+        );
+        run_test_actions([TestAction::assert_eq(
+            script,
+            crate::JsString::from(expected),
+        )]);
+    }
+    run_test_actions([
+        TestAction::run("const d = new Date(Date.UTC(2020, 0, 15, 15, 4, 5));"),
+        TestAction::assert_eq(
+            "d.toLocaleDateString('de-DE', { timeZone: 'UTC' })",
+            crate::JsString::from("15.1.2020"),
+        ),
+        TestAction::assert_eq(
+            "d.toLocaleString('en-US', { timeZone: 'UTC' })",
+            crate::JsString::from("1/15/2020, 3:04:05 PM"),
+        ),
     ]);
 }

@@ -22,6 +22,7 @@ use crate::{
             },
             locale::{canonicalize_locale_list, filter_locales, resolve_locale},
             options::{IntlOptions, coerce_options_to_object},
+            parts::PartsBuffer,
         },
         options::get_option,
     },
@@ -46,7 +47,7 @@ use icu_datetime::{
         enums::CompositeFieldSet,
     },
     input::{Date, DateTime, Time, TimeZone, UtcOffset},
-    options::{Length, TimePrecision},
+    options::{Length, TimePrecision, YearStyle},
     preferences::HourCycle as IcuHourCycle,
 };
 use icu_decimal::preferences::NumberingSystem;
@@ -57,7 +58,10 @@ use icu_time::{
     zone::{IanaParser, models::Base},
 };
 use timezone_provider::provider::TimeZoneId;
+use writeable::Writeable;
 
+mod numeric_date;
+mod numeric_patterns;
 mod options;
 
 #[cfg(all(test, feature = "intl_bundled"))]
@@ -94,6 +98,7 @@ pub(crate) struct DateTimeFormat {
     time_zone: FormatTimeZone,
     fieldset: CompositeFieldSet,
     formatter: DateTimeFormatter<CompositeFieldSet>,
+    numeric_date: Option<numeric_date::NumericDate>,
     bound_format: Option<JsFunction>,
     resolved_options: Option<JsObject>,
 }
@@ -824,6 +829,55 @@ pub(crate) fn create_date_time_format(
     )
     .map_err(|e| JsNativeError::range().with_message(format!("failed to load formatter: {e}")))?;
 
+    // A date of numeric year, month and day takes the pattern of the skeleton that SpiderMonkey and V8
+    // use, which ICU4X has no way to ask for (`numeric_date.rs`). Only for the Gregorian calendar, the
+    // one the patterns are for.
+    let numeric_date = if date_style.is_none()
+        && time_style.is_none()
+        && matches!(
+            intl_options.preferences.calendar_algorithm,
+            Some(CalendarAlgorithm::Gregory)
+        ) {
+        format_options
+            .numeric_date()
+            .and_then(|(skeleton, widths)| {
+                let provider = context.intl_provider().erased_provider();
+                let icu_date = if format_options.has_more_than_date() {
+                    let mut builder = FieldSetBuilder::default();
+                    builder.length = Some(Length::Short);
+                    builder.date_fields = Some(match skeleton {
+                        numeric_date::NumericSkeleton::YearMonthDay => DateFields::YMD,
+                        numeric_date::NumericSkeleton::YearMonth => DateFields::YM,
+                        numeric_date::NumericSkeleton::MonthDay => DateFields::MD,
+                    });
+                    builder.year_style =
+                        format_options.has_numeric_year().then_some(YearStyle::Full);
+                    let fieldset = builder.build_composite().ok()?;
+                    Some(
+                        DateTimeFormatter::try_new_with_buffer_provider(
+                            provider,
+                            resolved_locale.clone().into(),
+                            fieldset,
+                        )
+                        .ok()?,
+                    )
+                } else {
+                    None
+                };
+                let expander = context.intl_provider().locale_expander().ok()?;
+                numeric_date::NumericDate::try_new(
+                    &resolved_locale,
+                    expander,
+                    provider,
+                    skeleton,
+                    widths,
+                    icu_date,
+                )
+            })
+    } else {
+        None
+    };
+
     Ok(DateTimeFormat {
         locale: resolved_locale,
         calendar_algorithm: intl_options.preferences.calendar_algorithm,
@@ -835,6 +889,7 @@ pub(crate) fn create_date_time_format(
         time_zone,
         fieldset,
         formatter,
+        numeric_date,
         bound_format: None,
         resolved_options: None,
     })
@@ -911,11 +966,15 @@ pub(crate) fn format_timestamp_with_dtf(
         time: dt.time,
         zone: tz_info_at_time,
     };
-    // CLDR 42 put U+202F, a narrow no-break space, before AM and PM. SpiderMonkey and V8 give an ordinary space again, because
-    // pages split and match the text on it, so the same line gives the same text here.
-    let text = dtf.formatter.format(&zdt).to_string();
-    let result = cow_utils::CowUtils::cow_replace(text.as_str(), '\u{202f}', " ");
-    Ok(JsString::from(&*result).into())
+    let mut buffer = PartsBuffer::default();
+    dtf.formatter
+        .format(&zdt)
+        .write_to_parts(&mut buffer)
+        .map_err(|_| js_error!(RangeError: "unable to format the date"))?;
+    if let Some(numeric_date) = &dtf.numeric_date {
+        numeric_date.apply(&mut buffer, &zdt);
+    }
+    Ok(JsString::from(buffer.text.as_str()).into())
 }
 
 fn date_time_style_format(
@@ -955,6 +1014,10 @@ fn best_fit_date_time_format(format_options: &FormatOptions) -> JsResult<Composi
     builder.date_fields = format_options.to_date_fields();
     builder.time_precision = format_options.to_time_fields();
     builder.zone_style = format_options.to_zone_style();
+    // A numeric year is the year in full (`1/15/2020`), not the two digits that the short pattern has.
+    if format_options.has_numeric_year() {
+        builder.year_style = Some(YearStyle::Full);
+    }
     builder
         .build_composite()
         .map_err(|e| JsNativeError::range().with_message(e.to_string()).into())
