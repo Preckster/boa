@@ -324,3 +324,66 @@ fn function_constructor_nested_lexical_binding() {
         42,
     )]);
 }
+
+/// `this` of an arrow function inside an arrow function is the `this` of the function around
+/// both: the inner arrow function reads it through the outer one, which does not use `this`
+/// itself, so the function around them has to keep it (as the enclosing function's environment).
+#[test]
+fn this_in_arrow_functions_nested_in_arrow_functions() {
+    run_test_actions([
+        TestAction::assert(indoc! {r#"
+            const o = {
+                h: 1,
+                one() { return () => this.h; },
+                two() { return () => () => this.h; },
+                three() { return () => () => () => this; },
+                viaNative() { return [1].map(() => [2].map(() => this.h))[0][0]; },
+                viaFind() { return [1].find(() => [2].some(() => this.h === 1)); },
+                optional() { return [{ d: [1] }].find((r) => r.d?.some(() => this.h === 1)); },
+            };
+            o.one()() === 1
+                && o.two()()() === 1
+                && o.three()()()() === o
+                && o.viaNative() === 1
+                && o.viaFind() === 1
+                && o.optional().d[0] === 1
+        "#}),
+        // The function that holds `this` is not the nearest one that is not an arrow function.
+        TestAction::assert(indoc! {r#"
+            const outer = {
+                h: 2,
+                f() {
+                    const inner = { h: 3, g() { return () => () => this.h; } };
+                    return [this.h, inner.g()()(), (() => () => this.h)()()];
+                },
+            };
+            const r = outer.f();
+            r[0] === 2 && r[1] === 3 && r[2] === 2
+        "#}),
+        // In a class: a field initialiser, a method, a constructor that calls `super()` after the arrows.
+        TestAction::assert(indoc! {r#"
+            class A { constructor() { this.v = 7; } }
+            class B extends A {
+                field = () => () => this.v;
+                constructor() {
+                    const early = () => () => this;
+                    super();
+                    this.late = early()();
+                }
+                method() { return async () => () => this.v; }
+            }
+            const b = new B();
+            b.late === b && b.field()() === 7
+        "#}),
+        // Arrow functions with parameters, defaults and a body of statements.
+        TestAction::assert(indoc! {r#"
+            const p = {
+                h: 5,
+                f() {
+                    return (a = 1) => { const x = a; return (b = this.h) => { return x + b + this.h; }; };
+                },
+            };
+            p.f()()() === 11 && p.f()(2)(3) === 10
+        "#}),
+    ]);
+}

@@ -50,7 +50,7 @@ where
     let mut visitor = BindingCollectorVisitor {
         strict,
         eval,
-        in_arrow: false,
+        arrow_depth: 0,
         scope: scope.clone(),
         interner,
     };
@@ -578,7 +578,8 @@ struct BindingCollectorVisitor<'interner> {
     strict: bool,
     eval: bool,
     scope: Scope,
-    in_arrow: bool,
+    /// How many arrow functions are nested directly in each other at this point (0 outside an arrow function).
+    arrow_depth: usize,
     interner: &'interner Interner,
 }
 
@@ -590,8 +591,9 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         _node: &'ast mut crate::expression::This,
     ) -> ControlFlow<Self::BreakTy> {
         // NOTE: Arrow functions inherit 'this' from their enclosing scope, so we must escape it.
-        if self.in_arrow {
-            self.scope.escape_this_in_enclosing_function_scope();
+        if self.arrow_depth > 0 {
+            self.scope
+                .escape_this_in_function_scope_outside_arrows(self.arrow_depth);
         }
         ControlFlow::Continue(())
     }
@@ -1180,8 +1182,8 @@ impl BindingCollectorVisitor<'_> {
         arrow: bool,
     ) -> ControlFlow<&'static str> {
         let strict = self.strict || strict;
-        let old_in_arrow = self.in_arrow;
-        self.in_arrow = arrow;
+        let old_arrow_depth = self.arrow_depth;
+        self.arrow_depth = if arrow { old_arrow_depth + 1 } else { 0 };
 
         let function_scope = if let Some(name) = name {
             let scope = Scope::new(self.scope.clone(), false);
@@ -1215,7 +1217,7 @@ impl BindingCollectorVisitor<'_> {
 
         *scopes = function_scopes;
 
-        self.in_arrow = old_in_arrow;
+        self.arrow_depth = old_arrow_depth;
 
         ControlFlow::Continue(())
     }
