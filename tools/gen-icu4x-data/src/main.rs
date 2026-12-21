@@ -29,6 +29,15 @@ const SERVICES: &[(&str, &[DataMarkerInfo])] = &[
         "icu_locale_fallback",
         icu_locale_fallback::provider::MARKERS,
     ),
+    // On ICU4X 2.1 the compact decimal formatter is in `icu_experimental`. The file was made on its own,
+    // with `gen-icu4x-data icu_experimental_compactdecimal`, so that the other files stay as they were.
+    (
+        "icu_experimental_compactdecimal",
+        &[
+            icu_experimental::compactdecimal::provider::LongCompactDecimalFormatDataV1::INFO,
+            icu_experimental::compactdecimal::provider::ShortCompactDecimalFormatDataV1::INFO,
+        ],
+    ),
 ];
 
 fn export_for_service(
@@ -56,9 +65,13 @@ fn main() -> Result<(), Box<dyn Error>> {
         .with_level(log::LevelFilter::Info)
         .init()?;
 
-    // Removal will throw an error if the directory doesn't exist, hence
-    // why we can ignore the error.
-    let _unused = std::fs::remove_dir_all(EXPORT_PATH);
+    // With names of services as arguments only those files are made again, and the others stay.
+    let only: Vec<String> = std::env::args().skip(1).collect();
+    if only.is_empty() {
+        // Removal will throw an error if the directory doesn't exist, hence
+        // why we can ignore the error.
+        let _unused = std::fs::remove_dir_all(EXPORT_PATH);
+    }
     std::fs::create_dir_all(EXPORT_PATH)?;
 
     let provider = &SourceDataProvider::new();
@@ -84,6 +97,9 @@ fn main() -> Result<(), Box<dyn Error>> {
     .with_recommended_segmenter_models();
 
     for (service, keys) in SERVICES {
+        if !only.is_empty() && !only.iter().any(|name| name == service) {
+            continue;
+        }
         export_for_service(service, keys, provider, driver.clone())?;
     }
 

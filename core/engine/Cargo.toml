@@ -12,7 +12,7 @@ repository.workspace = true
 rust-version.workspace = true
 
 [features]
-default = ["float16", "xsum", "temporal"]
+default = ["float16", "xsum"]
 
 embedded_lz4 = ["boa_macros/embedded_lz4", "lz4_flex"]
 
@@ -49,6 +49,7 @@ intl = [
     "dep:icu_list",
     "dep:icu_segmenter",
     "dep:icu_decimal",
+    "dep:icu_experimental",
     "dep:writeable",
     "dep:sys-locale",
     "dep:yoke",
@@ -71,7 +72,8 @@ trace = ["js"]
 annex-b = ["boa_ast/annex-b", "boa_parser/annex-b"]
 
 # Enable Boa's Temporal proposal implementation
-temporal = ["dep:icu_calendar", "dep:temporal_rs", "dep:timezone_provider", "timezone_provider/experimental_tzif"]
+# Off, and not to be switched on, in this fork: `temporal_rs` needs ICU4X 2.2 or later and the fork is on 2.1 (PRECK.md, topic `temporal-off`).
+temporal = []
 
 #Enable access to host system timezone
 system-time-zone = ["dep:iana-time-zone"]
@@ -162,7 +164,7 @@ icu_collator = { workspace = true, default-features = false, features = [
 ], optional = true }
 icu_plurals = { workspace = true, default-features = false, features = [
     "serde",
-    "unstable",
+    "experimental",
 ], optional = true }
 icu_list = { workspace = true, default-features = false, features = [
     "serde",
@@ -175,8 +177,11 @@ icu_segmenter = { workspace = true, default-features = false, features = [
     "auto",
     "serde",
 ], optional = true }
+icu_experimental = { workspace = true, default-features = false, features = [
+    "serde",
+], optional = true }
 icu_decimal = { workspace = true, default-features = false, features = [
-    "serde", "unstable"
+    "serde"
 ], optional = true }
 writeable = { workspace = true, optional = true }
 yoke = { workspace = true, optional = true }
@@ -187,7 +192,6 @@ fixed_decimal = { workspace = true, features = [
 tinystr = { workspace = true, optional = true }
 
 # temporal deps
-temporal_rs = { workspace = true, optional = true }
 timezone_provider = { workspace = true, optional = true }
 iana-time-zone = { workspace = true, optional = true }
 

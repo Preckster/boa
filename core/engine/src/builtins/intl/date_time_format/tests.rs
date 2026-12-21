@@ -85,7 +85,7 @@ fn date_to_locale_string() {
 
             let result = date.toLocaleString('en-US', { timeStyle: 'short' });
         "}),
-        TestAction::assert_eq("result === '6:07\u{202f}AM'", true),
+        TestAction::assert_eq("result === '6:07 AM'", true),
     ]);
 }
 

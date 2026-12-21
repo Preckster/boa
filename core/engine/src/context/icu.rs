@@ -1,7 +1,7 @@
 use std::{cell::OnceCell, fmt::Debug};
 
 use icu_casemap::CaseMapper;
-use icu_locale::{LocaleCanonicalizer, LocaleExpander};
+use icu_locale::{Locale, LocaleCanonicalizer, LocaleExpander};
 use icu_normalizer::{ComposingNormalizer, DecomposingNormalizer};
 use icu_provider::prelude::*;
 use serde::Deserialize;
@@ -40,6 +40,10 @@ pub(crate) struct IntlProvider {
     locale_expander: OnceCell<LocaleExpander>,
     string_normalizers: OnceCell<StringNormalizers>,
     case_mapper: OnceCell<CaseMapper>,
+    /// The locale that the host says is the default one (`ContextBuilder::default_locale`).
+    host_locale: Option<Locale>,
+    /// The time zone that the host says is the default one (`ContextBuilder::default_time_zone`).
+    host_time_zone: Option<String>,
 }
 
 impl<M> DataProvider<M> for IntlProvider
@@ -91,8 +95,33 @@ impl IntlProvider {
             locale_expander: OnceCell::new(),
             string_normalizers: OnceCell::new(),
             case_mapper: OnceCell::new(),
+            host_locale: None,
+            host_time_zone: None,
             inner_provider: Box::new(provider),
         }
+    }
+
+    /// Sets what the host says is the default locale and time zone of this context, which
+    /// `Intl` and the locale-sensitive methods use where the script names none. `None` leaves
+    /// Boa's own choice: the system's locale, and UTC.
+    pub(crate) fn set_host_defaults(&mut self, locale: Option<Locale>, time_zone: Option<String>) {
+        self.host_locale = locale;
+        self.host_time_zone = time_zone;
+    }
+
+    /// The default locale (ECMA-402's `DefaultLocale ( )`): the host's, if it has said one.
+    pub(crate) fn default_locale(&self) -> Result<Locale, IcuError> {
+        if let Some(locale) = &self.host_locale {
+            return Ok(locale.clone());
+        }
+        Ok(crate::builtins::intl::locale::default_locale(
+            self.locale_canonicalizer()?,
+        ))
+    }
+
+    /// The default time zone (`SystemTimeZoneIdentifier ( )`): the host's, if it has said one.
+    pub(crate) fn default_time_zone(&self) -> &str {
+        self.host_time_zone.as_deref().unwrap_or("UTC")
     }
 
     /// Gets the [`LocaleCanonicalizer`] tool.

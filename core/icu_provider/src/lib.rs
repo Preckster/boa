@@ -109,6 +109,13 @@ macro_rules! provider_from_icu_crate {
     };
 }
 
+/// The data markers of the compact decimal formatter, which on ICU4X 2.1 is in `icu_experimental` (from 2.2 on it
+/// is in `icu_decimal`).
+static COMPACT_DECIMAL_MARKERS: &[DataMarkerInfo] = &[
+    icu_experimental::compactdecimal::provider::LongCompactDecimalFormatDataV1::INFO,
+    icu_experimental::compactdecimal::provider::ShortCompactDecimalFormatDataV1::INFO,
+];
+
 /// Boa's default buffer provider.
 static PROVIDER: Lazy<LocaleFallbackProvider<MultiForkByMarkerProvider<LazyBufferProvider>>> =
     Lazy::new(|| {
@@ -125,6 +132,14 @@ static PROVIDER: Lazy<LocaleFallbackProvider<MultiForkByMarkerProvider<LazyBuffe
             provider_from_icu_crate!(icu_segmenter),
             provider_from_icu_crate!(icu_locale_fallback),
             provider_from_icu_crate!(icu_calendar),
+            LazyBufferProvider {
+                provider: OnceCell::new(),
+                bytes: include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/data/icu_experimental_compactdecimal.postcard"
+                )),
+                valid_markers: COMPACT_DECIMAL_MARKERS,
+            },
         ]);
         let fallbacker = LocaleFallbacker::try_new_with_buffer_provider(&provider)
             .expect("The statically compiled data file should be valid.");
