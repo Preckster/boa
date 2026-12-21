@@ -30,6 +30,10 @@ icu_calendar = { workspace = true, features = ["serde", "datagen"] }
 once_cell = { workspace = true, default-features = false, features = ["critical-section"] }
 pastey.workspace = true
 
+[dev-dependencies]
+# `tests/walk_markers.rs` lists the entries of the data files, which the blob provider does with `alloc`.
+icu_provider_blob = { workspace = true, features = ["alloc"] }
+
 [features]
 default = ["std"]
 std = ["once_cell/std"]

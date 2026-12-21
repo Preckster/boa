@@ -19,14 +19,16 @@ icu_provider_source = { workspace = true, features = [
     "use_wasm",
     "experimental"
 ] }
+icu_provider = { workspace = true, features = ["export"] }
 log.workspace = true
+serde_json.workspace = true
 simple_logger.workspace = true
 
 # Components
 
 icu_casemap = { workspace = true, features = ["datagen"] }
 icu_collator = { workspace = true, features = ["datagen"] }
-icu_datetime = { workspace = true, features = ["datagen"] }
+icu_datetime = { workspace = true, features = ["datagen", "serde"] }
 icu_time = { workspace = true, features = ["datagen"] }
 icu_decimal = { workspace = true, features = ["datagen"] }
 icu_experimental = { workspace = true, features = ["datagen"] }

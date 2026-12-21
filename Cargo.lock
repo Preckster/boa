@@ -1560,11 +1560,13 @@ dependencies = [
  "icu_locale_fallback",
  "icu_normalizer",
  "icu_plurals",
+ "icu_provider",
  "icu_provider_export",
  "icu_provider_source",
  "icu_segmenter",
  "icu_time",
  "log",
+ "serde_json",
  "simple_logger",
 ]
 
