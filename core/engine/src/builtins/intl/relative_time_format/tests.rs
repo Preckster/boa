@@ -85,5 +85,20 @@ fn rtf_options_and_errors() {
             "Object.prototype.toString.call(new Intl.RelativeTimeFormat('en'))",
             JsString::from("[object Intl.RelativeTimeFormat]"),
         ),
+        // CoerceOptionsToObject: a primitive is an object without the options (a string has
+        // `length` and the indexes, none of them is an option); `null` is a TypeError.
+        TestAction::assert_eq(
+            "new Intl.RelativeTimeFormat('en', 'x').format(2, 'day')",
+            JsString::from("in 2 days"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.RelativeTimeFormat('en', 5).resolvedOptions().style",
+            JsString::from("long"),
+        ),
+        TestAction::assert_native_error(
+            "new Intl.RelativeTimeFormat('en', null)",
+            crate::JsNativeErrorKind::Type,
+            "cannot convert 'null' or 'undefined' to object",
+        ),
     ]);
 }

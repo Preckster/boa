@@ -31,7 +31,7 @@ use crate::{
     Context, JsArgs, JsData, JsExpect, JsNativeError, JsResult, JsString, JsValue,
     builtins::{
         BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject, OrdinaryObject,
-        options::{OptionType, get_option, get_options_object},
+        options::{OptionType, get_option},
     },
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     js_string,
@@ -45,7 +45,7 @@ use crate::{
 use super::{
     Service,
     locale::{canonicalize_locale_list, filter_locales, resolve_locale},
-    options::IntlOptions,
+    options::{IntlOptions, coerce_options_to_object},
     parts::{ArrayPart, PartsBuffer, parts_to_array},
 };
 
@@ -280,7 +280,7 @@ impl BuiltInConstructor for RelativeTimeFormat {
         let requested_locales = canonicalize_locale_list(args.get_or_undefined(0), context)?;
 
         // 4. Set options to ? CoerceOptionsToObject(options).
-        let options = get_options_object(args.get_or_undefined(1))?;
+        let options = coerce_options_to_object(args.get_or_undefined(1), context)?;
 
         // 6. Let matcher be ? GetOption(options, "localeMatcher", string, « "lookup", "best fit" », "best fit").
         let matcher =
@@ -327,8 +327,7 @@ impl BuiltInConstructor for RelativeTimeFormat {
         let numbering_system = inspector
             .nu
             .into_inner()
-            .map(|nu| nu.as_str().to_owned())
-            .unwrap_or_else(|| "latn".to_owned());
+            .map_or_else(|| "latn".to_owned(), |nu| nu.as_str().to_owned());
 
         // 2. Let relativeTimeFormat be ? OrdinaryCreateFromConstructor(NewTarget, "%Intl.RelativeTimeFormat.prototype%", ...).
         let prototype = get_prototype_from_constructor(
@@ -352,6 +351,9 @@ impl BuiltInConstructor for RelativeTimeFormat {
     }
 }
 
+/// The text of a formatted time, its parts (the type and the bytes `start..end` of each) and the unit.
+type Partition = (String, Vec<(&'static str, usize, usize)>, Unit);
+
 impl RelativeTimeFormat {
     /// [`Intl.RelativeTimeFormat.supportedLocalesOf ( locales [ , options ] )`][spec]
     ///
@@ -373,7 +375,7 @@ impl RelativeTimeFormat {
         args: &[JsValue],
         method: &str,
         context: &mut Context,
-    ) -> JsResult<(String, Vec<(&'static str, usize, usize)>, Unit)> {
+    ) -> JsResult<Partition> {
         // 1. Let relativeTimeFormat be the this value.
         // 2. Perform ? RequireInternalSlot(relativeTimeFormat, [[InitializedRelativeTimeFormat]]).
         let object = this.as_object();
@@ -535,7 +537,6 @@ impl RelativeTimeFormat {
         let numeric = match rtf.numeric.0 {
             Numeric::Always => "always",
             Numeric::Auto => "auto",
-            _ => "always",
         };
         for (name, value) in [
             ("locale", rtf.locale.to_string()),
