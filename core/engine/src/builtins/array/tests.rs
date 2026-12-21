@@ -985,3 +985,40 @@ fn array_prototype_find_edge_cases() {
         "#}),
     ]);
 }
+
+#[test]
+fn assigning_the_length_of_an_array_again_and_again_truncates_it() {
+    // The assignment to `length` was cached by the inline cache of the instruction after its
+    // first run, and the cached write skipped the truncation of the elements.
+    run_test_actions([
+        TestAction::assert(indoc! {r#"
+            var lengths = [];
+            for (var i = 0; i < 4; i++) {
+                var a = [1, 2, 3];
+                a.length = 2;
+                a[2] = 4;
+                lengths.push(a.length + ":" + a.join());
+            }
+            lengths.every(l => l === "3:1,2,4")
+        "#}),
+        TestAction::assert(indoc! {r#"
+            var results = [];
+            for (var i = 0; i < 4; i++) {
+                var a = [1, 2, 3];
+                a.length -= 1;
+                a[a.length] = 7;
+                results.push(a.length + ":" + a.join());
+            }
+            results.every(l => l === "3:1,2,7")
+        "#}),
+        TestAction::assert(indoc! {r#"
+            var kept = [];
+            for (var i = 0; i < 4; i++) {
+                var a = [1, 2, 3];
+                a.length = 0;
+                kept.push(a.length + ":" + (a[0] === undefined) + ":" + (1 in a));
+            }
+            kept.every(l => l === "0:true:false")
+        "#}),
+    ]);
+}

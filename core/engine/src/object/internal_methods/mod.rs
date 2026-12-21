@@ -874,6 +874,15 @@ pub(crate) fn ordinary_set(
             .attributes
             .set(SlotAttributes::NOT_CACHEABLE, !obj_is_receiver);
 
+        // The `length` of an array is a data property in the shape, but setting it truncates the
+        // elements: a cached write of the slot would skip that, so it is never cached.
+        if obj_is_receiver
+            && obj.is_array()
+            && matches!(&key, PropertyKey::String(s) if *s == boa_string::StaticJsStrings::LENGTH)
+        {
+            context.slot().attributes |= SlotAttributes::NOT_CACHEABLE;
+        }
+
         // OPTIMIZATION: If obj and receiver are the same, there's no need to call [[GetOwnProperty]](P)
         //              again because it was already performed above.
         let existing_descriptor = if has_own_desc && obj_is_receiver {
