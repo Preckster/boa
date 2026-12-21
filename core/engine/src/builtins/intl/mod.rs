@@ -83,6 +83,7 @@ pub(crate) mod date_time_format;
 pub(crate) mod list_format;
 pub(crate) mod locale;
 pub(crate) mod number_format;
+pub(crate) mod parts;
 pub(crate) mod plural_rules;
 pub(crate) mod segmenter;
 

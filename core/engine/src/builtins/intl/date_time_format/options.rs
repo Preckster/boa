@@ -4,7 +4,12 @@ use crate::{
     Context, JsError, JsNativeError, JsObject, JsResult, JsValue,
     builtins::{
         intl::{
-            ServicePreferences, date_time_format::FormatType, locale::validate_extension,
+            ServicePreferences,
+            date_time_format::{
+                FormatType,
+                numeric_date::{NumericSkeleton, NumericWidths},
+            },
+            locale::validate_extension,
             options::get_number_option,
         },
         options::{OptionType, get_option},
@@ -321,6 +326,44 @@ impl FormatOptions {
     /// Convert the current `FormatOptions` to a [`ZoneStyle`].
     pub(super) fn to_zone_style(&self) -> Option<ZoneStyle> {
         self.time_zone_name.map(TimeZoneName::to_zone_style)
+    }
+
+    /// Whether the year is asked for as `"numeric"`, which is the year in full.
+    pub(super) fn has_numeric_year(&self) -> bool {
+        matches!(self.year, Some(Year::Numeric))
+    }
+
+    /// Whether anything but a date is asked for, so that the text has more than the date.
+    pub(super) fn has_more_than_date(&self) -> bool {
+        self.has_time_defaults() || self.time_zone_name.is_some()
+    }
+
+    /// The fields and widths of the numeric date, if the options ask for year, month and day, year
+    /// and month, or month and day, as numbers, and for no weekday and no era.
+    pub(super) fn numeric_date(&self) -> Option<(NumericSkeleton, NumericWidths)> {
+        let month_two_digit = match self.month {
+            Some(Month::Numeric) => Some(false),
+            Some(Month::TwoDigit) => Some(true),
+            Some(_) => return None,
+            None => None,
+        };
+        if self.week_day.is_some() || self.era.is_some() {
+            return None;
+        }
+        let skeleton = match (self.year, month_two_digit, self.day) {
+            (Some(_), Some(_), Some(_)) => NumericSkeleton::YearMonthDay,
+            (Some(_), Some(_), None) => NumericSkeleton::YearMonth,
+            (None, Some(_), Some(_)) => NumericSkeleton::MonthDay,
+            _ => return None,
+        };
+        Some((
+            skeleton,
+            NumericWidths {
+                year_two_digit: matches!(self.year, Some(Year::TwoDigit)),
+                month_two_digit: month_two_digit.unwrap_or(false),
+                day_two_digit: matches!(self.day, Some(Day::TwoDigit)),
+            },
+        ))
     }
 }
 
