@@ -22,6 +22,7 @@ use crate::{
             },
             locale::{canonicalize_locale_list, filter_locales, resolve_locale},
             options::{IntlOptions, coerce_options_to_object},
+            parts::{ArrayPart, PartsBuffer, parts_to_array},
         },
         options::get_option,
     },
@@ -46,7 +47,7 @@ use icu_datetime::{
         enums::CompositeFieldSet,
     },
     input::{Date, DateTime, Time, TimeZone, UtcOffset},
-    options::{Length, TimePrecision},
+    options::{Length, TimePrecision, YearStyle},
     preferences::HourCycle as IcuHourCycle,
 };
 use icu_decimal::preferences::NumberingSystem;
@@ -57,8 +58,14 @@ use icu_time::{
     zone::{IanaParser, models::Base},
 };
 use timezone_provider::provider::TimeZoneId;
+use writeable::Writeable;
 
+mod numeric_date;
+mod numeric_patterns;
 mod options;
+
+/// What `formatRange` puts between the two dates: an en dash with thin spaces, as ICU 72 and later do.
+const RANGE_SEPARATOR: &str = "\u{2009}\u{2013}\u{2009}";
 
 #[cfg(all(test, feature = "intl_bundled"))]
 mod tests;
@@ -94,6 +101,7 @@ pub(crate) struct DateTimeFormat {
     time_zone: FormatTimeZone,
     fieldset: CompositeFieldSet,
     formatter: DateTimeFormatter<CompositeFieldSet>,
+    numeric_date: Option<numeric_date::NumericDate>,
     bound_format: Option<JsFunction>,
     resolved_options: Option<JsObject>,
 }
@@ -124,6 +132,13 @@ impl IntrinsicObject for DateTimeFormat {
                 Attribute::CONFIGURABLE,
             )
             .method(Self::resolved_options, js_string!("resolvedOptions"), 0)
+            .method(Self::format_to_parts, js_string!("formatToParts"), 1)
+            .method(Self::format_range, js_string!("formatRange"), 2)
+            .method(
+                Self::format_range_to_parts,
+                js_string!("formatRangeToParts"),
+                2,
+            )
             .property(
                 JsSymbol::to_string_tag(),
                 js_string!("Intl.DateTimeFormat"),
@@ -143,7 +158,7 @@ impl BuiltInObject for DateTimeFormat {
 
 impl BuiltInConstructor for DateTimeFormat {
     const CONSTRUCTOR_ARGUMENTS: usize = 0;
-    const PROTOTYPE_STORAGE_SLOTS: usize = 4;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 7;
     const CONSTRUCTOR_STORAGE_SLOTS: usize = 1;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
@@ -295,6 +310,132 @@ impl DateTimeFormat {
             dtf.data_mut().bound_format = Some(bound_format.clone());
             Ok(bound_format.into())
         }
+    }
+
+    /// [`Intl.DateTimeFormat.prototype.formatToParts ( date )`][spec]
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-Intl.DateTimeFormat.prototype.formatToParts
+    fn format_to_parts(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        // 1. Let dtf be the this value.
+        // 2. Perform ? RequireInternalSlot(dtf, [[InitializedDateTimeFormat]]).
+        let dtf = this
+            .as_object()
+            .and_then(|object| object.downcast::<Self>().ok())
+            .ok_or_else(|| {
+                JsNativeError::typ()
+                    .with_message("`formatToParts` can only be called on an `Intl.DateTimeFormat`")
+            })?;
+        // 3. If date is undefined, then let x be ! Call(%Date.now%, undefined). 4. Else, let x be ? ToNumber(date).
+        let x = Self::date_argument(args.get_or_undefined(0), context)?;
+        // 5. Return ? FormatDateTimeToParts(dtf, x).
+        let buffer = format_timestamp_to_buffer(dtf.borrow().data(), x, context)?;
+        let parts = date_time_parts(&buffer);
+        parts_to_array(
+            parts
+                .iter()
+                .map(|(kind, start, end)| ArrayPart::new(kind, &buffer.text[*start..*end])),
+            context,
+        )
+    }
+
+    /// The time value of an argument of `format` and `formatToParts`: now if it is undefined.
+    fn date_argument(date: &JsValue, context: &mut Context) -> JsResult<f64> {
+        if date.is_undefined() {
+            Ok(context.clock().system_time_millis() as f64)
+        } else {
+            date.to_number(context)
+        }
+    }
+
+    /// The two ends of `formatRange` and `formatRangeToParts`, each as text and parts.
+    fn range_buffers(
+        this: &JsValue,
+        args: &[JsValue],
+        method: &str,
+        context: &mut Context,
+    ) -> JsResult<(PartsBuffer, PartsBuffer)> {
+        // 1. Let dtf be the this value.
+        // 2. Perform ? RequireInternalSlot(dtf, [[InitializedDateTimeFormat]]).
+        let dtf = this
+            .as_object()
+            .and_then(|object| object.downcast::<Self>().ok())
+            .ok_or_else(|| {
+                JsNativeError::typ().with_message(format!(
+                    "`{method}` can only be called on an `Intl.DateTimeFormat`"
+                ))
+            })?;
+        // 3. If startDate is undefined or endDate is undefined, throw a TypeError exception.
+        let (start, end) = (args.get_or_undefined(0), args.get_or_undefined(1));
+        if start.is_undefined() || end.is_undefined() {
+            return Err(JsNativeError::typ()
+                .with_message("`startDate` and `endDate` are required")
+                .into());
+        }
+        // 4. Let x be ? ToNumber(startDate). 5. Let y be ? ToNumber(endDate).
+        let x = start.to_number(context)?;
+        let y = end.to_number(context)?;
+        let first = format_timestamp_to_buffer(dtf.borrow().data(), x, context)?;
+        let second = format_timestamp_to_buffer(dtf.borrow().data(), y, context)?;
+        Ok((first, second))
+    }
+
+    /// [`Intl.DateTimeFormat.prototype.formatRange ( startDate, endDate )`][spec]
+    ///
+    /// ICU4X has no interval formats, so the two dates are written in full with a dash between them
+    /// (as ICU does where the dates share nothing), and a range of two dates that have the same text
+    /// is that text. ICU's shorter ranges (`Jan 10 – 15, 2020`) are not made.
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-intl.datetimeformat.prototype.formatrange
+    fn format_range(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        let (first, second) = Self::range_buffers(this, args, "formatRange", context)?;
+        if first.text == second.text {
+            return Ok(JsString::from(first.text.as_str()).into());
+        }
+        let text = format!("{}{RANGE_SEPARATOR}{}", first.text, second.text);
+        Ok(JsString::from(text.as_str()).into())
+    }
+
+    /// [`Intl.DateTimeFormat.prototype.formatRangeToParts ( startDate, endDate )`][spec]
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-intl.datetimeformat.prototype.formatrangetoparts
+    fn format_range_to_parts(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        let (first, second) = Self::range_buffers(this, args, "formatRangeToParts", context)?;
+        let same = first.text == second.text;
+        let mut parts = Vec::new();
+        for (kind, start, end) in date_time_parts(&first) {
+            let source = if same { "shared" } else { "startRange" };
+            parts.push((kind, &first.text[start..end], source));
+        }
+        if same {
+            return parts_to_array(
+                parts.iter().map(|(kind, value, source)| ArrayPart {
+                    kind,
+                    value,
+                    extra: Some(("source", source)),
+                }),
+                context,
+            );
+        }
+        parts.push(("literal", RANGE_SEPARATOR, "shared"));
+        for (kind, start, end) in date_time_parts(&second) {
+            parts.push((kind, &second.text[start..end], "endRange"));
+        }
+        parts_to_array(
+            parts.iter().map(|(kind, value, source)| ArrayPart {
+                kind,
+                value,
+                extra: Some(("source", source)),
+            }),
+            context,
+        )
     }
 
     /// [`Intl.DateTimeFormat.supportedLocalesOf ( locales [ , options ] )`][spec]
@@ -824,6 +965,55 @@ pub(crate) fn create_date_time_format(
     )
     .map_err(|e| JsNativeError::range().with_message(format!("failed to load formatter: {e}")))?;
 
+    // A date of numeric year, month and day takes the pattern of the skeleton that SpiderMonkey and V8
+    // use, which ICU4X has no way to ask for (`numeric_date.rs`). Only for the Gregorian calendar, the
+    // one the patterns are for.
+    let numeric_date = if date_style.is_none()
+        && time_style.is_none()
+        && matches!(
+            intl_options.preferences.calendar_algorithm,
+            Some(CalendarAlgorithm::Gregory)
+        ) {
+        format_options
+            .numeric_date()
+            .and_then(|(skeleton, widths)| {
+                let provider = context.intl_provider().erased_provider();
+                let icu_date = if format_options.has_more_than_date() {
+                    let mut builder = FieldSetBuilder::default();
+                    builder.length = Some(Length::Short);
+                    builder.date_fields = Some(match skeleton {
+                        numeric_date::NumericSkeleton::YearMonthDay => DateFields::YMD,
+                        numeric_date::NumericSkeleton::YearMonth => DateFields::YM,
+                        numeric_date::NumericSkeleton::MonthDay => DateFields::MD,
+                    });
+                    builder.year_style =
+                        format_options.has_numeric_year().then_some(YearStyle::Full);
+                    let fieldset = builder.build_composite().ok()?;
+                    Some(
+                        DateTimeFormatter::try_new_with_buffer_provider(
+                            provider,
+                            resolved_locale.clone().into(),
+                            fieldset,
+                        )
+                        .ok()?,
+                    )
+                } else {
+                    None
+                };
+                let expander = context.intl_provider().locale_expander().ok()?;
+                numeric_date::NumericDate::try_new(
+                    &resolved_locale,
+                    expander,
+                    provider,
+                    skeleton,
+                    widths,
+                    icu_date,
+                )
+            })
+    } else {
+        None
+    };
+
     Ok(DateTimeFormat {
         locale: resolved_locale,
         calendar_algorithm: intl_options.preferences.calendar_algorithm,
@@ -835,6 +1025,7 @@ pub(crate) fn create_date_time_format(
         time_zone,
         fieldset,
         formatter,
+        numeric_date,
         bound_format: None,
         resolved_options: None,
     })
@@ -864,6 +1055,16 @@ pub(crate) fn format_timestamp_with_dtf(
     timestamp: f64,
     context: &mut Context,
 ) -> JsResult<JsValue> {
+    let buffer = format_timestamp_to_buffer(dtf, timestamp, context)?;
+    Ok(JsString::from(buffer.text.as_str()).into())
+}
+
+/// The same as [`format_timestamp_with_dtf`], with the parts that ICU4X annotated.
+fn format_timestamp_to_buffer(
+    dtf: &DateTimeFormat,
+    timestamp: f64,
+    context: &mut Context,
+) -> JsResult<PartsBuffer> {
     // PartitionDateTimePattern ( dtf, x ) step 1:
     // 1. Let x be TimeClip(x).
     let x = time_clip(timestamp);
@@ -911,11 +1112,60 @@ pub(crate) fn format_timestamp_with_dtf(
         time: dt.time,
         zone: tz_info_at_time,
     };
-    // CLDR 42 put U+202F, a narrow no-break space, before AM and PM. SpiderMonkey and V8 give an ordinary space again, because
-    // pages split and match the text on it, so the same line gives the same text here.
-    let text = dtf.formatter.format(&zdt).to_string();
-    let result = cow_utils::CowUtils::cow_replace(text.as_str(), '\u{202f}', " ");
-    Ok(JsString::from(&*result).into())
+    let mut buffer = PartsBuffer::default();
+    dtf.formatter
+        .format(&zdt)
+        .write_to_parts(&mut buffer)
+        .map_err(|_| js_error!(RangeError: "unable to format the date"))?;
+    if let Some(numeric_date) = &dtf.numeric_date {
+        numeric_date.apply(&mut buffer, &zdt);
+    }
+    Ok(buffer)
+}
+
+/// The parts of the text in the form that `formatToParts` has: `(type, start, end)` of each, from the
+/// parts that ICU4X annotated. The seconds with a fraction are split in `second`, a `literal` (the
+/// decimal separator) and `fractionalSecond`.
+fn date_time_parts(buffer: &PartsBuffer) -> Vec<(&'static str, usize, usize)> {
+    let mut parts = Vec::new();
+    for (start, end, part) in buffer.pieces(&["datetime"]) {
+        let Some(part) = part else {
+            parts.push(("literal", start, end));
+            continue;
+        };
+        if part.value != "second" {
+            parts.push((part.value, start, end));
+            continue;
+        }
+        let mut at = start;
+        let mut fraction: Vec<_> = buffer
+            .spans
+            .iter()
+            .filter(|span| {
+                span.part.category == "decimal"
+                    && matches!(span.part.value, "decimal" | "fraction")
+                    && span.start >= start
+                    && span.end <= end
+            })
+            .collect();
+        fraction.sort_by_key(|span| span.start);
+        for span in fraction {
+            if span.start > at {
+                parts.push(("second", at, span.start));
+            }
+            let kind = if span.part.value == "fraction" {
+                "fractionalSecond"
+            } else {
+                "literal"
+            };
+            parts.push((kind, span.start, span.end));
+            at = span.end;
+        }
+        if at < end {
+            parts.push(("second", at, end));
+        }
+    }
+    parts
 }
 
 fn date_time_style_format(
@@ -955,6 +1205,10 @@ fn best_fit_date_time_format(format_options: &FormatOptions) -> JsResult<Composi
     builder.date_fields = format_options.to_date_fields();
     builder.time_precision = format_options.to_time_fields();
     builder.zone_style = format_options.to_zone_style();
+    // A numeric year is the year in full (`1/15/2020`), not the two digits that the short pattern has.
+    if format_options.has_numeric_year() {
+        builder.year_style = Some(YearStyle::Full);
+    }
     builder
         .build_composite()
         .map_err(|e| JsNativeError::range().with_message(e.to_string()).into())
