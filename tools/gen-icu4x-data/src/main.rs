@@ -4,8 +4,11 @@ use std::path::Path;
 use std::{error::Error, fs::File};
 
 use icu_datetime::provider::fields::{DayPeriod, Field, FieldLength, FieldSymbol};
-use icu_datetime::provider::pattern::PatternItem;
+use icu_datetime::provider::neo::{DatetimePatternsGlueV1, GluePattern};
+use icu_datetime::provider::pattern::reference::GenericPattern as ReferenceGenericPattern;
+use icu_datetime::provider::pattern::runtime::GenericPattern;
 use icu_datetime::provider::pattern::runtime::Pattern;
+use icu_datetime::provider::pattern::{GenericPatternItem, PatternItem};
 use icu_datetime::provider::{DatetimePatternsTimeV1, PackedPatterns};
 use icu_provider::dynutil::UpcastDataPayload;
 use icu_provider::export::{DataExporter, ExportMarker, ExporterCloseMetadata, FlushMetadata};
@@ -23,14 +26,108 @@ const CLDR_TAG: &str = "48.2.1";
 /// The release of the time zone database that the data is made from.
 const TZDB_TAG: &str = "2026c";
 
-/// Rewrites the time patterns that have the field `B` (the flexible day period of CLDR 48, `Bh:mm` for `zh-Hant`) to
-/// the field `a` (AM and PM).
+/// Rewrites the patterns of the date and time formats where ICU4X 2.1 with the data of CLDR 48 gives another text than
+/// SpiderMonkey does (and V8, in the first case):
 ///
-/// ICU4X 2.1 has no field for `B`: its data tool keeps the letter as a literal (`B3:23`, `RangeError` in the files
-/// that ICU4X 2.3 made, which have a field for it that 2.1 cannot read). SpiderMonkey and V8 give `上午3:23` for
-/// `zh-TW` where the pattern of CLDR is `Bh:mm`: ICU does not use a pattern with `B` for a skeleton that has no
-/// `B`, and its pattern for `hm` is the one with `a`.
-struct DayPeriodExporter<E>(E);
+/// 1. The time patterns that have the field `B` (the flexible day period of CLDR 48, `Bh:mm` for `zh-Hant`) become
+///    the field `a` (AM and PM). ICU4X 2.1 has no field for `B`: its data tool keeps the letter as a literal (`B3:23`,
+///    and a `RangeError` in the files that ICU4X 2.3 made, which have a field for it that 2.1 cannot read).
+///    SpiderMonkey and V8 give `上午3:23` for `zh-TW` where the pattern of CLDR is `Bh:mm`: ICU does not use a pattern
+///    with `B` for a skeleton that has no `B`, and its pattern for `hm` is the one with `a`.
+/// 2. The pattern that joins a date and a time (`{1} {0}`) has a thin space (U+2009) in CLDR 48 for `zh-Hant` and
+///    `yue`, where SpiderMonkey, with the older CLDR of its ICU, has an ordinary space (V8 has the thin one).
+struct SpiderMonkeyTextExporter<E>(E);
+
+impl<E: DataExporter> SpiderMonkeyTextExporter<E> {
+    /// The payload as the text of its serialization (the human readable form: patterns as text).
+    fn json(payload: &DataPayload<ExportMarker>) -> Result<Vec<u8>, DataError> {
+        let mut json = Vec::new();
+        payload.serialize(&mut serde_json::Serializer::new(&mut json))?;
+        Ok(json)
+    }
+
+    fn put_time_patterns(
+        &self,
+        id: DataIdentifierBorrowed<'_>,
+        payload: &DataPayload<ExportMarker>,
+    ) -> Result<(), DataError> {
+        let json = Self::json(payload)?;
+        let packed: PackedPatterns<'_> = serde_json::from_slice(&json)
+            .map_err(|error| DataError::custom("packed patterns").with_display_context(&error))?;
+        let builder = packed.to_builder();
+        let mut changed = false;
+        let mut rewrite_all =
+            |elements: icu_datetime::provider::LengthPluralElements<Pattern<'_>>| {
+                icu_datetime::provider::LengthPluralElements {
+                    long: elements.long.map(|p| rewrite_pattern(&p, &mut changed)),
+                    medium: elements.medium.map(|p| rewrite_pattern(&p, &mut changed)),
+                    short: elements.short.map(|p| rewrite_pattern(&p, &mut changed)),
+                }
+            };
+        let rewritten = icu_datetime::provider::PackedPatternsBuilder {
+            standard: rewrite_all(builder.standard),
+            variant0: builder.variant0.map(&mut rewrite_all),
+            variant1: builder.variant1.map(&mut rewrite_all),
+        };
+        if !changed {
+            return self
+                .0
+                .put_payload(DatetimePatternsTimeV1::INFO, id, payload);
+        }
+        log::info!(
+            "Rewrote the flexible day period B to a in {}/{}",
+            id.locale,
+            id.marker_attributes.as_str()
+        );
+        let rewritten = DataPayload::<DatetimePatternsTimeV1>::from_owned(rewritten.build());
+        self.0.put_payload(
+            DatetimePatternsTimeV1::INFO,
+            id,
+            &<ExportMarker as UpcastDataPayload<DatetimePatternsTimeV1>>::upcast(rewritten),
+        )
+    }
+
+    fn put_glue_pattern(
+        &self,
+        id: DataIdentifierBorrowed<'_>,
+        payload: &DataPayload<ExportMarker>,
+    ) -> Result<(), DataError> {
+        let json = Self::json(payload)?;
+        let glue: GluePattern<'_> = serde_json::from_slice(&json)
+            .map_err(|error| DataError::custom("glue pattern").with_display_context(&error))?;
+        let mut changed = false;
+        let items: Vec<GenericPatternItem> = glue
+            .pattern
+            .items
+            .iter()
+            .map(|item| match item {
+                GenericPatternItem::Literal('\u{2009}') => {
+                    changed = true;
+                    GenericPatternItem::Literal(' ')
+                }
+                other => other,
+            })
+            .collect();
+        if !changed {
+            return self
+                .0
+                .put_payload(DatetimePatternsGlueV1::INFO, id, payload);
+        }
+        log::info!(
+            "Rewrote the thin space between the date and the time to a space in {}/{}",
+            id.locale,
+            id.marker_attributes.as_str()
+        );
+        let pattern = GenericPattern::from(&ReferenceGenericPattern::from(items));
+        self.0.put_payload(
+            DatetimePatternsGlueV1::INFO,
+            id,
+            &<ExportMarker as UpcastDataPayload<DatetimePatternsGlueV1>>::upcast(
+                DataPayload::from_owned(GluePattern { pattern }),
+            ),
+        )
+    }
+}
 
 /// The pattern with every literal `B` a field `a`; `changed` is set when there was one.
 fn rewrite_pattern(pattern: &Pattern<'_>, changed: &mut bool) -> Pattern<'static> {
@@ -51,51 +148,20 @@ fn rewrite_pattern(pattern: &Pattern<'_>, changed: &mut bool) -> Pattern<'static
     Pattern::from(items)
 }
 
-impl<E: DataExporter> DataExporter for DayPeriodExporter<E> {
+impl<E: DataExporter> DataExporter for SpiderMonkeyTextExporter<E> {
     fn put_payload(
         &self,
         marker: DataMarkerInfo,
         id: DataIdentifierBorrowed<'_>,
         payload: &DataPayload<ExportMarker>,
     ) -> Result<(), DataError> {
-        if marker != DatetimePatternsTimeV1::INFO {
-            return self.0.put_payload(marker, id, payload);
+        if marker == DatetimePatternsTimeV1::INFO {
+            self.put_time_patterns(id, payload)
+        } else if marker == DatetimePatternsGlueV1::INFO {
+            self.put_glue_pattern(id, payload)
+        } else {
+            self.0.put_payload(marker, id, payload)
         }
-        // The payload is only known by its serialization: take the human readable form (patterns as text) and read
-        // the packed patterns from it.
-        let mut json = Vec::new();
-        payload.serialize(&mut serde_json::Serializer::new(&mut json))?;
-        let packed: PackedPatterns<'_> = serde_json::from_slice(&json)
-            .map_err(|error| DataError::custom("packed patterns").with_display_context(&error))?;
-        let builder = packed.to_builder();
-        let mut changed = false;
-        let mut rewrite_all =
-            |elements: icu_datetime::provider::LengthPluralElements<Pattern<'_>>| {
-                icu_datetime::provider::LengthPluralElements {
-                    long: elements.long.map(|p| rewrite_pattern(&p, &mut changed)),
-                    medium: elements.medium.map(|p| rewrite_pattern(&p, &mut changed)),
-                    short: elements.short.map(|p| rewrite_pattern(&p, &mut changed)),
-                }
-            };
-        let rewritten = icu_datetime::provider::PackedPatternsBuilder {
-            standard: rewrite_all(builder.standard),
-            variant0: builder.variant0.map(&mut rewrite_all),
-            variant1: builder.variant1.map(&mut rewrite_all),
-        };
-        if !changed {
-            return self.0.put_payload(marker, id, payload);
-        }
-        log::info!(
-            "Rewrote the flexible day period B to a in {}/{}",
-            id.locale,
-            id.marker_attributes.as_str()
-        );
-        let rewritten = DataPayload::<DatetimePatternsTimeV1>::from_owned(rewritten.build());
-        self.0.put_payload(
-            marker,
-            id,
-            &<ExportMarker as UpcastDataPayload<DatetimePatternsTimeV1>>::upcast(rewritten),
-        )
     }
 
     fn flush_singleton(
@@ -270,7 +336,7 @@ fn export_for_service(
 
     let exporter = BlobExporter::new_with_sink(Box::new(File::create(export_file)?));
     let exporter: Box<dyn DataExporter> = if service == "icu_datetime" {
-        Box::new(DayPeriodExporter(exporter))
+        Box::new(SpiderMonkeyTextExporter(exporter))
     } else {
         Box::new(exporter)
     };

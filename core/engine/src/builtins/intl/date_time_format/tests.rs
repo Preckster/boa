@@ -203,32 +203,31 @@ fn dtf_numeric_date() {
 /// A format with a time works for the locales whose hour patterns the bundled data had in a form that ICU4X 2.1
 /// could not read (`DatetimePatternsTimeV1` of `zh-Hant`, `zh-TW`, `zh-HK`, ... and of `de`: `RangeError: failed to
 /// load formatter`), and the Traditional Chinese patterns, which CLDR 48 writes with the flexible day period `B`,
-/// have AM and PM (`上午3:23`), not the letter `B` that ICU4X 2.1 makes of it. The expected text is what `node` 22
-/// (ICU 78, CLDR 48) gives; `core/icu_provider/tests` reads every marker of every locale.
+/// have AM and PM (`上午3:23`), not the letter `B` that ICU4X 2.1 makes of it. The expected text is what SpiderMonkey
+/// gives (the same lines are in `preck/js-check/tests/intl.rs` of the browser, which runs on both engines) and what
+/// `node` 22 (ICU 78, CLDR 48) gives, except for the space between the date and the time: CLDR 48 has U+2009 for these
+/// locales, SpiderMonkey and the data here an ordinary space. `core/icu_provider/tests` reads every marker of every
+/// locale.
 #[cfg(feature = "intl_bundled")]
 #[test]
 fn dtf_time_hant() {
     let cases = [
-        ("zh-TW", "toLocaleString", "2020/12/20\u{2009}上午3:23:16"),
+        ("zh-TW", "toLocaleString", "2020/12/20 上午3:23:16"),
         ("zh-TW", "toLocaleTimeString", "上午3:23:16"),
         ("zh-TW", "hour, minute", "上午3:23"),
         ("zh-TW", "hour", "上午3時"),
-        ("zh-HK", "toLocaleString", "20/12/2020\u{2009}上午3:23:16"),
+        ("zh-HK", "toLocaleString", "20/12/2020 上午3:23:16"),
         ("zh-HK", "toLocaleTimeString", "上午3:23:16"),
         ("zh-HK", "hour, minute", "上午3:23"),
         ("zh-HK", "hour", "上午3時"),
-        ("zh-Hant", "toLocaleString", "2020/12/20\u{2009}上午3:23:16"),
+        ("zh-Hant", "toLocaleString", "2020/12/20 上午3:23:16"),
         ("zh-Hant", "toLocaleTimeString", "上午3:23:16"),
         ("zh-Hant", "hour, minute", "上午3:23"),
         ("zh-Hant", "hour", "上午3時"),
-        ("zh-MO", "toLocaleString", "20/12/2020\u{2009}上午3:23:16"),
+        ("zh-MO", "toLocaleString", "20/12/2020 上午3:23:16"),
         ("zh-MO", "hour, minute", "上午3:23"),
         ("zh-MO", "hour", "上午3時"),
-        (
-            "zh-Hant-MY",
-            "toLocaleString",
-            "2020/12/20\u{2009}上午3:23:16",
-        ),
+        ("zh-Hant-MY", "toLocaleString", "2020/12/20 上午3:23:16"),
         ("zh-Hant-MY", "hour, minute", "上午3:23"),
         ("zh-Hant-MY", "hour", "上午3時"),
         ("de", "hour", "03 Uhr"),
