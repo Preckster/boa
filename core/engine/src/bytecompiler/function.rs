@@ -123,6 +123,7 @@ impl FunctionCompiler {
         contains_direct_eval: bool,
         interner: &mut Interner,
     ) -> Gc<CodeBlock> {
+        let probe_clock = boa_ast::lazy_probe::clock();
         self.strict = self.strict || body.strict();
 
         let length = parameters.length();
@@ -226,6 +227,21 @@ impl FunctionCompiler {
         compiler.parameter_scope = scopes.parameter_scope();
 
         let code = compiler.finish();
+
+        if probe_clock.is_some() {
+            use boa_ast::Spanned;
+            let span = body.span();
+            boa_ast::lazy_probe::compiled(
+                probe_clock,
+                code.debug_id,
+                [
+                    span.start().line_number(),
+                    span.start().column_number(),
+                    span.end().line_number(),
+                    span.end().column_number(),
+                ],
+            );
+        }
 
         Gc::new(code)
     }

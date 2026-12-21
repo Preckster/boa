@@ -585,6 +585,7 @@ impl Vm {
     }
 
     pub(crate) fn push_frame(&mut self, mut frame: CallFrame) {
+        boa_ast::lazy_probe::call(frame.code_block.debug_id);
         // Each function call starts with an implicit `undefined` return value.
         self.return_value = JsValue::undefined();
 

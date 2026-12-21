@@ -1,0 +1,20 @@
+[package]
+name = "boa_lazy_probe"
+description = "Measurement program for Preckster/project-sisu#496: what lazy parsing of function bodies would save on page scripts. Not for merging."
+version.workspace = true
+edition.workspace = true
+authors.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+publish = false
+
+[[bin]]
+name = "lazy-probe"
+path = "src/main.rs"
+
+[dependencies]
+boa_engine = { workspace = true, features = ["annex-b", "float16", "xsum"] }
+boa_ast.workspace = true
+boa_parser.workspace = true
+boa_interner.workspace = true

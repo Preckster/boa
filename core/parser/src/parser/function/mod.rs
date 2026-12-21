@@ -469,15 +469,16 @@ where
     type Output = AstFunctionBody;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let probe_clock = boa_ast::lazy_probe::clock();
+        let mut probe_linear_start = 0;
         let start = if self.parse_full_input {
             cursor
                 .peek(0, interner)?
                 .map_or_else(|| Position::new(1, 1), |token| token.span().start())
         } else {
-            cursor
-                .expect(Punctuator::OpenBlock, self.context, interner)?
-                .span()
-                .start()
+            let open = cursor.expect(Punctuator::OpenBlock, self.context, interner)?;
+            probe_linear_start = open.linear_span().start().pos();
+            open.span().start()
         };
 
         let (body, end) = StatementList::new(
@@ -504,14 +505,27 @@ where
             )));
         }
 
+        let mut probe_linear_end = 0;
         let end = if self.parse_full_input {
             end.unwrap_or(start)
         } else {
-            cursor
-                .expect(Punctuator::CloseBlock, self.context, interner)?
-                .span()
-                .end()
+            let close = cursor.expect(Punctuator::CloseBlock, self.context, interner)?;
+            probe_linear_end = close.linear_span().end().pos();
+            close.span().end()
         };
+
+        if !self.parse_full_input {
+            boa_ast::lazy_probe::parsed(
+                probe_clock,
+                [
+                    start.line_number(),
+                    start.column_number(),
+                    end.line_number(),
+                    end.column_number(),
+                ],
+                [probe_linear_start, probe_linear_end],
+            );
+        }
 
         Ok(AstFunctionBody::new(body, Span::new(start, end)))
     }
