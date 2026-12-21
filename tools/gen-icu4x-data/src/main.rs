@@ -50,9 +50,7 @@ const SERVICES: &[(&str, &[DataMarkerInfo])] = &[
     // `Intl.NumberFormat` with `style: "unit"`.
     (
         "icu_experimental_units",
-        &[
-            icu_experimental::dimension::provider::units::display_names::UnitsDisplayNamesV1::INFO,
-        ],
+        &[icu_experimental::dimension::provider::units::display_names::UnitsDisplayNamesV1::INFO],
     ),
     // `Intl.RelativeTimeFormat`.
     (
@@ -82,18 +80,6 @@ const SERVICES: &[(&str, &[DataMarkerInfo])] = &[
             icu_experimental::relativetime::provider::LongYearRelativeV1::INFO,
             icu_experimental::relativetime::provider::ShortYearRelativeV1::INFO,
             icu_experimental::relativetime::provider::NarrowYearRelativeV1::INFO,
-        ],
-    ),
-    // `Intl.DisplayNames`.
-    (
-        "icu_experimental_displaynames",
-        &[
-            icu_experimental::displaynames::provider::LanguageDisplayNamesV1::INFO,
-            icu_experimental::displaynames::provider::LocaleDisplayNamesV1::INFO,
-            icu_experimental::displaynames::provider::RegionDisplayNamesV1::INFO,
-            icu_experimental::displaynames::provider::ScriptDisplayNamesV1::INFO,
-            icu_experimental::displaynames::provider::VariantDisplayNamesV1::INFO,
-            icu_experimental::dimension::provider::currency::displayname::CurrencyDisplaynameV1::INFO,
         ],
     ),
 ];

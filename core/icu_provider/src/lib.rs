@@ -126,6 +126,37 @@ static DIMENSION_MARKERS: &[DataMarkerInfo] = &[
 static UNITS_MARKERS: &[DataMarkerInfo] =
     &[icu_experimental::dimension::provider::units::display_names::UnitsDisplayNamesV1::INFO];
 
+/// The data markers of `Intl.RelativeTimeFormat`: each of the eight units in three widths.
+static RELATIVE_TIME_MARKERS: &[DataMarkerInfo] = {
+    use icu_experimental::relativetime::provider as rt;
+    &[
+        rt::LongSecondRelativeV1::INFO,
+        rt::ShortSecondRelativeV1::INFO,
+        rt::NarrowSecondRelativeV1::INFO,
+        rt::LongMinuteRelativeV1::INFO,
+        rt::ShortMinuteRelativeV1::INFO,
+        rt::NarrowMinuteRelativeV1::INFO,
+        rt::LongHourRelativeV1::INFO,
+        rt::ShortHourRelativeV1::INFO,
+        rt::NarrowHourRelativeV1::INFO,
+        rt::LongDayRelativeV1::INFO,
+        rt::ShortDayRelativeV1::INFO,
+        rt::NarrowDayRelativeV1::INFO,
+        rt::LongWeekRelativeV1::INFO,
+        rt::ShortWeekRelativeV1::INFO,
+        rt::NarrowWeekRelativeV1::INFO,
+        rt::LongMonthRelativeV1::INFO,
+        rt::ShortMonthRelativeV1::INFO,
+        rt::NarrowMonthRelativeV1::INFO,
+        rt::LongQuarterRelativeV1::INFO,
+        rt::ShortQuarterRelativeV1::INFO,
+        rt::NarrowQuarterRelativeV1::INFO,
+        rt::LongYearRelativeV1::INFO,
+        rt::ShortYearRelativeV1::INFO,
+        rt::NarrowYearRelativeV1::INFO,
+    ]
+};
+
 /// Boa's default buffer provider.
 static PROVIDER: Lazy<LocaleFallbackProvider<MultiForkByMarkerProvider<LazyBufferProvider>>> =
     Lazy::new(|| {
@@ -165,6 +196,14 @@ static PROVIDER: Lazy<LocaleFallbackProvider<MultiForkByMarkerProvider<LazyBuffe
                     "/data/icu_experimental_units.postcard"
                 )),
                 valid_markers: UNITS_MARKERS,
+            },
+            LazyBufferProvider {
+                provider: OnceCell::new(),
+                bytes: include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/data/icu_experimental_relativetime.postcard"
+                )),
+                valid_markers: RELATIVE_TIME_MARKERS,
             },
         ]);
         let fallbacker = LocaleFallbacker::try_new_with_buffer_provider(&provider)
