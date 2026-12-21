@@ -126,6 +126,37 @@ static DIMENSION_MARKERS: &[DataMarkerInfo] = &[
 static UNITS_MARKERS: &[DataMarkerInfo] =
     &[icu_experimental::dimension::provider::units::display_names::UnitsDisplayNamesV1::INFO];
 
+/// The data markers of `Intl.RelativeTimeFormat`: each of the eight units in three widths.
+static RELATIVE_TIME_MARKERS: &[DataMarkerInfo] = {
+    use icu_experimental::relativetime::provider::*;
+    &[
+        LongSecondRelativeV1::INFO,
+        ShortSecondRelativeV1::INFO,
+        NarrowSecondRelativeV1::INFO,
+        LongMinuteRelativeV1::INFO,
+        ShortMinuteRelativeV1::INFO,
+        NarrowMinuteRelativeV1::INFO,
+        LongHourRelativeV1::INFO,
+        ShortHourRelativeV1::INFO,
+        NarrowHourRelativeV1::INFO,
+        LongDayRelativeV1::INFO,
+        ShortDayRelativeV1::INFO,
+        NarrowDayRelativeV1::INFO,
+        LongWeekRelativeV1::INFO,
+        ShortWeekRelativeV1::INFO,
+        NarrowWeekRelativeV1::INFO,
+        LongMonthRelativeV1::INFO,
+        ShortMonthRelativeV1::INFO,
+        NarrowMonthRelativeV1::INFO,
+        LongQuarterRelativeV1::INFO,
+        ShortQuarterRelativeV1::INFO,
+        NarrowQuarterRelativeV1::INFO,
+        LongYearRelativeV1::INFO,
+        ShortYearRelativeV1::INFO,
+        NarrowYearRelativeV1::INFO,
+    ]
+};
+
 /// Boa's default buffer provider.
 static PROVIDER: Lazy<LocaleFallbackProvider<MultiForkByMarkerProvider<LazyBufferProvider>>> =
     Lazy::new(|| {
@@ -165,6 +196,14 @@ static PROVIDER: Lazy<LocaleFallbackProvider<MultiForkByMarkerProvider<LazyBuffe
                     "/data/icu_experimental_units.postcard"
                 )),
                 valid_markers: UNITS_MARKERS,
+            },
+            LazyBufferProvider {
+                provider: OnceCell::new(),
+                bytes: include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/data/icu_experimental_relativetime.postcard"
+                )),
+                valid_markers: RELATIVE_TIME_MARKERS,
             },
         ]);
         let fallbacker = LocaleFallbacker::try_new_with_buffer_provider(&provider)
