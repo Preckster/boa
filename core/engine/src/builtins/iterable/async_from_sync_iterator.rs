@@ -107,8 +107,7 @@ impl AsyncFromSyncIterator {
         let promise_capability = PromiseCapability::new(
             &context.intrinsics().constructors().promise().constructor(),
             context,
-        )
-        .js_expect("cannot fail with promise constructor")?;
+        )?;
 
         // 5. If value is present, then
         //     a. Let result be Completion(IteratorNext(syncIteratorRecord, value)).
@@ -153,8 +152,7 @@ impl AsyncFromSyncIterator {
         let promise_capability = PromiseCapability::new(
             &context.intrinsics().constructors().promise().constructor(),
             context,
-        )
-        .js_expect("cannot fail with promise constructor")?;
+        )?;
 
         // 6. Let return be Completion(GetMethod(syncIterator, "return")).
         let r#return = sync_iterator.get_method(js_string!("return"), context);
@@ -235,8 +233,7 @@ impl AsyncFromSyncIterator {
         let promise_capability = PromiseCapability::new(
             &context.intrinsics().constructors().promise().constructor(),
             context,
-        )
-        .js_expect("cannot fail with promise constructor")?;
+        )?;
 
         // 6. Let throw be Completion(GetMethod(syncIterator, "throw")).
         let throw = sync_iterator.get_method(js_string!("throw"), context);
