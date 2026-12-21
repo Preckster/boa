@@ -97,9 +97,11 @@ impl Script {
         }
         let scope = context.realm().scope().clone();
         let (mut code, source) = parser.parse_script_with_source(&scope, context.interner_mut())?;
+        let probe_clock = boa_ast::lazy_probe::clock();
         if !context.optimizer_options().is_empty() {
             context.optimize_statement_list(code.statements_mut());
         }
+        boa_ast::lazy_probe::optimised(probe_clock);
 
         let source_text = SourceText::new(source);
 

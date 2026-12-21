@@ -165,9 +165,11 @@ impl<'a, R: ReadChar> Parser<'a, R> {
     ) -> ParseResult<ScriptParseOutput> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
         let (mut ast, source) = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
+        let probe_clock = boa_ast::lazy_probe::clock();
         if let Err(reason) = ast.analyze_scope(scope, interner) {
             return Err(Error::scope_analysis(reason));
         }
+        boa_ast::lazy_probe::scope_analysed(probe_clock);
         Ok((ast, source))
     }
 
