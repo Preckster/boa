@@ -5,26 +5,68 @@ use crate::{
 use boa_ast::{
     Expression,
     expression::operator::{
-        Binary, BinaryInPrivate,
+        Assign, Binary, BinaryInPrivate, Update,
         binary::{ArithmeticOp, BinaryOp, BitwiseOp, LogicalOp, RelationalOp},
     },
+    visitor::{VisitWith, Visitor},
 };
+use std::ops::ControlFlow;
+
+/// Whether evaluating `expr` can assign to a variable: an assignment or `++`/`--` anywhere in it
+/// (functions inside it are looked into too, which only makes the answer more cautious).
+fn may_assign(expr: &Expression) -> bool {
+    struct Finder;
+
+    impl<'ast> Visitor<'ast> for Finder {
+        type BreakTy = ();
+
+        fn visit_assign(&mut self, _: &'ast Assign) -> ControlFlow<()> {
+            ControlFlow::Break(())
+        }
+
+        fn visit_update(&mut self, _: &'ast Update) -> ControlFlow<()> {
+            ControlFlow::Break(())
+        }
+    }
+
+    expr.visit_with(&mut Finder).is_break()
+}
 
 impl ByteCompiler<'_> {
+    /// Like [`compile_expr_operand`](Self::compile_expr_operand), for an operand that is evaluated
+    /// before `later`: a local variable is read into a register of its own when `later` can assign,
+    /// because the operand is the value that the variable had when it was evaluated (`a + (a = 5)`
+    /// adds the old `a`), and the register of a local variable would show the new one.
+    pub(crate) fn compile_expr_operand_before(
+        &mut self,
+        expr: &Expression,
+        later: &Expression,
+        inner_fn: impl FnOnce(&mut Self, RegisterOperand),
+    ) {
+        if matches!(expr, Expression::Identifier(_)) && may_assign(later) {
+            let reg = self.register_allocator.alloc();
+            self.compile_expr(expr, &reg);
+            inner_fn(self, reg.variable());
+            self.register_allocator.dealloc(reg);
+        } else {
+            self.compile_expr_operand(expr, inner_fn);
+        }
+    }
+
     pub(crate) fn compile_binary(&mut self, binary: &Binary, dst: &Register) {
         match binary.op() {
             BinaryOp::Arithmetic(op) => {
-                self.compile_expr_operand(binary.lhs(), |self_, lhs| {
+                self.compile_expr_operand_before(binary.lhs(), binary.rhs(), |self_, lhs| {
                     self_.compile_binary_arithmetic(op, binary.rhs(), dst, lhs);
                 });
             }
             BinaryOp::Bitwise(op) => {
-                self.compile_expr_operand(binary.lhs(), |self_, lhs| {
+                self.compile_expr_operand_before(binary.lhs(), binary.rhs(), |self_, lhs| {
                     self_.compile_binary_bitwise(op, binary.rhs(), dst, lhs);
                 });
             }
             BinaryOp::Relational(op) => {
-                self.compile_expr_operand(binary.lhs(), |self_, lhs| {
+                self.compile_expr_operand_before(binary.lhs(), binary.rhs(), |self_, lhs| {
                     self_.compile_binary_relational(op, binary.rhs(), dst, lhs);
                 });
             }

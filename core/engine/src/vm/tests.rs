@@ -360,9 +360,13 @@ fn recursion_runtime_limit() {
         TestAction::inspect_context(|context| {
             context.runtime_limits_mut().set_recursion_limit(10);
         }),
-        TestAction::assert_runtime_limit_error("factorial(11)", RuntimeLimitError::Recursion),
+        TestAction::assert_native_error(
+            "factorial(11)",
+            JsNativeErrorKind::Range,
+            "Maximum call stack size exceeded",
+        ),
         TestAction::assert_eq("factorial(8)", JsValue::new(40_320)),
-        TestAction::assert_runtime_limit_error(
+        TestAction::assert_native_error(
             indoc! {r#"
                 function x() {
                     x()
@@ -370,8 +374,208 @@ fn recursion_runtime_limit() {
 
                 x()
             "#},
-            RuntimeLimitError::Recursion,
+            JsNativeErrorKind::Range,
+            "Maximum call stack size exceeded",
         ),
+    ]);
+}
+
+/// Running out of calls ends in a `RangeError` that script can catch, as on other engines, so that
+/// a script that catches it (a polyfill that probes for deep recursion, a promise library whose
+/// microtask goes through itself) goes on, and one that does not ends with the error.
+#[test]
+fn recursion_limit_is_a_catchable_range_error() {
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            context.runtime_limits_mut().set_recursion_limit(64);
+        }),
+        TestAction::assert(indoc! {r#"
+            function f() { return f() + 1; }
+            let caught;
+            try { f(); } catch (e) { caught = e; }
+            caught instanceof RangeError
+                && caught.message === "Maximum call stack size exceeded"
+        "#}),
+        // The script goes on after it caught the error, and it can call again at once.
+        TestAction::assert_eq(
+            indoc! {r#"
+                let depth = 0;
+                function g() { depth++; g(); }
+                try { g(); } catch (e) {}
+                let again = 0;
+                function h() { again++; h(); }
+                try { h(); } catch (e) {}
+                depth === again && depth > 10
+            "#},
+            JsValue::new(true),
+        ),
+        // A catch at every level of the recursion ends: each level catches the error of the next.
+        TestAction::assert_eq(
+            indoc! {r#"
+                let caughtAt = 0;
+                function k() { try { k(); } catch (e) { caughtAt++; } }
+                k();
+                caughtAt
+            "#},
+            JsValue::new(1),
+        ),
+    ]);
+}
+
+/// Every way that script can recurse ends in the same `RangeError`, whether the calls go through
+/// script only or through native functions of the engine (those use the native stack, which is
+/// what the limit protects).
+#[test]
+fn recursion_through_native_functions_is_a_catchable_range_error() {
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            context.runtime_limits_mut().set_recursion_limit(128);
+        }),
+        TestAction::run(indoc! {r#"
+            function thrown(run) {
+                try { run(); } catch (e) { return e instanceof RangeError; }
+                return "no error";
+            }
+        "#}),
+        TestAction::assert_eq(
+            "thrown(function g() { return [1].map(g); })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(function g() { return [3, 1, 2].sort(g); })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(() => { const o = { get x() { return this.x; } }; o.x; })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(() => { const o = { set x(v) { this.x = v; } }; o.x = 1; })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            indoc! {r#"
+                thrown(() => {
+                    const p = new Proxy({}, { get(target, key, receiver) { return receiver[key]; } });
+                    p.x;
+                })
+            "#},
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(function g() { return Reflect.apply(g, null, []); })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(function g() { return g.call(null); })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(function g() { return g.apply(null, []); })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(function g() { return g.bind(null)(); })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(function G() { return new G(); })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(() => { class A { constructor() { new A(); } } new A(); })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(() => { function* g() { yield* g(); } g().next(); })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(() => { const o = { toJSON() { return JSON.stringify(o); } }; JSON.stringify(o); })",
+            JsValue::new(true),
+        ),
+        TestAction::assert_eq(
+            "thrown(function g() { return 'a'.replace(/a/, g); })",
+            JsValue::new(true),
+        ),
+        // A promise polyfill whose `then` goes through the global `queueMicrotask`, which itself
+        // uses the polyfill (core-js does this when the page defines `queueMicrotask` on top of
+        // `Promise`): the loop ends with an error that the polyfill's own `try` catches.
+        TestAction::assert_eq(
+            indoc! {r#"
+                function Poly() {}
+                Poly.resolve = function () { return new Poly(); };
+                Poly.prototype.then = function (f) { queueMicrotask(f); };
+                globalThis.queueMicrotask = function (f) { Poly.resolve().then(f); };
+                let rejected = false;
+                try { new Poly().then(function () {}); } catch (e) { rejected = e instanceof RangeError; }
+                rejected
+            "#},
+            JsValue::new(true),
+        ),
+        // The context is usable afterwards.
+        TestAction::assert_eq("[1, 2, 3].map((x) => x * 2).join()", js_str!("2,4,6")),
+    ]);
+}
+
+/// The limit on the size of the value stack ends in the same `RangeError`.
+#[test]
+fn stack_size_limit_is_a_catchable_range_error() {
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            context.runtime_limits_mut().set_stack_size_limit(1024);
+        }),
+        TestAction::assert(indoc! {r#"
+            function f(a, b, c, d, e) { return f(a, b, c, d, e) + 1; }
+            let caught;
+            try { f(1, 2, 3, 4, 5); } catch (e) { caught = e; }
+            caught instanceof RangeError
+        "#}),
+    ]);
+}
+
+/// An exception that a function catches, when it was thrown by a function that it called, frees
+/// the values of the frames that it passed through; without that the value stack only grows, and
+/// a loop that catches errors would reach the limit on its size.
+#[test]
+fn caught_exception_frees_the_values_of_the_frames_it_passed() {
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            context.runtime_limits_mut().set_stack_size_limit(2048);
+        }),
+        TestAction::assert(indoc! {r#"
+            function thrower(a, b, c) { throw new Error("x"); }
+            function middle(a, b, c) { return thrower(a, b, c) + 1; }
+            let caught = 0;
+            for (let i = 0; i < 20000; i++) {
+                try { middle(1, 2, 3); } catch (e) { caught++; }
+            }
+            caught === 20000
+        "#}),
+    ]);
+}
+
+/// An async function that calls itself ends in a `RangeError` too: the call at the limit throws
+/// (the promise of the function is made by a call as well), and the promises of the functions that
+/// wait for it are rejected with it.
+#[test]
+fn recursion_in_async_function_rejects_with_a_range_error() {
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            context.runtime_limits_mut().set_recursion_limit(64);
+        }),
+        TestAction::run(indoc! {r#"
+            let reason;
+            async function f() { await f(); }
+            f().catch((e) => { reason = e; });
+        "#}),
+        TestAction::inspect_context(|context| {
+            context.run_jobs().expect("no job fails");
+        }),
+        TestAction::assert(indoc! {r#"
+            reason instanceof RangeError
+                && reason.message === "Maximum call stack size exceeded"
+        "#}),
     ]);
 }
 
@@ -495,32 +699,37 @@ fn long_object_chain_gc_trace_stack_overflow() {
 
 // See: https://github.com/boa-dev/boa/issues/4515
 #[test]
-fn recursion_in_async_gen_throws_uncatchable_error() {
+fn recursion_in_async_gen_ends_with_a_range_error() {
     run_test_actions([
         TestAction::inspect_context(|context| {
             context.runtime_limits_mut().set_recursion_limit(128);
         }),
-        TestAction::assert_runtime_limit_error(
-            indoc! {r#"
-                async function* f() {}
-                f().return({
-                  get then() {
-                    this.then;
-                  },
-                });
-            "#},
-            RuntimeLimitError::Recursion,
-        ),
+        TestAction::run(indoc! {r#"
+            let reason;
+            async function* f() {}
+            f().return({
+              get then() {
+                this.then;
+              },
+            }).then(() => {}, (e) => { reason = e; });
+        "#}),
+        TestAction::inspect_context(|context| {
+            context.run_jobs().expect("no job fails");
+        }),
+        TestAction::assert(indoc! {r#"
+            reason instanceof RangeError
+                && reason.message === "Maximum call stack size exceeded"
+        "#}),
     ]);
 }
 
 #[test]
-fn recursion_in_setter_throws_uncatchable_error() {
+fn recursion_in_setter_throws_range_error() {
     run_test_actions([
         TestAction::inspect_context(|context| {
             context.runtime_limits_mut().set_recursion_limit(128);
         }),
-        TestAction::assert_runtime_limit_error(
+        TestAction::assert_native_error(
             indoc! {r#"
                 const obj = {
                   set x(value) {
@@ -529,7 +738,8 @@ fn recursion_in_setter_throws_uncatchable_error() {
                 };
                 obj.x = 1;
             "#},
-            RuntimeLimitError::Recursion,
+            JsNativeErrorKind::Range,
+            "Maximum call stack size exceeded",
         ),
     ]);
 }

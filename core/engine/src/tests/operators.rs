@@ -950,3 +950,59 @@ fn instanceof_custom_has_instance() {
         "#}),
     ]);
 }
+
+/// The left operand of a binary operator is the value that it had when it was evaluated, also when
+/// the right operand assigns to the variable: the register of a local variable must not be used as
+/// the operand then, because it would hold the new value.
+#[test]
+fn left_operand_is_read_before_the_right_operand_assigns() {
+    run_test_actions([
+        TestAction::assert(indoc! {r#"
+            function check() {
+                var a = 1;
+                const results = [];
+                results.push(a + (a = 5));          // 1 + 5
+                a = 1; results.push(a - ++a);       // 1 - 2
+                a = 1; results.push(a * (a = 5));   // 1 * 5
+                a = 1; results.push(a << (a = 3));  // 1 << 3
+                a = 1; results.push(a == (a = 2));  // 1 == 2
+                a = 1; results.push(a === (a = 1)); // 1 === 1
+                a = 1; results.push(a + a++);       // 1 + 1
+                a = 1; results.push(a++ + a);       // 1 + 2
+                var I = [10, 20];
+                a = 0; results.push(a + I[++a]);    // 0 + 20
+                a = 1; results.push(a in { 1: 0 } ? a + (a = 7) : -1); // 1 + 7
+                let b = 1;
+                results.push(b + (b = 2));          // 1 + 2
+                results.push(b + (b += 3));         // 2 + 5
+                return results.join();
+            }
+            check() === "6,-1,5,8,false,true,2,3,20,8,3,7"
+        "#}),
+        // The same in the condition of `if` and of a loop, which compile to a fused jump.
+        TestAction::assert(indoc! {r#"
+            function check() {
+                var a = 1;
+                let taken;
+                if (a <= (a = 0)) { taken = "then"; } else { taken = "else"; }
+                a = 1;
+                let loops = 0;
+                while (a < (a = 0)) { loops++; if (loops > 3) { break; } }
+                a = 1;
+                for (let i = 0; a >= (a = 5) && i < 3; i++) { loops += 10; }
+                return taken + "," + loops;
+            }
+            check() === "else,0"
+        "#}),
+        // A variable that nothing assigns in the right operand, and one that a function assigns.
+        TestAction::assert(indoc! {r#"
+            function check() {
+                var a = 1;
+                var c = 1;
+                const set = () => { c = 9; return 0; };
+                return [a + 2, c + set(), a + [a, a].length].join();
+            }
+            check() === "3,1,3"
+        "#}),
+    ]);
+}

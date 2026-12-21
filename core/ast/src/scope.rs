@@ -357,18 +357,25 @@ impl Scope {
 
     /// Escape enclosing function environment's `this`.
     pub fn escape_this_in_enclosing_function_scope(&self) {
+        self.escape_this_in_function_scope_outside_arrows(1);
+    }
+
+    /// Escape `this` in the function scope that `this` belongs to, when `this` is in `arrows`
+    /// arrow functions nested directly in each other: the scope of the first function that is not
+    /// an arrow function, counted outwards from the function scope that holds `self`.
+    pub fn escape_this_in_function_scope_outside_arrows(&self, arrows: usize) {
         let mut current = self;
-        let mut crossed_function_border = false;
+        let mut function_scopes_crossed = 0;
 
         loop {
-            if crossed_function_border && current.is_function() {
-                current.inner.this_escaped.set(true);
-                return;
+            if current.is_function() {
+                function_scopes_crossed += 1;
+                if function_scopes_crossed > arrows {
+                    current.inner.this_escaped.set(true);
+                    return;
+                }
             }
             if let Some(outer) = &current.inner.outer {
-                if current.is_function() {
-                    crossed_function_border = true;
-                }
                 current = outer;
             } else {
                 return;

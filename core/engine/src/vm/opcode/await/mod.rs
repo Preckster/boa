@@ -166,11 +166,12 @@ pub(crate) struct CreatePromiseCapability;
 impl CreatePromiseCapability {
     #[inline(always)]
     pub(super) fn operation((): (), context: &mut Context) -> JsResult<()> {
+        // This can fail when the calls are nested as deep as the limit allows (the constructor of
+        // `Promise` is a call too): the call of the async function then throws a `RangeError`.
         let promise_capability = PromiseCapability::new(
             &context.intrinsics().constructors().promise().constructor(),
             context,
-        )
-        .js_expect("cannot fail per spec")?;
+        )?;
 
         context.vm.set_promise_capability(promise_capability)
     }
