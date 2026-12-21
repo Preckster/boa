@@ -38,15 +38,140 @@ const SERVICES: &[(&str, &[DataMarkerInfo])] = &[
             icu_experimental::compactdecimal::provider::ShortCompactDecimalFormatDataV1::INFO,
         ],
     ),
+    // `Intl.NumberFormat` with `style: "percent"` and `"currency"`: the formatters of
+    // `icu_experimental::dimension`.
+    (
+        "icu_experimental_dimension",
+        &[
+            icu_experimental::dimension::provider::percent::PercentEssentialsV1::INFO,
+            icu_experimental::dimension::provider::currency::essentials::CurrencyEssentialsV1::INFO,
+        ],
+    ),
+    // `Intl.NumberFormat` with `style: "unit"`.
+    (
+        "icu_experimental_units",
+        &[
+            icu_experimental::dimension::provider::units::display_names::UnitsDisplayNamesV1::INFO,
+        ],
+    ),
+    // `Intl.RelativeTimeFormat`.
+    (
+        "icu_experimental_relativetime",
+        &[
+            icu_experimental::relativetime::provider::LongSecondRelativeV1::INFO,
+            icu_experimental::relativetime::provider::ShortSecondRelativeV1::INFO,
+            icu_experimental::relativetime::provider::NarrowSecondRelativeV1::INFO,
+            icu_experimental::relativetime::provider::LongMinuteRelativeV1::INFO,
+            icu_experimental::relativetime::provider::ShortMinuteRelativeV1::INFO,
+            icu_experimental::relativetime::provider::NarrowMinuteRelativeV1::INFO,
+            icu_experimental::relativetime::provider::LongHourRelativeV1::INFO,
+            icu_experimental::relativetime::provider::ShortHourRelativeV1::INFO,
+            icu_experimental::relativetime::provider::NarrowHourRelativeV1::INFO,
+            icu_experimental::relativetime::provider::LongDayRelativeV1::INFO,
+            icu_experimental::relativetime::provider::ShortDayRelativeV1::INFO,
+            icu_experimental::relativetime::provider::NarrowDayRelativeV1::INFO,
+            icu_experimental::relativetime::provider::LongWeekRelativeV1::INFO,
+            icu_experimental::relativetime::provider::ShortWeekRelativeV1::INFO,
+            icu_experimental::relativetime::provider::NarrowWeekRelativeV1::INFO,
+            icu_experimental::relativetime::provider::LongMonthRelativeV1::INFO,
+            icu_experimental::relativetime::provider::ShortMonthRelativeV1::INFO,
+            icu_experimental::relativetime::provider::NarrowMonthRelativeV1::INFO,
+            icu_experimental::relativetime::provider::LongQuarterRelativeV1::INFO,
+            icu_experimental::relativetime::provider::ShortQuarterRelativeV1::INFO,
+            icu_experimental::relativetime::provider::NarrowQuarterRelativeV1::INFO,
+            icu_experimental::relativetime::provider::LongYearRelativeV1::INFO,
+            icu_experimental::relativetime::provider::ShortYearRelativeV1::INFO,
+            icu_experimental::relativetime::provider::NarrowYearRelativeV1::INFO,
+        ],
+    ),
+    // `Intl.DisplayNames`.
+    (
+        "icu_experimental_displaynames",
+        &[
+            icu_experimental::displaynames::provider::LanguageDisplayNamesV1::INFO,
+            icu_experimental::displaynames::provider::LocaleDisplayNamesV1::INFO,
+            icu_experimental::displaynames::provider::RegionDisplayNamesV1::INFO,
+            icu_experimental::displaynames::provider::ScriptDisplayNamesV1::INFO,
+            icu_experimental::displaynames::provider::VariantDisplayNamesV1::INFO,
+            icu_experimental::dimension::provider::currency::displayname::CurrencyDisplaynameV1::INFO,
+        ],
+    ),
+];
+
+/// The units of `Intl.NumberFormat`: `SANCTIONED_UNITS` of `core/engine/src/builtins/intl/number_format/options.rs`.
+const SANCTIONED_UNITS: [&str; 45] = [
+    "acre",
+    "bit",
+    "byte",
+    "celsius",
+    "centimeter",
+    "day",
+    "degree",
+    "fahrenheit",
+    "fluid-ounce",
+    "foot",
+    "gallon",
+    "gigabit",
+    "gigabyte",
+    "gram",
+    "hectare",
+    "hour",
+    "inch",
+    "kilobit",
+    "kilobyte",
+    "kilogram",
+    "kilometer",
+    "liter",
+    "megabit",
+    "megabyte",
+    "meter",
+    "microsecond",
+    "mile",
+    "mile-scandinavian",
+    "milliliter",
+    "millimeter",
+    "millisecond",
+    "minute",
+    "month",
+    "nanosecond",
+    "ounce",
+    "percent",
+    "petabyte",
+    "pound",
+    "second",
+    "stone",
+    "terabit",
+    "terabyte",
+    "week",
+    "yard",
+    "year",
 ];
 
 fn export_for_service(
     service: &str,
     markers: &[DataMarkerInfo],
     provider: &SourceDataProvider,
-    driver: ExportDriver,
+    mut driver: ExportDriver,
 ) -> Result<(), Box<dyn Error>> {
     log::info!("Generating ICU4X data for service `{service}` with markers: {markers:#?}");
+
+    if service == "icu_experimental_units" {
+        // The units of ECMA-402 (`IsSanctionedSimpleUnitIdentifier`), alone and as a numerator or a
+        // denominator: the data has some 600 units, and `Intl.NumberFormat` takes these 45.
+        driver = driver.with_marker_attributes_filter(
+            icu_experimental::dimension::provider::units::display_names::UnitsDisplayNamesV1::INFO
+                .attributes_domain,
+            |attributes| {
+                // The attribute is the width and the unit: `short-kilometer-per-hour`.
+                let Some((_width, unit)) = attributes.as_str().split_once('-') else {
+                    return false;
+                };
+                let (numerator, denominator) = unit.split_once("-per-").unwrap_or((unit, ""));
+                SANCTIONED_UNITS.contains(&numerator)
+                    && (denominator.is_empty() || SANCTIONED_UNITS.contains(&denominator))
+            },
+        );
+    }
 
     let export_path = Path::new(EXPORT_PATH);
     let export_file = export_path.join(format!("{service}.postcard"));

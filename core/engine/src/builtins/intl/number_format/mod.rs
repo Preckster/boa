@@ -1,9 +1,9 @@
 use std::cell::Cell;
 
 use boa_gc::{Finalize, Trace, custom_trace};
-use fixed_decimal::{Decimal, FloatPrecision, SignDisplay};
+use fixed_decimal::{Decimal, FloatPrecision, Sign, SignDisplay};
 use icu_decimal::{
-    DecimalFormatter, DecimalFormatterPreferences, FormattedDecimal,
+    DecimalFormatter, DecimalFormatterPreferences,
     options::{DecimalFormatterOptions, GroupingStrategy},
     preferences::NumberingSystem,
     provider::{DecimalDigitsV1, DecimalSymbolsV1},
@@ -20,6 +20,7 @@ use super::{
     Service,
     locale::{canonicalize_locale_list, filter_locales, resolve_locale},
     options::{IntlOptions, coerce_options_to_object},
+    parts::{ArrayPart, PartsBuffer, parts_to_array},
 };
 use crate::{
     Context, JsArgs, JsData, JsNativeError, JsObject, JsResult, JsString, JsSymbol, JsValue,
@@ -47,47 +48,10 @@ pub(crate) use options::*;
 #[cfg(test)]
 mod tests;
 
-pub(crate) enum FormattedNumber<'a, T> {
-    Decimal(FormattedDecimal<'a>),
-    Compact(T),
-}
-
-impl<T: Writeable> Writeable for FormattedNumber<'_, T> {
-    fn write_to<W: core::fmt::Write + ?Sized>(&self, sink: &mut W) -> core::fmt::Result {
-        match self {
-            FormattedNumber::Decimal(d) => d.write_to(sink),
-            FormattedNumber::Compact(c) => c.write_to(sink),
-        }
-    }
-
-    fn write_to_parts<S: writeable::PartsWrite + ?Sized>(&self, sink: &mut S) -> core::fmt::Result {
-        match self {
-            FormattedNumber::Decimal(d) => d.write_to_parts(sink),
-            FormattedNumber::Compact(c) => c.write_to_parts(sink),
-        }
-    }
-
-    fn writeable_length_hint(&self) -> writeable::LengthHint {
-        match self {
-            FormattedNumber::Decimal(d) => d.writeable_length_hint(),
-            FormattedNumber::Compact(c) => c.writeable_length_hint(),
-        }
-    }
-
-    fn writeable_borrow(&self) -> Option<&str> {
-        match self {
-            FormattedNumber::Decimal(d) => d.writeable_borrow(),
-            FormattedNumber::Compact(c) => c.writeable_borrow(),
-        }
-    }
-
-    fn write_to_string(&self) -> std::borrow::Cow<'_, str> {
-        match self {
-            FormattedNumber::Decimal(d) => d.write_to_string(),
-            FormattedNumber::Compact(c) => c.write_to_string(),
-        }
-    }
-}
+mod currency_digits;
+mod styled;
+pub(crate) use styled::FormattedNumber;
+use styled::{NumberPart, StyleFormatter};
 
 #[derive(Debug)]
 enum Formatter {
@@ -102,16 +66,104 @@ enum Formatter {
 }
 
 impl Formatter {
-    fn format<'l>(&'l self, decimal: &'l Decimal) -> FormattedNumber<'l, impl Writeable> {
+    /// The number as text and parts.
+    fn format(&self, decimal: &Decimal) -> FormattedNumber {
         match self {
             Formatter::Standard(fmt) | Formatter::Scientific(fmt) | Formatter::Engineering(fmt) => {
-                FormattedNumber::Decimal(fmt.format(decimal))
+                let mut buffer = PartsBuffer {
+                    keep_narrow_spaces: true,
+                    ..PartsBuffer::default()
+                };
+                // Writing to a `String` does not fail.
+                let _unused = fmt.format(decimal).write_to_parts(&mut buffer);
+                let parts = buffer
+                    .pieces(&["decimal"])
+                    .into_iter()
+                    .map(|(start, end, part)| NumberPart {
+                        start,
+                        end,
+                        kind: part.map_or("literal", |part| part.value),
+                    })
+                    .collect();
+                FormattedNumber {
+                    text: buffer.text,
+                    parts,
+                }
             }
             Formatter::Compact { inner, .. } => {
-                FormattedNumber::Compact(inner.format_fixed_decimal(decimal))
+                // ICU4X does not annotate the parts of the compact notation.
+                let text = inner
+                    .format_fixed_decimal(decimal)
+                    .write_to_string()
+                    .into_owned();
+                let parts = compact_parts(&text, decimal);
+                FormattedNumber { text, parts }
             }
         }
     }
+}
+
+/// The parts of a number in the compact notation, `-1.2K`: the sign, the digits (the first separator
+/// that has a digit after it is the decimal separator), and the rest, which is the compact name
+/// (`K`, ` thousand`).
+fn compact_parts(text: &str, decimal: &Decimal) -> Vec<NumberPart> {
+    let part = |start, end, kind| NumberPart { start, end, kind };
+    let mut parts = Vec::new();
+    let first_digit = text.find(char::is_numeric).unwrap_or(text.len());
+    if first_digit > 0 {
+        let sign = if decimal.sign() == Sign::Positive {
+            "plusSign"
+        } else {
+            "minusSign"
+        };
+        parts.push(part(0, first_digit, sign));
+    }
+    let mut at = first_digit;
+    let mut kind = "integer";
+    while at < text.len() {
+        let run = text[at..]
+            .find(|c: char| !c.is_numeric())
+            .unwrap_or(text.len() - at);
+        if run == 0 {
+            break;
+        }
+        parts.push(part(at, at + run, kind));
+        at += run;
+        let mut next = text[at..].chars();
+        match (next.next(), next.next()) {
+            (Some(separator), Some(digit))
+                if digit.is_numeric()
+                    && !separator.is_alphabetic()
+                    && !separator.is_whitespace() =>
+            {
+                let end = at + separator.len_utf8();
+                parts.push(part(
+                    at,
+                    end,
+                    if kind == "integer" {
+                        "decimal"
+                    } else {
+                        "group"
+                    },
+                ));
+                at = end;
+                kind = "fraction";
+            }
+            _ => break,
+        }
+    }
+    if at < text.len() {
+        let name = text[at..]
+            .find(|c: char| !c.is_whitespace())
+            .map_or(text.len(), |offset| at + offset);
+        if name > at {
+            parts.push(part(at, name, "literal"));
+        }
+        if name < text.len() {
+            parts.push(part(name, text.len(), "compact"));
+        }
+    }
+    parts
 }
 
 #[derive(Debug, Finalize, JsData)]
@@ -119,6 +171,7 @@ impl Formatter {
 pub(crate) struct NumberFormat {
     locale: Locale,
     formatter: Formatter,
+    style: StyleFormatter,
     numbering_system: NumberingSystem,
     unit_options: UnitFormatOptions,
     digit_options: DigitFormatOptions,
@@ -140,22 +193,28 @@ unsafe impl Trace for NumberFormat {
 impl NumberFormat {
     /// [`FormatNumeric ( numberFormat, x )`][full] and [`FormatNumericToParts ( numberFormat, x )`][parts].
     ///
-    /// The returned struct implements `Writable`, allowing to either write the number as a full
-    /// string or by parts.
+    /// The returned value has the text and the parts of the number, and implements `Writeable`, so that
+    /// the text can be written as a string.
     ///
     /// [full]: https://tc39.es/ecma402/#sec-formatnumber
     /// [parts]: https://tc39.es/ecma402/#sec-formatnumbertoparts
-    pub(crate) fn format<'l>(
-        &'l self,
-        value: &'l mut Decimal,
-    ) -> FormattedNumber<'l, impl Writeable> {
-        // TODO: Missing support from ICU4X for Percent/Currency/Unit formatting.
+    pub(crate) fn format(&self, value: &mut Decimal) -> FormattedNumber {
         // TODO: Missing support from ICU4X for Scientific/Engineering notation.
 
+        // A percentage of 0.256 is 25.6, which is what is rounded.
+        if self.style.is_percent() {
+            value.multiply_pow10(2);
+        }
         self.digit_options.format_fixed_decimal(value);
         value.apply_sign_display(self.sign_display);
 
-        self.formatter.format(value)
+        if self.style.is_decimal() {
+            return self.formatter.format(value);
+        }
+        // The sign is the style's: it goes before the symbol, as in `-$1,234.50`.
+        let mut absolute = value.clone();
+        absolute.set_sign(Sign::None);
+        self.style.wrap(value, self.formatter.format(&absolute))
     }
 }
 
@@ -189,6 +248,7 @@ impl IntrinsicObject for NumberFormat {
                 Attribute::CONFIGURABLE,
             )
             .method(Self::resolved_options, js_string!("resolvedOptions"), 0)
+            .method(Self::format_to_parts, js_string!("formatToParts"), 1)
             .build();
     }
 
@@ -203,7 +263,7 @@ impl BuiltInObject for NumberFormat {
 
 impl BuiltInConstructor for NumberFormat {
     const CONSTRUCTOR_ARGUMENTS: usize = 0;
-    const PROTOTYPE_STORAGE_SLOTS: usize = 4;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 5;
     const CONSTRUCTOR_STORAGE_SLOTS: usize = 1;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
@@ -358,29 +418,30 @@ impl NumberFormat {
 
         // 15. Let style be numberFormat.[[Style]].
         // 16. If style is "currency", then
-        let (min_fractional, max_fractional) = if unit_options.style() == Style::Currency {
-            // TODO: Missing support from ICU4X
-            // a. Let currency be numberFormat.[[Currency]].
-            // b. Let cDigits be CurrencyDigits(currency).
-            // c. Let mnfdDefault be cDigits.
-            // d. Let mxfdDefault be cDigits.
-            return Err(JsNativeError::typ().with_message("unimplemented").into());
-        } else {
-            // 17. Else,
-            (
-                // a. Let mnfdDefault be 0.
-                0,
-                // b. If style is "percent", then
-                if unit_options.style() == Style::Percent {
-                    // i. Let mxfdDefault be 0.
-                    0
-                } else {
-                    // c. Else,
-                    //    i. Let mxfdDefault be 3.
-                    3
-                },
-            )
-        };
+        let (min_fractional, max_fractional) =
+            if let UnitFormatOptions::Currency { currency, .. } = &unit_options {
+                // a. Let currency be numberFormat.[[Currency]].
+                // b. Let cDigits be CurrencyDigits(currency).
+                let digits = styled::currency_digits(currency.as_tiny_str().as_str());
+                // c. Let mnfdDefault be cDigits.
+                // d. Let mxfdDefault be cDigits.
+                (digits, digits)
+            } else {
+                // 17. Else,
+                (
+                    // a. Let mnfdDefault be 0.
+                    0,
+                    // b. If style is "percent", then
+                    if unit_options.style() == Style::Percent {
+                        // i. Let mxfdDefault be 0.
+                        0
+                    } else {
+                        // c. Else,
+                        //    i. Let mxfdDefault be 3.
+                        3
+                    },
+                )
+            };
 
         // 18. Let notation be ? GetOption(options, "notation", string, « "standard", "scientific", "engineering", "compact" », "standard").
         // 19. Set numberFormat.[[Notation]] to notation.
@@ -466,7 +527,7 @@ impl NumberFormat {
         let mut options = DecimalFormatterOptions::default();
         options.grouping_strategy = Some(use_grouping);
 
-        let (formatter, numbering_system) = {
+        let (formatter, style, numbering_system) = {
             struct RequestInspector<'a> {
                 inner: &'a dyn DynamicDataProvider<BufferMarker>,
                 nu: Cell<Option<Box<DataMarkerAttributes>>>,
@@ -540,6 +601,9 @@ impl NumberFormat {
                 },
             };
 
+            let style = StyleFormatter::try_new(&locale, &unit_options, &inspector)
+                .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?;
+
             let nu = (|| {
                 let nu = inspector.nu.into_inner()?;
                 let nu = Value::try_from_str(&nu).ok()?;
@@ -551,13 +615,14 @@ impl NumberFormat {
                 )
             })?;
 
-            (formatter, nu)
+            (formatter, style, nu)
         };
 
         Ok(NumberFormat {
             locale,
             numbering_system,
             formatter,
+            style,
             unit_options,
             digit_options,
             use_grouping,
@@ -641,6 +706,45 @@ impl NumberFormat {
 
         // 5. Return nf.[[BoundFormat]].
         Ok(bound_format.into())
+    }
+
+    /// [`Intl.NumberFormat.prototype.formatToParts ( value )`][spec].
+    ///
+    /// Returns an array of `{ type, value }` objects that make up the formatted number.
+    ///
+    /// More information:
+    ///  - [MDN documentation][mdn]
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-intl.numberformat.prototype.formattoparts
+    /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/NumberFormat/formatToParts
+    fn format_to_parts(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        // 1. Let nf be the this value.
+        // 2. Perform ? RequireInternalSlot(nf, [[InitializedNumberFormat]]).
+        let nf = this
+            .as_object()
+            .and_then(|object| object.downcast::<NumberFormat>().ok())
+            .ok_or_else(|| {
+                JsNativeError::typ().with_message(
+                    "`formatToParts` can only be called on an `Intl.NumberFormat` object",
+                )
+            })?;
+
+        // 3. Let x be ? ToIntlMathematicalValue(value).
+        let mut x = to_intl_mathematical_value(args.get_or_undefined(0), context)?;
+
+        // 4. Return FormatNumericToParts(nf, x).
+        let formatted = nf.borrow().data().format(&mut x);
+        parts_to_array(
+            formatted
+                .parts
+                .iter()
+                .map(|part| ArrayPart::new(part.kind, &formatted.text[part.start..part.end])),
+            context,
+        )
     }
 
     /// [`Intl.NumberFormat.prototype.resolvedOptions ( )`][spec].

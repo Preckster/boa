@@ -116,6 +116,16 @@ static COMPACT_DECIMAL_MARKERS: &[DataMarkerInfo] = &[
     icu_experimental::compactdecimal::provider::ShortCompactDecimalFormatDataV1::INFO,
 ];
 
+/// The data markers of the formatters of percent and currency in `icu_experimental::dimension`.
+static DIMENSION_MARKERS: &[DataMarkerInfo] = &[
+    icu_experimental::dimension::provider::percent::PercentEssentialsV1::INFO,
+    icu_experimental::dimension::provider::currency::essentials::CurrencyEssentialsV1::INFO,
+];
+
+/// The data marker of the formatter of units in `icu_experimental::dimension`.
+static UNITS_MARKERS: &[DataMarkerInfo] =
+    &[icu_experimental::dimension::provider::units::display_names::UnitsDisplayNamesV1::INFO];
+
 /// Boa's default buffer provider.
 static PROVIDER: Lazy<LocaleFallbackProvider<MultiForkByMarkerProvider<LazyBufferProvider>>> =
     Lazy::new(|| {
@@ -139,6 +149,22 @@ static PROVIDER: Lazy<LocaleFallbackProvider<MultiForkByMarkerProvider<LazyBuffe
                     "/data/icu_experimental_compactdecimal.postcard"
                 )),
                 valid_markers: COMPACT_DECIMAL_MARKERS,
+            },
+            LazyBufferProvider {
+                provider: OnceCell::new(),
+                bytes: include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/data/icu_experimental_dimension.postcard"
+                )),
+                valid_markers: DIMENSION_MARKERS,
+            },
+            LazyBufferProvider {
+                provider: OnceCell::new(),
+                bytes: include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/data/icu_experimental_units.postcard"
+                )),
+                valid_markers: UNITS_MARKERS,
             },
         ]);
         let fallbacker = LocaleFallbacker::try_new_with_buffer_provider(&provider)
