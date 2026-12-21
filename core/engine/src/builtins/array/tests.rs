@@ -1030,7 +1030,10 @@ fn to_locale_string_separator() {
     run_test_actions([
         TestAction::assert_eq("['a', 'b'].toLocaleString()", js_string!("a,b")),
         TestAction::assert_eq("[1, null, 'c'].toLocaleString('de')", js_string!("1,,c")),
-        TestAction::assert_eq("new Uint8Array([1, 2, 3]).toLocaleString()", js_string!("1,2,3")),
+        TestAction::assert_eq(
+            "new Uint8Array([1, 2, 3]).toLocaleString()",
+            js_string!("1,2,3"),
+        ),
         TestAction::assert_eq("[].toLocaleString()", js_string!("")),
     ]);
 }
