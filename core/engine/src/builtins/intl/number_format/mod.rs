@@ -49,6 +49,7 @@ pub(crate) use options::*;
 mod tests;
 
 mod currency_digits;
+mod currency_sign;
 mod styled;
 pub(crate) use styled::FormattedNumber;
 use styled::{NumberPart, StyleFormatter};

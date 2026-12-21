@@ -109,7 +109,44 @@ fn nf_currency_percent_unit() {
             50.0,
             "50 km/h",
         ),
-        ("fr-FR", "{}", 1234567.5, "1\u{202f}234\u{202f}567,5"),
+        ("fr-FR", "{}", 1_234_567.5, "1\u{202f}234\u{202f}567,5"),
+        // The place of the sign is the one of the negative pattern of the locale.
+        (
+            "nl-NL",
+            "{ style: 'currency', currency: 'EUR' }",
+            -1234.567,
+            "€\u{a0}-1.234,57",
+        ),
+        (
+            "nl-NL",
+            "{ style: 'currency', currency: 'EUR', currencyDisplay: 'code', signDisplay: 'always' }",
+            1234.567,
+            "EUR\u{a0}+1.234,57",
+        ),
+        (
+            "de-CH",
+            "{ style: 'currency', currency: 'EUR' }",
+            -1234.567,
+            "EUR-1'234.57",
+        ),
+        (
+            "es-CL",
+            "{ style: 'currency', currency: 'CLP' }",
+            -1234.567,
+            "$-1.235",
+        ),
+        (
+            "he-IL",
+            "{ style: 'currency', currency: 'ILS' }",
+            -1234.567,
+            "\u{200f}\u{200e}-1,234.57\u{a0}\u{200f}₪",
+        ),
+        (
+            "de-DE",
+            "{ style: 'currency', currency: 'EUR' }",
+            -1234.567,
+            "-1.234,57\u{a0}€",
+        ),
     ];
     for (locale, options, value, expected) in cases {
         run_test_actions([TestAction::assert_eq(
@@ -126,6 +163,14 @@ fn nf_format_to_parts() {
         (
             "new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).formatToParts(-1234.5)",
             "minusSign:-|currency:$|integer:1|group:,|integer:234|decimal:.|fraction:50",
+        ),
+        (
+            "new Intl.NumberFormat('nl-NL', { style: 'currency', currency: 'EUR' }).formatToParts(-1234.5)",
+            "currency:€|literal:\u{a0}|minusSign:-|integer:1|group:.|integer:234|decimal:,|fraction:50",
+        ),
+        (
+            "new Intl.NumberFormat('he-IL', { style: 'currency', currency: 'ILS' }).formatToParts(-1.5)",
+            "literal:\u{200f}\u{200e}|minusSign:-|integer:1|decimal:.|fraction:50|literal:\u{a0}\u{200f}|currency:₪",
         ),
         (
             "new Intl.NumberFormat('de-DE', { style: 'percent' }).formatToParts(0.256)",
