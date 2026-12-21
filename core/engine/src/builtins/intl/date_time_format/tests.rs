@@ -199,3 +199,37 @@ fn dtf_numeric_date() {
         ),
     ]);
 }
+
+/// `formatToParts`, `formatRange` and `formatRangeToParts` (the text of SpiderMonkey and V8).
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_parts_and_range() {
+    let cases = [
+        (
+            "f.formatToParts(a).map(p => p.type + ':' + p.value).join('|')",
+            "month:1|literal:/|day:10|literal:/|year:2020",
+        ),
+        (
+            "new Intl.DateTimeFormat('de-DE', { timeZone: 'UTC' }).formatToParts(a).map(p => p.type + ':' + p.value).join('|')",
+            "day:10|literal:.|month:1|literal:.|year:2020",
+        ),
+        (
+            "f.formatRange(a, b)",
+            "1/10/2020\u{2009}\u{2013}\u{2009}1/15/2020",
+        ),
+        ("f.formatRange(a, a)", "1/10/2020"),
+        (
+            "f.formatRangeToParts(a, b).map(p => p.source.slice(0, 3)).join('|')",
+            "sta|sta|sta|sta|sta|sha|end|end|end|end|end",
+        ),
+    ];
+    for (script, expected) in cases {
+        run_test_actions([
+            TestAction::run(
+                "const a = Date.UTC(2020, 0, 10, 15, 4, 5), b = Date.UTC(2020, 0, 15, 15, 4, 5); \
+                 const f = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' });",
+            ),
+            TestAction::assert_eq(script, crate::JsString::from(expected)),
+        ]);
+    }
+}
