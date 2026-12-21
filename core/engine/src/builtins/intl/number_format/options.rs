@@ -252,6 +252,11 @@ impl Currency {
             u16::from(bytes[2])
         ])
     }
+
+    /// The code, three uppercase letters.
+    pub(crate) fn as_tiny_str(self) -> TinyAsciiStr<3> {
+        self.inner
+    }
 }
 
 #[derive(Debug)]
@@ -313,6 +318,15 @@ impl Unit {
             // allow us to optimize this to simple casts from ASCII to JsString.
             js_string!(self.numerator, js_str!("-per-"), self.denominator)
         }
+    }
+
+    /// The numerator and, for a compound unit, the denominator, as text.
+    pub(crate) fn parts(&self) -> (String, Option<String>) {
+        (
+            self.numerator.to_std_string().unwrap_or_default(),
+            (!self.denominator.is_empty())
+                .then(|| self.denominator.to_std_string().unwrap_or_default()),
+        )
     }
 }
 

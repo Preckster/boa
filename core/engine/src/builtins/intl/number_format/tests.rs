@@ -1,4 +1,5 @@
 use crate::builtins::intl::number_format::RoundingIncrement;
+use crate::{TestAction, run_test_actions};
 use fixed_decimal::RoundingIncrement::*;
 
 #[test]
@@ -37,5 +38,149 @@ fn u16_to_rounding_increment_rainy_day() {
 
     for num in INVALID_CASES {
         assert!(RoundingIncrement::from_u16(num).is_none());
+    }
+}
+
+// The styles of Intl.NumberFormat: the text is what SpiderMonkey and V8 give (checked with CLDR 48).
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_currency_percent_unit() {
+    let cases = [
+        (
+            "en-US",
+            "{ style: 'currency', currency: 'USD' }",
+            1234.5,
+            "$1,234.50",
+        ),
+        (
+            "en-US",
+            "{ style: 'currency', currency: 'EUR' }",
+            -1234.567,
+            "-€1,234.57",
+        ),
+        (
+            "en-US",
+            "{ style: 'currency', currency: 'JPY' }",
+            1234.5,
+            "¥1,235",
+        ),
+        (
+            "en-US",
+            "{ style: 'currency', currency: 'KWD' }",
+            1.5,
+            "KWD\u{a0}1.500",
+        ),
+        (
+            "en-US",
+            "{ style: 'currency', currency: 'USD', currencyDisplay: 'code' }",
+            1234.5,
+            "USD\u{a0}1,234.50",
+        ),
+        (
+            "en-GB",
+            "{ style: 'currency', currency: 'USD' }",
+            1234.5,
+            "US$1,234.50",
+        ),
+        (
+            "de-DE",
+            "{ style: 'currency', currency: 'EUR' }",
+            1234.5,
+            "1.234,50\u{a0}€",
+        ),
+        ("en-US", "{ style: 'percent' }", 0.256, "26%"),
+        (
+            "en-US",
+            "{ style: 'percent', minimumFractionDigits: 1 }",
+            -0.2567,
+            "-25.7%",
+        ),
+        ("de-DE", "{ style: 'percent' }", 0.256, "26\u{a0}%"),
+        (
+            "en-US",
+            "{ style: 'unit', unit: 'kilometer' }",
+            12.5,
+            "12.5 km",
+        ),
+        (
+            "en-US",
+            "{ style: 'unit', unit: 'kilometer-per-hour' }",
+            50.0,
+            "50 km/h",
+        ),
+        ("fr-FR", "{}", 1_234_567.5, "1\u{202f}234\u{202f}567,5"),
+        // The space between a letter symbol and the number of de-CH (and it-CH, en-CH) stays, and
+        // so do the marks of direction of ar-SA: node 22 has these texts. (The sign of a negative
+        // price goes in front of the text in every locale; see the not-done list of the row.)
+        (
+            "de-CH",
+            "{ style: 'currency', currency: 'CHF' }",
+            1_234_567.891,
+            "CHF\u{a0}1'234'567.89",
+        ),
+        (
+            "de-CH",
+            "{ style: 'currency', currency: 'USD' }",
+            1234.5,
+            "$\u{a0}1'234.50",
+        ),
+        (
+            "de-CH",
+            "{ style: 'currency', currency: 'CHF' }",
+            0.0,
+            "CHF\u{a0}0.00",
+        ),
+        (
+            "ar-SA",
+            "{ style: 'currency', currency: 'EUR' }",
+            1234.567,
+            "\u{200f}\u{661}\u{66c}\u{662}\u{663}\u{664}\u{66b}\u{665}\u{667}\u{a0}\u{20ac}",
+        ),
+        (
+            "ar-SA",
+            "{ style: 'currency', currency: 'EUR' }",
+            -1234.567,
+            "\u{61c}-\u{200f}\u{661}\u{66c}\u{662}\u{663}\u{664}\u{66b}\u{665}\u{667}\u{a0}\u{20ac}",
+        ),
+    ];
+    for (locale, options, value, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!("new Intl.NumberFormat('{locale}', {options}).format({value})"),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_format_to_parts() {
+    let cases = [
+        (
+            "new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' }).formatToParts(-1234.5)",
+            "minusSign:-|currency:$|integer:1|group:,|integer:234|decimal:.|fraction:50",
+        ),
+        (
+            "new Intl.NumberFormat('de-CH', { style: 'currency', currency: 'CHF' }).formatToParts(1234.5)",
+            "currency:CHF|literal:\u{a0}|integer:1|group:'|integer:234|decimal:.|fraction:50",
+        ),
+        (
+            "new Intl.NumberFormat('de-DE', { style: 'percent' }).formatToParts(0.256)",
+            "integer:26|literal:\u{a0}|percentSign:%",
+        ),
+        (
+            "new Intl.NumberFormat('en-US', { notation: 'compact' }).formatToParts(1234567)",
+            "integer:1|decimal:.|fraction:2|compact:M",
+        ),
+        (
+            "new Intl.NumberFormat('en-US', { style: 'unit', unit: 'kilometer-per-hour' }).formatToParts(50)",
+            "integer:50|literal: |unit:km/h",
+        ),
+    ];
+    for (script, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!("{script}.map(p => p.type + ':' + p.value).join('|')"),
+            crate::JsString::from(expected),
+        )]);
     }
 }
