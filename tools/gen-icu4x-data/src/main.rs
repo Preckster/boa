@@ -3,12 +3,118 @@
 use std::path::Path;
 use std::{error::Error, fs::File};
 
+use icu_datetime::provider::fields::{DayPeriod, Field, FieldLength, FieldSymbol};
+use icu_datetime::provider::pattern::PatternItem;
+use icu_datetime::provider::pattern::runtime::Pattern;
+use icu_datetime::provider::{DatetimePatternsTimeV1, PackedPatterns};
+use icu_provider::dynutil::UpcastDataPayload;
+use icu_provider::export::{DataExporter, ExportMarker, ExporterCloseMetadata, FlushMetadata};
+use icu_provider::prelude::{DataError, DataIdentifierBorrowed, DataMarkerInfo, DataPayload};
 use icu_provider_export::blob_exporter::BlobExporter;
 use icu_provider_export::prelude::*;
 use icu_provider_source::{CoverageLevel, SourceDataProvider};
 
 /// Path to the directory where the exported data lives.
 const EXPORT_PATH: &str = "core/icu_provider/data";
+
+/// The CLDR release (cldr-json) that the data is made from.
+const CLDR_TAG: &str = "48.2.1";
+
+/// The release of the time zone database that the data is made from.
+const TZDB_TAG: &str = "2026c";
+
+/// Rewrites the time patterns that have the field `B` (the flexible day period of CLDR 48, `Bh:mm` for `zh-Hant`) to
+/// the field `a` (AM and PM).
+///
+/// ICU4X 2.1 has no field for `B`: its data tool keeps the letter as a literal (`B3:23`, `RangeError` in the files
+/// that ICU4X 2.3 made, which have a field for it that 2.1 cannot read). SpiderMonkey and V8 give `上午3:23` for
+/// `zh-TW` where the pattern of CLDR is `Bh:mm`: ICU does not use a pattern with `B` for a skeleton that has no
+/// `B`, and its pattern for `hm` is the one with `a`.
+struct DayPeriodExporter<E>(E);
+
+/// The pattern with every literal `B` a field `a`; `changed` is set when there was one.
+fn rewrite_pattern(pattern: &Pattern<'_>, changed: &mut bool) -> Pattern<'static> {
+    let items: Vec<PatternItem> = pattern
+        .items
+        .iter()
+        .map(|item| match item {
+            PatternItem::Literal('B') => {
+                *changed = true;
+                PatternItem::Field(Field {
+                    symbol: FieldSymbol::DayPeriod(DayPeriod::AmPm),
+                    length: FieldLength::One,
+                })
+            }
+            other => other,
+        })
+        .collect();
+    Pattern::from(items)
+}
+
+impl<E: DataExporter> DataExporter for DayPeriodExporter<E> {
+    fn put_payload(
+        &self,
+        marker: DataMarkerInfo,
+        id: DataIdentifierBorrowed<'_>,
+        payload: &DataPayload<ExportMarker>,
+    ) -> Result<(), DataError> {
+        if marker != DatetimePatternsTimeV1::INFO {
+            return self.0.put_payload(marker, id, payload);
+        }
+        // The payload is only known by its serialization: take the human readable form (patterns as text) and read
+        // the packed patterns from it.
+        let mut json = Vec::new();
+        payload.serialize(&mut serde_json::Serializer::new(&mut json))?;
+        let packed: PackedPatterns<'_> = serde_json::from_slice(&json)
+            .map_err(|error| DataError::custom("packed patterns").with_display_context(&error))?;
+        let builder = packed.to_builder();
+        let mut changed = false;
+        let mut rewrite_all =
+            |elements: icu_datetime::provider::LengthPluralElements<Pattern<'_>>| {
+                icu_datetime::provider::LengthPluralElements {
+                    long: elements.long.map(|p| rewrite_pattern(&p, &mut changed)),
+                    medium: elements.medium.map(|p| rewrite_pattern(&p, &mut changed)),
+                    short: elements.short.map(|p| rewrite_pattern(&p, &mut changed)),
+                }
+            };
+        let rewritten = icu_datetime::provider::PackedPatternsBuilder {
+            standard: rewrite_all(builder.standard),
+            variant0: builder.variant0.map(&mut rewrite_all),
+            variant1: builder.variant1.map(&mut rewrite_all),
+        };
+        if !changed {
+            return self.0.put_payload(marker, id, payload);
+        }
+        log::info!(
+            "Rewrote the flexible day period B to a in {}/{}",
+            id.locale,
+            id.marker_attributes.as_str()
+        );
+        let rewritten = DataPayload::<DatetimePatternsTimeV1>::from_owned(rewritten.build());
+        self.0.put_payload(
+            marker,
+            id,
+            &<ExportMarker as UpcastDataPayload<DatetimePatternsTimeV1>>::upcast(rewritten),
+        )
+    }
+
+    fn flush_singleton(
+        &self,
+        marker: DataMarkerInfo,
+        payload: &DataPayload<ExportMarker>,
+        metadata: FlushMetadata,
+    ) -> Result<(), DataError> {
+        self.0.flush_singleton(marker, payload, metadata)
+    }
+
+    fn flush(&self, marker: DataMarkerInfo, metadata: FlushMetadata) -> Result<(), DataError> {
+        self.0.flush(marker, metadata)
+    }
+
+    fn close(&mut self) -> Result<ExporterCloseMetadata, DataError> {
+        self.0.close()
+    }
+}
 
 /// List of services used by `Intl` components.
 ///
@@ -162,10 +268,16 @@ fn export_for_service(
     let export_path = Path::new(EXPORT_PATH);
     let export_file = export_path.join(format!("{service}.postcard"));
 
-    driver.with_markers(markers.iter().copied()).export(
-        provider,
-        BlobExporter::new_with_sink(Box::new(File::create(export_file)?)),
-    )?;
+    let exporter = BlobExporter::new_with_sink(Box::new(File::create(export_file)?));
+    let exporter: Box<dyn DataExporter> = if service == "icu_datetime" {
+        Box::new(DayPeriodExporter(exporter))
+    } else {
+        Box::new(exporter)
+    };
+
+    driver
+        .with_markers(markers.iter().copied())
+        .export(provider, exporter)?;
 
     Ok(())
 }
@@ -185,7 +297,14 @@ fn main() -> Result<(), Box<dyn Error>> {
     }
     std::fs::create_dir_all(EXPORT_PATH)?;
 
-    let provider = &SourceDataProvider::new();
+    // The sources are what ICU4X 2.1's `SourceDataProvider::new()` takes, except for two tags: CLDR 48.1.0 has `AM`
+    // and `PM` for Korean (`ko`) where CLDR 48.0 and 48.2 have `오전` and `오후`, and the data files had CLDR 48.2.1 and
+    // the time zone data of 2026c since the tool of ICU4X 2.3 made them.
+    let provider = &SourceDataProvider::new_custom()
+        .with_cldr_for_tag(CLDR_TAG)
+        .with_icuexport_for_tag(SourceDataProvider::TESTED_ICUEXPORT_TAG)
+        .with_segmenter_lstm_for_tag(SourceDataProvider::TESTED_SEGMENTER_LSTM_TAG)
+        .with_tzdb_for_tag(TZDB_TAG);
     let locales = provider
         .locales_for_coverage_levels([CoverageLevel::Modern])?
         .into_iter()

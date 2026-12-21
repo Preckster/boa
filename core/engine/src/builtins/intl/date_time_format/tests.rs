@@ -200,6 +200,73 @@ fn dtf_numeric_date() {
     ]);
 }
 
+/// A format with a time works for the locales whose hour patterns the bundled data had in a form that ICU4X 2.1
+/// could not read (`DatetimePatternsTimeV1` of `zh-Hant`, `zh-TW`, `zh-HK`, ... and of `de`: `RangeError: failed to
+/// load formatter`), and the Traditional Chinese patterns, which CLDR 48 writes with the flexible day period `B`,
+/// have AM and PM (`上午3:23`), not the letter `B` that ICU4X 2.1 makes of it. The expected text is what `node` 22
+/// (ICU 78, CLDR 48) gives; `core/icu_provider/tests` reads every marker of every locale.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_time_hant() {
+    let cases = [
+        ("zh-TW", "toLocaleString", "2020/12/20\u{2009}上午3:23:16"),
+        ("zh-TW", "toLocaleTimeString", "上午3:23:16"),
+        ("zh-TW", "hour, minute", "上午3:23"),
+        ("zh-TW", "hour", "上午3時"),
+        ("zh-HK", "toLocaleString", "20/12/2020\u{2009}上午3:23:16"),
+        ("zh-HK", "toLocaleTimeString", "上午3:23:16"),
+        ("zh-HK", "hour, minute", "上午3:23"),
+        ("zh-HK", "hour", "上午3時"),
+        ("zh-Hant", "toLocaleString", "2020/12/20\u{2009}上午3:23:16"),
+        ("zh-Hant", "toLocaleTimeString", "上午3:23:16"),
+        ("zh-Hant", "hour, minute", "上午3:23"),
+        ("zh-Hant", "hour", "上午3時"),
+        ("zh-MO", "toLocaleString", "20/12/2020\u{2009}上午3:23:16"),
+        ("zh-MO", "hour, minute", "上午3:23"),
+        ("zh-MO", "hour", "上午3時"),
+        (
+            "zh-Hant-MY",
+            "toLocaleString",
+            "2020/12/20\u{2009}上午3:23:16",
+        ),
+        ("zh-Hant-MY", "hour, minute", "上午3:23"),
+        ("zh-Hant-MY", "hour", "上午3時"),
+        ("de", "hour", "03 Uhr"),
+        ("de-AT", "hour", "03 Uhr"),
+        ("de-CH", "hour", "03 Uhr"),
+    ];
+    for (locale, kind, expected) in cases {
+        let script = match kind {
+            "toLocaleString" => method_call("toLocaleString", locale, "{ timeZone: 'UTC' }"),
+            "toLocaleTimeString" => {
+                method_call("toLocaleTimeString", locale, "{ timeZone: 'UTC' }")
+            }
+            "hour, minute" => format_call(
+                locale,
+                "{ hour: 'numeric', minute: 'numeric', timeZone: 'UTC' }",
+            ),
+            "hour" => format_call(locale, "{ hour: 'numeric', timeZone: 'UTC' }"),
+            _ => unreachable!(),
+        };
+        run_test_actions([
+            TestAction::run("const d = new Date(Date.UTC(2020, 11, 20, 3, 23, 16, 738));"),
+            TestAction::assert_eq(script, crate::JsString::from(expected)),
+        ]);
+    }
+}
+
+/// The script of a call of a `toLocale*String` method of the date `d`.
+#[cfg(feature = "intl_bundled")]
+fn method_call(method: &str, locale: &str, options: &str) -> String {
+    format!("d.{method}('{locale}', {options})")
+}
+
+/// The script of the `format` of a new `Intl.DateTimeFormat` for the date `d`.
+#[cfg(feature = "intl_bundled")]
+fn format_call(locale: &str, options: &str) -> String {
+    format!("new Intl.DateTimeFormat('{locale}', {options}).format(d)")
+}
+
 /// `formatToParts`, `formatRange` and `formatRangeToParts` (the text of SpiderMonkey and V8).
 #[cfg(feature = "intl_bundled")]
 #[test]
