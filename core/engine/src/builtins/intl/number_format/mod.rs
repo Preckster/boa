@@ -3,12 +3,13 @@ use std::cell::Cell;
 use boa_gc::{Finalize, Trace, custom_trace};
 use fixed_decimal::{Decimal, FloatPrecision, SignDisplay};
 use icu_decimal::{
-    CompactDecimalFormatter, DecimalFormatter, DecimalFormatterPreferences, FormattedDecimal,
+    DecimalFormatter, DecimalFormatterPreferences, FormattedDecimal,
     options::{DecimalFormatterOptions, GroupingStrategy},
     preferences::NumberingSystem,
     provider::{DecimalDigitsV1, DecimalSymbolsV1},
 };
 
+use icu_experimental::compactdecimal::CompactDecimalFormatter;
 use icu_locale::{Locale, extensions::unicode::Value};
 use icu_provider::{DataMarker, DataMarkerAttributes, DynamicDataProvider, buf::BufferMarker};
 use num_bigint::BigInt;
@@ -94,7 +95,8 @@ enum Formatter {
     Scientific(DecimalFormatter),
     Engineering(DecimalFormatter),
     Compact {
-        inner: CompactDecimalFormatter,
+        // Boxed: on ICU4X 2.1 this formatter is several times the size of the others.
+        inner: Box<CompactDecimalFormatter>,
         display: CompactDisplay,
     },
 }
@@ -105,7 +107,9 @@ impl Formatter {
             Formatter::Standard(fmt) | Formatter::Scientific(fmt) | Formatter::Engineering(fmt) => {
                 FormattedNumber::Decimal(fmt.format(decimal))
             }
-            Formatter::Compact { inner, .. } => FormattedNumber::Compact(inner.format(decimal)),
+            Formatter::Compact { inner, .. } => {
+                FormattedNumber::Compact(inner.format_fixed_decimal(decimal))
+            }
         }
     }
 }
@@ -513,21 +517,25 @@ impl NumberFormat {
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
                 ),
                 (NotationKind::Compact, CompactDisplay::Long) => Formatter::Compact {
-                    inner: CompactDecimalFormatter::try_new_long_with_buffer_provider(
-                        &inspector,
-                        (&locale).into(),
-                        options.into(),
-                    )
-                    .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
+                    inner: Box::new(
+                        CompactDecimalFormatter::try_new_long_with_buffer_provider(
+                            &inspector,
+                            (&locale).into(),
+                            options.into(),
+                        )
+                        .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
+                    ),
                     display: CompactDisplay::Long,
                 },
                 (NotationKind::Compact, CompactDisplay::Short) => Formatter::Compact {
-                    inner: CompactDecimalFormatter::try_new_short_with_buffer_provider(
-                        &inspector,
-                        (&locale).into(),
-                        options.into(),
-                    )
-                    .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
+                    inner: Box::new(
+                        CompactDecimalFormatter::try_new_short_with_buffer_provider(
+                            &inspector,
+                            (&locale).into(),
+                            options.into(),
+                        )
+                        .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
+                    ),
                     display: CompactDisplay::Short,
                 },
             };

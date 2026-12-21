@@ -66,13 +66,14 @@ mod tests;
 #[derive(Debug, Clone)]
 pub(crate) enum FormatTimeZone {
     UtcOffset(UtcOffset),
-    Identifier((TimeZone, TimeZoneId)),
+    /// The time zone, its id in the time zone data, and the name that `resolvedOptions` gives.
+    Identifier((TimeZone, TimeZoneId, String)),
 }
 
 impl FormatTimeZone {
     pub(crate) fn to_time_zone_info(&self) -> TimeZoneInfo<Base> {
         match self {
-            Self::Identifier((tz, _)) => tz.without_offset(),
+            Self::Identifier((tz, _, _)) => tz.without_offset(),
             Self::UtcOffset(utc_offset) => TimeZone::UNKNOWN.with_offset(Some(*utc_offset)),
         }
     }
@@ -393,7 +394,7 @@ impl DateTimeFormat {
                     let minutes = (seconds.abs() % 3600) / 60;
                     format!("{hours:+03}:{minutes:02}")
                 }
-                FormatTimeZone::Identifier((tz, _id)) => tz.to_string(),
+                FormatTimeZone::Identifier((_, _, name)) => name.clone(),
             };
             options.property(
                 js_string!("timeZone"),
@@ -676,9 +677,9 @@ pub(crate) fn create_date_time_format(
 
     // 16. If timeZone is undefined, then
     let time_zone = if time_zone.is_undefined() {
-        // TODO (nekevss): Resolve system time zone
+        // The host's default (`ContextBuilder::default_time_zone`), or UTC: Boa does not read the system's.
         // a. Set timeZone to SystemTimeZoneIdentifier().
-        JsString::from("Etc/UTC")
+        JsString::from(context.intl_provider().default_time_zone())
     // 17. Else,
     } else {
         // a. Set timeZone to ? ToString(timeZone).
@@ -714,7 +715,7 @@ pub(crate) fn create_date_time_format(
                 JsNativeError::range()
                     .with_message(format!("{time_zone_string:#?} was not a valid time zone."))
             })?;
-        FormatTimeZone::Identifier((time_zone, time_zone_id))
+        FormatTimeZone::Identifier((time_zone, time_zone_id, time_zone_string))
     };
     // 20. (deferred) Set dateTimeFormat.[[TimeZone]] to timeZone.
 
@@ -887,7 +888,7 @@ pub(crate) fn format_timestamp_with_dtf(
     // seconds (and then milliseconds) for use with `ToLocalTime::from_local_epoch_milliseconds`.
     let time_zone_offset_seconds = match time_zone {
         FormatTimeZone::UtcOffset(offset) => offset.to_seconds(),
-        FormatTimeZone::Identifier((_, time_zone_id)) => {
+        FormatTimeZone::Identifier((_, time_zone_id, _)) => {
             let offset_seconds = context
                 .timezone_provider()
                 .transition_nanoseconds_for_utc_epoch_nanoseconds(*time_zone_id, epoch_ns)
@@ -904,14 +905,17 @@ pub(crate) fn format_timestamp_with_dtf(
     let fields = ToLocalTime::from_local_epoch_milliseconds(tz)?;
     let dt = fields.to_formattable_datetime()?;
     let tz_info = time_zone.to_time_zone_info();
-    let tz_info_at_time = tz_info.at_date_time(dt);
+    let tz_info_at_time = tz_info.at_date_time_iso(dt);
     let zdt = ZonedDateTime {
         date: dt.date,
         time: dt.time,
         zone: tz_info_at_time,
     };
-    let result = dtf.formatter.format(&zdt).to_string();
-    Ok(JsString::from(result).into())
+    // CLDR 42 put U+202F, a narrow no-break space, before AM and PM. SpiderMonkey and V8 give an ordinary space again, because
+    // pages split and match the text on it, so the same line gives the same text here.
+    let text = dtf.formatter.format(&zdt).to_string();
+    let result = cow_utils::CowUtils::cow_replace(text.as_str(), '\u{202f}', " ");
+    Ok(JsString::from(&*result).into())
 }
 
 fn date_time_style_format(

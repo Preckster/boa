@@ -11,9 +11,9 @@ pub use hooks::{DefaultHooks, HostHooks};
 pub use icu::IcuError;
 use intrinsics::Intrinsics;
 #[cfg(any(feature = "temporal", feature = "intl"))]
-use temporal_rs::provider::TimeZoneProvider;
-#[cfg(any(feature = "temporal", feature = "intl"))]
 use timezone_provider::experimental_tzif::ZeroCompiledTzdbProvider;
+#[cfg(any(feature = "temporal", feature = "intl"))]
+use timezone_provider::provider::TimeZoneProvider;
 
 use crate::job::Job;
 use crate::js_error;
@@ -152,7 +152,7 @@ impl std::fmt::Debug for Context {
         debug.field("intl_provider", &self.intl_provider);
 
         // TODO: Support TimeZoneProvider debug names
-        #[cfg(feature = "temporal")]
+        #[cfg(any(feature = "temporal", feature = "intl"))]
         debug.field("timezone_provider", &"TimeZoneProvider");
 
         debug.finish_non_exhaustive()
@@ -994,7 +994,7 @@ impl Context {
     }
 
     /// Get the Time Zone Provider
-    #[cfg(feature = "temporal")]
+    #[cfg(any(feature = "temporal", feature = "intl"))]
     pub(crate) fn timezone_provider(&self) -> &dyn TimeZoneProvider {
         self.timezone_provider.as_ref()
     }
@@ -1014,7 +1014,11 @@ pub struct ContextBuilder {
     can_block: bool,
     #[cfg(feature = "intl")]
     icu: Option<icu::IntlProvider>,
-    #[cfg(feature = "temporal")]
+    #[cfg(feature = "intl")]
+    default_locale: Option<String>,
+    #[cfg(feature = "intl")]
+    default_time_zone: Option<String>,
+    #[cfg(any(feature = "temporal", feature = "intl"))]
     timezone_provider: Option<Box<dyn TimeZoneProvider>>,
     #[cfg(feature = "fuzz")]
     instructions_remaining: usize,
@@ -1047,9 +1051,11 @@ impl std::fmt::Debug for ContextBuilder {
             .field("can_block", &self.can_block);
 
         #[cfg(feature = "intl")]
-        out.field("icu", &self.icu);
+        out.field("icu", &self.icu)
+            .field("default_locale", &self.default_locale)
+            .field("default_time_zone", &self.default_time_zone);
 
-        #[cfg(feature = "temporal")]
+        #[cfg(any(feature = "temporal", feature = "intl"))]
         out.field(
             "timezone_provider",
             &self.timezone_provider.as_ref().map(|_| "TimeZoneProvider"),
@@ -1115,6 +1121,32 @@ impl ContextBuilder {
         Ok(self)
     }
 
+    /// Sets the locale that `Intl` and the locale-sensitive methods (`toLocaleString`,
+    /// `localeCompare`, `toLocaleUpperCase`...) use where the script names none, instead of
+    /// the system's.
+    ///
+    /// A host that shows pages to people sets the one that it tells pages itself (a browser's
+    /// `navigator.language`), so that `Intl` tells them no more than the host does.
+    /// [`ContextBuilder::build`] fails if `tag` is not a valid language tag.
+    #[cfg(feature = "intl")]
+    #[must_use]
+    pub fn default_locale(mut self, tag: impl Into<String>) -> Self {
+        self.default_locale = Some(tag.into());
+        self
+    }
+
+    /// Sets the time zone that `Intl.DateTimeFormat` uses where the script names none, as an
+    /// IANA name (`"Europe/Stockholm"`) or `"UTC"`, which is also what Boa uses if this is not
+    /// called. Boa does not look at the system's time zone for `Intl`.
+    ///
+    /// [`ContextBuilder::build`] fails if the time zone data does not have `id`.
+    #[cfg(feature = "intl")]
+    #[must_use]
+    pub fn default_time_zone(mut self, id: impl Into<String>) -> Self {
+        self.default_time_zone = Some(id.into());
+        self
+    }
+
     /// Set the [`timezone_provider::provider::TimeZoneProvider`] that should be used to source
     /// time zone data.
     ///
@@ -1123,7 +1155,7 @@ impl ContextBuilder {
     /// If no time zone provider is provided, a compiled time zone provider will be used
     /// which includes the time zone data in the binary. This may increase binary sizes
     /// by up to 200 Kb.
-    #[cfg(feature = "temporal")]
+    #[cfg(any(feature = "temporal", feature = "intl"))]
     #[must_use]
     pub fn timezone_provider<T: TimeZoneProvider + 'static>(mut self, provider: T) -> Self {
         self.timezone_provider = Some(Box::new(provider));
@@ -1193,6 +1225,9 @@ impl ContextBuilder {
     // TODO: try to use a custom error here, since most of the `JsError` APIs
     // require having a `Context` in the first place.
     pub fn build(self) -> JsResult<Context> {
+        #[cfg(feature = "intl")]
+        let (default_locale, default_time_zone) =
+            (self.default_locale.clone(), self.default_time_zone.clone());
         if self.can_block {
             if CANNOT_BLOCK_COUNTER.get() > 0 {
                 return Err(JsNativeError::typ()
@@ -1228,7 +1263,7 @@ impl ContextBuilder {
             interner: self.interner.unwrap_or_default(),
             vm,
             strict: false,
-            #[cfg(feature = "temporal")]
+            #[cfg(any(feature = "temporal", feature = "intl"))]
             timezone_provider: if let Some(provider) = self.timezone_provider {
                 provider
             } else {
@@ -1264,6 +1299,33 @@ impl ContextBuilder {
         };
 
         builtins::set_default_global_bindings(&mut context)?;
+
+        #[cfg(feature = "intl")]
+        {
+            let locale = match default_locale {
+                Some(tag) => {
+                    let mut locale = tag.parse::<icu_locale::Locale>().map_err(|_| {
+                        JsNativeError::range()
+                            .with_message(format!("{tag:?} is not a valid default locale"))
+                    })?;
+                    context
+                        .intl_provider
+                        .locale_canonicalizer()?
+                        .canonicalize(&mut locale);
+                    Some(locale)
+                }
+                None => None,
+            };
+            if let Some(id) = &default_time_zone {
+                context.timezone_provider.get(id.as_bytes()).map_err(|_| {
+                    JsNativeError::range()
+                        .with_message(format!("{id:?} is not a valid default time zone"))
+                })?;
+            }
+            context
+                .intl_provider
+                .set_host_defaults(locale, default_time_zone);
+        }
 
         Ok(context)
     }
