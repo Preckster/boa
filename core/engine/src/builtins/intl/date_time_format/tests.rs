@@ -254,6 +254,514 @@ fn dtf_time_hant() {
     }
 }
 
+/// A weekday with a time, for the locales whose patterns for them had a literal `B` (`星期日B3:23` for `zh-TW`) or a
+/// day period that the formatter did not load (`{ weekday: 'short', hour: 'numeric' }` stopped on `NamesNotLoaded`:
+/// a panic in a debug build). The expected text is SpiderMonkey's (the same lines are in
+/// `preck/js-check/tests/intl.rs` of the browser): `(locale, options, date, text)`, the date being the arguments of
+/// `Date.UTC`: 3:23:16 and 15:04:05 (to see the minute with two digits and PM).
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_weekday_time_hant() {
+    let cases = [
+        (
+            "zh-TW",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3時",
+        ),
+        (
+            "zh-TW",
+            "weekday:'short',hour:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3時",
+        ),
+        (
+            "zh-TW",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日上午3時",
+        ),
+        (
+            "zh-TW",
+            "weekday:'long',hour:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "星期三下午3時",
+        ),
+        (
+            "zh-TW",
+            "weekday:'short',hour:'numeric',minute:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3:23",
+        ),
+        (
+            "zh-TW",
+            "weekday:'short',hour:'numeric',minute:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3:04",
+        ),
+        (
+            "zh-TW",
+            "weekday:'long',hour:'numeric',minute:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日上午3:23",
+        ),
+        (
+            "zh-TW",
+            "weekday:'long',hour:'numeric',minute:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "星期三下午3:04",
+        ),
+        (
+            "zh-TW",
+            "weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3:23:16",
+        ),
+        (
+            "zh-TW",
+            "weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3:04:05",
+        ),
+        (
+            "zh-Hant",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3時",
+        ),
+        (
+            "zh-Hant",
+            "weekday:'short',hour:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3時",
+        ),
+        (
+            "zh-Hant",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日上午3時",
+        ),
+        (
+            "zh-Hant",
+            "weekday:'long',hour:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "星期三下午3時",
+        ),
+        (
+            "zh-Hant",
+            "weekday:'short',hour:'numeric',minute:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3:23",
+        ),
+        (
+            "zh-Hant",
+            "weekday:'short',hour:'numeric',minute:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3:04",
+        ),
+        (
+            "zh-Hant",
+            "weekday:'long',hour:'numeric',minute:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日上午3:23",
+        ),
+        (
+            "zh-Hant",
+            "weekday:'long',hour:'numeric',minute:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "星期三下午3:04",
+        ),
+        (
+            "zh-Hant",
+            "weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3:23:16",
+        ),
+        (
+            "zh-Hant",
+            "weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3:04:05",
+        ),
+        (
+            "zh-Hant-MY",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3時",
+        ),
+        (
+            "zh-Hant-MY",
+            "weekday:'short',hour:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3時",
+        ),
+        (
+            "zh-Hant-MY",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日上午3時",
+        ),
+        (
+            "zh-Hant-MY",
+            "weekday:'long',hour:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "星期三下午3時",
+        ),
+        (
+            "zh-Hant-MY",
+            "weekday:'short',hour:'numeric',minute:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3:23",
+        ),
+        (
+            "zh-Hant-MY",
+            "weekday:'short',hour:'numeric',minute:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3:04",
+        ),
+        (
+            "zh-Hant-MY",
+            "weekday:'long',hour:'numeric',minute:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日上午3:23",
+        ),
+        (
+            "zh-Hant-MY",
+            "weekday:'long',hour:'numeric',minute:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "星期三下午3:04",
+        ),
+        (
+            "zh-Hant-MY",
+            "weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3:23:16",
+        ),
+        (
+            "zh-Hant-MY",
+            "weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3:04:05",
+        ),
+        (
+            "zh-HK",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3時",
+        ),
+        (
+            "zh-HK",
+            "weekday:'short',hour:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3時",
+        ),
+        (
+            "zh-HK",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日上午3時",
+        ),
+        (
+            "zh-HK",
+            "weekday:'long',hour:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "星期三下午3時",
+        ),
+        (
+            "zh-HK",
+            "weekday:'short',hour:'numeric',minute:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日 上午3:23",
+        ),
+        (
+            "zh-HK",
+            "weekday:'short',hour:'numeric',minute:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三 下午3:04",
+        ),
+        (
+            "zh-HK",
+            "weekday:'long',hour:'numeric',minute:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日 上午3:23",
+        ),
+        (
+            "zh-HK",
+            "weekday:'long',hour:'numeric',minute:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "星期三 下午3:04",
+        ),
+        (
+            "zh-HK",
+            "weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日 上午3:23:16",
+        ),
+        (
+            "zh-HK",
+            "weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三 下午3:04:05",
+        ),
+        (
+            "zh-MO",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日上午3時",
+        ),
+        (
+            "zh-MO",
+            "weekday:'short',hour:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三下午3時",
+        ),
+        (
+            "zh-MO",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日上午3時",
+        ),
+        (
+            "zh-MO",
+            "weekday:'long',hour:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "星期三下午3時",
+        ),
+        (
+            "zh-MO",
+            "weekday:'short',hour:'numeric',minute:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日 上午3:23",
+        ),
+        (
+            "zh-MO",
+            "weekday:'short',hour:'numeric',minute:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三 下午3:04",
+        ),
+        (
+            "zh-MO",
+            "weekday:'long',hour:'numeric',minute:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日 上午3:23",
+        ),
+        (
+            "zh-MO",
+            "weekday:'long',hour:'numeric',minute:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "星期三 下午3:04",
+        ),
+        (
+            "zh-MO",
+            "weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "週日 上午3:23:16",
+        ),
+        (
+            "zh-MO",
+            "weekday:'short',hour:'numeric',minute:'numeric',second:'numeric'",
+            "2020, 0, 15, 15, 4, 5",
+            "週三 下午3:04:05",
+        ),
+    ];
+    for (locale, options, date, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "new Intl.DateTimeFormat('{locale}', {{ {options}, timeZone: 'UTC' }}).format(Date.UTC({date}))"
+            ),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+/// A weekday with an hour and no minute, for the locales that write the time with 24 hours (`en-GB`, `de`, `fr`,
+/// `ja`, ...): ICU4X's data had the 12 hour pattern `E h a` for them, with a day period that the formatter had not
+/// loaded (`NamesNotLoaded`, a panic of a debug build). The data has a 24 hour pattern now, made from it
+/// (`tools/gen-icu4x-data`). The text is not SpiderMonkey's, which has a comma (`Sun, 03`) or a word (`03 Uhr`) from
+/// the date-and-time pattern of ICU: `(locale, options, date, text of Boa, text of SpiderMonkey)`.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_weekday_hour_24() {
+    let cases = [
+        (
+            "en-GB",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "Sun 03",
+            "Sun, 03",
+        ),
+        (
+            "en-GB",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "Sunday 03",
+            "Sunday, 03",
+        ),
+        (
+            "de",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "So., 03",
+            "So, 03 Uhr",
+        ),
+        (
+            "de",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "Sonntag, 03",
+            "Sonntag, 03 Uhr",
+        ),
+        (
+            "fr",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "dim. 03",
+            "dim. 03 h",
+        ),
+        (
+            "fr",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "dimanche 03",
+            "dimanche 03 h",
+        ),
+        (
+            "es",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "dom 3",
+            "dom, 3",
+        ),
+        (
+            "es",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "domingo 3",
+            "domingo, 3",
+        ),
+        (
+            "ru",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "вс, 03",
+            "вс, 3",
+        ),
+        (
+            "ru",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "воскресенье, 03",
+            "воскресенье, 3",
+        ),
+        (
+            "ja",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "3時 (日)",
+            "日 3時",
+        ),
+        (
+            "ja",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "3時 (日曜日)",
+            "日曜日 3時",
+        ),
+        (
+            "zh",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "周日03时",
+            "周日 3时",
+        ),
+        (
+            "zh",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "星期日03时",
+            "星期日 3时",
+        ),
+        (
+            "th",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "อาทิตย์ 03",
+            "อาทิตย์ 03",
+        ),
+        (
+            "th",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "วันอาทิตย์ 03",
+            "วันอาทิตย์ 03",
+        ),
+        (
+            "it",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "dom 03",
+            "dom, 3",
+        ),
+        (
+            "it",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "domenica 03",
+            "domenica, 3",
+        ),
+        (
+            "nl",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "zo 03",
+            "zo, 03",
+        ),
+        (
+            "nl",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "zondag 03",
+            "zondag, 03",
+        ),
+        (
+            "sv",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "sön 03",
+            "sön 03",
+        ),
+        (
+            "sv",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "söndag 03",
+            "söndag 03",
+        ),
+        (
+            "pt",
+            "weekday:'short',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "dom., 03",
+            "dom., 03",
+        ),
+        (
+            "pt",
+            "weekday:'long',hour:'numeric'",
+            "2020, 11, 20, 3, 23, 16",
+            "domingo, 03",
+            "domingo, 03",
+        ),
+    ];
+    for (locale, options, date, expected, _spidermonkey) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "new Intl.DateTimeFormat('{locale}', {{ {options}, timeZone: 'UTC' }}).format(Date.UTC({date}))"
+            ),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
 /// The script of a call of a `toLocale*String` method of the date `d`.
 #[cfg(feature = "intl_bundled")]
 fn method_call(method: &str, locale: &str, options: &str) -> String {
