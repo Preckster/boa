@@ -29,6 +29,7 @@ use icu_locale::Locale;
 use icu_provider::{DataError, buf::BufferProvider};
 use writeable::Writeable;
 
+use super::currency_sign::SIGN_AFTER_SYMBOL;
 use super::{CurrencyDisplay, UnitDisplay, UnitFormatOptions};
 
 /// A piece of a formatted number: the bytes `start..end` of the text, and the type that
@@ -56,6 +57,15 @@ impl FormattedNumber {
         }
         let start = self.text.len();
         self.text.push_str(text);
+        // Two literals side by side are one part, as in V8: the mark of direction before the sign.
+        if kind == "literal"
+            && let Some(last) = self.parts.last_mut()
+            && last.kind == "literal"
+            && last.end == start
+        {
+            last.end = self.text.len();
+            return;
+        }
         self.parts.push(NumberPart {
             start,
             end: self.text.len(),
@@ -101,12 +111,56 @@ pub(super) enum StyleFormatter {
         formatter: CurrencyFormatter,
         code: CurrencyCode,
         display: CurrencyDisplay,
+        placement: SignPlacement,
         plain: DecimalFormatter,
     },
     Unit {
         formatter: UnitKind,
         plain: DecimalFormatter,
     },
+}
+
+/// Where the sign of a negative currency goes, which ICU4X does not tell: its formatter has the
+/// positive pattern only (see `currency_sign.rs`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum SignPlacement {
+    /// In front of the whole text, `-$1,234.50`: the pattern of most locales.
+    Front,
+    /// Right after what the pattern has before the number, `€ -1.234,57` in `nl`.
+    AfterSymbol,
+    /// The same, with the spaces before the number taken out, `EUR-1'234.57` in `de-CH`.
+    AfterSymbolTight,
+}
+
+impl SignPlacement {
+    /// The placement that CLDR has for the currency patterns of the locale: the entry of the most
+    /// specific of `language-script-region`, `language-region`, `language-script` and `language`.
+    fn of(locale: &Locale) -> Self {
+        let id = &locale.id;
+        let language = id.language.as_str();
+        let mut candidates = Vec::with_capacity(4);
+        if let (Some(script), Some(region)) = (id.script, id.region) {
+            candidates.push(format!("{language}-{script}-{region}"));
+        }
+        if let Some(region) = id.region {
+            candidates.push(format!("{language}-{region}"));
+        }
+        if let Some(script) = id.script {
+            candidates.push(format!("{language}-{script}"));
+        }
+        candidates.push(language.to_owned());
+        for candidate in &candidates {
+            let key = candidate.as_str();
+            if let Ok(index) = SIGN_AFTER_SYMBOL.binary_search_by_key(&key, |(tag, _)| tag) {
+                return match SIGN_AFTER_SYMBOL[index].1 {
+                    1 => Self::AfterSymbol,
+                    2 => Self::AfterSymbolTight,
+                    _ => Self::Front,
+                };
+            }
+        }
+        Self::Front
+    }
 }
 
 impl fmt::Debug for StyleFormatter {
@@ -120,13 +174,14 @@ impl fmt::Debug for StyleFormatter {
     }
 }
 
+/// The formatter of a unit. Boxed: a `UnitsFormatter` of ICU4X 2.1 is 264 bytes.
 pub(super) enum UnitKind {
-    Simple(UnitsFormatter),
+    Simple(Box<UnitsFormatter>),
     /// A unit that has no entry of its own in the data, for example `meter-per-second` in a locale
     /// that has none: the numerator and the denominator, with a slash or `per`.
     Compound {
-        numerator: UnitsFormatter,
-        denominator: UnitsFormatter,
+        numerator: Box<UnitsFormatter>,
+        denominator: Box<UnitsFormatter>,
         long: bool,
     },
 }
@@ -177,6 +232,7 @@ impl StyleFormatter {
                     formatter,
                     code,
                     display: *display,
+                    placement: SignPlacement::of(locale),
                     plain: plain()?,
                 }
             }
@@ -196,11 +252,11 @@ impl StyleFormatter {
                     )
                 };
                 let formatter = match simple(&unit.to_js_string().to_std_string_escaped()) {
-                    Ok(formatter) => UnitKind::Simple(formatter),
+                    Ok(formatter) => UnitKind::Simple(Box::new(formatter)),
                     Err(error) => match unit.parts() {
                         (numerator, Some(denominator)) => UnitKind::Compound {
-                            numerator: simple(&numerator)?,
-                            denominator: simple(&denominator)?,
+                            numerator: Box::new(simple(&numerator)?),
+                            denominator: Box::new(simple(&denominator)?),
                             long: width == UnitWidth::Long,
                         },
                         (_, None) => return Err(error),
@@ -292,18 +348,21 @@ impl StyleFormatter {
 
         // The sign is the text that the sign adds to the plain number.
         let signed_text = plain.format(signed).write_to_string().into_owned();
-        if let Some(sign_text) = signed_text.strip_suffix(plain_text.as_str()) {
-            result.push(
-                sign_text,
-                match signed.sign() {
-                    Sign::Negative => "minusSign",
-                    _ => "plusSign",
-                },
-            );
-        }
+        let sign_text = signed_text
+            .strip_suffix(plain_text.as_str())
+            .unwrap_or_default();
+        let sign_kind = match signed.sign() {
+            Sign::Negative => "minusSign",
+            _ => "plusSign",
+        };
+        let placement = match self {
+            Self::Currency { placement, .. } => *placement,
+            _ => SignPlacement::Front,
+        };
 
         let Some(at) = icu_text.find(&plain_text) else {
             // The number is not in the text, so that there is nothing to put the script's number in.
+            affix(&mut result, sign_text, sign_kind);
             result.push(&icu_text, "literal");
             return result;
         };
@@ -323,7 +382,16 @@ impl StyleFormatter {
         {
             (prefix, suffix) = with_code(&prefix, &suffix, code.0.as_str());
         }
+        if placement == SignPlacement::AfterSymbolTight {
+            prefix.truncate(prefix.trim_end_matches(is_padding).len());
+        }
+        if placement == SignPlacement::Front {
+            affix(&mut result, sign_text, sign_kind);
+        }
         affix(&mut result, &prefix, kind);
+        if placement != SignPlacement::Front {
+            affix(&mut result, sign_text, sign_kind);
+        }
         result.extend(&number);
         affix(&mut result, &suffix, kind);
         result
