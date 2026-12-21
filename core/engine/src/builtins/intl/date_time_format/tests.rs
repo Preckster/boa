@@ -199,3 +199,56 @@ fn dtf_numeric_date() {
         ),
     ]);
 }
+
+/// `formatToParts`, `formatRange` and `formatRangeToParts` (the text of SpiderMonkey and V8).
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_parts_and_range() {
+    let cases = [
+        (
+            "f.formatToParts(a).map(p => p.type + ':' + p.value).join('|')",
+            "month:1|literal:/|day:10|literal:/|year:2020",
+        ),
+        (
+            "new Intl.DateTimeFormat('de-DE', { timeZone: 'UTC' }).formatToParts(a).map(p => p.type + ':' + p.value).join('|')",
+            "day:10|literal:.|month:1|literal:.|year:2020",
+        ),
+        // A numeric date followed by a time: the parts after the date move with the replaced date.
+        (
+            "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: '2-digit', month: '2-digit', day: '2-digit', hour: 'numeric', minute: '2-digit' }).formatToParts(a).map(p => p.type + ':' + p.value).join('|')",
+            "month:01|literal:/|day:10|literal:/|year:20|literal:, |hour:3|literal::|minute:04|literal: |dayPeriod:PM",
+        ),
+        (
+            "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: 'numeric', second: 'numeric', fractionalSecondDigits: 2 }).formatToParts(a + 123).map(p => p.type + ':' + p.value).join('|')",
+            "month:1|literal:/|day:10|literal:/|year:2020|literal:, |hour:3|literal::|minute:04|literal::|second:05|literal:.|fractionalSecond:12|literal: |dayPeriod:PM",
+        ),
+        // The seconds and their fraction are two parts with the separator between them.
+        (
+            "new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', hour: 'numeric', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 }).formatToParts(a + 123).map(p => p.type + ':' + p.value).join('|')",
+            "hour:3|literal::|minute:04|literal::|second:05|literal:.|fractionalSecond:123|literal: |dayPeriod:PM",
+        ),
+        // A date that is shorter than ICU4X's (`10.1.2020`, not `10.01.2020`) moves what follows it.
+        (
+            "new Intl.DateTimeFormat('de-DE', { timeZone: 'UTC', year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', second: '2-digit', fractionalSecondDigits: 3 }).formatToParts(a + 123).map(p => p.type + ':' + p.value).join('|')",
+            "day:10|literal:.|month:1|literal:.|year:2020|literal:, |hour:15|literal::|minute:04|literal::|second:05|literal:,|fractionalSecond:123",
+        ),
+        (
+            "f.formatRange(a, b)",
+            "1/10/2020\u{2009}\u{2013}\u{2009}1/15/2020",
+        ),
+        ("f.formatRange(a, a)", "1/10/2020"),
+        (
+            "f.formatRangeToParts(a, b).map(p => p.source.slice(0, 3)).join('|')",
+            "sta|sta|sta|sta|sta|sha|end|end|end|end|end",
+        ),
+    ];
+    for (script, expected) in cases {
+        run_test_actions([
+            TestAction::run(
+                "const a = Date.UTC(2020, 0, 10, 15, 4, 5), b = Date.UTC(2020, 0, 15, 15, 4, 5); \
+                 const f = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' });",
+            ),
+            TestAction::assert_eq(script, crate::JsString::from(expected)),
+        ]);
+    }
+}
