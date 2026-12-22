@@ -164,3 +164,19 @@ fn check_is_latin1() {
     let static_sym = interner.get_or_intern_static(STATIC_STR, STATIC_UTF16);
     assert!(interner.is_latin1(static_sym));
 }
+
+#[test]
+fn the_empty_string_is_the_common_one_after_a_string_without_utf8() {
+    let mut interner = Interner::default();
+
+    // An unpaired surrogate has no UTF-8 form: the interner keeps an empty one as a marker.
+    let surrogate = interner.get_or_intern(&[0xD800u16][..]);
+
+    let empty = &[0u16; 0][..];
+    assert_eq!(interner.get(""), Some(Sym::EMPTY_STRING));
+    assert_eq!(interner.get(empty), Some(Sym::EMPTY_STRING));
+    assert_eq!(interner.get_or_intern(""), Sym::EMPTY_STRING);
+    assert_eq!(interner.get(&[0xD800u16][..]), Some(surrogate));
+    // A common string is found as one, whatever the script has added.
+    assert_eq!(interner.get("break"), Some(Sym::BREAK));
+}

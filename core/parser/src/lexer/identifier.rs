@@ -35,7 +35,11 @@ impl Identifier {
     /// [spec]: https://tc39.es/ecma262/#sec-names-and-keywords
     pub(super) fn is_identifier_start(ch: u32) -> bool {
         const ID_START: CodePointSetDataBorrowed<'static> = CodePointSetData::new::<IdStart>();
-        matches!(ch, 0x0024 /* $ */ | 0x005F /* _ */) || ID_START.contains32(ch)
+        match u8::try_from(ch) {
+            // Nearly every character of a script: no search in the table of Unicode.
+            Ok(ch) if ch.is_ascii() => ch.is_ascii_alphabetic() || matches!(ch, b'$' | b'_'),
+            _ => ID_START.contains32(ch),
+        }
     }
 
     /// Checks if a character is `IdentifierPart` as per ECMAScript standards.
@@ -47,10 +51,12 @@ impl Identifier {
     fn is_identifier_part(ch: u32) -> bool {
         const ID_CONTINUE: CodePointSetDataBorrowed<'static> =
             CodePointSetData::new::<IdContinue>();
-        matches!(
-            ch,
-            0x0024 /* $ */ | 0x005F /* _ */ | 0x200C /* <ZWNJ> */ | 0x200D /* <ZWJ> */
-        ) || ID_CONTINUE.contains32(ch)
+        match u8::try_from(ch) {
+            Ok(ch) if ch.is_ascii() => ch.is_ascii_alphanumeric() || matches!(ch, b'$' | b'_'),
+            _ => {
+                matches!(ch, 0x200C /* <ZWNJ> */ | 0x200D /* <ZWJ> */) || ID_CONTINUE.contains32(ch)
+            }
+        }
     }
 }
 
@@ -64,8 +70,9 @@ impl<R> Tokenizer<R> for Identifier {
     where
         R: ReadChar,
     {
-        let (identifier_name, contains_escaped_chars) =
-            Self::take_identifier_name(cursor, start_pos, self.init)?;
+        let mut identifier_name = cursor.take_name_buffer();
+        let contains_escaped_chars =
+            Self::take_identifier_name(cursor, start_pos, self.init, &mut identifier_name)?;
 
         let token_kind = match identifier_name.parse() {
             Ok(keyword) => TokenKind::Keyword((keyword, contains_escaped_chars)),
@@ -83,6 +90,7 @@ impl<R> Tokenizer<R> for Identifier {
                 ContainsEscapeSequence(contains_escaped_chars),
             )),
         };
+        cursor.return_name_buffer(identifier_name);
 
         Ok(Token::new_by_position_group(
             token_kind,
@@ -93,31 +101,35 @@ impl<R> Tokenizer<R> for Identifier {
 }
 
 impl Identifier {
+    /// Reads the identifier that starts with `init` to its end and appends its name to `identifier_name`.
+    ///
+    /// Returns `true` if the name was written with an escape sequence.
     pub(super) fn take_identifier_name<R>(
         cursor: &mut Cursor<R>,
         start_pos: PositionGroup,
         init: char,
-    ) -> Result<(String, bool), Error>
+        identifier_name: &mut String,
+    ) -> Result<bool, Error>
     where
         R: ReadChar,
     {
         let mut contains_escaped_chars = false;
-        let mut identifier_name = if init == '\\' && cursor.next_if(0x75 /* u */)? {
+        if init == '\\' && cursor.next_if(0x75 /* u */)? {
             let ch = StringLiteral::take_unicode_escape_sequence(cursor, start_pos.position())?;
 
             if Self::is_identifier_start(ch) {
                 contains_escaped_chars = true;
-                String::from(
+                identifier_name.push(
                     char::try_from(ch)
                         .expect("all identifier starts must be convertible to strings"),
-                )
+                );
             } else {
                 return Err(Error::syntax("invalid identifier start", start_pos));
             }
         } else {
             // The caller guarantees that `init` is a valid identifier start
-            String::from(init)
-        };
+            identifier_name.push(init);
+        }
 
         loop {
             let ch = match cursor.peek_char()? {
@@ -144,6 +156,35 @@ impl Identifier {
             identifier_name.push(char::try_from(ch).expect("checked character value"));
         }
 
-        Ok((identifier_name, contains_escaped_chars))
+        Ok(contains_escaped_chars)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_ascii_answers_are_those_of_unicode() {
+        let start = CodePointSetData::new::<IdStart>();
+        let part = CodePointSetData::new::<IdContinue>();
+        // Past ASCII too, to the end of what fits in a byte and one more.
+        for ch in 0..=0x100 {
+            let sign = ch == u32::from('$') || ch == u32::from('_');
+            assert_eq!(
+                Identifier::is_identifier_start(ch),
+                sign || start.contains32(ch),
+                "{ch:#x}"
+            );
+            assert_eq!(
+                Identifier::is_identifier_part(ch),
+                sign || part.contains32(ch),
+                "{ch:#x}"
+            );
+        }
+        for ch in [0x200C, 0x200D] {
+            assert!(!Identifier::is_identifier_start(ch));
+            assert!(Identifier::is_identifier_part(ch));
+        }
     }
 }
