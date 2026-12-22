@@ -50,6 +50,7 @@ intl = [
     "dep:icu_segmenter",
     "dep:icu_decimal",
     "dep:icu_experimental",
+    "dep:miniz_oxide",
     "dep:writeable",
     "dep:sys-locale",
     "dep:yoke",
@@ -177,6 +178,7 @@ icu_segmenter = { workspace = true, default-features = false, features = [
     "auto",
     "serde",
 ], optional = true }
+miniz_oxide = { workspace = true, optional = true }
 icu_experimental = { workspace = true, default-features = false, features = [
     "serde",
 ], optional = true }
