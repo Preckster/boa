@@ -8,8 +8,19 @@ use boa_engine::{Context, JsValue, Source, ast::stack, gc as boa_gc};
 const DEEP: usize = 100_000;
 
 fn on_a_small_thread(test: impl FnOnce() + Send + 'static) {
+    on_a_thread(2 * 1024 * 1024, test);
+}
+
+/// A thread that has just the room which parsing and compiling ask for at their start, so that they
+/// begin on it and not on a new piece of stack: what is deep in them has only the checks inside.
+fn on_a_thread_without_a_new_piece(test: impl FnOnce() + Send + 'static) {
+    let room = if cfg!(debug_assertions) { 6 } else { 2 };
+    on_a_thread(room * 1024 * 1024 + 512 * 1024, test);
+}
+
+fn on_a_thread(stack_size: usize, test: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
-        .stack_size(2 * 1024 * 1024)
+        .stack_size(stack_size)
         .spawn(test)
         .expect("thread")
         .join()
@@ -190,7 +201,16 @@ fn deep_parts_of_the_tree_are_copied() {
 /// A script that is not `eval`ed is analyzed and compiled on the thread's own stack.
 #[test]
 fn deep_scripts_are_compiled() {
-    on_a_small_thread(|| {
+    on_a_small_thread(compile_deep_scripts);
+}
+
+/// As above, where no new piece of stack is taken before the analysis and the compiler.
+#[test]
+fn deep_scripts_are_compiled_without_a_new_piece() {
+    on_a_thread_without_a_new_piece(compile_deep_scripts);
+}
+
+fn compile_deep_scripts() {
         // Parsing an array or object that turns out to be a pattern takes more than the default
         // budget at these depths. This test is about what comes after the parser.
         stack::set_budget(4 * stack::DEFAULT_BUDGET);
@@ -201,6 +221,13 @@ fn deep_scripts_are_compiled() {
         let mut failed = Vec::new();
         for source in [
             "1+".repeat(n) + "1",
+            "!".repeat(n) + "1",
+            "var a = {}; a.a = a; a".to_string() + &".a".repeat(n),
+            // The copy of the parameters and of what is in them.
+            "var f = (a = function () { ".to_string()
+                + &"if(1)".repeat(n - 10)
+                + "; }) => a; f()",
+            "var f = (a = 1".to_string() + &"+1".repeat(n - 10) + ") => a; f()",
             "if(1)".repeat(n) + ";",
             "if(1)".repeat(n) + "1",
             "{".repeat(half) + &"}".repeat(half),
@@ -221,7 +248,6 @@ fn deep_scripts_are_compiled() {
             }
         }
         assert!(failed.is_empty(), "{}", failed.join("\n"));
-    });
 }
 
 /// `eval` and `Function` drop the tree of what they ran, also when called deep in a recursion,
