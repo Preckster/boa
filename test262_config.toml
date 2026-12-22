@@ -8,9 +8,7 @@ features = [
     ### Unimplemented features:
 
     "symbols-as-weakmap-keys",
-    "Intl.DisplayNames",
     "Intl-enumeration",
-    "Intl.DurationFormat",
     "regexp-duplicate-named-groups",
     "explicit-resource-management",
     "joint-iteration",
