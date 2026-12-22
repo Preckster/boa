@@ -391,6 +391,7 @@ pub struct FunctionObjectBuilder<'realm> {
     constructor: Option<ConstructorKind>,
     name: JsString,
     length: usize,
+    in_callers_realm: bool,
 }
 
 impl<'realm> FunctionObjectBuilder<'realm> {
@@ -404,6 +405,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
             constructor: None,
             name: js_string!(),
             length: 0,
+            in_callers_realm: false,
         }
     }
 
@@ -440,6 +442,21 @@ impl<'realm> FunctionObjectBuilder<'realm> {
         self
     }
 
+    /// Makes the function run in the realm of the code that calls it, not in a realm of its own.
+    ///
+    /// While it runs, [`Context::realm`] is then the realm that was current at the call. An embedder
+    /// needs this for the traps of a proxy that has to know who is accessing it. The realm given to
+    /// [`Self::new`] still supplies the function object's prototype.
+    ///
+    /// Such a function cannot be a constructor of its own realm: with `new`, the realm of the
+    /// caller is used wherever the function's realm would be.
+    #[inline]
+    #[must_use]
+    pub const fn in_callers_realm(mut self) -> Self {
+        self.in_callers_realm = true;
+        self
+    }
+
     /// Build the function object.
     #[must_use]
     pub fn build(self) -> JsFunction {
@@ -448,7 +465,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
                 f: self.function,
                 name: self.name.clone(),
                 constructor: self.constructor,
-                realm: Some(self.realm.clone()),
+                realm: (!self.in_callers_realm).then(|| self.realm.clone()),
             },
             vec![self.length.into(), self.name.into()],
         );

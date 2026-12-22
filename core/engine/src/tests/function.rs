@@ -470,3 +470,48 @@ fn caller_and_arguments_of_other_functions_throw() {
         ),
     ]);
 }
+
+#[test]
+fn native_function_in_callers_realm_sees_the_realm_that_called_it() {
+    use crate::object::FunctionObjectBuilder;
+    use crate::{Context, JsValue, NativeFunction, Source, js_string};
+
+    // Whether the realm that is current inside the function is the one whose global has `marker`.
+    let probe = NativeFunction::from_fn_ptr(|_, _, context| {
+        context
+            .global_object()
+            .get(js_string!("marker"), context)
+    });
+    let context = &mut Context::default();
+    let own = context.realm().clone();
+    let other = context.create_realm().unwrap();
+    for (realm, marker) in [(&own, "own"), (&other, "other")] {
+        realm
+            .global_object()
+            .set(js_string!("marker"), js_string!(marker), true, context)
+            .unwrap();
+    }
+    let fixed = FunctionObjectBuilder::new(&own, probe.clone()).build();
+    let callers = FunctionObjectBuilder::new(&own, probe)
+        .in_callers_realm()
+        .build();
+    for (name, function) in [("fixed", fixed), ("callers", callers)] {
+        other
+            .global_object()
+            .set(js_string!(name), function, true, context)
+            .unwrap();
+    }
+    context.enter_realm(other);
+    for (source, expected) in [
+        ("fixed()", "own"),
+        ("callers()", "other"),
+        // Through a proxy trap, which is what it is for.
+        ("new Proxy({}, { get: callers }).x", "other"),
+        ("new Proxy({}, { get: fixed }).x", "own"),
+    ] {
+        let value = context
+            .eval(Source::from_bytes(source))
+            .unwrap_or_else(|error| panic!("{source}: {error}"));
+        assert_eq!(value, JsValue::from(js_string!(expected)), "{source}");
+    }
+}
