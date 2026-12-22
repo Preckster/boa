@@ -128,6 +128,9 @@ pub struct Context {
     module_loader: Rc<dyn DynModuleLoader>,
 
     optimizer_options: OptimizerOptions,
+
+    /// Whether a function of a script is parsed when it is first called.
+    late_functions: bool,
     root_shape: RootShape,
 
     /// Unique identifier for each parser instance used during the context lifetime.
@@ -483,6 +486,22 @@ impl Context {
     #[inline]
     pub fn set_optimizer_options(&mut self, optimizer_options: OptimizerOptions) {
         self.optimizer_options = optimizer_options;
+    }
+
+    /// Whether [`Script::parse`][crate::Script::parse] leaves the functions of a script until they are
+    /// first called.
+    #[inline]
+    #[must_use]
+    pub const fn late_functions(&self) -> bool {
+        self.late_functions
+    }
+
+    /// Sets whether the functions of the scripts that are parsed from now on are only checked, and
+    /// parsed and compiled when they are first called. It is off by default. What a script does is the
+    /// same with and without it; errors of the syntax come before the script runs in both cases.
+    #[inline]
+    pub const fn set_late_functions(&mut self, late_functions: bool) {
+        self.late_functions = late_functions;
     }
 
     /// Changes the strictness mode of the context.
@@ -1297,6 +1316,7 @@ impl ContextBuilder {
             job_executor,
             module_loader,
             optimizer_options: OptimizerOptions::OPTIMIZE_ALL,
+            late_functions: false,
             root_shape,
             parser_identifier: 0,
             can_block: self.can_block,

@@ -28,6 +28,7 @@ mod expression;
 mod function;
 mod generator;
 mod jump_control;
+mod late;
 mod module;
 mod register;
 mod statement;
@@ -88,6 +89,9 @@ pub(crate) use declarations::{
 };
 pub(crate) use function::FunctionCompiler;
 pub(crate) use jump_control::JumpControlInfo;
+#[cfg(test)]
+pub(crate) use late::COMPILED;
+pub(crate) use late::LateFunction;
 pub(crate) use register::*;
 
 pub(crate) trait ToJsString {
@@ -2791,6 +2795,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             global_fns: self.global_fns.into_boxed_slice(),
             global_vars: self.global_vars.into_boxed_slice(),
             debug_id: CodeBlock::get_next_codeblock_id(),
+            late: None,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }

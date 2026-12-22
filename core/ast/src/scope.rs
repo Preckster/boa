@@ -439,6 +439,10 @@ impl Scope {
         let mut current = self;
         loop {
             if let Some(binding) = current.inner.bindings.borrow_mut().find_mut(key) {
+                let context = &current.inner.context;
+                if current.inner.unique_id < context.compiled_before.get() && !binding.escapes() {
+                    context.missed.set(true);
+                }
                 binding.flags.insert(BindingFlags::ACCESSED);
                 if crossed_function_border || eval_or_with {
                     binding.flags.insert(BindingFlags::ESCAPES);
@@ -454,6 +458,17 @@ impl Scope {
                 return;
             }
         }
+    }
+
+    /// Runs `analyze` on a function in this scope, whose own code is compiled already. Gives also whether
+    /// the function used a variable from outside that no other function was expected to use.
+    pub(crate) fn analyze_late<T>(&self, analyze: impl FnOnce() -> T) -> (T, bool) {
+        let context = &self.inner.context;
+        context.compiled_before.set(context.unique_id_ctr.get() + 1);
+        context.missed.set(false);
+        let result = analyze();
+        context.compiled_before.set(0);
+        (result, context.missed.get())
     }
 
     /// Escape enclosing function environment's `this`.
@@ -606,6 +621,13 @@ struct ScopeContext {
     ///
     /// Only used in the root scope.
     unique_id_ctr: Cell<u32>,
+
+    /// While a function is analysed late: the unique ID of its first scope. The scopes with smaller ones
+    /// belong to code that is compiled already.
+    compiled_before: Cell<u32>,
+
+    /// Such a function used a variable of that code that the code keeps in a register.
+    missed: Cell<bool>,
 }
 
 impl ScopeContext {
