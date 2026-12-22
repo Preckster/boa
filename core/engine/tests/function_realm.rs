@@ -25,7 +25,7 @@ fn a_function_has_the_realm_that_made_it() -> JsResult<()> {
     let second = context.create_realm()?;
 
     let function = object_in(&second, "(function () {})", context);
-    assert!(function.get_function_realm(context)? == second);
+    assert_eq!(function.get_function_realm(context)?, second);
 
     // The wrappers are made in the first realm, around the function of the second.
     context
@@ -49,7 +49,7 @@ fn an_object_that_is_no_function_gives_the_current_realm() -> JsResult<()> {
     let second = context.create_realm()?;
 
     let object = object_in(&second, "({})", context);
-    assert!(object.get_function_realm(context)? == first);
+    assert_eq!(object.get_function_realm(context)?, first);
     Ok(())
 }
 
