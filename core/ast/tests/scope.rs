@@ -343,3 +343,21 @@ fn a_scope_with_many_bindings_finds_each_of_them() {
     assert!(!outer.get_binding_reference(&name(30)).unwrap().local());
     assert!(outer.get_binding_reference(&name(29)).unwrap().local());
 }
+
+#[cfg(feature = "annex-b")]
+#[test]
+fn a_var_is_set_in_the_function_and_not_in_a_block() {
+    let global = Scope::new_global();
+    let function = Scope::new(global, true);
+    let block = Scope::new(function.clone(), false);
+    let name = JsString::from("f");
+    let _ = function.create_mutable_binding(JsString::from("other"), true);
+    let _ = function.create_mutable_binding(name.clone(), true);
+    let _ = block.create_mutable_binding(name.clone(), false);
+
+    let set = block.set_mutable_binding(name.clone()).unwrap();
+    assert_eq!(set.locator().unique_scope_id(), block.unique_id());
+    let set = block.set_mutable_binding_var(name).unwrap();
+    assert_eq!(set.locator().unique_scope_id(), function.unique_id());
+    assert_eq!(set.locator().binding_index(), 1);
+}
