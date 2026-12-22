@@ -17,7 +17,10 @@
 
 use crate::{
     Context, JsResult, JsString, JsValue, NativeFunction,
-    builtins::{BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject},
+    builtins::{
+        BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject,
+        function::OrdinaryFunction,
+    },
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
     js_string,
@@ -93,7 +96,17 @@ impl IntrinsicObject for ThrowTypeError {
             let mut obj = obj
                 .downcast_mut::<NativeFunctionObject>()
                 .expect("`%ThrowTypeError%` must be a function");
-            obj.f = NativeFunction::from_fn_ptr(|_, _, _| {
+            obj.f = NativeFunction::from_fn_ptr(|this, _, _| {
+                // This function is also the getter and the setter of `caller` and `arguments` of
+                // `Function.prototype`. For a function that is not strict SpiderMonkey and V8 do not
+                // throw: a read gives `null` here (nothing tracks the caller) and a write does nothing.
+                if this.as_object().is_some_and(|object| {
+                    object
+                        .downcast_ref::<OrdinaryFunction>()
+                        .is_some_and(|function| function.has_unrestricted_caller())
+                }) {
+                    return Ok(JsValue::null());
+                }
                 Err(JsNativeError::typ()
                     .with_message(
                         "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode \
