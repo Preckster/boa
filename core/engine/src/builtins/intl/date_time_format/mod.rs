@@ -52,7 +52,10 @@ use icu_datetime::{
 };
 use icu_decimal::preferences::NumberingSystem;
 use icu_decimal::provider::DecimalSymbolsV1;
-use icu_locale::{Locale, extensions::unicode::Value};
+use icu_locale::{
+    Locale,
+    extensions::unicode::{Value, key},
+};
 use icu_time::{
     TimeZoneInfo, ZonedDateTime,
     zone::{IanaParser, models::Base},
@@ -763,13 +766,27 @@ pub(crate) fn create_date_time_format(
 
     // ResolveOptions 8. Let resolution be ResolveLocale(constructor.[[AvailableLocales]], requestedLocales,
     // opt, constructor.[[RelevantExtensionKeys]], localeData).
-    let resolved_locale = resolve_locale::<DateTimeFormat>(
+    let mut resolved_locale = resolve_locale::<DateTimeFormat>(
         requested_locales,
         &mut intl_options,
         context.intl_provider(),
     )?;
 
-    // TODO: The resolved calendar, numbering system, and hour cycle should come from
+    // `hour12` overrides `hourCycle` and the `-u-hc` of the locale.
+    if let Some(hour_12) = hour_12 {
+        resolved_locale
+            .extensions
+            .unicode
+            .keywords
+            .remove(key!("hc"));
+        intl_options.preferences.hour_cycle = Some(if hour_12 {
+            IcuHourCycle::H12
+        } else {
+            IcuHourCycle::H23
+        });
+    }
+
+    // TODO: The resolved calendar and numbering system should come from
     // the ICU4X locale resolution result, not hardcoded defaults. However, ICU4X does
     // not yet expose getters for these computed values on DateTimeFormatter.
     // This means e.g. `new Intl.DateTimeFormat("ar").resolvedOptions().numberingSystem`
@@ -777,7 +794,8 @@ pub(crate) fn create_date_time_format(
     // Tracked at: unicode-org/icu4x#5868
     if intl_options.preferences.calendar_algorithm.is_none() {
         intl_options.preferences.calendar_algorithm = CalendarAlgorithm::try_from(
-            &Value::try_from_str("gregory").expect("'gregory' is a valid BCP 47 value"),
+            &Value::try_from_str(default_calendar(&resolved_locale, context)?)
+                .expect("the default calendars are valid BCP 47 values"),
         )
         .ok();
     }
@@ -785,13 +803,6 @@ pub(crate) fn create_date_time_format(
     if intl_options.preferences.numbering_system.is_none() {
         intl_options.preferences.numbering_system = NumberingSystem::try_from(
             Value::try_from_str("latn").expect("'latn' is a valid BCP 47 value"),
-        )
-        .ok();
-    }
-
-    if intl_options.preferences.hour_cycle.is_none() {
-        intl_options.preferences.hour_cycle = IcuHourCycle::try_from(
-            &Value::try_from_str("h12").expect("'h12' is a valid BCP 47 value"),
         )
         .ok();
     }
@@ -803,7 +814,8 @@ pub(crate) fn create_date_time_format(
     // 10. Set (deferred) dateTimeFormat.[[NumberingSystem]] to r.[[nu]].
     // 11. Let (deferred) resolvedLocaleData be r.[[LocaleData]].
 
-    // TODO: Handle hour12 and hc
+    // Steps 12 to 14: what the options and the locale ask for is above; where they ask for
+    // nothing, ICU4X takes the hour cycle of the locale.
     // 12. If hour12 is true, then
     // a. Let hc be resolvedLocaleData.[[hourCycle12]].
     // 13. Else if hour12 is false, then
@@ -958,12 +970,18 @@ pub(crate) fn create_date_time_format(
     // 33. If bestFormat has a field [[hour]], then
     // a. Set dateTimeFormat.[[HourCycle]] to hc.
     // 34. Return dateTimeFormat.
+    // The resolved locale has only the keywords that came with it, so what the options and the
+    // defaults chose is given to ICU4X here.
+    let mut formatter_preferences = DateTimeFormatterPreferences::from(&resolved_locale);
+    formatter_preferences.hour_cycle = intl_options.preferences.hour_cycle;
+    formatter_preferences.calendar_algorithm = intl_options.preferences.calendar_algorithm;
     let formatter = DateTimeFormatter::try_new_with_buffer_provider(
         context.intl_provider().erased_provider(),
-        resolved_locale.clone().into(),
+        formatter_preferences,
         fieldset,
     )
     .map_err(|e| JsNativeError::range().with_message(format!("failed to load formatter: {e}")))?;
+    let hour_cycle = pattern_hour_cycle(&formatter, &time_zone)?;
 
     // A date of numeric year, month and day takes the pattern of the skeleton that SpiderMonkey and V8
     // use, which ICU4X has no way to ask for (`numeric_date.rs`). Only for the Gregorian calendar, the
@@ -992,7 +1010,7 @@ pub(crate) fn create_date_time_format(
                     Some(
                         DateTimeFormatter::try_new_with_buffer_provider(
                             provider,
-                            resolved_locale.clone().into(),
+                            formatter_preferences,
                             fieldset,
                         )
                         .ok()?,
@@ -1018,7 +1036,7 @@ pub(crate) fn create_date_time_format(
         locale: resolved_locale,
         calendar_algorithm: intl_options.preferences.calendar_algorithm,
         numbering_system: intl_options.preferences.numbering_system,
-        hour_cycle: intl_options.preferences.hour_cycle,
+        hour_cycle,
         date_style,
         time_style,
         fractional_second_digits: format_options.fractional_second_digits(),
@@ -1029,6 +1047,50 @@ pub(crate) fn create_date_time_format(
         bound_format: None,
         resolved_options: None,
     })
+}
+
+/// The calendar of a locale that names none: the first of `calendarPreferenceData` of CLDR for its
+/// region, which is the Gregorian one everywhere but in Thailand, Iran and Afghanistan.
+fn default_calendar(locale: &Locale, context: &mut Context) -> JsResult<&'static str> {
+    let mut id = locale.id.clone();
+    context.intl_provider().locale_expander()?.maximize(&mut id);
+    Ok(
+        match id.region.as_ref().map(icu_locale::subtags::Region::as_str) {
+            Some("TH") => "buddhist",
+            Some("IR" | "AF") => "persian",
+            _ => "gregory",
+        },
+    )
+}
+
+/// The hour cycle of the pattern that the formatter takes, or `None` if it writes no hour.
+fn pattern_hour_cycle(
+    formatter: &DateTimeFormatter<CompositeFieldSet>,
+    time_zone: &FormatTimeZone,
+) -> JsResult<Option<IcuHourCycle>> {
+    // Any date and time: the pattern of a `DateTimeFormat` does not depend on them.
+    let dt = ToLocalTime::from_local_epoch_milliseconds(0.0)?.to_formattable_datetime()?;
+    let zdt = ZonedDateTime {
+        date: dt.date,
+        time: dt.time,
+        zone: time_zone.to_time_zone_info().at_date_time_iso(dt),
+    };
+    let pattern = formatter
+        .format(&zdt)
+        .pattern()
+        .write_to_string()
+        .into_owned();
+    // The letters between apostrophes are text.
+    Ok(pattern
+        .split('\'')
+        .step_by(2)
+        .flat_map(str::chars)
+        .find_map(|c| match c {
+            'K' => Some(IcuHourCycle::H11),
+            'h' => Some(IcuHourCycle::H12),
+            'H' | 'k' => Some(IcuHourCycle::H23),
+            _ => None,
+        }))
 }
 
 /// Formats a timestamp (epoch milliseconds) using the given [`DateTimeFormat`] internals.
@@ -1208,6 +1270,14 @@ fn best_fit_date_time_format(format_options: &FormatOptions) -> JsResult<Composi
     // A numeric year is the year in full (`1/15/2020`), not the two digits that the short pattern has.
     if format_options.has_numeric_year() {
         builder.year_style = Some(YearStyle::Full);
+    }
+    // The year alone has its two digits only in the short length.
+    if format_options.has_two_digit_year() && builder.date_fields == Some(DateFields::Y) {
+        builder.length = builder.length.or(Some(Length::Short));
+    }
+    // An era that is asked for is written with every year.
+    if format_options.has_era() && format_options.has_year() {
+        builder.year_style = Some(YearStyle::WithEra);
     }
     builder
         .build_composite()
