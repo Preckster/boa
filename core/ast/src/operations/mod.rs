@@ -221,10 +221,10 @@ where
         // `ComputedPropertyContains`: https://tc39.es/ecma262/#sec-static-semantics-computedpropertycontains
         fn visit_class_element(&mut self, node: &'ast ClassElement) -> ControlFlow<Self::BreakTy> {
             match node {
+                // The text that a direct `eval` runs can read the bindings around the class,
+                // wherever in the class the call is.
                 ClassElement::MethodDefinition(m) => {
-                    if self.0 == ContainsSymbol::DirectEval {
-                        return ControlFlow::Continue(());
-                    }
+                    self.visit_contains_eval(m.contains_direct_eval())?;
 
                     if let ClassElementName::PropertyName(name) = m.name() {
                         name.visit_with(self)
@@ -232,6 +232,7 @@ where
                         ControlFlow::Continue(())
                     }
                 }
+                _ if self.0 == ContainsSymbol::DirectEval => node.visit_with(self),
                 ClassElement::FieldDefinition(field)
                 | ClassElement::StaticFieldDefinition(field) => field.name.visit_with(self),
                 _ => ControlFlow::Continue(()),
@@ -243,9 +244,7 @@ where
             node: &'ast PropertyDefinition,
         ) -> ControlFlow<Self::BreakTy> {
             if let PropertyDefinition::MethodDefinition(m) = node {
-                if self.0 == ContainsSymbol::DirectEval {
-                    return ControlFlow::Continue(());
-                }
+                self.visit_contains_eval(m.contains_direct_eval())?;
 
                 if self.0 == ContainsSymbol::MethodDefinition {
                     return ControlFlow::Break(());

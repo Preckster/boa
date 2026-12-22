@@ -87,6 +87,14 @@ where
     }
 }
 
+/// The text that a direct `eval` runs can read the name of a function expression, which no
+/// identifier in the tree shows. A name that stays local gets no environment at run time.
+fn escape_name_scope(name_scope: Option<&Scope>, contains_direct_eval: bool) {
+    if contains_direct_eval && let Some(scope) = name_scope {
+        scope.escape_all_bindings();
+    }
+}
+
 struct BindingEscapeAnalyzer<'interner> {
     scope: Scope,
     direct_eval: bool,
@@ -319,6 +327,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         &mut self,
         node: &'ast mut FunctionExpression,
     ) -> ControlFlow<Self::BreakTy> {
+        escape_name_scope(node.name_scope.as_ref(), node.contains_direct_eval);
         self.visit_function_like(
             &mut node.parameters,
             &mut node.body,
@@ -331,6 +340,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         &mut self,
         node: &'ast mut GeneratorExpression,
     ) -> ControlFlow<Self::BreakTy> {
+        escape_name_scope(node.name_scope.as_ref(), node.contains_direct_eval);
         self.visit_function_like(
             &mut node.parameters,
             &mut node.body,
@@ -343,6 +353,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         &mut self,
         node: &'ast mut AsyncFunctionExpression,
     ) -> ControlFlow<Self::BreakTy> {
+        escape_name_scope(node.name_scope.as_ref(), node.contains_direct_eval);
         self.visit_function_like(
             &mut node.parameters,
             &mut node.body,
@@ -355,6 +366,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         &mut self,
         node: &'ast mut AsyncGeneratorExpression,
     ) -> ControlFlow<Self::BreakTy> {
+        escape_name_scope(node.name_scope.as_ref(), node.contains_direct_eval);
         self.visit_function_like(
             &mut node.parameters,
             &mut node.body,
