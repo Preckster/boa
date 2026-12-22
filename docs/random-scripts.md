@@ -9,7 +9,7 @@ There are three kinds of run:
 - **expressions**: one expression in some context, parsed and printed back (the grammar);
 - **programs**: names, bindings, `eval`, `with`, closures and classes, run with limits on loops and
   recursion;
-- **late**: the same programs, each run with and without `Context::set_late_functions(true)`; a program
+- **late**: the same programs, each run twice with and twice without `Context::set_late_functions(true)`; a program
   that does not give the same both times counts as a panic.
 
 The short run is part of the ordinary tests (3,000 scripts of each kind):

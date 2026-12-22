@@ -46,6 +46,12 @@ fn a_function_is_compiled_at_its_first_call_and_once() {
             0,
         ),
         ("function f() { return eval('1'); } f();", 0),
+        // An `eval` can add variables to the function that it is in, and not to the one around that.
+        ("function f() { eval('var a'); function g() {} g(); } f();", 0),
+        (
+            "(function () { function g() { eval('var a'); } function h() {} g(); h(); })();",
+            1,
+        ),
         // The check refuses the script (`let` as a variable), so the parser reads all of it.
         ("var let = 1; let; function f() { return 1; } f();", 0),
     ] {
@@ -164,6 +170,20 @@ fn direct_eval_reaches_the_variables_around_a_function() {
         "var x = 1; function f() { var x = 2; return (0, eval)('x'); } f() === 1",
         "typeof (function f() { 'use strict'; return eval('() => f'); })()() === 'function'",
     ]);
+}
+
+/// What a name means may not depend on whether an `eval` ran before the function was first called.
+#[test]
+fn a_variable_that_an_eval_adds_belongs_to_one_call() {
+    let f = "var x = 'out'; function f(e) { if (e) eval('var x = 1'); return () => { return typeof x; }; }";
+    let scripts = [
+        "f(1)() + f(0)() === 'numberstring'",
+        "f(0)() + f(1)() === 'stringnumber'",
+        "const a = f(0), b = f(1); b() + a() === 'numberstring'",
+        "const a = f(1), b = f(0); b() + a() === 'stringnumber'",
+    ]
+    .map(|calls| format!("{f} {calls}"));
+    all_true(&scripts.each_ref().map(String::as_str));
 }
 
 #[test]

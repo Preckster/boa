@@ -385,7 +385,8 @@ enum Kind {
     Expression,
     /// A program about names (bindings, `eval`, `with`, closures, classes). It is run.
     Program,
-    /// The same programs, run with and without `Context::set_late_functions`: both give the same.
+    /// The same programs, each run twice with and twice without `Context::set_late_functions`: both
+    /// give the same. The second time the functions are parsed already.
     Late,
 }
 
@@ -415,7 +416,7 @@ fn parse(source: &str) -> String {
     }
 }
 
-fn run(source: &str, late: bool) -> String {
+fn run(source: &str, late: bool, times: usize) -> String {
     let context = &mut Context::default();
     context.set_late_functions(late);
     context.runtime_limits_mut().set_loop_iteration_limit(5000);
@@ -424,12 +425,18 @@ fn run(source: &str, late: bool) -> String {
         Ok(script) => script,
         Err(e) => return format!("syntax {e}"),
     };
-    match script.evaluate(context) {
-        Ok(value) => format!("ran {}", value.display()),
-        // Some panics are caught inside the engine and come out as an error.
-        Err(e) if matches!(e.as_engine(), Some(EngineError::Panic(_))) => format!("PANIC {e}"),
-        Err(e) => format!("threw {e}"),
+    let mut all = Vec::new();
+    for _ in 0..times {
+        all.push(match script.evaluate(context) {
+            Ok(value) => format!("ran {}", value.display()),
+            // Some panics are caught inside the engine and come out as an error.
+            Err(e) if matches!(e.as_engine(), Some(EngineError::Panic(_))) => {
+                return format!("PANIC {e}");
+            }
+            Err(e) => format!("threw {e}"),
+        });
     }
+    all.join(" then ")
 }
 
 thread_local! {
@@ -440,9 +447,9 @@ thread_local! {
 fn outcome(kind: Kind, source: &str) -> String {
     catch_unwind(AssertUnwindSafe(|| match kind {
         Kind::Expression => parse(source),
-        Kind::Program => run(source, false),
+        Kind::Program => run(source, false, 1),
         Kind::Late => {
-            let (now, late) = (run(source, false), run(source, true));
+            let (now, late) = (run(source, false, 2), run(source, true, 2));
             if now == late {
                 late
             } else {
