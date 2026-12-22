@@ -973,15 +973,32 @@ pub(crate) fn create_date_time_format(
     // The resolved locale has only the keywords that came with it, so what the options and the
     // defaults chose is given to ICU4X here.
     let mut formatter_preferences = DateTimeFormatterPreferences::from(&resolved_locale);
-    formatter_preferences.hour_cycle = intl_options.preferences.hour_cycle;
     formatter_preferences.calendar_algorithm = intl_options.preferences.calendar_algorithm;
-    let formatter = DateTimeFormatter::try_new_with_buffer_provider(
-        context.intl_provider().erased_provider(),
-        formatter_preferences,
-        fieldset,
-    )
-    .map_err(|e| JsNativeError::range().with_message(format!("failed to load formatter: {e}")))?;
-    let hour_cycle = pattern_hour_cycle(&formatter, &time_zone)?;
+    // The hour cycle is named only where the pattern of the locale has another one: with one named,
+    // ICU4X takes another pattern for some sets of fields, such as a weekday with a time
+    // (`Wednesday at 9:04 PM` for `Wednesday 9:04 PM`).
+    let asked = intl_options
+        .preferences
+        .hour_cycle
+        .or(formatter_preferences.hour_cycle);
+    formatter_preferences.hour_cycle = None;
+    let new_formatter = |preferences| {
+        DateTimeFormatter::try_new_with_buffer_provider(
+            context.intl_provider().erased_provider(),
+            preferences,
+            fieldset,
+        )
+        .map_err(|e| JsNativeError::range().with_message(format!("failed to load formatter: {e}")))
+    };
+    let mut formatter = new_formatter(formatter_preferences)?;
+    let mut hour_cycle = pattern_hour_cycle(&formatter, &time_zone)?;
+    if let (Some(asked), Some(of_locale)) = (asked, hour_cycle)
+        && asked != of_locale
+    {
+        formatter_preferences.hour_cycle = Some(asked);
+        formatter = new_formatter(formatter_preferences)?;
+        hour_cycle = pattern_hour_cycle(&formatter, &time_zone)?;
+    }
 
     // A date of numeric year, month and day takes the pattern of the skeleton that SpiderMonkey and V8
     // use, which ICU4X has no way to ask for (`numeric_date.rs`). Only for the Gregorian calendar, the

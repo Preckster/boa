@@ -888,6 +888,12 @@ fn dtf_hour_cycle() {
         ("de-DE", "{ hour: 'numeric' }", "h23 false"),
         ("en-US", "{ hour: 'numeric', hour12: false }", "h23 false"),
         ("de-DE", "{ timeStyle: 'short', hour12: true }", "h12 true"),
+        // The pattern of sv has the text `kl.`, whose letters are not those of an hour.
+        (
+            "sv-SE",
+            "{ weekday: 'long', hour: 'numeric', minute: 'numeric', hour12: true }",
+            "h12 true",
+        ),
         ("en-US", "{}", "undefined undefined"),
     ];
     for (locale, options, expected) in cases {
@@ -899,6 +905,28 @@ fn dtf_hour_cycle() {
             crate::JsString::from(expected),
         )]);
     }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_hour_cycle_of_the_locale_keeps_the_pattern() {
+    assert_formats(&[
+        (
+            "en-US",
+            "{ weekday: 'long', hour: 'numeric', minute: 'numeric', hour12: true }",
+            "Wednesday 9:04 PM",
+        ),
+        (
+            "en-US",
+            "{ weekday: 'short', hour: 'numeric', hour12: true }",
+            "Wed 9 PM",
+        ),
+        (
+            "de-DE",
+            "{ weekday: 'long', hour: 'numeric', minute: 'numeric', hour12: false }",
+            "Mittwoch, 21:04",
+        ),
+    ]);
 }
 
 #[cfg(feature = "intl_bundled")]
@@ -934,6 +962,8 @@ fn dtf_era_and_two_digit_year() {
         ("en-US", "{ era: 'long', year: 'numeric' }", "2020 AD"),
         ("en-US", "{ year: '2-digit' }", "20"),
         ("de-DE", "{ year: '2-digit' }", "20"),
+        // An era alone does not add a year.
+        ("en-US", "{ era: 'short', month: 'long' }", "January"),
         ("en-US", "{ year: 'numeric' }", "2020"),
     ]);
 }
