@@ -47,7 +47,10 @@ fn a_function_is_compiled_at_its_first_call_and_once() {
         ),
         ("function f() { return eval('1'); } f();", 0),
         // An `eval` can add variables to the function that it is in, and not to the one around that.
-        ("function f() { eval('var a'); function g() {} g(); } f();", 0),
+        (
+            "function f() { eval('var a'); function g() {} g(); } f();",
+            0,
+        ),
         (
             "(function () { function g() { eval('var a'); } function h() {} g(); h(); })();",
             1,
