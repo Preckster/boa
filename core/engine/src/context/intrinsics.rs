@@ -177,6 +177,8 @@ pub struct StandardConstructors {
     #[cfg(feature = "intl")]
     display_names: StandardConstructor,
     #[cfg(feature = "intl")]
+    duration_format: StandardConstructor,
+    #[cfg(feature = "intl")]
     list_format: StandardConstructor,
     #[cfg(feature = "intl")]
     relative_time_format: StandardConstructor,
@@ -276,6 +278,8 @@ impl Default for StandardConstructors {
             collator: StandardConstructor::default(),
             #[cfg(feature = "intl")]
             display_names: StandardConstructor::default(),
+            #[cfg(feature = "intl")]
+            duration_format: StandardConstructor::default(),
             #[cfg(feature = "intl")]
             list_format: StandardConstructor::default(),
             #[cfg(feature = "intl")]
@@ -915,6 +919,19 @@ impl StandardConstructors {
     #[cfg(feature = "intl")]
     pub const fn display_names(&self) -> &StandardConstructor {
         &self.display_names
+    }
+
+    /// Returns the `Intl.DurationFormat` constructor.
+    ///
+    /// More information:
+    ///  - [ECMAScript reference][spec]
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-intl-durationformat-constructor
+    #[inline]
+    #[must_use]
+    #[cfg(feature = "intl")]
+    pub const fn duration_format(&self) -> &StandardConstructor {
+        &self.duration_format
     }
 
     /// Returns the `Intl.RelativeTimeFormat` constructor.
