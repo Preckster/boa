@@ -210,7 +210,7 @@ fn nf_nan_and_infinity() {
         (
             "ru-RU",
             "{ style: 'unit', unit: 'kilometer', unitDisplay: 'long' }",
-            "не число километра|∞ километра|-∞ километра",
+            "не\u{a0}число километра|∞ километра|-∞ километра",
         ),
         ("en-US", "{ notation: 'compact' }", "NaN|∞|-∞"),
         ("en-US", "{ minimumIntegerDigits: 3 }", "NaN|∞|-∞"),
@@ -218,6 +218,9 @@ fn nf_nan_and_infinity() {
         ("en-US", "{ signDisplay: 'exceptZero' }", "NaN|+∞|-∞"),
         ("en-US", "{ signDisplay: 'negative' }", "NaN|∞|-∞"),
         ("en-US", "{ signDisplay: 'never' }", "NaN|∞|∞"),
+        ("ar", "{}", "ليس\u{a0}رقمًا|∞|\u{200e}-∞"),
+        ("kk-Arab", "{}", "سان\u{a0}ەمەس|∞|-∞"),
+        ("kk", "{}", "сан\u{a0}емес|∞|-∞"),
         ("zh-TW", "{}", "非數值|∞|-∞"),
         ("zh-CN", "{}", "NaN|∞|-∞"),
         ("fi-FI", "{}", "epäluku|∞|−∞"),
