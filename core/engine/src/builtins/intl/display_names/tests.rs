@@ -1,6 +1,6 @@
 use indoc::indoc;
 
-use crate::{JsNativeErrorKind, JsValue, TestAction, js_string, run_test_actions};
+use crate::{JsNativeErrorKind, TestAction, js_string, run_test_actions};
 
 /// Helpers of the tests: `of(locale, type, code, options)`.
 const HELPERS: &str = indoc! {r#"
@@ -15,8 +15,7 @@ const HELPERS: &str = indoc! {r#"
 
 /// The text that SpiderMonkey gives for `actual`.
 fn text(actual: &'static str, expected: &str) -> TestAction {
-    let expected = JsValue::from(js_string!(expected));
-    TestAction::assert_with_op(actual, move |value, _| value == expected)
+    TestAction::assert_eq(actual, js_string!(expected))
 }
 
 #[test]
@@ -42,7 +41,10 @@ fn display_names_languages() {
             "Catalan (Valencian) | Hebrew | xx-YY | en-Qaaa | und",
         ),
         // A name with parentheses has brackets inside the parentheses of the pattern.
-        text(r#"of("en", "language", "en-MM")"#, "English (Myanmar [Burma])"),
+        text(
+            r#"of("en", "language", "en-MM")"#,
+            "English (Myanmar [Burma])",
+        ),
         text(
             r#"each("zh-TW", "language", ["en-US", "de"])"#,
             "英文（美國） | 德文",
@@ -66,7 +68,10 @@ fn display_names_regions_and_scripts() {
             r#"each("en", "region", ["US", "HK"], { style: "narrow" })"#,
             "US | Hong Kong",
         ),
-        text(r#"each("de", "region", ["AT", "CH"])"#, "Österreich | Schweiz"),
+        text(
+            r#"each("de", "region", ["AT", "CH"])"#,
+            "Österreich | Schweiz",
+        ),
         // A locale that has few names of its own takes the others from its parent.
         text(r#"of("de-AT", "region", "DE")"#, "Deutschland"),
         text(
@@ -142,9 +147,8 @@ fn display_names_locales_and_options() {
 
 #[test]
 fn display_names_errors() {
-    let type_error = |code, message| {
-        TestAction::assert_native_error(code, JsNativeErrorKind::Type, message)
-    };
+    let type_error =
+        |code, message| TestAction::assert_native_error(code, JsNativeErrorKind::Type, message);
     run_test_actions([
         type_error(
             r#"new Intl.DisplayNames("en")"#,

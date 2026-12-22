@@ -476,9 +476,8 @@ impl DisplayNames {
             .as_ref()
             .and_then(|object| object.downcast_ref::<Self>())
             .ok_or_else(|| {
-                JsNativeError::typ().with_message(
-                    "`resolvedOptions` can only be called on a `DisplayNames` object",
-                )
+                JsNativeError::typ()
+                    .with_message("`resolvedOptions` can only be called on a `DisplayNames` object")
             })?;
 
         let options = context
