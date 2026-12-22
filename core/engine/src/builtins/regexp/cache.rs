@@ -12,6 +12,8 @@ use crate::JsString;
 #[derive(Debug, Default)]
 pub(crate) struct RegExpCache {
     matchers: FxHashMap<(JsString, u8), Rc<Regex>>,
+    /// The length of all patterns in `matchers`.
+    pattern_units: usize,
     /// The last long text, and the same with 16 bits for each character. Until the end of the job.
     input: Option<(JsString, Rc<[u16]>)>,
 }
@@ -21,6 +23,8 @@ impl RegExpCache {
     const MATCHERS_MAX: usize = 256;
     /// A longer pattern is not kept.
     const PATTERN_MAX: usize = 1 << 14;
+    /// When all patterns together would be longer, the next one starts over: a matcher is larger than its pattern.
+    const PATTERN_UNITS_MAX: usize = 1 << 16;
     /// A shorter text is not kept, so that a use of one does not drop the long text of the loop around it.
     const INPUT_MIN: usize = 256;
 
@@ -44,9 +48,15 @@ impl RegExpCache {
         }
         let matcher = Rc::new(compile()?);
         if pattern.len() <= Self::PATTERN_MAX {
-            if self.matchers.len() >= Self::MATCHERS_MAX {
+            if self.matchers.len() >= Self::MATCHERS_MAX
+                || self.pattern_units + pattern.len() > Self::PATTERN_UNITS_MAX
+            {
                 self.matchers.clear();
+                self.pattern_units = 0;
             }
+            self.pattern_units += pattern.len();
+            // A copy: `pattern` can be a part of a long text, and would keep all of it.
+            let key = (JsString::from(pattern.as_str()), flags.bits());
             self.matchers.insert(key, matcher.clone());
         }
         Ok(matcher)
@@ -153,5 +163,43 @@ mod tests {
                 .unwrap();
             assert!(cache.matchers.len() <= RegExpCache::MATCHERS_MAX);
         }
+    }
+
+    #[test]
+    fn long_patterns_together_are_limited() {
+        let mut cache = RegExpCache::default();
+        let most = RegExpCache::PATTERN_UNITS_MAX / RegExpCache::PATTERN_MAX;
+        for i in 0..3 * most {
+            let pattern = format!("{i:0>width$}", width = RegExpCache::PATTERN_MAX);
+            cache
+                .matcher(
+                    &JsString::from(pattern.as_str()),
+                    RegExpFlags::empty(),
+                    || Regex::new("a"),
+                )
+                .unwrap();
+            assert_eq!(cache.matchers.len(), i % most + 1);
+            assert_eq!(
+                cache.pattern_units,
+                cache.matchers.len() * RegExpCache::PATTERN_MAX
+            );
+        }
+    }
+
+    #[test]
+    fn a_pattern_does_not_keep_the_text_it_is_a_part_of() {
+        let mut cache = RegExpCache::default();
+        let text = JsString::from("ab".repeat(1000).as_str());
+        let pattern = text.get_expect(..100);
+        // The part refers to the text, or this test shows nothing.
+        assert_eq!(text.refcount(), Some(2));
+        let mut get = || {
+            cache
+                .matcher(&pattern, RegExpFlags::empty(), || Regex::new("a"))
+                .unwrap()
+        };
+        assert!(Rc::ptr_eq(&get(), &get()));
+        drop(pattern);
+        assert_eq!(text.refcount(), Some(1));
     }
 }

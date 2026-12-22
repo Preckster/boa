@@ -186,6 +186,8 @@ fn one_pattern_in_many_objects() {
         TestAction::assert("make('i').test('A1')"),
         TestAction::assert("!make('').test('a\\n')"),
         TestAction::assert("make('s').test('a\\n')"),
+        TestAction::assert("!new RegExp('^b').test('a\\nb')"),
+        TestAction::assert("new RegExp('^b', 'm').test('a\\nb')"),
         TestAction::assert_eq("make('').exec('a\\u{1f600}')[0].length", 2),
         TestAction::assert_eq("make('u').exec('a\\u{1f600}')[0].length", 3),
         TestAction::assert("make('').exec('ab').indices === undefined"),
