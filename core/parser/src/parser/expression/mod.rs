@@ -52,63 +52,6 @@ pub(in crate::parser) use {
     },
 };
 
-/// Generates an expression parser for a number of expressions whose production rules are of the following pattern.
-///
-/// ```text
-/// <TargetExpression>[allowed_identifiers]
-///     => <InnerExpression>[?allowed_identifiers]
-///     => <TargetExpression>[?allowed_identifiers] <op1> <InnerExpression>[?allowed_identifiers]
-///     => <TargetExpression>[?allowed_identifiers] <op2> <InnerExpression>[?allowed_identifiers]
-///     ...
-/// ```
-///
-/// This macro has 2 mandatory identifiers:
-///  - The `$name` identifier is the name of the `TargetExpression` struct that the parser will be implemented for.
-///  - The `$lower` identifier is the name of the `InnerExpression` struct according to the pattern above.
-///
-/// A list of punctuators (operands between the `TargetExpression` and `InnerExpression`) are passed as the third parameter.
-///
-/// The fifth parameter is an `Option<InputElement>` which sets the goal symbol to set before parsing (or None to leave it as is).
-macro_rules! expression {
-    ($name:ident, $lower:ident, [$( $op:path ),*], [$( $low_param:ident ),*], $goal:expr ) => {
-        impl<R> TokenParser<R> for $name
-        where
-            R: ReadChar
-        {
-            type Output = FormalParameterListOrExpression;
-
-            fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner)-> ParseResult<Self::Output> {
-
-                if $goal.is_some() {
-                    cursor.set_goal($goal.unwrap());
-                }
-
-                let lhs = $lower::new($( self.$low_param ),*).parse(cursor, interner)?;
-                let FormalParameterListOrExpression::Expression(mut lhs) = lhs else {
-                    return Ok(lhs);
-                };
-
-                while let Some(tok) = cursor.peek(0, interner)? {
-                    match *tok.kind() {
-                        TokenKind::Punctuator(op) if $( op == $op )||* => {
-                            cursor.advance(interner);
-                            cursor.chain_link()?;
-                            lhs = Binary::new(
-                                op.as_binary_op().expect("Could not get binary operation."),
-                                lhs,
-                                $lower::new($( self.$low_param ),*).parse(cursor, interner)?.try_into_expression()?
-                            ).into();
-                        }
-                        _ => break
-                    }
-                }
-
-                Ok(lhs.into())
-            }
-        }
-    };
-}
-
 /// Expression parsing.
 ///
 /// More information:
@@ -255,9 +198,8 @@ where
     type Output = FormalParameterListOrExpression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        let current_node =
-            BitwiseORExpression::new(self.allow_in, self.allow_yield, self.allow_await)
-                .parse(cursor, interner)?;
+        let current_node = BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+            .parse(cursor, interner)?;
         let FormalParameterListOrExpression::Expression(mut current_node) = current_node else {
             return Ok(current_node);
         };
@@ -279,7 +221,7 @@ where
                     cursor.chain_link()?;
                     previous = PreviousExpr::Logical;
                     let rhs =
-                        BitwiseORExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+                        BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
                             .parse(cursor, interner)?
                             .try_into_expression()?;
 
@@ -325,7 +267,7 @@ where
                     cursor.chain_link()?;
                     previous = PreviousExpr::Coalesce;
                     let rhs =
-                        BitwiseORExpression::new(self.allow_in, self.allow_yield, self.allow_await)
+                        BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
                             .parse(cursor, interner)?
                             .try_into_expression()?;
                     current_node =
@@ -339,408 +281,207 @@ where
     }
 }
 
-/// Parses a bitwise `OR` expression.
+/// How strongly an operator with two sides binds, from `|` to `*`. The names are those of the grammar.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Precedence {
+    BitwiseOr,
+    BitwiseXor,
+    BitwiseAnd,
+    Equality,
+    Relational,
+    Shift,
+    Additive,
+    Multiplicative,
+    /// What is on either side of the strongest of these operators.
+    Operand,
+}
+
+impl Precedence {
+    /// The precedence of `op`, or `None` if it is not an operator of these levels.
+    const fn of(op: Punctuator) -> Option<Self> {
+        Some(match op {
+            Punctuator::Or => Self::BitwiseOr,
+            Punctuator::Xor => Self::BitwiseXor,
+            Punctuator::And => Self::BitwiseAnd,
+            Punctuator::Eq | Punctuator::NotEq | Punctuator::StrictEq | Punctuator::StrictNotEq => {
+                Self::Equality
+            }
+            Punctuator::LessThan
+            | Punctuator::GreaterThan
+            | Punctuator::LessThanOrEq
+            | Punctuator::GreaterThanOrEq => Self::Relational,
+            Punctuator::LeftSh | Punctuator::RightSh | Punctuator::URightSh => Self::Shift,
+            Punctuator::Add | Punctuator::Sub => Self::Additive,
+            Punctuator::Mul | Punctuator::Div | Punctuator::Mod => Self::Multiplicative,
+            _ => return None,
+        })
+    }
+
+    /// The next stronger precedence.
+    const fn stronger(self) -> Self {
+        match self {
+            Self::BitwiseOr => Self::BitwiseXor,
+            Self::BitwiseXor => Self::BitwiseAnd,
+            Self::BitwiseAnd => Self::Equality,
+            Self::Equality => Self::Relational,
+            Self::Relational => Self::Shift,
+            Self::Shift => Self::Additive,
+            Self::Additive => Self::Multiplicative,
+            Self::Multiplicative | Self::Operand => Self::Operand,
+        }
+    }
+}
+
+/// Parses the levels of the grammar from `BitwiseORExpression` down to `MultiplicativeExpression`,
+/// which all are operands with left-associative operators between them.
+///
+/// The grammar has a production for each level, and a parser that follows it goes through all eight
+/// for every operand, though most have no operator next to them. This is one loop instead
+/// (precedence climbing): it reads an operand, then takes each operator that binds at least as
+/// strongly as `weakest`, and reads the right side with a loop for stronger operators only.
 ///
 /// More information:
-///  - [MDN documentation][mdn]
 ///  - [ECMAScript specification][spec]
 ///
-/// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Bitwise_Operators#Bitwise_OR
 /// [spec]: https://tc39.es/ecma262/#prod-BitwiseORExpression
 #[derive(Debug, Clone, Copy)]
-struct BitwiseORExpression {
+struct BinaryExpression {
     allow_in: AllowIn,
     allow_yield: AllowYield,
     allow_await: AllowAwait,
+    /// Operators that bind less strongly than this are left to the caller.
+    weakest: Precedence,
 }
 
-impl BitwiseORExpression {
-    /// Creates a new `BitwiseORExpression` parser.
-    pub(super) fn new<I, Y, A>(allow_in: I, allow_yield: Y, allow_await: A) -> Self
-    where
-        I: Into<AllowIn>,
-        Y: Into<AllowYield>,
-        A: Into<AllowAwait>,
-    {
+impl BinaryExpression {
+    /// Creates a parser for a whole `BitwiseORExpression`.
+    fn new(allow_in: AllowIn, allow_yield: AllowYield, allow_await: AllowAwait) -> Self {
         Self {
-            allow_in: allow_in.into(),
-            allow_yield: allow_yield.into(),
-            allow_await: allow_await.into(),
+            allow_in,
+            allow_yield,
+            allow_await,
+            weakest: Precedence::BitwiseOr,
+        }
+    }
+
+    /// Parses the right side of an operator of the precedence `of`.
+    fn right_side<R: ReadChar>(
+        self,
+        of: Precedence,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::Expression> {
+        Self {
+            weakest: of.stronger(),
+            ..self
+        }
+        .parse(cursor, interner)?
+        .try_into_expression()
+    }
+
+    /// Parses `#name in ShiftExpression`, if that is what comes next.
+    fn private_in<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<Option<ast::Expression>> {
+        let token = cursor.peek(0, interner).or_abrupt()?;
+        let TokenKind::PrivateIdentifier(identifier) = token.kind() else {
+            return Ok(None);
+        };
+        let identifier = *identifier;
+        let identifier_span = token.span();
+        let token = cursor.peek(1, interner).or_abrupt()?;
+        match token.kind() {
+            TokenKind::Keyword((Keyword::In, true)) => Err(Error::general(
+                "Keyword must not contain escaped characters",
+                token.span().start(),
+            )),
+            TokenKind::Keyword((Keyword::In, false)) => {
+                cursor.advance(interner);
+                cursor.chain_link()?;
+                cursor.advance(interner);
+                cursor.chain_link()?;
+
+                let rhs = self.right_side(Precedence::Relational, cursor, interner)?;
+                let name = PrivateName::new(identifier, identifier_span);
+                Ok(Some(BinaryInPrivate::new(name, rhs).into()))
+            }
+            _ => Ok(None),
         }
     }
 }
 
-expression!(
-    BitwiseORExpression,
-    BitwiseXORExpression,
-    [Punctuator::Or],
-    [allow_in, allow_yield, allow_await],
-    None::<InputElement>
-);
-
-/// Parses a bitwise `XOR` expression.
-///
-/// More information:
-///  - [MDN documentation][mdn]
-///  - [ECMAScript specification][spec]
-///
-/// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Bitwise_Operators#Bitwise_XOR
-/// [spec]: https://tc39.es/ecma262/#prod-BitwiseXORExpression
-#[derive(Debug, Clone, Copy)]
-struct BitwiseXORExpression {
-    allow_in: AllowIn,
-    allow_yield: AllowYield,
-    allow_await: AllowAwait,
-}
-
-impl BitwiseXORExpression {
-    /// Creates a new `BitwiseXORExpression` parser.
-    pub(super) fn new<I, Y, A>(allow_in: I, allow_yield: Y, allow_await: A) -> Self
-    where
-        I: Into<AllowIn>,
-        Y: Into<AllowYield>,
-        A: Into<AllowAwait>,
-    {
-        Self {
-            allow_in: allow_in.into(),
-            allow_yield: allow_yield.into(),
-            allow_await: allow_await.into(),
-        }
-    }
-}
-
-expression!(
-    BitwiseXORExpression,
-    BitwiseANDExpression,
-    [Punctuator::Xor],
-    [allow_in, allow_yield, allow_await],
-    None::<InputElement>
-);
-
-/// Parses a bitwise `AND` expression.
-///
-/// More information:
-///  - [MDN documentation][mdn]
-///  - [ECMAScript specification][spec]
-///
-/// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Bitwise_Operators#Bitwise_AND
-/// [spec]: https://tc39.es/ecma262/#prod-BitwiseANDExpression
-#[derive(Debug, Clone, Copy)]
-struct BitwiseANDExpression {
-    allow_in: AllowIn,
-    allow_yield: AllowYield,
-    allow_await: AllowAwait,
-}
-
-impl BitwiseANDExpression {
-    /// Creates a new `BitwiseANDExpression` parser.
-    pub(super) fn new<I, Y, A>(allow_in: I, allow_yield: Y, allow_await: A) -> Self
-    where
-        I: Into<AllowIn>,
-        Y: Into<AllowYield>,
-        A: Into<AllowAwait>,
-    {
-        Self {
-            allow_in: allow_in.into(),
-            allow_yield: allow_yield.into(),
-            allow_await: allow_await.into(),
-        }
-    }
-}
-
-expression!(
-    BitwiseANDExpression,
-    EqualityExpression,
-    [Punctuator::And],
-    [allow_in, allow_yield, allow_await],
-    None::<InputElement>
-);
-
-/// Parses an equality expression.
-///
-/// More information:
-///  - [MDN documentation][mdn]
-///  - [ECMAScript specification][spec]
-///
-/// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Comparison_Operators#Equality_operators
-/// [spec]: https://tc39.es/ecma262/#sec-equality-operators
-#[derive(Debug, Clone, Copy)]
-struct EqualityExpression {
-    allow_in: AllowIn,
-    allow_yield: AllowYield,
-    allow_await: AllowAwait,
-}
-
-impl EqualityExpression {
-    /// Creates a new `EqualityExpression` parser.
-    pub(super) fn new<I, Y, A>(allow_in: I, allow_yield: Y, allow_await: A) -> Self
-    where
-        I: Into<AllowIn>,
-        Y: Into<AllowYield>,
-        A: Into<AllowAwait>,
-    {
-        Self {
-            allow_in: allow_in.into(),
-            allow_yield: allow_yield.into(),
-            allow_await: allow_await.into(),
-        }
-    }
-}
-
-expression!(
-    EqualityExpression,
-    RelationalExpression,
-    [
-        Punctuator::Eq,
-        Punctuator::NotEq,
-        Punctuator::StrictEq,
-        Punctuator::StrictNotEq
-    ],
-    [allow_in, allow_yield, allow_await],
-    None::<InputElement>
-);
-
-/// Parses a relational expression.
-///
-/// More information:
-///  - [MDN documentation][mdn]
-///  - [ECMAScript specification][spec]
-///
-/// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Comparison_Operators#Relational_operators
-/// [spec]: https://tc39.es/ecma262/#sec-relational-operators
-#[derive(Debug, Clone, Copy)]
-struct RelationalExpression {
-    allow_in: AllowIn,
-    allow_yield: AllowYield,
-    allow_await: AllowAwait,
-}
-
-impl RelationalExpression {
-    /// Creates a new `RelationalExpression` parser.
-    pub(super) fn new<I, Y, A>(allow_in: I, allow_yield: Y, allow_await: A) -> Self
-    where
-        I: Into<AllowIn>,
-        Y: Into<AllowYield>,
-        A: Into<AllowAwait>,
-    {
-        Self {
-            allow_in: allow_in.into(),
-            allow_yield: allow_yield.into(),
-            allow_await: allow_await.into(),
-        }
-    }
-}
-
-impl<R> TokenParser<R> for RelationalExpression
+impl<R> TokenParser<R> for BinaryExpression
 where
     R: ReadChar,
 {
     type Output = FormalParameterListOrExpression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        if self.allow_in.0 {
-            let token = cursor.peek(0, interner).or_abrupt()?;
-            if let TokenKind::PrivateIdentifier(identifier) = token.kind() {
-                let identifier = *identifier;
-                let identifier_span = token.span();
-                let token = cursor.peek(1, interner).or_abrupt()?;
-                match token.kind() {
-                    TokenKind::Keyword((Keyword::In, true)) => {
-                        return Err(Error::general(
-                            "Keyword must not contain escaped characters",
-                            token.span().start(),
-                        ));
-                    }
-                    TokenKind::Keyword((Keyword::In, false)) => {
-                        cursor.advance(interner);
-                        cursor.chain_link()?;
-                        cursor.advance(interner);
-                        cursor.chain_link()?;
+        // The strongest operator that may come next. After an operator of one level the grammar goes on
+        // at that level or a weaker one. The right side has taken all that are stronger, but for one
+        // case: `#a in b` is a whole `RelationalExpression`, and `#a in b < c` is an error.
+        let mut strongest = Precedence::Multiplicative;
 
-                        let rhs = ShiftExpression::new(self.allow_yield, self.allow_await)
-                            .parse(cursor, interner)?
-                            .try_into_expression()?;
-
-                        return Ok(BinaryInPrivate::new(
-                            PrivateName::new(identifier, identifier_span),
-                            rhs,
-                        )
-                        .into());
-                    }
-                    _ => {}
+        let private_in = if self.allow_in.0 && self.weakest <= Precedence::Relational {
+            self.private_in(cursor, interner)?
+        } else {
+            None
+        };
+        let mut lhs = if let Some(private_in) = private_in {
+            strongest = Precedence::Equality;
+            private_in
+        } else {
+            cursor.set_goal(InputElement::Div);
+            match ExponentiationExpression::new(self.allow_yield, self.allow_await)
+                .parse(cursor, interner)?
+            {
+                FormalParameterListOrExpression::Expression(lhs) => lhs,
+                parameters @ FormalParameterListOrExpression::FormalParameterList { .. } => {
+                    return Ok(parameters);
                 }
             }
-        }
-
-        let lhs =
-            ShiftExpression::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
-        let FormalParameterListOrExpression::Expression(mut lhs) = lhs else {
-            return Ok(lhs);
         };
 
         while let Some(tok) = cursor.peek(0, interner)? {
-            match *tok.kind() {
-                TokenKind::Punctuator(op)
-                    if op == Punctuator::LessThan
-                        || op == Punctuator::GreaterThan
-                        || op == Punctuator::LessThanOrEq
-                        || op == Punctuator::GreaterThanOrEq =>
+            let (precedence, op) = match *tok.kind() {
+                TokenKind::Punctuator(op) => (Precedence::of(op), op.as_binary_op()),
+                // An `in` that may not be here (the head of a `for`) ends the expression, but not one
+                // that is written with an escape sequence.
+                TokenKind::Keyword((op @ (Keyword::InstanceOf | Keyword::In), escaped))
+                    if escaped || op == Keyword::InstanceOf || self.allow_in.0 =>
                 {
-                    cursor.advance(interner);
-                    cursor.chain_link()?;
-                    lhs = Binary::new(
-                        op.as_binary_op().expect("Could not get binary operation."),
-                        lhs,
-                        ShiftExpression::new(self.allow_yield, self.allow_await)
-                            .parse(cursor, interner)?
-                            .try_into_expression()?,
-                    )
-                    .into();
-                }
-                TokenKind::Keyword((Keyword::InstanceOf | Keyword::In, true)) => {
-                    return Err(Error::general(
-                        "Keyword must not contain escaped characters",
-                        tok.span().start(),
-                    ));
-                }
-                TokenKind::Keyword((op, false))
-                    if op == Keyword::InstanceOf
-                        || (op == Keyword::In && self.allow_in == AllowIn(true)) =>
-                {
-                    cursor.advance(interner);
-                    cursor.chain_link()?;
-                    lhs = Binary::new(
-                        op.as_binary_op().expect("Could not get binary operation."),
-                        lhs,
-                        ShiftExpression::new(self.allow_yield, self.allow_await)
-                            .parse(cursor, interner)?
-                            .try_into_expression()?,
-                    )
-                    .into();
+                    let in_reach = self.weakest <= Precedence::Relational
+                        && Precedence::Relational <= strongest;
+                    if escaped && in_reach {
+                        return Err(Error::general(
+                            "Keyword must not contain escaped characters",
+                            tok.span().start(),
+                        ));
+                    }
+                    (Some(Precedence::Relational), op.as_binary_op())
                 }
                 _ => break,
+            };
+            let Some(precedence) = precedence else {
+                break;
+            };
+            if precedence < self.weakest || precedence > strongest {
+                break;
             }
+
+            cursor.advance(interner);
+            cursor.chain_link()?;
+            let rhs = self.right_side(precedence, cursor, interner)?;
+            let op = op.expect("Could not get binary operation.");
+            lhs = Binary::new(op, lhs, rhs).into();
+            strongest = precedence;
         }
 
         Ok(lhs.into())
     }
 }
-
-/// Parses a bitwise shift expression.
-///
-/// More information:
-///  - [MDN documentation][mdn]
-///  - [ECMAScript specification][spec]
-///
-/// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Bitwise_Operators#Bitwise_shift_operators
-/// [spec]: https://tc39.es/ecma262/#sec-bitwise-shift-operators
-#[derive(Debug, Clone, Copy)]
-struct ShiftExpression {
-    allow_yield: AllowYield,
-    allow_await: AllowAwait,
-}
-
-impl ShiftExpression {
-    /// Creates a new `ShiftExpression` parser.
-    pub(super) fn new<Y, A>(allow_yield: Y, allow_await: A) -> Self
-    where
-        Y: Into<AllowYield>,
-        A: Into<AllowAwait>,
-    {
-        Self {
-            allow_yield: allow_yield.into(),
-            allow_await: allow_await.into(),
-        }
-    }
-}
-
-expression!(
-    ShiftExpression,
-    AdditiveExpression,
-    [
-        Punctuator::LeftSh,
-        Punctuator::RightSh,
-        Punctuator::URightSh
-    ],
-    [allow_yield, allow_await],
-    None::<InputElement>
-);
-
-/// Parses an additive expression.
-///
-/// This can be either an addition or a subtraction.
-///
-/// More information:
-///  - [MDN documentation][mdn]
-///  - [ECMAScript specification][spec]
-///
-/// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Arithmetic_Operators
-/// [spec]: https://tc39.es/ecma262/#sec-additive-operators
-#[derive(Debug, Clone, Copy)]
-struct AdditiveExpression {
-    allow_yield: AllowYield,
-    allow_await: AllowAwait,
-}
-
-impl AdditiveExpression {
-    /// Creates a new `AdditiveExpression` parser.
-    pub(super) fn new<Y, A>(allow_yield: Y, allow_await: A) -> Self
-    where
-        Y: Into<AllowYield>,
-        A: Into<AllowAwait>,
-    {
-        Self {
-            allow_yield: allow_yield.into(),
-            allow_await: allow_await.into(),
-        }
-    }
-}
-
-expression!(
-    AdditiveExpression,
-    MultiplicativeExpression,
-    [Punctuator::Add, Punctuator::Sub],
-    [allow_yield, allow_await],
-    None::<InputElement>
-);
-
-/// Parses a multiplicative expression.
-///
-/// This can be either a multiplication, division or a modulo (remainder) expression.
-///
-/// More information:
-///  - [MDN documentation][mdn]
-///  - [ECMAScript specification][spec]
-///
-/// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Operators/Arithmetic_Operators#Division
-/// [spec]: https://tc39.es/ecma262/#sec-multiplicative-operators
-#[derive(Debug, Clone, Copy)]
-struct MultiplicativeExpression {
-    allow_yield: AllowYield,
-    allow_await: AllowAwait,
-}
-
-impl MultiplicativeExpression {
-    /// Creates a new `MultiplicativeExpression` parser.
-    pub(super) fn new<Y, A>(allow_yield: Y, allow_await: A) -> Self
-    where
-        Y: Into<AllowYield>,
-        A: Into<AllowAwait>,
-    {
-        Self {
-            allow_yield: allow_yield.into(),
-            allow_await: allow_await.into(),
-        }
-    }
-}
-
-expression!(
-    MultiplicativeExpression,
-    ExponentiationExpression,
-    [Punctuator::Mul, Punctuator::Div, Punctuator::Mod],
-    [allow_yield, allow_await],
-    Some(InputElement::Div)
-);
 
 /// Returns an error if `arguments` or `eval` are used as identifier in strict mode.
 fn check_strict_arguments_or_eval(ident: Identifier, position: Position) -> ParseResult<()> {

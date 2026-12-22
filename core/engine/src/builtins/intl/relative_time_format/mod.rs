@@ -207,9 +207,9 @@ impl Service for RelativeTimeFormat {
 }
 
 /// Notes the numbering system that the provider is asked the digits of.
-struct RequestInspector<'a> {
-    inner: &'a dyn DynamicDataProvider<BufferMarker>,
-    nu: Cell<Option<Box<DataMarkerAttributes>>>,
+pub(super) struct RequestInspector<'a> {
+    pub(super) inner: &'a dyn DynamicDataProvider<BufferMarker>,
+    pub(super) nu: Cell<Option<Box<DataMarkerAttributes>>>,
 }
 
 impl DynamicDataProvider<BufferMarker> for RequestInspector<'_> {
@@ -378,10 +378,9 @@ impl RelativeTimeFormat {
     ) -> JsResult<Partition> {
         // 1. Let relativeTimeFormat be the this value.
         // 2. Perform ? RequireInternalSlot(relativeTimeFormat, [[InitializedRelativeTimeFormat]]).
-        let object = this.as_object();
-        let rtf = object
-            .as_ref()
-            .and_then(|object| object.downcast_ref::<Self>())
+        let rtf = this
+            .as_object()
+            .and_then(|object| object.downcast::<Self>().ok())
             .ok_or_else(|| {
                 JsNativeError::typ().with_message(format!(
                     "`{method}` can only be called on a `RelativeTimeFormat` object"
@@ -392,6 +391,9 @@ impl RelativeTimeFormat {
         let value = args.get_or_undefined(0).to_number(context)?;
         // 4. Let unit be ? ToString(unit).
         let unit = args.get_or_undefined(1).to_string(context)?;
+        // Borrowed only now: the conversions run the script's code, which may write to `this`.
+        let rtf = rtf.borrow();
+        let rtf = rtf.data();
         // 1. If value is not finite, throw a RangeError exception.
         if !value.is_finite() {
             return Err(JsNativeError::range()

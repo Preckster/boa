@@ -876,8 +876,15 @@ impl JsObject {
 
     /// Abstract operation [`GetFunctionRealm`][spec].
     ///
+    /// The realm that a function was made in, followed through bound functions and proxies.
+    /// An object that is not a function gives the current realm.
+    ///
+    /// # Errors
+    ///
+    /// Returns a `TypeError` for a proxy that has been revoked.
+    ///
     /// [spec]: https://tc39.es/ecma262/#sec-getfunctionrealm
-    pub(crate) fn get_function_realm(&self, context: &mut Context) -> JsResult<Realm> {
+    pub fn get_function_realm(&self, context: &mut Context) -> JsResult<Realm> {
         if let Some(fun) = self.downcast_ref::<OrdinaryFunction>() {
             return Ok(fun.realm().clone());
         }
@@ -1291,20 +1298,28 @@ impl JsObject {
         constructor: &Self,
         context: &mut Context,
     ) -> JsResult<()> {
-        let constructor_function = constructor
-            .downcast_ref::<OrdinaryFunction>()
-            .js_expect("class constructor must be function object")?;
+        // Copies, so that no borrow of the constructor is held while the initializers run: they
+        // may write to the class.
+        let (methods, fields) = {
+            let constructor_function = constructor
+                .downcast_ref::<OrdinaryFunction>()
+                .js_expect("class constructor must be function object")?;
+            (
+                constructor_function.get_private_methods().to_vec(),
+                constructor_function.get_fields().to_vec(),
+            )
+        };
 
         // 1. Let methods be the value of constructor.[[PrivateMethods]].
         // 2. For each PrivateElement method of methods, do
-        for (name, method) in constructor_function.get_private_methods() {
+        for (name, method) in &methods {
             // a. Perform ? PrivateMethodOrAccessorAdd(O, method).
             self.private_method_or_accessor_add(name, method, context)?;
         }
 
         // 3. Let fields be the value of constructor.[[Fields]].
         // 4. For each element fieldRecord of fields, do
-        for field_record in constructor_function.get_fields() {
+        for field_record in &fields {
             // a. Perform ? DefineField(O, fieldRecord).
             self.define_field(field_record, context)?;
         }
@@ -1524,10 +1539,14 @@ impl JsValue {
         };
 
         // 2. If C has a [[BoundTargetFunction]] internal slot, then
-        if let Some(bound_function) = function.downcast_ref::<BoundFunction>() {
+        // The target is taken out of the borrow first: its `Symbol.hasInstance` may write to `C`.
+        let target = function
+            .downcast_ref::<BoundFunction>()
+            .map(|bound_function| bound_function.target_function().clone());
+        if let Some(target) = target {
             // a. Let BC be C.[[BoundTargetFunction]].
             // b. Return ? InstanceofOperator(O, BC).
-            return object.instance_of(&bound_function.target_function().clone().into(), context);
+            return object.instance_of(&target.into(), context);
         }
 
         let Some(mut object) = object.as_object() else {

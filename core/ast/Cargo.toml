@@ -21,6 +21,7 @@ boa_macros.workspace = true
 boa_string.workspace = true
 rustc-hash = { workspace = true, features = ["std"] }
 bitflags.workspace = true
+hashbrown.workspace = true
 num-bigint.workspace = true
 serde = { workspace = true, features = ["derive"], optional = true }
 arbitrary = { workspace = true, features = ["derive"], optional = true }

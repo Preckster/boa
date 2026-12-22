@@ -25,6 +25,7 @@
 )]
 
 mod module_item_list;
+mod name_cache;
 mod position;
 mod punctuator;
 mod source;

@@ -257,7 +257,7 @@ impl AssignmentExpression {
                         None
                     };
 
-                    if let Some(target) = AssignTarget::from_expression(&lhs, cursor.strict()) {
+                    if let Some(target) = AssignTarget::from_expression(lhs, cursor.strict()) {
                         let mut expr = self.parse(cursor, interner)?;
                         if let Some(ident) = lhs_name {
                             expr.set_anonymous_function_definition_name(&ident);
@@ -272,8 +272,7 @@ impl AssignmentExpression {
                 }
                 TokenKind::Punctuator(p) if p.as_assign_op().is_some() => {
                     cursor.advance(interner);
-                    if let Some(target) =
-                        AssignTarget::from_expression_simple(&lhs, cursor.strict())
+                    if let Some(target) = AssignTarget::from_expression_simple(lhs, cursor.strict())
                     {
                         let assignop = p.as_assign_op().expect("assignop disappeared");
 

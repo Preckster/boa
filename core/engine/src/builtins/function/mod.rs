@@ -298,6 +298,12 @@ impl OrdinaryFunction {
     pub(crate) fn is_ordinary(&self) -> bool {
         self.code.is_ordinary()
     }
+
+    /// Checks if reading or writing `caller` or `arguments` of this function is allowed: it is not
+    /// strict and it is not an arrow function, a method, a class, a generator or an async function.
+    pub(crate) fn has_unrestricted_caller(&self) -> bool {
+        self.code.has_prototype_property() && !self.code.strict()
+    }
 }
 
 /// The internal representation of a `Function` object.

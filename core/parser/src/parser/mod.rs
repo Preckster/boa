@@ -586,6 +586,10 @@ trait OrAbrupt<T> {
 
 impl<T> OrAbrupt<T> for ParseResult<Option<T>> {
     fn or_abrupt(self) -> ParseResult<T> {
-        self?.ok_or(Error::AbruptEnd)
+        match self {
+            Ok(Some(value)) => Ok(value),
+            Ok(None) => Err(Error::AbruptEnd),
+            Err(error) => Err(error),
+        }
     }
 }

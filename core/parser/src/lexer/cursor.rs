@@ -13,6 +13,10 @@ pub(super) struct Cursor<R> {
     strict: bool,
     peeked: [Option<u32>; 4],
     source_collector: SourceText,
+    /// The memory for the name of an identifier, used again for the next one.
+    name_buffer: String,
+    /// The memory for the characters of a string literal, used again for the next one.
+    string_buffer: Vec<u16>,
 }
 
 impl<R> Cursor<R> {
@@ -37,6 +41,29 @@ impl<R> Cursor<R> {
     pub(super) fn take_source(&mut self) -> SourceText {
         let replace_with = SourceText::with_capacity(0);
         std::mem::replace(&mut self.source_collector, replace_with)
+    }
+
+    /// Takes the memory for a name. It is empty. [`Self::return_name_buffer`] gives it back.
+    pub(super) fn take_name_buffer(&mut self) -> String {
+        std::mem::take(&mut self.name_buffer)
+    }
+
+    pub(super) fn return_name_buffer(&mut self, mut buffer: String) {
+        buffer.clear();
+        self.name_buffer = buffer;
+    }
+
+    /// Takes the memory for a string. It is empty. [`Self::return_string_buffer`] gives it back.
+    pub(super) fn take_string_buffer(&mut self) -> Vec<u16> {
+        std::mem::take(&mut self.string_buffer)
+    }
+
+    pub(super) fn return_string_buffer(&mut self, mut buffer: Vec<u16>) {
+        // One long string (a bundle can hold megabytes in one) does not keep its memory.
+        if buffer.capacity() <= 4096 {
+            buffer.clear();
+            self.string_buffer = buffer;
+        }
     }
 
     /// Advances the position to the next column.
@@ -84,6 +111,8 @@ impl<R: ReadChar> Cursor<R> {
             module: false,
             peeked: [None; 4],
             source_collector: SourceText::default(),
+            name_buffer: String::new(),
+            string_buffer: Vec::new(),
         }
     }
 
@@ -184,9 +213,11 @@ impl<R: ReadChar> Cursor<R> {
 
     /// Retrieves the next UTF-8 character.
     pub(crate) fn next_char(&mut self) -> Result<Option<u32>, Error> {
-        let ch = if let Some(c) = self.peeked[0] {
-            self.peeked[0] = None;
-            self.peeked.rotate_left(1);
+        let ch = if let Some(c) = self.peeked[0].take() {
+            // Seldom is more than one character peeked.
+            if self.peeked[1].is_some() {
+                self.peeked.rotate_left(1);
+            }
             Some(c)
         } else {
             self.iter.next_char()?
