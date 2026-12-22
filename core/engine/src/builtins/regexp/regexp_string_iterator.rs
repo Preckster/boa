@@ -114,13 +114,15 @@ impl RegExpStringIterator {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-%regexpstringiteratorprototype%.next
     pub(crate) fn next(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-        let object = this.as_object();
-        let mut iterator = object
-            .as_ref()
-            .and_then(JsObject::downcast_mut::<Self>)
+        let object = this
+            .as_object()
+            .and_then(|o| o.downcast::<Self>().ok())
             .ok_or_else(|| {
                 JsNativeError::typ().with_message("`this` is not a RegExpStringIterator")
             })?;
+        // A copy, so that no borrow is held below: `exec`, `lastIndex` and the match are the
+        // script's, and may read the iterator, write to it or call this method again.
+        let iterator = object.borrow().data().clone();
         if iterator.completed {
             return Ok(create_iter_result_object(
                 JsValue::undefined(),
@@ -139,7 +141,7 @@ impl RegExpStringIterator {
             if !iterator.global {
                 // 1. Perform ? Yield(match).
                 // 2. Return undefined.
-                iterator.completed = true;
+                object.borrow_mut().data_mut().completed = true;
                 return Ok(create_iter_result_object(m.into(), false, context));
             }
 
@@ -168,7 +170,7 @@ impl RegExpStringIterator {
             Ok(create_iter_result_object(m.into(), false, context))
         } else {
             // ii. If match is null, return undefined.
-            iterator.completed = true;
+            object.borrow_mut().data_mut().completed = true;
             Ok(create_iter_result_object(
                 JsValue::undefined(),
                 true,

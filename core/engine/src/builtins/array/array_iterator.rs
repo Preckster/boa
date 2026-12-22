@@ -94,13 +94,18 @@ impl ArrayIterator {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-%arrayiteratorprototype%.next
     pub(crate) fn next(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
-        let object = this.as_object();
-        let mut array_iterator = object
-            .as_ref()
-            .and_then(JsObject::downcast_mut::<Self>)
+        let iterator = this
+            .as_object()
+            .and_then(|o| o.downcast::<Self>().ok())
             .ok_or_else(|| JsNativeError::typ().with_message("`this` is not an ArrayIterator"))?;
-        let index = array_iterator.next_index;
-        if array_iterator.done {
+        // No borrow of the iterator is held below: the length and the elements may be getters,
+        // which may read the iterator, write to it or call this method again.
+        let (array, kind, done) = {
+            let iterator = iterator.borrow();
+            let iterator = iterator.data();
+            (iterator.array.clone(), iterator.kind, iterator.done)
+        };
+        if done {
             return Ok(create_iter_result_object(
                 JsValue::undefined(),
                 true,
@@ -108,7 +113,7 @@ impl ArrayIterator {
             ));
         }
 
-        let len = if let Some(f) = array_iterator.array.downcast_ref::<TypedArray>() {
+        let len = if let Some(f) = array.downcast_ref::<TypedArray>() {
             let buf = f.viewed_array_buffer().as_buffer();
             let Some(buf) = buf
                 .bytes(std::sync::atomic::Ordering::SeqCst)
@@ -121,26 +126,28 @@ impl ArrayIterator {
 
             f.array_length(buf.len())
         } else {
-            array_iterator.array.length_of_array_like(context)?
+            array.length_of_array_like(context)?
         };
 
+        // Read after the length, so that a call from its getter is not undone here.
+        let index = iterator.borrow().data().next_index;
         if index >= len {
-            array_iterator.done = true;
+            iterator.borrow_mut().data_mut().done = true;
             return Ok(create_iter_result_object(
                 JsValue::undefined(),
                 true,
                 context,
             ));
         }
-        array_iterator.next_index = index + 1;
-        match array_iterator.kind {
+        iterator.borrow_mut().data_mut().next_index = index + 1;
+        match kind {
             PropertyNameKind::Key => Ok(create_iter_result_object(index.into(), false, context)),
             PropertyNameKind::Value => {
-                let element_value = array_iterator.array.get(index, context)?;
+                let element_value = array.get(index, context)?;
                 Ok(create_iter_result_object(element_value, false, context))
             }
             PropertyNameKind::KeyAndValue => {
-                let element_value = array_iterator.array.get(index, context)?;
+                let element_value = array.get(index, context)?;
                 let result = Array::create_array_from_list([index.into(), element_value], context);
                 Ok(create_iter_result_object(result.into(), false, context))
             }
