@@ -327,6 +327,7 @@ impl Realm {
         {
             intl::Intl::init(self);
             intl::Collator::init(self);
+            intl::DisplayNames::init(self);
             intl::ListFormat::init(self);
             intl::RelativeTimeFormat::init(self);
             intl::Locale::init(self);
