@@ -351,17 +351,21 @@ impl Interner {
         T: Into<JStrRef<'a>>,
     {
         let string = string.into();
-        Self::get_common(string).or_else(|| {
-            let index = match string {
-                JStrRef::Utf8(s) => self.utf8_interner.get(s.as_bytes()),
-                JStrRef::Utf16(s) => self.utf16_interner.get(s),
-            };
-            // SAFETY:
-            // `get_or_intern/get_or_intern_static` already have checks to avoid returning indices
-            // that could cause overflows, meaning the indices returned by
-            // `idx + 1 + COMMON_STRINGS_UTF8.len()` cannot cause overflows.
-            unsafe { index.map(|i| Sym::new_unchecked(i + 1 + COMMON_STRINGS_UTF8.len())) }
-        })
+        // A string is in one of the two places only. The names of the script itself come first: they
+        // are what is asked for most, and their hash is much cheaper than that of the common strings.
+        // The empty string is a common one, but `utf8_interner` has it as a marker (`get_or_intern`).
+        let index = match string {
+            JStrRef::Utf8("") | JStrRef::Utf16([]) => None,
+            JStrRef::Utf8(s) => self.utf8_interner.get(s.as_bytes()),
+            JStrRef::Utf16(s) => self.utf16_interner.get(s),
+        };
+        // SAFETY:
+        // `get_or_intern/get_or_intern_static` already have checks to avoid returning indices
+        // that could cause overflows, meaning the indices returned by
+        // `idx + 1 + COMMON_STRINGS_UTF8.len()` cannot cause overflows.
+        index
+            .map(|i| unsafe { Sym::new_unchecked(i + 1 + COMMON_STRINGS_UTF8.len()) })
+            .or_else(|| Self::get_common(string))
     }
 
     /// Interns the given string.

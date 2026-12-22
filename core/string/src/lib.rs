@@ -906,7 +906,8 @@ impl Ord for JsString {
 impl PartialEq for JsString {
     #[inline]
     fn eq(&self, other: &Self) -> bool {
-        self.as_str() == other.as_str()
+        // Two handles to one string are equal, whatever is in it.
+        self.ptr == other.ptr || self.as_str() == other.as_str()
     }
 }
 
