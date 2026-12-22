@@ -351,9 +351,9 @@ fn a_var_is_set_in_the_function_and_not_in_a_block() {
     let function = Scope::new(global, true);
     let block = Scope::new(function.clone(), false);
     let name = JsString::from("f");
-    let _ = function.create_mutable_binding(JsString::from("other"), true);
-    let _ = function.create_mutable_binding(name.clone(), true);
-    let _ = block.create_mutable_binding(name.clone(), false);
+    let _unused = function.create_mutable_binding(JsString::from("other"), true);
+    let _unused = function.create_mutable_binding(name.clone(), true);
+    let _unused = block.create_mutable_binding(name.clone(), false);
 
     let set = block.set_mutable_binding(name.clone()).unwrap();
     assert_eq!(set.locator().unique_scope_id(), block.unique_id());

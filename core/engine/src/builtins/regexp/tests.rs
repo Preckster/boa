@@ -149,6 +149,56 @@ fn exec() {
     ]);
 }
 
+/// A long text that is searched again and again, by more than one regular expression and with other
+/// texts in between, gives the same matches as a short one.
+#[test]
+fn matches_in_a_long_text() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const long = 'x1 y22 z333 '.repeat(100);
+            const other = 'x9 '.repeat(100);
+            const wide = '\u4e2d1 '.repeat(100);
+            let found = [], re = /([a-z])(\d+)/g, m;
+            while ((m = re.exec(long))) {
+                found.push(m[2] + '@' + m.index + /\d/.exec('a5')[0] + /\d/.exec(other)[0] + /\d/.exec(wide)[0]);
+            }
+        "#}),
+        TestAction::assert_eq("found.length", 300),
+        TestAction::assert_eq("found[1]", js_str!("22@3591")),
+        TestAction::assert_eq("found[299]", js_str!("333@1195591")),
+        TestAction::assert_eq(
+            "long.replace(/\\d+/g, '').replace(/x/g, 'yy')",
+            js_string!("yy y z ".repeat(100).as_str()),
+        ),
+    ]);
+}
+
+/// One pattern is compiled once, but each object has its own state, and flags change the meaning.
+#[test]
+fn one_pattern_in_many_objects() {
+    run_test_actions([
+        TestAction::run("const make = flags => new RegExp('a.', flags)"),
+        TestAction::run("const one = make('g'), two = make('g'); one.exec('a1a2')"),
+        TestAction::assert_eq("one.lastIndex", 2),
+        TestAction::assert_eq("two.lastIndex", 0),
+        TestAction::assert("one !== two"),
+        TestAction::assert("!make('').test('A1')"),
+        TestAction::assert("make('i').test('A1')"),
+        TestAction::assert("!make('').test('a\\n')"),
+        TestAction::assert("make('s').test('a\\n')"),
+        TestAction::assert("!new RegExp('^b').test('a\\nb')"),
+        TestAction::assert("new RegExp('^b', 'm').test('a\\nb')"),
+        TestAction::assert_eq("make('').exec('a\\u{1f600}')[0].length", 2),
+        TestAction::assert_eq("make('u').exec('a\\u{1f600}')[0].length", 3),
+        TestAction::assert("make('').exec('ab').indices === undefined"),
+        TestAction::assert_eq("make('d').exec('xab').indices.join()", js_str!("1,3")),
+        TestAction::assert_eq(
+            "/(?<n>a)(b)?/d.exec('xa').indices.groups.n.join()",
+            js_str!("1,2"),
+        ),
+    ]);
+}
+
 #[test]
 fn no_panic_on_parse_fail() {
     run_test_actions([

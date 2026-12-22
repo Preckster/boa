@@ -50,6 +50,7 @@ const fn to_hex_digit(val: u16) -> u16 {
     }
 }
 
+mod direct;
 #[cfg(test)]
 mod tests;
 
@@ -237,11 +238,21 @@ impl Json {
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON/parse
     pub(crate) fn parse(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         // 1. Let jsonString be ? ToString(text).
-        let json_string = args
+        let text = args
             .first()
             .cloned()
             .unwrap_or_default()
-            .to_string(context)?
+            .to_string(context)?;
+
+        // Without a reviver nobody asks where in the text a value was, and the value can be made in one
+        // pass. What follows is for a reviver, and for the message of the error if the text is not JSON.
+        if !args.get_or_undefined(1).is_callable()
+            && let Some(value) = direct::parse(&text, context)
+        {
+            return Ok(value);
+        }
+
+        let json_string = text
             .to_std_string()
             .map_err(|e| JsNativeError::syntax().with_message(e.to_string()))?;
 
@@ -364,6 +375,20 @@ impl Json {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-internalizejsonproperty
     fn internalize_json_property(
+        holder: &JsObject,
+        name: JsString,
+        reviver: &JsObject,
+        source_node: Option<&JsonNode>,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        // The reviver can put a value of any depth, also a cycle, where the walk still comes.
+        crate::recursion::guard(|| {
+            Self::internalize_json_property_unchecked(holder, name, reviver, source_node, context)
+        })
+    }
+
+    /// `internalize_json_property`, without the check against the stack.
+    fn internalize_json_property_unchecked(
         holder: &JsObject,
         name: JsString,
         reviver: &JsObject,

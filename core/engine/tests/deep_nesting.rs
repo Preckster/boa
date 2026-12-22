@@ -76,6 +76,11 @@ throws! {
     stringify: "RangeError", with_nested_array("JSON.stringify(a)");
     flat: "RangeError", with_nested_array("a.flat(Infinity)");
     string_of_array: "RangeError", with_nested_array("String(a)");
+    // The reviver of the first element replaces the second, which the walk has not reached.
+    reviver_makes_the_value_deep: "RangeError", with_nested_array(
+        "JSON.parse('[1,2]', function (k, v) { if (k === '0') this[1] = a; return v })");
+    reviver_makes_a_cycle: "RangeError", String::from(
+        "JSON.parse('[1,2]', function (k, v) { if (k === '0') this[1] = this; return v })");
 
     objects: "SyntaxError", nest_source("({a:", "1", "})", DEEP);
     blocks: "SyntaxError", nest_source("{", "", "}", DEEP);

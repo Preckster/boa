@@ -565,3 +565,23 @@ fn starts_with_and_ends_with_basic() {
     assert!(!basic.starts_with(end_needle));
     assert!(basic.ends_with(end_needle));
 }
+
+#[test]
+fn index_of_from_a_position() {
+    let wide = JsString::from("a\u{4e2d}a\u{4e2d}a");
+    for (text, search, from, found) in [
+        (&JsString::from("abcabc"), "abc", 0, Some(0)),
+        (&JsString::from("abcabc"), "abc", 1, Some(3)),
+        (&JsString::from("abcabc"), "abc", 3, Some(3)),
+        (&JsString::from("abcabc"), "abc", 4, None),
+        (&JsString::from("abcabc"), "c", 6, None),
+        (&JsString::from("abcabc"), "c", 7, None),
+        (&JsString::from("abcabc"), "", 6, Some(6)),
+        (&JsString::from("abcabc"), "", 7, None),
+        (&wide, "a", 1, Some(2)),
+        (&wide, "\u{4e2d}a", 2, Some(3)),
+    ] {
+        let search = JsString::from(search);
+        assert_eq!(text.index_of(search.as_str(), from), found);
+    }
+}
