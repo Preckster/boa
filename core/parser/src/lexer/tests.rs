@@ -1178,3 +1178,27 @@ mod carriage_return {
         expect_tokens_with_lines(3, "-\r\n\n\r3");
     }
 }
+
+#[test]
+fn a_name_or_string_holds_nothing_of_the_one_before() {
+    let long = "x".repeat(5000);
+    let source = format!("longer_name ab 'a longer string' 'cd' '' '{long}' 'e' $");
+    let mut lexer = Lexer::from(source.as_bytes());
+    let interner = &mut Interner::default();
+    let name =
+        |interner: &mut Interner, text: &str| TokenKind::identifier(interner.get_or_intern(text));
+    let string = |interner: &mut Interner, text: &str| {
+        TokenKind::string_literal(interner.get_or_intern(text), EscapeSequence::empty())
+    };
+    let expected = [
+        name(interner, "longer_name"),
+        name(interner, "ab"),
+        string(interner, "a longer string"),
+        string(interner, "cd"),
+        string(interner, ""),
+        string(interner, &long),
+        string(interner, "e"),
+        name(interner, "$"),
+    ];
+    expect_tokens(&mut lexer, &expected, interner);
+}
