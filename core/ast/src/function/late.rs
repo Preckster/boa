@@ -11,7 +11,7 @@ bitflags! {
     /// What a check of the syntax found out about a function.
     ///
     /// `THIS`, `SUPER_PROPERTY`, `SUPER_CALL` and `NEW_TARGET` count what is in the function and in the
-    /// arrow functions in it, `EVAL` what is anywhere in it.
+    /// arrow functions in it, `EVAL` what is anywhere in it or directly around it.
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     pub struct LateFlags: u16 {
         /// Its own directives make it strict.
@@ -24,7 +24,7 @@ bitflags! {
         const SUPER_CALL = 1 << 3;
         /// It holds `new.target`.
         const NEW_TARGET = 1 << 4;
-        /// It holds a direct call of `eval`.
+        /// It holds a direct call of `eval`, or is in a function to which one can add variables.
         const EVAL = 1 << 5;
         /// It is called where it stands.
         const ON_THE_SPOT = 1 << 6;
