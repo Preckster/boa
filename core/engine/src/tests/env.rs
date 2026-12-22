@@ -200,3 +200,73 @@ fn eval_created_bindings_can_be_deleted_5333() {
         ),
     ]);
 }
+
+#[test]
+fn direct_eval_reads_the_name_of_a_function_expression() {
+    run_test_actions([
+        // The smallest of the programs that panicked.
+        TestAction::assert_eq(
+            "(function f() { 'use strict'; return eval('() => typeof f'); })()()",
+            js_str!("function"),
+        ),
+        TestAction::assert_eq(
+            "(function f() { return typeof eval('f'); })()",
+            js_str!("function"),
+        ),
+        TestAction::assert_eq(
+            "typeof (function* g() { 'use strict'; yield eval('g'); })().next().value",
+            js_str!("function"),
+        ),
+        TestAction::assert_eq(
+            "var h; (async function f() { 'use strict'; h = typeof eval('f'); })(); h",
+            js_str!("function"),
+        ),
+        TestAction::assert_eq(
+            "var i; (async function* f() { 'use strict'; i = typeof eval('f'); })().next(); i",
+            js_str!("function"),
+        ),
+        TestAction::assert_eq(
+            "(function f(a = eval('typeof f')) { return a; })()",
+            js_str!("function"),
+        ),
+    ]);
+}
+
+#[test]
+fn direct_eval_in_a_class_or_object_reads_the_bindings_around_it() {
+    // Every case is in a function of its own: its `x` is a local of that function.
+    let cases = [
+        "return { m() { return eval('x'); } }.m();",
+        "return { get m() { return eval('x'); } }.m;",
+        "return { m(a = eval('x')) { return a; } }.m();",
+        "return { *m() { yield eval('x'); } }.m().next().value;",
+        "return { m() { return eval('() => x'); } }.m()();",
+        "return Object.keys({ [eval('x')]() {} })[0];",
+        "return new (class { m() { return eval('x'); } })().m();",
+        "return (class { static m() { return eval('x'); } }).m();",
+        "class C { #p() { return eval('x'); } m() { return this.#p(); } } return new C().m();",
+        "return new (class { f = eval('x'); })().f;",
+        "return (class { static f = eval('x'); }).f;",
+        "return new (class { #f = eval('x'); g() { return this.#f; } })().g();",
+        "return (class { static #f = eval('x'); static g() { return this.#f; } }).g();",
+        "var r; class C { static { r = eval('x'); } } return r;",
+        "var C = class { [eval('x')]() {} }; return Object.getOwnPropertyNames(C.prototype)[1];",
+    ];
+    run_test_actions(cases.map(|case| {
+        TestAction::assert_eq(
+            format!("(function () {{ var x = 'v'; {case} }})()"),
+            js_str!("v"),
+        )
+    }));
+    // The same for the bindings of a block.
+    run_test_actions([
+        TestAction::assert_eq(
+            "(function () { var r; { let x = 'v'; r = { m() { return eval('x'); } }.m(); } return r; })()",
+            js_str!("v"),
+        ),
+        TestAction::assert_eq(
+            "(function () { var r; for (let x of ['v']) { r = { m() { return eval('x'); } }.m(); } return r; })()",
+            js_str!("v"),
+        ),
+    ]);
+}

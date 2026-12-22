@@ -1,0 +1,552 @@
+//! Random scripts: none may make the engine panic, and two builds can be compared by what each
+//! script gives. How to run it: `docs/random-scripts.md`.
+
+#![allow(unused_crate_dependencies, clippy::print_stdout)]
+
+use boa_ast::scope::Scope;
+use boa_engine::{Context, Source, error::EngineError, script::Script};
+use boa_interner::{Interner, ToInternedString};
+use boa_parser::Parser;
+use cow_utils::CowUtils;
+use std::{
+    cell::RefCell,
+    fmt::Write as _,
+    panic::{AssertUnwindSafe, catch_unwind},
+};
+
+/// The same seed gives the same script, in every build.
+struct Rng(u64);
+impl Rng {
+    fn new(seed: u64) -> Self {
+        let mut r = Self(seed.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ 0xD1B5_4A32_D192_ED03);
+        for _ in 0..4 {
+            r.next();
+        }
+        r
+    }
+    fn next(&mut self) -> u64 {
+        self.0 ^= self.0 << 13;
+        self.0 ^= self.0 >> 7;
+        self.0 ^= self.0 << 17;
+        self.0
+    }
+    fn below(&mut self, n: usize) -> usize {
+        ((self.next() >> 20) % n as u64) as usize
+    }
+    fn one_in(&mut self, n: usize) -> bool {
+        self.below(n) == 0
+    }
+    fn pick(&mut self, from: &[&'static str]) -> &'static str {
+        from[self.below(from.len())]
+    }
+}
+
+const BINARY: &[&str] = &[
+    "|",
+    "^",
+    "&",
+    "==",
+    "!=",
+    "===",
+    "!==",
+    "<",
+    ">",
+    "<=",
+    ">=",
+    "instanceof",
+    "in",
+    "<<",
+    ">>",
+    ">>>",
+    "+",
+    "-",
+    "*",
+    "/",
+    "%",
+];
+const OTHER: &[&str] = &[
+    "&&",
+    "||",
+    "??",
+    "**",
+    ",",
+    "=",
+    "+=",
+    "**=",
+    "&&=",
+    "??=",
+    "?",
+    ":",
+    "=>",
+    "\\u0069n",
+    "i\\u006estanceof",
+    "\n",
+    "\n/",
+    "/",
+    "++",
+    "--",
+    ".",
+    "?.",
+    "of",
+    "/=",
+    "!",
+    ";",
+];
+const OPERANDS: &[&str] = &[
+    "a",
+    "b",
+    "c",
+    "1",
+    "'s'",
+    "0x1f",
+    "1n",
+    "#p",
+    "#q",
+    "#p in b",
+    "#p in b",
+    "(a)",
+    "(a, b)",
+    "()",
+    "(a in b)",
+    "x => x",
+    "(x, y) => x + y",
+    "(...x) => x",
+    "async x => x",
+    "async (x) => { return x in b }",
+    "function () { return a * b + c }",
+    "class { #p; m() { return #p in a } }",
+    "-a",
+    "!a",
+    "typeof a",
+    "void 0",
+    "delete a.b",
+    "a++",
+    "--a",
+    "++a",
+    "/r/g",
+    "/[/]/",
+    "/=x/",
+    "`t${a + b * c}u`",
+    "a`x${b}`",
+    "{}",
+    "{a: 1}",
+    "{a = 1}",
+    "[a, , b]",
+    "[...a]",
+    "new a",
+    "new a(b)",
+    "new.target",
+    "a.b",
+    "a?.b",
+    "a[b in c]",
+    "a(b, ...c)",
+    "yield",
+    "yield a",
+    "yield* a",
+    "await a",
+    "async",
+    "let",
+    "of",
+    "this",
+    "null",
+    "in",
+    "eval",
+    "arguments",
+    "\\u{61}b",
+    "import('a')",
+    "super.x",
+    "a ** b",
+    "-a ** b",
+    "caf\u{e9}",
+    "\u{4e2d}",
+    "'\\ud800'",
+    "\"\"",
+    "a /* c */",
+    "a // c\n",
+    "a\n",
+    "a <!-- c\n",
+    "a\n--> c\n",
+];
+
+fn expression(r: &mut Rng) -> String {
+    let mut s = String::new();
+    let n = 1 + r.below(6);
+    for i in 0..n {
+        if i > 0 {
+            s.push(' ');
+            s.push_str(if r.one_in(9) {
+                r.pick(OTHER)
+            } else {
+                r.pick(BINARY)
+            });
+            s.push(' ');
+        }
+        let simple = r.below(3) > 0;
+        if r.one_in(12) {
+            s.push('(');
+            let inner = expression(r);
+            s.push_str(&inner);
+            s.push(')');
+        } else if simple {
+            s.push_str(r.pick(&["a", "b", "c", "1", "#p", "(a)", "#p in b"]));
+        } else {
+            s.push_str(r.pick(OPERANDS));
+        }
+        if r.one_in(80) {
+            s.push_str(r.pick(OTHER));
+        }
+    }
+    s
+}
+
+fn expression_case(r: &mut Rng) -> String {
+    let s = expression_case_raw(r);
+    // A private name outside a class ends the parse at once: mostly another operand there.
+    if s.starts_with("class") || r.one_in(8) {
+        s
+    } else {
+        s.cow_replace("#p in b", "(b in a)")
+            .cow_replace("#p; m() { return #p in a }", "")
+            .cow_replace("#p", "d")
+            .cow_replace("#q", "e")
+            .into_owned()
+    }
+}
+
+fn expression_case_raw(r: &mut Rng) -> String {
+    let e = expression(r);
+    match r.below(16) {
+        0..=3 => format!("x = {e};"),
+        4 => e.clone(),
+        5 => format!("for (var x = {e}; ; ) break;"),
+        6 => format!("for (x = {e}; {}; ) break;", expression(r)),
+        7 => format!("for ({e} in b) ;"),
+        8 => format!("for (var x of {e}) ;"),
+        9 | 10 => format!("class A {{ #p; #q; m(a, b, c) {{ return {e}; }} }}"),
+        11 => format!("class A {{ #p; f = {e}; m() {{ for (var x = {e}; ; ) break; }} }}"),
+        12 => format!("function* g() {{ {e} }}"),
+        13 => format!("async function f() {{ return {e} }}"),
+        14 => format!("'use strict'; x = {e}"),
+        _ => format!("x = `${{{e}}}` + ((a, b = {e}) => {e})"),
+    }
+}
+
+const NAMES: &[&str] = &[
+    "a",
+    "b",
+    "\\u0061",
+    "caf\u{e9}",
+    "caf\\u00e9",
+    "\u{e9}",
+    "\u{4e2d}",
+    "\\u4e2d",
+    "v3",
+    "v11",
+    "break_",
+    "name",
+    "arguments",
+    "undefined",
+    "f",
+    "\u{1d4b3}",
+    "\\u{1d4b3}",
+];
+
+/// Programs about names: which binding is found, set, shadowed, deleted or missing.
+fn block(r: &mut Rng, depth: usize, out: &mut String) {
+    for _ in 0..=r.below(4) {
+        statement(r, depth, out);
+    }
+}
+
+fn declared(r: &mut Rng) -> &'static str {
+    loop {
+        let n = r.pick(NAMES);
+        if !matches!(n, "undefined" | "arguments") || r.one_in(12) {
+            return n;
+        }
+    }
+}
+
+#[allow(clippy::many_single_char_names)]
+fn statement(r: &mut Rng, depth: usize, out: &mut String) {
+    let k = r.below(100);
+    let n = r.pick(NAMES);
+    let d = declared(r);
+    // The name as it stands in the text of an `eval` in single quotes.
+    let q = n.cow_replace("\\", "\\\\");
+    let inner = |r: &mut Rng| {
+        let mut s = String::new();
+        if depth > 0 {
+            block(r, depth - 1, &mut s);
+        }
+        s
+    };
+    let s = match r.below(31) {
+        0 | 1 => format!("var {d} = {k};"),
+        2 => format!("{{ let {d} = {k}; {} }}", inner(r)),
+        3 => format!(
+            "{{ const {d} = {k}; {} try {{ {n} = 1; }} catch (e) {{ L.push(e.name); }} }}",
+            inner(r)
+        ),
+        4..=7 => format!("try {{ L.push(String({n})); }} catch (e) {{ L.push(e.name); }}"),
+        8 => format!("L.push(typeof {n});"),
+        9 | 10 => format!("try {{ {n} = {k}; }} catch (e) {{ L.push(e.name); }}"),
+        11 => format!("F.push(() => {n});"),
+        12 => format!("F.push(() => {{ {n} = {k}; return {d}; }});"),
+        13 => format!(
+            "function {d}({}) {{ G(); {} return {k}; }}",
+            r.pick(&["", "a", "b, a", "a = b", "a, \u{e9} = () => a"]),
+            inner(r)
+        ),
+        14 => format!("{{ function {d}() {{ G(); return {k}; }} {} }}", inner(r)),
+        15 | 16 => format!(
+            "try {{ (function ({}) {{ G(); {} }})({k}); }} catch (e) {{ L.push(e.name); }}",
+            r.pick(&["", "a", "b, a = () => b", "{a, b} = {a: 1}", "caf\u{e9}"]),
+            inner(r)
+        ),
+        17 => format!(
+            "try {{ (function {d}() {{ 'use strict'; G(); {} try {{ {n} = 2 }} catch (e) {{ L.push(e.name); }} }})(); }} catch (e) {{ L.push(e.name); }}",
+            inner(r)
+        ),
+        18 => format!("with ({{ '{d}': {k}, b: 5 }}) {{ {} }}", inner(r)),
+        19 | 20 => {
+            let code = inner(r)
+                .cow_replace("\n", " ")
+                .cow_replace("\\", "\\\\")
+                .cow_replace("'", "\\'")
+                .into_owned();
+            let call = r.pick(&["eval", "eval", "(0, eval)"]);
+            format!(
+                "try {{ {call}('{code} var {} = {k};'); }} catch (e) {{ L.push(e.name); }}",
+                d.cow_replace("\\", "\\\\")
+            )
+        }
+        21 => format!(
+            "try {{ throw {k}; }} catch ({d}) {{ var {n}; {} }}",
+            inner(r)
+        ),
+        22 => format!(
+            "for (let {d} of [1, 2]) {{ F.push(() => {d}); {} }}",
+            inner(r)
+        ),
+        23 => {
+            let many: Vec<_> = (0..5 + r.below(12))
+                .map(|i| format!("v{i} = {i}"))
+                .collect();
+            let how = r.pick(&["var", "let", "const"]);
+            format!(
+                "try {{ (function () {{ G(); {how} {}, {} = 77; {} L.push(v3, v4); F.push(() => v3 + v4); }})(); }} catch (e) {{ L.push(e.name); }}",
+                many.join(", "),
+                r.pick(&["a", "caf\u{e9}", "\u{4e2d}", "zz"]),
+                inner(r)
+            )
+        }
+        24 => format!("L.push(delete {n});"),
+        25 => format!(
+            "try {{ L.push(String(({{ m() {{ {} return eval('typeof {q}'); }} }}).m())); }} catch (e) {{ L.push(e.name); }}",
+            inner(r)
+        ),
+        26 => format!(
+            "try {{ L.push(String(new (class {{ f = eval('typeof {q}'); }})().f)); }} catch (e) {{ L.push(e.name); }}"
+        ),
+        27 => format!(
+            "try {{ (class {{ static {{ {} F.push(eval('() => typeof {q}')); }} }}); }} catch (e) {{ L.push(e.name); }}",
+            inner(r)
+        ),
+        28 => format!(
+            "try {{ (function {d}() {{ {}; G(); F.push(eval('() => typeof {q}')); }})(); }} catch (e) {{ L.push(e.name); }}",
+            r.pick(&["'use strict'", ""])
+        ),
+        29 => format!(
+            "try {{ ({{ [eval('typeof {q}')]() {{}} }}); L.push(Object.keys({{ set s(x) {{ eval('{q} = x'); }} }}).length); }} catch (e) {{ L.push(e.name); }}"
+        ),
+        _ => format!(
+            "try {{ (class {d} {{ static x = {n}; static m() {{ {} }} }}).m(); }} catch (e) {{ L.push(e.name); }}",
+            inner(r)
+        ),
+    };
+    out.push_str(&s);
+    out.push('\n');
+}
+
+fn program_case(r: &mut Rng) -> String {
+    let mut s = String::from(
+        "var L = [], F = [], C = 0; function G() { if (++C > 150) throw new RangeError('G'); }\n",
+    );
+    block(r, 3, &mut s);
+    block(r, 3, &mut s);
+    s.push_str("for (var i = 0; i < F.length && i < 60; i++) { try { L.push(String(F[i]())); } catch (e) { L.push(e.name); } }\nL.join('|');");
+    s
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    /// One expression in some context. It is only parsed: the grammar is what it tries.
+    Expression,
+    /// A program about names (bindings, `eval`, `with`, closures, classes). It is run.
+    Program,
+}
+
+impl Kind {
+    fn script(self, seed: u64) -> String {
+        let r = &mut Rng::new(seed);
+        match self {
+            Self::Expression => expression_case(r),
+            Self::Program => program_case(r),
+        }
+    }
+
+    const fn name(self) -> &'static str {
+        match self {
+            Self::Expression => "expressions",
+            Self::Program => "programs",
+        }
+    }
+}
+
+fn parse(source: &str) -> String {
+    let interner = &mut Interner::default();
+    match Parser::new(Source::from_bytes(source)).parse_script(&Scope::new_global(), interner) {
+        Ok(script) => format!("parsed {}", script.to_interned_string(interner)),
+        Err(e) => format!("syntax {e}"),
+    }
+}
+
+fn run(source: &str) -> String {
+    let context = &mut Context::default();
+    context.runtime_limits_mut().set_loop_iteration_limit(5000);
+    context.runtime_limits_mut().set_recursion_limit(80);
+    let script = match Script::parse(Source::from_bytes(source), None, context) {
+        Ok(script) => script,
+        Err(e) => return format!("syntax {e}"),
+    };
+    match script.evaluate(context) {
+        Ok(value) => format!("ran {}", value.display()),
+        // Some panics are caught inside the engine and come out as an error.
+        Err(e) if matches!(e.as_engine(), Some(EngineError::Panic(_))) => format!("PANIC {e}"),
+        Err(e) => format!("threw {e}"),
+    }
+}
+
+thread_local! {
+    static PANIC: RefCell<String> = const { RefCell::new(String::new()) };
+}
+
+/// What one script gives, on one line: a result, an error or a panic.
+fn outcome(kind: Kind, source: &str) -> String {
+    catch_unwind(AssertUnwindSafe(|| match kind {
+        Kind::Expression => parse(source),
+        Kind::Program => run(source),
+    }))
+    .unwrap_or_else(|_| format!("PANIC {}", PANIC.take()))
+    .cow_replace("\n", "\\n")
+    .into_owned()
+}
+
+/// Runs the scripts of the seeds `from..from + count` on `threads` threads, in order of the seeds.
+fn outcomes(kind: Kind, from: u64, count: u64, threads: u64) -> Vec<(u64, String)> {
+    let hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(|info| {
+        PANIC.set(info.to_string());
+    }));
+    let all = std::thread::scope(|scope| {
+        let parts: Vec<_> = (0..threads)
+            .map(|part| {
+                std::thread::Builder::new()
+                    .stack_size(16 << 20)
+                    .spawn_scoped(scope, move || {
+                        (from + part..from + count)
+                            .step_by(usize::try_from(threads).expect("few threads"))
+                            .map(|seed| (seed, outcome(kind, &kind.script(seed))))
+                            .collect::<Vec<_>>()
+                    })
+                    .expect("a thread starts")
+            })
+            .collect();
+        let mut all: Vec<_> = parts
+            .into_iter()
+            .flat_map(|part| part.join().expect("panics are caught"))
+            .collect();
+        all.sort_unstable_by_key(|(seed, _)| *seed);
+        all
+    });
+    std::panic::set_hook(hook);
+    all
+}
+
+/// The panics among the outcomes, one line each, at most 20 of them.
+fn panics(kind: Kind, all: &[(u64, String)]) -> (usize, String) {
+    let found = all.iter().filter(|(_, o)| o.starts_with("PANIC"));
+    let mut text = String::new();
+    for (seed, outcome) in found.clone().take(20) {
+        writeln!(text, "{} {seed}: {outcome}", kind.name()).expect("writing to a string");
+    }
+    (found.count(), text)
+}
+
+#[test]
+fn random_scripts_do_not_panic() {
+    for kind in [Kind::Expression, Kind::Program] {
+        let all = outcomes(kind, 0, 3000, 4);
+        let (count, text) = panics(kind, &all);
+        assert_eq!(count, 0, "{text}");
+        // A generator that makes mostly nonsense would test nothing.
+        let syntax = all.iter().filter(|(_, o)| o.starts_with("syntax")).count();
+        assert!(
+            syntax < all.len() * 3 / 4,
+            "{}: {syntax} syntax errors",
+            kind.name()
+        );
+    }
+}
+
+/// The long run, by hand. See `docs/random-scripts.md` for the variables.
+#[test]
+#[ignore = "started by hand"]
+fn random_scripts_long() {
+    let number = |name: &str, default: u64| {
+        std::env::var(name).map_or(default, |v| v.parse().expect("a number"))
+    };
+    let from = number("RANDOM_FROM", 0);
+    let count = number("RANDOM_COUNT", 100_000);
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get() as u64);
+    let out = std::env::var_os("RANDOM_OUT").map(std::path::PathBuf::from);
+
+    let mut failed = 0;
+    for kind in [Kind::Expression, Kind::Program] {
+        if let Ok(seed) = std::env::var("RANDOM_SHOW") {
+            let source = kind.script(seed.parse().expect("a number"));
+            println!(
+                "== {}\n{source}\n-> {}",
+                kind.name(),
+                outcome(kind, &source)
+            );
+            continue;
+        }
+        // In pieces, so that a long run says where it is and keeps little in memory.
+        let mut file = out.as_ref().map(|dir| {
+            std::fs::File::create(dir.join(format!("{}.txt", kind.name()))).expect("RANDOM_OUT")
+        });
+        let mut done = 0;
+        let mut panicked = 0;
+        while done < count {
+            let piece = (count - done).min(100_000);
+            let all = outcomes(kind, from + done, piece, threads);
+            if let Some(file) = &mut file {
+                let mut lines = std::io::BufWriter::new(file);
+                for (s, o) in &all {
+                    std::io::Write::write_fmt(&mut lines, format_args!("{s} {o}\n"))
+                        .expect("RANDOM_OUT");
+                }
+                std::io::Write::flush(&mut lines).expect("RANDOM_OUT");
+            }
+            let (found, text) = panics(kind, &all);
+            print!("{text}");
+            panicked += found;
+            done += piece;
+            println!("{}: {done} of {count}, {panicked} panics", kind.name());
+        }
+        failed += panicked;
+    }
+    assert_eq!(failed, 0, "scripts that panicked");
+}

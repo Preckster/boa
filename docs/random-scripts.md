@@ -1,0 +1,52 @@
+# Random scripts
+
+`core/engine/tests/random_scripts.rs` makes scripts from seeds and runs them. It looks for panics of
+the engine, and its output shows where two builds differ. A seed gives the same script in every build,
+as long as the generator itself is the same.
+
+There are two kinds of script:
+
+- **expressions**: one expression in some context, parsed and printed back (the grammar);
+- **programs**: names, bindings, `eval`, `with`, closures and classes, run with limits on loops and
+  recursion.
+
+The short run is part of the ordinary tests (3,000 scripts of each kind):
+
+```sh
+cargo test -p boa_engine --features annex-b --test random_scripts
+```
+
+## The long run
+
+```sh
+RANDOM_COUNT=1000000 RANDOM_OUT=/some/directory \
+  cargo test --release -p boa_engine --features annex-b --test random_scripts \
+  -- --ignored --nocapture
+```
+
+It runs `RANDOM_COUNT` scripts of **each** kind on all processors and fails if any panicked.
+
+| Variable | Meaning | Default |
+| --- | --- | --- |
+| `RANDOM_COUNT` | how many seeds | 100000 |
+| `RANDOM_FROM` | the first seed | 0 |
+| `RANDOM_OUT` | an existing directory for `expressions.txt` and `programs.txt`, one line per seed: the result, the error or the panic | not written |
+| `RANDOM_SHOW` | a seed: print its two scripts and what they give, and run nothing else | |
+
+A panic that the engine cannot unwind from (a stack overflow, running out of memory) ends the whole
+run.
+
+## Comparing two builds
+
+Run the long run on both, with the same `RANDOM_COUNT` and `RANDOM_FROM` and a directory for each,
+and compare:
+
+```sh
+diff before/programs.txt after/programs.txt
+```
+
+The generator must be the same on both sides: copy the newer `random_scripts.rs` into the older tree.
+After a change to the generator, seeds give other scripts.
+
+A difference is a change of behaviour, not yet a fault: `RANDOM_SHOW` prints the script, and another
+engine (SpiderMonkey, V8) says which side is right.
