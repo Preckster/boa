@@ -3360,6 +3360,7 @@ mod tests {
         "a=>{}=1",
         "for(var a of b,c);",
         "class a{#1}",
+        "class a{#\u{a0}=1}",
         "\\x0061=1",
         "\u{85}a",
         "/a\\\n/",
@@ -3548,7 +3549,7 @@ mod tests {
             }
             let text = |levels| format!("function*a(){{{}b}}", "yield ".repeat(levels));
             assert!(good(&text(4)));
-            assert!(!good(&text(20_000)), "yield");
+            assert!(!good(&text(500_000)), "yield");
             for (open, close) in [("[", "]"), ("{b:", "}")] {
                 let text = |n| format!("var {}a{}=c", open.repeat(n), close.repeat(n));
                 assert!(good(&text(4)), "{}", text(4));
@@ -3729,6 +3730,11 @@ mod tests {
             (
                 "function f(){{function g(){eval('a');()=>{a}}}eval('a');()=>{a}}",
                 "!a eval|!a eval|!a|!a",
+            ),
+            // For the first function only the outer `eval` counts.
+            (
+                "function f(){()=>{a};function g(){eval('a');()=>{a}}eval('a')}",
+                "!a eval|!a|!a eval|!a",
             ),
             // It can add nothing in strict code, and in a script only to the global object.
             (
