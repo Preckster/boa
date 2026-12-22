@@ -426,6 +426,7 @@ dependencies = [
  "itertools 0.15.0",
  "jemallocator",
  "lz4_flex",
+ "miniz_oxide",
  "num-bigint 0.5.1",
  "num-integer",
  "num-traits",

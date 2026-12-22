@@ -207,9 +207,9 @@ impl Service for RelativeTimeFormat {
 }
 
 /// Notes the numbering system that the provider is asked the digits of.
-struct RequestInspector<'a> {
-    inner: &'a dyn DynamicDataProvider<BufferMarker>,
-    nu: Cell<Option<Box<DataMarkerAttributes>>>,
+pub(super) struct RequestInspector<'a> {
+    pub(super) inner: &'a dyn DynamicDataProvider<BufferMarker>,
+    pub(super) nu: Cell<Option<Box<DataMarkerAttributes>>>,
 }
 
 impl DynamicDataProvider<BufferMarker> for RequestInspector<'_> {
