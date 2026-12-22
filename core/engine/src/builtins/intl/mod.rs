@@ -79,6 +79,8 @@ macro_rules! impl_service_preferences {
     };
 }
 
+#[cfg(test)]
+mod borrow_tests;
 pub(crate) mod collator;
 pub(crate) mod date_time_format;
 pub(crate) mod list_format;

@@ -227,10 +227,9 @@ impl ListFormat {
     fn format(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         // 1. Let lf be the this value.
         // 2. Perform ? RequireInternalSlot(lf, [[InitializedListFormat]]).
-        let object = this.as_object();
-        let lf = object
-            .as_ref()
-            .and_then(|o| o.downcast_ref::<Self>())
+        let lf = this
+            .as_object()
+            .and_then(|o| o.downcast::<Self>().ok())
             .ok_or_else(|| {
                 JsNativeError::typ()
                     .with_message("`format` can only be called on a `ListFormat` object")
@@ -240,6 +239,9 @@ impl ListFormat {
         // TODO: support for UTF-16 unpaired surrogates formatting
         let strings = string_list_from_iterable(args.get_or_undefined(0), context)?;
 
+        // Borrowed only now: the iteration runs the script's code, which may write to `this`.
+        let lf = lf.borrow();
+        let lf = lf.data();
         let formatted = lf
             .native
             .format_to_string(strings.into_iter().map(|s| s.to_std_string_escaped()));
@@ -345,10 +347,9 @@ impl ListFormat {
 
         // 1. Let lf be the this value.
         // 2. Perform ? RequireInternalSlot(lf, [[InitializedListFormat]]).
-        let object = this.as_object();
-        let lf = object
-            .as_ref()
-            .and_then(|o| o.downcast_ref::<Self>())
+        let lf = this
+            .as_object()
+            .and_then(|o| o.downcast::<Self>().ok())
             .ok_or_else(|| {
                 JsNativeError::typ()
                     .with_message("`formatToParts` can only be called on a `ListFormat` object")
@@ -367,7 +368,10 @@ impl ListFormat {
 
         // 1. Let parts be ! CreatePartsFromList(listFormat, list).
         let mut parts = PartsCollector(Vec::new());
-        lf.native
+        // Borrowed only now: the iteration runs the script's code, which may write to `this`.
+        lf.borrow()
+            .data()
+            .native
             .format(strings)
             .write_to_parts(&mut parts)
             .map_err(|e| JsNativeError::typ().with_message(e.to_string()))?;

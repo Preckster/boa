@@ -178,18 +178,20 @@ impl PluralRules {
     fn select(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         // 1. Let pr be the this value.
         // 2. Perform ? RequireInternalSlot(pr, [[InitializedPluralRules]]).
-        let object = this.as_object();
-        let plural_rules = object
-            .as_ref()
-            .and_then(|o| o.downcast_ref::<Self>())
+        let plural_rules = this
+            .as_object()
+            .and_then(|o| o.downcast::<Self>().ok())
             .ok_or_else(|| {
                 JsNativeError::typ()
                     .with_message("`select` can only be called on an `Intl.PluralRules` object")
             })?;
 
         let n = args.get_or_undefined(0).to_number(context)?;
+        // Borrowed only now: the conversion runs the script's code, which may write to `this`.
+        let plural_rules = plural_rules.borrow();
+        let plural_rules = plural_rules.data();
 
-        Ok(plural_category_to_js_string(resolve_plural(&plural_rules, n).category).into())
+        Ok(plural_category_to_js_string(resolve_plural(plural_rules, n).category).into())
     }
 
     /// [`Intl.PluralRules.prototype.selectRange ( start, end )`][spec].
@@ -205,10 +207,9 @@ impl PluralRules {
     fn select_range(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         // 1. Let pr be the this value.
         // 2. Perform ? RequireInternalSlot(pr, [[InitializedPluralRules]]).
-        let object = this.as_object();
-        let plural_rules = object
-            .as_ref()
-            .and_then(|o| o.downcast_ref::<Self>())
+        let plural_rules = this
+            .as_object()
+            .and_then(|o| o.downcast::<Self>().ok())
             .ok_or_else(|| {
                 JsNativeError::typ().with_message(
                     "`select_range` can only be called on an `Intl.PluralRules` object",
@@ -228,6 +229,9 @@ impl PluralRules {
         let x = x.to_number(context)?;
         // 5. Let y be ? ToNumber(end).
         let y = y.to_number(context)?;
+        // Borrowed only now: the conversions run the script's code, which may write to `this`.
+        let plural_rules = plural_rules.borrow();
+        let plural_rules = plural_rules.data();
 
         // 6. Return ? ResolvePluralRange(pr, x, y).
         // ResolvePluralRange(pr, x, y)
@@ -241,9 +245,9 @@ impl PluralRules {
         }
 
         // 2. Let xp be ResolvePlural(pluralRules, x).
-        let x = resolve_plural(&plural_rules, x);
+        let x = resolve_plural(plural_rules, x);
         // 3. Let yp be ResolvePlural(pluralRules, y).
-        let y = resolve_plural(&plural_rules, y);
+        let y = resolve_plural(plural_rules, y);
 
         // 4. If xp.[[FormattedString]] is yp.[[FormattedString]], then
         if x.formatted == y.formatted {

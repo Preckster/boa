@@ -360,10 +360,6 @@ impl Collator {
                     |_, args, collator, context| {
                         // 1. Let collator be F.[[Collator]].
                         // 2. Assert: Type(collator) is Object and collator has an [[InitializedCollator]] internal slot.
-                        let collator = collator
-                            .downcast_ref::<Self>()
-                            .js_expect("checked above that the object was a collator object")?;
-
                         // 3. If x is not provided, let x be undefined.
                         // 5. Let X be ? ToString(x).
                         let x = args
@@ -382,6 +378,11 @@ impl Collator {
 
                         // 7. Return CompareStrings(collator, X, Y).
 
+                        // Borrowed only now: the conversions run the script's code, which may
+                        // write to the collator.
+                        let collator = collator
+                            .downcast_ref::<Self>()
+                            .js_expect("checked above that the object was a collator object")?;
                         let result = collator.collator.as_borrowed().compare_utf16(&x, &y) as i32;
 
                         Ok(result.into())
