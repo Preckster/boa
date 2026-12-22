@@ -102,9 +102,12 @@ where
         start: PositionGroup,
         interner: &mut Interner,
     ) -> ParseResult<Token> {
-        self.lexer
+        let token = self
+            .lexer
             .lex_template(start, interner)
-            .map_err(Error::from)
+            .map_err(Error::from)?;
+        self.last_linear_pos = token.linear_span().end();
+        Ok(token)
     }
 
     pub(super) const fn strict(&self) -> bool {

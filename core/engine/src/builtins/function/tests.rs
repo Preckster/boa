@@ -194,3 +194,13 @@ fn function_constructor_early_errors_super() {
         ),
     ]);
 }
+
+#[test]
+fn to_string_of_an_arrow_function_that_ends_in_a_template() {
+    run_test_actions([
+        TestAction::assert_eq("(e => `<${e}>`).toString()", js_str!("e => `<${e}>`")),
+        TestAction::assert_eq("(e => `${e}${1} b`).toString()", js_str!("e => `${e}${1} b`")),
+        TestAction::assert_eq("(async e => `${e}`).toString()", js_str!("async e => `${e}`")),
+        TestAction::assert_eq("(e => e`a${1}b`).toString()", js_str!("e => e`a${1}b`")),
+    ]);
+}
