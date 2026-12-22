@@ -3359,6 +3359,18 @@ mod tests {
         "`${a b}`",
         "a=>{}=1",
         "for(var a of b,c);",
+        "class a{#1}",
+        "\\x0061=1",
+        "\u{85}a",
+        "/a\\\n/",
+        "/a/uv",
+        "/a/\\u0067",
+        "if(a)function*b(){}",
+        "a={set b(...c){}}",
+        "'use strict';a={017:1}",
+        "a?.b`c`",
+        "a={g\\u0065t b(){}}",
+        "new import(a)",
     ];
 
     /// Boa's parser takes these, though the specification does not.
@@ -3534,6 +3546,9 @@ mod tests {
                 assert!(good(&text(4)), "{}", text(4));
                 assert!(!good(&text(20_000)), "{open}");
             }
+            let text = |levels| format!("function*a(){{{}b}}", "yield ".repeat(levels));
+            assert!(good(&text(4)));
+            assert!(!good(&text(20_000)), "yield");
             for (open, close) in [("[", "]"), ("{b:", "}")] {
                 let text = |n| format!("var {}a{}=c", open.repeat(n), close.repeat(n));
                 assert!(good(&text(4)), "{}", text(4));
@@ -3597,6 +3612,52 @@ mod tests {
             })
             .collect();
         list.join("|")
+    }
+
+    #[test]
+    fn what_is_in_a_function_is_noted() {
+        use super::LateFlags as Is;
+        let none = Is::empty();
+        for (text, wanted) in [
+            ("function f(){this}", vec![Is::THIS]),
+            ("function f(){()=>{this}}", vec![Is::THIS, Is::THIS]),
+            ("function f(){(a=this)=>{}}", vec![Is::THIS, Is::THIS]),
+            ("function f(){function g(){this}}", vec![none, Is::THIS]),
+            (
+                "function f(){()=>{new.target}}",
+                vec![Is::NEW_TARGET, Is::NEW_TARGET],
+            ),
+            ("class A{m(){super.a}}", vec![Is::SUPER_PROPERTY]),
+            (
+                "class A extends B{constructor(){()=>{super()}}}",
+                vec![Is::SUPER_CALL | Is::CONSTRUCTOR, Is::SUPER_CALL],
+            ),
+            // Only the function with the directive.
+            (
+                "function f(){'use strict';function g(){}}",
+                vec![Is::STRICT, none],
+            ),
+        ] {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let table = super::functions(&units, false, 0).expect(text);
+            let found: Vec<_> = table.functions().iter().map(|one| one.flags).collect();
+            assert_eq!(found, wanted, "{text}");
+        }
+    }
+
+    #[test]
+    fn strictness_from_outside_and_the_least_length_count() {
+        let check = |text: &str, strict, least| {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            super::functions(&units, strict, least).map(|table| table.functions().len())
+        };
+        assert_eq!(check("with(a);", false, 0), Some(0));
+        assert_eq!(check("with(a);", true, 0), None);
+        let text = "function f(){}function g(){a;b;c}";
+        assert_eq!(check(text, false, 0), Some(2));
+        // The braces count.
+        assert_eq!(check(text, false, 7), Some(1));
+        assert_eq!(check(text, false, 8), Some(0));
     }
 
     #[test]
