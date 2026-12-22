@@ -288,13 +288,9 @@ impl DisplayNames {
 
     /// `None` where `code` is not a `unicode_language_id`.
     fn language(&self, code: &str, context: &mut Context) -> JsResult<Option<Named<'_>>> {
-        // ICU4X takes `_` for `-`, which the grammar of BCP 47 does not have.
         let Ok(id) = code.parse::<LanguageIdentifier>() else {
             return Ok(None);
         };
-        if code.contains('_') {
-            return Ok(None);
-        }
         let mut locale = Locale::from(id);
         context
             .intl_provider()
