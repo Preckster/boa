@@ -187,3 +187,14 @@ fn display_names_errors() {
         text("accepted.join()", ""),
     ]);
 }
+
+#[test]
+fn display_names_of_may_write_to_its_object() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const names = new Intl.DisplayNames("en", { type: "region" });
+            const code = { toString() { names.x = 1; return "US"; } };
+        "#}),
+        text("names.of(code)", "United States"),
+    ]);
+}

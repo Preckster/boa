@@ -245,9 +245,9 @@ impl DisplayNames {
     /// [spec]: https://tc39.es/ecma402/#sec-Intl.DisplayNames.prototype.of
     fn of(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         let object = this.as_object();
-        let display_names = object
+        let object = object
             .as_ref()
-            .and_then(|object| object.downcast_ref::<Self>())
+            .filter(|object| object.is::<Self>())
             .ok_or_else(|| {
                 JsNativeError::typ()
                     .with_message("`of` can only be called on a `DisplayNames` object")
@@ -256,6 +256,11 @@ impl DisplayNames {
         // 3. Let code be ? ToString(code).
         let code = args.get_or_undefined(0).to_string(context)?;
         let code = code.to_std_string_escaped();
+
+        // Borrowed only now: the conversion runs the page's code, which may write to the object.
+        let display_names = object
+            .downcast_ref::<Self>()
+            .js_expect("the type was checked above")?;
 
         // 4. Let code be ? CanonicalCodeForDisplayNames(displayNames.[[Type]], code).
         let named = match display_names.typ {
