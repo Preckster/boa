@@ -2149,7 +2149,7 @@ impl<'a> Checker<'a> {
             let token = self.t;
             self.next();
             let ends_line = self.t.line && token.word == Word::Async;
-            if fixed && ends_line && self.modifies() {
+            if ends_line && self.modifies() {
                 // Right, and Boa's parser refuses it.
                 return None;
             }
@@ -3169,6 +3169,7 @@ mod tests {
         "a=async(b,{c}={},...d)=>{await b}",
         "function a(b=()=>{},c=class{d(){}}){'x';'y'}",
         "function a(){'use strict';return this}",
+        "new async(a)",
         "a||=b;a&&=c;a??=d;a**=e;a>>>=f",
         "[a,,b=1,[c]=[],{d,e:f=2}]=g",
         "({a:b.c,[d]:e[f],g=1,...h.i}=j)",
@@ -3179,15 +3180,10 @@ mod tests {
     const NOT_TAKEN: &[&str] = &[
         "async()",
         "async(a,b)",
-        "async\n(a)",
         "async",
         "async/1",
-        "new async(a)",
         "x=async=>1",
         "x=of=>1",
-        "let=1;let.a",
-        "x=let",
-        "for(let in a);",
         "of:a",
         "async:a",
         "[(a)]=1",
@@ -3201,12 +3197,16 @@ mod tests {
         "async let=>1",
         "async async=>1",
         "class a{static async\nb(){}}",
+        "class a{async\nb(){}}",
         "({[a]:[b]}=c)",
         "({[a]:{b}}=c)",
         "({[a]:b=1}=c)",
         "({1:[b]}=c)",
         "({1:b=1}=c)",
     ];
+
+    /// Right, and the check refuses them although the parser takes them. Rare, and it costs only time.
+    const TOO_CAREFUL: &[&str] = &["async\n(a)", "let=1;let.a", "x=let", "for(let in a);"];
 
     const WRONG: &[&str] = &[
         "(",
@@ -3376,15 +3376,16 @@ mod tests {
 
     #[test]
     fn scripts_are_accepted() {
-        fn wrong<'a>(list: &[&'a str], wanted: bool) -> Vec<(&'a str, bool, bool)> {
+        fn wrong<'a>(list: &[&'a str], wanted: (bool, bool)) -> Vec<(&'a str, bool, bool)> {
             list.iter()
                 .map(|text| (*text, good(text), parser_takes(text)))
-                .filter(|(_, check, parser)| (*check, *parser) != (wanted, wanted))
+                .filter(|(_, check, parser)| (*check, *parser) != wanted)
                 .collect()
         }
         // Each entry: the script, whether the check takes it, whether the parser does.
-        assert_eq!(wrong(RIGHT, true), []);
-        assert_eq!(wrong(NOT_TAKEN, false), []);
+        assert_eq!(wrong(RIGHT, (true, true)), []);
+        assert_eq!(wrong(NOT_TAKEN, (false, false)), []);
+        assert_eq!(wrong(TOO_CAREFUL, (false, true)), []);
     }
 
     #[test]
@@ -3455,7 +3456,7 @@ mod tests {
         ];
         let mut wrong = Vec::new();
         let mut accepted = 0;
-        for text in RIGHT.iter().chain(NOT_TAKEN).chain(WRONG) {
+        for text in [RIGHT, NOT_TAKEN, TOO_CAREFUL, WRONG].into_iter().flatten() {
             let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '#' | '\\');
             let mut pieces: Vec<&str> = Vec::new();
             let mut start = 0;
@@ -3656,11 +3657,23 @@ mod tests {
             ("function f(){()=>{a};eval?.('var a')}", "!a eval|!a"),
             ("function f(b=()=>{a},c=eval('var a')){}", "!a|!a eval"),
             ("x=>[()=>{a},eval('var a'),()=>{a}];()=>{a}", "!a|!a|a"),
-            ("(b=()=>{a},c=eval('var a'))=>{()=>{a}};()=>{a}", "!a|!a eval|!a|a"),
-            ("function f(){function g(){eval('a')}function h(){a}}", "!a eval|!eval|a"),
-            ("function f(){{function g(){eval('a');()=>{a}}}eval('a');()=>{a}}", "!a eval|!a eval|!a|!a"),
+            (
+                "(b=()=>{a},c=eval('var a'))=>{()=>{a}};()=>{a}",
+                "!a|!a eval|!a|a",
+            ),
+            (
+                "function f(){function g(){eval('a')}function h(){a}}",
+                "!a eval|!eval|a",
+            ),
+            (
+                "function f(){{function g(){eval('a');()=>{a}}}eval('a');()=>{a}}",
+                "!a eval|!a eval|!a|!a",
+            ),
             // It can add nothing in strict code, and in a script only to the global object.
-            ("function f(){'use strict';eval('var a');()=>{a}}", "!a eval|a"),
+            (
+                "function f(){'use strict';eval('var a');()=>{a}}",
+                "!a eval|a",
+            ),
             ("eval('var a');function f(){a}", "a"),
             // Read as a value first.
             ("((a,b)=>{eval('c');()=>{c}},()=>{c})", "!c eval|!c|c"),
