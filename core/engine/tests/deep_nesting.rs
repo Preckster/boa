@@ -211,43 +211,41 @@ fn deep_scripts_are_compiled_without_a_new_piece() {
 }
 
 fn compile_deep_scripts() {
-        // Parsing an array or object that turns out to be a pattern takes more than the default
-        // budget at these depths. This test is about what comes after the parser.
-        stack::set_budget(4 * stack::DEFAULT_BUDGET);
-        let n = stack::MAX_TREE_DEPTH - 20;
-        // A level of these counts twice or more towards the limit of the parser.
-        let half = stack::MAX_TREE_DEPTH / 3;
-        let quarter = stack::MAX_TREE_DEPTH / 5;
-        let mut failed = Vec::new();
-        for source in [
-            "1+".repeat(n) + "1",
-            "!".repeat(n) + "1",
-            "var a = {}; a.a = a; a".to_string() + &".a".repeat(n),
-            // The copy of the parameters and of what is in them.
-            "var f = (a = function () { ".to_string()
-                + &"if(1)".repeat(n - 10)
-                + "; }) => a; f()",
-            "var f = (a = 1".to_string() + &"+1".repeat(n - 10) + ") => a; f()",
-            "if(1)".repeat(n) + ";",
-            "if(1)".repeat(n) + "1",
-            "{".repeat(half) + &"}".repeat(half),
-            "function g(".to_string() + &"[".repeat(half) + "a" + &"]".repeat(half) + "){}",
-            "var g = (".to_string() + &"[".repeat(half) + "a" + &"]".repeat(half) + ") => 1",
-            "var a; if (0) ".to_string() + &"[".repeat(half) + "a" + &"]".repeat(half) + " = 0",
-            "var b; if (0) (".to_string() + &"{a:".repeat(half) + "b" + &"}".repeat(half) + " = 0)",
-            "function f(){".repeat(half) + &"}".repeat(half),
-            // Not run: each static block is a call, and calls have a limit of their own.
-            "if (0) { ".to_string()
-                + &"class A { static { ".repeat(quarter)
-                + &"} }".repeat(quarter)
-                + " }",
-        ] {
-            let mut context = Context::default();
-            if let Err(error) = eval(&mut context, &source) {
-                failed.push(format!("{}...: {error}", &source[..20]));
-            }
+    // Parsing an array or object that turns out to be a pattern takes more than the default
+    // budget at these depths. This test is about what comes after the parser.
+    stack::set_budget(4 * stack::DEFAULT_BUDGET);
+    let n = stack::MAX_TREE_DEPTH - 20;
+    // A level of these counts twice or more towards the limit of the parser.
+    let half = stack::MAX_TREE_DEPTH / 3;
+    let quarter = stack::MAX_TREE_DEPTH / 5;
+    let mut failed = Vec::new();
+    for source in [
+        "1+".repeat(n) + "1",
+        "!".repeat(n) + "1",
+        "var a = {}; a.a = a; a".to_string() + &".a".repeat(n),
+        // The copy of the parameters and of what is in them.
+        "var f = (a = function () { ".to_string() + &"if(1)".repeat(n - 10) + "; }) => a; f()",
+        "var f = (a = 1".to_string() + &"+1".repeat(n - 10) + ") => a; f()",
+        "if(1)".repeat(n) + ";",
+        "if(1)".repeat(n) + "1",
+        "{".repeat(half) + &"}".repeat(half),
+        "function g(".to_string() + &"[".repeat(half) + "a" + &"]".repeat(half) + "){}",
+        "var g = (".to_string() + &"[".repeat(half) + "a" + &"]".repeat(half) + ") => 1",
+        "var a; if (0) ".to_string() + &"[".repeat(half) + "a" + &"]".repeat(half) + " = 0",
+        "var b; if (0) (".to_string() + &"{a:".repeat(half) + "b" + &"}".repeat(half) + " = 0)",
+        "function f(){".repeat(half) + &"}".repeat(half),
+        // Not run: each static block is a call, and calls have a limit of their own.
+        "if (0) { ".to_string()
+            + &"class A { static { ".repeat(quarter)
+            + &"} }".repeat(quarter)
+            + " }",
+    ] {
+        let mut context = Context::default();
+        if let Err(error) = eval(&mut context, &source) {
+            failed.push(format!("{}...: {error}", &source[..20]));
         }
-        assert!(failed.is_empty(), "{}", failed.join("\n"));
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
 /// `eval` and `Function` drop the tree of what they ran, also when called deep in a recursion,
@@ -322,9 +320,10 @@ fn the_budget_is_set_by_the_embedder() {
     on_a_small_thread(|| {
         assert_eq!(stack::budget(), stack::DEFAULT_BUDGET);
         stack::set_budget(0);
-        assert_eq!(caught(&nest_source("(", "1", ")", 1_000)), "SyntaxError");
+        // More levels than fit in the piece that parsing takes at its start, whatever the budget.
+        assert_eq!(caught(&nest_source("(", "1", ")", 3_000)), "SyntaxError");
         assert_eq!(caught(&with_nested_array("String(a)")), "RangeError");
         stack::set_budget(stack::DEFAULT_BUDGET);
-        assert_eq!(caught(&nest_source("(", "1", ")", 1_000)), "ran");
+        assert_eq!(caught(&nest_source("(", "1", ")", 3_000)), "ran");
     });
 }
