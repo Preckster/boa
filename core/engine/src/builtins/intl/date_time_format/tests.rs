@@ -826,3 +826,155 @@ fn dtf_parts_and_range() {
         ]);
     }
 }
+
+// The texts of the tests below are those of node 22 (ICU 78) for the same calls.
+#[cfg(feature = "intl_bundled")]
+fn assert_formats(cases: &[(&str, &str, &str)]) {
+    for (locale, options, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "new Intl.DateTimeFormat('{locale}', Object.assign({{ timeZone: 'UTC' }}, {options}))\
+                 .format(Date.UTC(2020, 0, 15, 21, 4, 5))"
+            ),
+            crate::JsString::from(*expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_hour_cycle() {
+    assert_formats(&[
+        ("en-US", "{ hour: 'numeric', minute: '2-digit' }", "9:04 PM"),
+        (
+            "en-US",
+            "{ hour: 'numeric', minute: '2-digit', hour12: false }",
+            "21:04",
+        ),
+        (
+            "en-US",
+            "{ hour: 'numeric', minute: '2-digit', hourCycle: 'h23' }",
+            "21:04",
+        ),
+        (
+            "en-US-u-hc-h23",
+            "{ hour: 'numeric', minute: '2-digit' }",
+            "21:04",
+        ),
+        (
+            "en-US-u-hc-h23",
+            "{ hour: 'numeric', minute: '2-digit', hour12: true }",
+            "9:04 PM",
+        ),
+        (
+            "en-US",
+            "{ hour: 'numeric', minute: '2-digit', hour12: true, hourCycle: 'h23' }",
+            "9:04 PM",
+        ),
+        (
+            "de-DE",
+            "{ hour: 'numeric', minute: '2-digit', hour12: false }",
+            "21:04",
+        ),
+        (
+            "zh-TW",
+            "{ hour: 'numeric', minute: '2-digit', hour12: false }",
+            "21:04",
+        ),
+    ]);
+    // `resolvedOptions` tells the hour cycle of the pattern, and nothing where there is no hour.
+    let cases = [
+        ("en-US", "{ hour: 'numeric' }", "h12 true"),
+        ("de-DE", "{ hour: 'numeric' }", "h23 false"),
+        ("en-US", "{ hour: 'numeric', hour12: false }", "h23 false"),
+        ("de-DE", "{ timeStyle: 'short', hour12: true }", "h12 true"),
+        // The pattern of sv has the text `kl.`, whose letters are not those of an hour.
+        (
+            "sv-SE",
+            "{ weekday: 'long', hour: 'numeric', minute: 'numeric', hour12: true }",
+            "h12 true",
+        ),
+        ("en-US", "{}", "undefined undefined"),
+    ];
+    for (locale, options, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "var o = new Intl.DateTimeFormat('{locale}', {options}).resolvedOptions();\
+                 o.hourCycle + ' ' + o.hour12"
+            ),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_hour_cycle_of_the_locale_keeps_the_pattern() {
+    assert_formats(&[
+        (
+            "en-US",
+            "{ weekday: 'long', hour: 'numeric', minute: 'numeric', hour12: true }",
+            "Wednesday 9:04 PM",
+        ),
+        (
+            "en-US",
+            "{ weekday: 'short', hour: 'numeric', hour12: true }",
+            "Wed 9 PM",
+        ),
+        (
+            "de-DE",
+            "{ weekday: 'long', hour: 'numeric', minute: 'numeric', hour12: false }",
+            "Mittwoch, 21:04",
+        ),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_default_calendar() {
+    assert_formats(&[
+        ("th-TH", "{}", "15/1/2563"),
+        ("th", "{}", "15/1/2563"),
+        ("th-TH-u-ca-gregory", "{}", "15/1/2020"),
+        ("th-TH", "{ calendar: 'gregory' }", "15/1/2020"),
+        ("fa-IR", "{ dateStyle: 'long' }", "۲۵ دی ۱۳۹۸"),
+        ("en-US", "{ calendar: 'buddhist' }", "1/15/2563 BE"),
+    ]);
+    for (locale, calendar) in [
+        ("th-TH", "buddhist"),
+        ("fa", "persian"),
+        ("fa-AF", "persian"),
+        ("ar-SA", "gregory"),
+        ("en-US", "gregory"),
+    ] {
+        run_test_actions([TestAction::assert_eq(
+            format!("new Intl.DateTimeFormat('{locale}').resolvedOptions().calendar"),
+            crate::JsString::from(calendar),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_era_and_two_digit_year() {
+    assert_formats(&[
+        ("en-US", "{ era: 'short' }", "1/15/2020 AD"),
+        ("en-US", "{ era: 'long', year: 'numeric' }", "2020 AD"),
+        ("en-US", "{ year: '2-digit' }", "20"),
+        ("de-DE", "{ year: '2-digit' }", "20"),
+        // An era alone does not add a year.
+        ("en-US", "{ era: 'short', month: 'long' }", "January"),
+        ("en-US", "{ year: 'numeric' }", "2020"),
+    ]);
+}
+
+// With `hour12`, the hour cycle that the locale named is not in the resolved locale.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_hour_12_drops_the_hour_cycle_of_the_locale() {
+    run_test_actions([TestAction::assert_eq(
+        "new Intl.DateTimeFormat('en-US-u-hc-h23', { hour: 'numeric', hour12: true })\
+         .resolvedOptions().locale",
+        crate::js_string!("en-US"),
+    )]);
+}
