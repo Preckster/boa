@@ -1721,6 +1721,10 @@ where
 }
 
 /// Returns `true` if the given node contains a `CoverInitializedName`.
+///
+/// It does not look into the bodies of the functions in the node: the parser calls this for each function
+/// body as soon as it has read it, so an error in one was reported before the function around it was done.
+/// Looking again at every level would cost the size of the script times the depth of its functions.
 #[must_use]
 pub fn contains_invalid_object_literal<N>(node: &N) -> bool
 where
@@ -1731,6 +1735,17 @@ where
 
     impl<'ast> Visitor<'ast> for ContainsInvalidObjectLiteral {
         type BreakTy = ();
+
+        fn visit_function_body(&mut self, node: &'ast FunctionBody) -> ControlFlow<Self::BreakTy> {
+            // The body of an arrow function that is an expression, `x => ({ a })`, is the exception: the
+            // parser makes a `return` statement of it and does not call this function.
+            if let [StatementListItem::Statement(statement)] = node.statements()
+                && let Statement::Return(expression) = statement.as_ref()
+            {
+                return self.visit_return(expression);
+            }
+            ControlFlow::Continue(())
+        }
 
         fn visit_object_literal(
             &mut self,

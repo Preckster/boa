@@ -830,3 +830,40 @@ fn invalid_arrow_function() {
     check_invalid_script(r#"(!()=>"#);
     check_invalid_script(r#"!()=>{}"#);
 }
+
+#[test]
+fn an_object_literal_with_an_initializer_is_an_error_wherever_it_is() {
+    // `{ a = 1 }` is a pattern, and an error where it stays an object.
+    for around in [
+        "@",
+        "() => @",
+        "() => () => @",
+        "() => { @; }",
+        "(b = @) => 1",
+        "async () => @",
+        "async (b = @) => 1",
+        "function () { return @; }",
+        "function (b = @) {}",
+        "function (b = () => @) {}",
+        "function () { return function () { if (1) { @; } }; }",
+        "function () { return () => @; }",
+        "{ m() { @; } }",
+        "{ m(b = @) {} }",
+        "{ get m() { return { n: () => @ }; } }",
+        "class { m() { @; } }",
+        "class { constructor(b = @) {} }",
+        "class { f = @; }",
+        "class { f = () => @; }",
+        "class { static { @; } }",
+        "class { static { () => @; } }",
+    ] {
+        check_invalid_script(&format!("({});", around.replace('@', "({ a = 1 })")));
+        let valid = format!("({});", around.replace('@', "({ a: 1 })"));
+        assert!(
+            Parser::new(Source::from_bytes(&valid))
+                .parse_script(&Scope::new_global(), &mut Interner::default())
+                .is_ok(),
+            "{valid}"
+        );
+    }
+}
