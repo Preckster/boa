@@ -312,22 +312,16 @@ impl Number {
 
         #[cfg(feature = "intl")]
         {
-            use fixed_decimal::{Decimal, FloatPrecision};
             use writeable::Writeable;
 
-            use crate::builtins::intl::NumberFormat;
-
-            if !x.is_finite() {
-                return Ok(JsValue::new(js_string!(x)));
-            }
+            use crate::builtins::intl::{NumberFormat, number_format::IntlMathematicalValue};
 
             let locales = args.get_or_undefined(0).clone();
             let options = args.get_or_undefined(1).clone();
 
             // 2. Let numberFormat be ? Construct(%Intl.NumberFormat%, « locales, options »).
             let number_format = NumberFormat::new(&locales, &options, context)?;
-            let mut x = Decimal::try_from_f64(x, FloatPrecision::RoundTrip)
-                .map_err(|err| JsNativeError::range().with_message(err.to_string()))?;
+            let mut x = IntlMathematicalValue::from_f64(x)?;
 
             // 3. Return FormatNumeric(numberFormat, ! ToIntlMathematicalValue(x)).
             Ok(js_string!(number_format.format(&mut x).write_to_string()).into())

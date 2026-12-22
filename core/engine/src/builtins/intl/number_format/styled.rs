@@ -49,6 +49,35 @@ pub(crate) struct FormattedNumber {
 }
 
 impl FormattedNumber {
+    /// A symbol that stands where the digits of a number would, as one part.
+    pub(super) fn symbol(text: &str, kind: &'static str) -> Self {
+        let mut symbol = Self::default();
+        symbol.push(text, kind);
+        symbol
+    }
+
+    /// This number with `symbol` in the place of its digits and separators.
+    pub(super) fn replace_digits(&self, symbol: &Self) -> Self {
+        let is_digits =
+            |part: &NumberPart| matches!(part.kind, "integer" | "group" | "decimal" | "fraction");
+        let start = self.parts.iter().position(is_digits).unwrap_or(0);
+        let end = self
+            .parts
+            .iter()
+            .rposition(is_digits)
+            .map_or(0, |at| at + 1);
+
+        let mut result = Self::default();
+        for part in &self.parts[..start] {
+            result.push(&self.text[part.start..part.end], part.kind);
+        }
+        result.extend(symbol);
+        for part in &self.parts[end..] {
+            result.push(&self.text[part.start..part.end], part.kind);
+        }
+        result
+    }
+
     /// Appends the text, as one part, or as the parts that `segments` has.
     fn push(&mut self, text: &str, kind: &'static str) {
         if text.is_empty() {
