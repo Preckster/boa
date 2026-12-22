@@ -912,3 +912,31 @@ impl<'a> arbitrary::Arbitrary<'a> for FunctionScopes {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn two_names_with_one_hash_are_two_names() {
+        let names: Vec<_> = (0..20)
+            .map(|i| JsString::from(format!("name{i}").as_str()))
+            .collect();
+        let hash = 7;
+        let mut bindings = Bindings::default();
+        for (index, name) in names.iter().enumerate() {
+            // Before and after the list has its table.
+            assert!(bindings.find(Key { name, hash }).is_none());
+            bindings.push(Binding {
+                name: name.clone(),
+                hash,
+                index: u32::try_from(index).unwrap(),
+                flags: BindingFlags::MUTABLE,
+            });
+            for (at, name) in names.iter().enumerate().take(index + 1) {
+                let found = bindings.find(Key { name, hash }).unwrap();
+                assert_eq!(found.index as usize, at);
+            }
+        }
+    }
+}
