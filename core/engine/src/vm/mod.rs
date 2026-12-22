@@ -58,6 +58,11 @@ pub mod flowgraph;
 #[cfg(test)]
 mod tests;
 
+thread_local! {
+    /// Only for an experiment, not for the browser: a hash of every instruction that was run, and their number.
+    pub(crate) static PATH: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// Virtual Machine.
 #[derive(Debug)]
 pub struct Vm {
@@ -996,6 +1001,11 @@ impl Context {
             .get(self.vm.frame().pc as usize)
         {
             let opcode = Opcode::decode(*byte);
+            PATH.with(|path| {
+                let (hash, count) = path.get();
+                let step = (u64::from(self.vm.frame().pc) << 8) | u64::from(*byte);
+                path.set(((hash.rotate_left(5) ^ step).wrapping_mul(0x517c_c1b7_2722_0a95), count + 1));
+            });
 
             match self.execute_one(
                 |context, opcode| {

@@ -599,6 +599,11 @@ impl Json {
         // 1. If Type(O) is Object and O has an [[IsRawJSON]] internal slot, return true.
         // 2. Return false.
         let value = args.get_or_undefined(0);
+        // Only for an experiment: the path since the last call.
+        if value.as_string().is_some_and(|name| name == js_string!("__path")) {
+            let (hash, count) = crate::vm::PATH.replace((0, 0));
+            return Ok(js_string!(format!("{hash:016x} {count}").as_str()).into());
+        }
         let result = value.as_object().is_some_and(|obj| obj.is::<RawJson>());
         Ok(result.into())
     }
