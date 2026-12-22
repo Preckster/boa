@@ -9,7 +9,11 @@
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/DisplayNames
 
 use boa_gc::{Finalize, Trace};
-use icu_locale::{LanguageIdentifier, Locale, langid as language_identifier};
+use cow_utils::CowUtils;
+use icu_locale::{
+    LanguageIdentifier, Locale, langid as language_identifier,
+    subtags::{Region, Script},
+};
 
 use crate::{
     Context, JsArgs, JsData, JsExpect, JsNativeError, JsResult, JsString, JsValue,
@@ -300,8 +304,8 @@ impl DisplayNames {
         let code = id.to_string();
 
         let language = id.language.as_str();
-        let script = id.script.as_ref().map(|script| script.as_str());
-        let region = id.region.as_ref().map(|region| region.as_str());
+        let script = id.script.as_ref().map(Script::as_str);
+        let region = id.region.as_ref().map(Region::as_str);
         let tables = self.tables("l", "ls");
 
         // A dialect has a name of its own (`en-GB`, "British English").
@@ -332,7 +336,7 @@ impl DisplayNames {
         let variants = id
             .variants
             .iter()
-            .map(|variant| self.names.get("v", &variant.as_str().to_ascii_uppercase()));
+            .map(|variant| self.names.get("v", &variant.as_str().cow_to_ascii_uppercase()));
         let Some(qualifiers) = script
             .into_iter()
             .chain(region)
@@ -347,23 +351,29 @@ impl DisplayNames {
 
         // Parentheses in a name become brackets inside the parentheses of the pattern.
         let brackets = |text: &str| {
-            text.replace('(', "[")
-                .replace(')', "]")
-                .replace('（', "［")
-                .replace('）', "］")
+            text.chars()
+                .map(|c| match c {
+                    '(' => '[',
+                    ')' => ']',
+                    '（' => '［',
+                    '）' => '］',
+                    other => other,
+                })
+                .collect::<String>()
         };
         let separator = self.names.get("q", "").unwrap_or("{0}, {1}");
         let qualifiers = qualifiers
             .into_iter()
             .map(brackets)
-            .reduce(|all, next| separator.replace("{0}", &all).replace("{1}", &next))
+            .reduce(|all, next| separator.cow_replace("{0}", &all).cow_replace("{1}", &next).into_owned())
             .unwrap_or_default();
         let name = self
             .names
             .get("p", "")
             .unwrap_or("{0} ({1})")
-            .replace("{0}", &brackets(name))
-            .replace("{1}", &qualifiers);
+            .cow_replace("{0}", &brackets(name))
+            .cow_replace("{1}", &qualifiers)
+            .into_owned();
         Ok(Some((code, Some(name.into()))))
     }
 
