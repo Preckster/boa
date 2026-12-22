@@ -387,3 +387,86 @@ fn this_in_arrow_functions_nested_in_arrow_functions() {
         "#}),
     ]);
 }
+
+/// `caller` and `arguments` of a function that is not strict (and is not an arrow function, a method,
+/// a class, a generator or an async function) read as `null` and do not throw, as on SpiderMonkey
+/// when nothing calls it.
+#[test]
+fn caller_and_arguments_of_a_function_that_is_not_strict() {
+    run_test_actions([
+        TestAction::run_harness(),
+        TestAction::run(indoc! {r#"
+            function declared() {}
+            const expressed = function () {};
+            const made = new Function("");
+            const Constructed = function () { this.c = arguments.callee.caller; };
+            function outer() { function inner() { return arguments.callee.caller; } return inner(); }
+        "#}),
+        TestAction::assert("declared.caller === null && declared.arguments === null"),
+        TestAction::assert("expressed.caller === null && expressed.arguments === null"),
+        TestAction::assert("made.caller === null && made.arguments === null"),
+        TestAction::assert("new Constructed().c === null"),
+        TestAction::assert("outer() === null"),
+        // Writing does nothing and does not throw, also from strict code.
+        TestAction::assert(indoc! {r#"
+            (function () {
+                "use strict";
+                declared.caller = 1;
+                declared.arguments = 2;
+                return declared.caller === null && declared.arguments === null;
+            })()
+        "#}),
+        // No own property: the accessors of `Function.prototype` answer.
+        TestAction::assert(
+            "!Object.hasOwn(declared, 'caller') && !Object.hasOwn(declared, 'arguments')",
+        ),
+    ]);
+}
+
+/// Every other kind of function throws a `TypeError`, to a read and to a write.
+#[test]
+fn caller_and_arguments_of_other_functions_throw() {
+    let functions = [
+        "(function () { 'use strict'; })",
+        "new Function(\"'use strict'\")",
+        "(class {})",
+        "(class { constructor() {} })",
+        "(class extends Object {})",
+        "(function* () {})",
+        "(async function () {})",
+        "(async function* () {})",
+        "(() => {})",
+        "(async () => {})",
+        "({ m() {} }).m",
+        "Object.getOwnPropertyDescriptor({ get g() { return 1; } }, 'g').get",
+        "(function () {}).bind()",
+        "Math.max",
+        "Function.prototype",
+        "new Proxy(function () {}, {})",
+    ];
+    for function in functions {
+        for access in ["f.caller", "f.arguments", "f.caller = 1", "f.arguments = 1"] {
+            run_test_actions([TestAction::assert_native_error(
+                format!("const f = {function}; {access}"),
+                JsNativeErrorKind::Type,
+                "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode \
+                 functions or the arguments objects for calls to them",
+            )]);
+        }
+    }
+    // The `callee` of a strict arguments object, and the intrinsic called on nothing.
+    run_test_actions([
+        TestAction::assert_native_error(
+            "(function () { 'use strict'; return arguments.callee; })()",
+            JsNativeErrorKind::Type,
+            "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode \
+             functions or the arguments objects for calls to them",
+        ),
+        TestAction::assert_native_error(
+            "Object.getOwnPropertyDescriptor(Function.prototype, 'caller').get()",
+            JsNativeErrorKind::Type,
+            "'caller', 'callee', and 'arguments' properties may not be accessed on strict mode \
+             functions or the arguments objects for calls to them",
+        ),
+    ]);
+}
