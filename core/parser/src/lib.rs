@@ -25,6 +25,7 @@
     clippy::struct_field_names
 )]
 
+pub mod check;
 pub mod error;
 pub mod lexer;
 pub mod parser;
