@@ -172,6 +172,14 @@ fn to_locale_string() {
         TestAction::assert_eq("Number(5).toLocaleString()", js_str!("5")),
         TestAction::assert_eq("Number(-25).toLocaleString()", js_str!("-25")),
         TestAction::assert_eq("NaN.toLocaleString()", js_str!("NaN")),
+    ]);
+}
+
+// Without `Intl` it is the text of `toString`; with it, the symbol of the locale.
+#[test]
+#[cfg(not(feature = "intl"))]
+fn to_locale_string_infinity() {
+    run_test_actions([
         TestAction::assert_eq("Infinity.toLocaleString()", js_str!("Infinity")),
         TestAction::assert_eq("(-Infinity).toLocaleString()", js_str!("-Infinity")),
     ]);

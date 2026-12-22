@@ -40,6 +40,7 @@ use crate::{
 use super::{
     NumberFormat, Service,
     locale::{canonicalize_locale_list, filter_locales, resolve_locale},
+    number_format::IntlMathematicalValue,
     options::IntlOptions,
     parts::{ArrayPart, parts_to_array},
     relative_time_format::RequestInspector,
@@ -514,7 +515,7 @@ impl DurationFormat {
     /// The `Intl.NumberFormat` of `options` in the locale of the duration, formatting `value`.
     fn number(
         &self,
-        value: &mut Decimal,
+        value: Decimal,
         options: &[(&str, JsValue)],
         context: &mut Context,
     ) -> JsResult<Vec<(&'static str, String)>> {
@@ -529,7 +530,8 @@ impl DurationFormat {
                 .js_expect("operation must not fail per the spec")?;
         }
         let locale = JsString::from(self.locale.to_string().as_str()).into();
-        let formatted = NumberFormat::new(&locale, &object.into(), context)?.format(value);
+        let mut value = IntlMathematicalValue::Finite(value);
+        let formatted = NumberFormat::new(&locale, &object.into(), context)?.format(&mut value);
         Ok(formatted
             .parts
             .iter()
@@ -598,7 +600,7 @@ impl DurationFormat {
                     options.push(("roundingMode", js_string!("trunc").into()));
                 }
                 let pieces = self
-                    .number(&mut decimal, &options, context)?
+                    .number(decimal, &options, context)?
                     .into_iter()
                     .map(|(kind, text)| (kind, text, Some(unit.singular())));
 

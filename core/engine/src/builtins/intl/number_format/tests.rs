@@ -184,3 +184,116 @@ fn nf_format_to_parts() {
         )]);
     }
 }
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_nan_and_infinity() {
+    // The locale, the options, and the texts of NaN, Infinity and -Infinity.
+    let cases = [
+        ("en-US", "{}", "NaN|∞|-∞"),
+        (
+            "en-US",
+            "{ style: 'currency', currency: 'USD' }",
+            "$NaN|$∞|-$∞",
+        ),
+        ("en-US", "{ style: 'percent' }", "NaN%|∞%|-∞%"),
+        (
+            "de-DE",
+            "{ style: 'currency', currency: 'EUR' }",
+            "NaN\u{a0}€|∞\u{a0}€|-∞\u{a0}€",
+        ),
+        (
+            "en-US",
+            "{ style: 'unit', unit: 'kilometer', unitDisplay: 'long' }",
+            "NaN kilometers|∞ kilometers|-∞ kilometers",
+        ),
+        (
+            "ru-RU",
+            "{ style: 'unit', unit: 'kilometer', unitDisplay: 'long' }",
+            "не\u{a0}число километра|∞ километра|-∞ километра",
+        ),
+        ("en-US", "{ notation: 'compact' }", "NaN|∞|-∞"),
+        ("en-US", "{ minimumIntegerDigits: 3 }", "NaN|∞|-∞"),
+        ("en-US", "{ signDisplay: 'always' }", "+NaN|+∞|-∞"),
+        ("en-US", "{ signDisplay: 'exceptZero' }", "NaN|+∞|-∞"),
+        ("en-US", "{ signDisplay: 'negative' }", "NaN|∞|-∞"),
+        ("en-US", "{ signDisplay: 'never' }", "NaN|∞|∞"),
+        ("ar", "{}", "ليس\u{a0}رقمًا|∞|\u{200e}-∞"),
+        ("kk-Arab", "{}", "سان\u{a0}ەمەس|∞|-∞"),
+        ("kk", "{}", "сан\u{a0}емес|∞|-∞"),
+        ("zh-TW", "{}", "非數值|∞|-∞"),
+        ("zh-CN", "{}", "NaN|∞|-∞"),
+        ("fi-FI", "{}", "epäluku|∞|−∞"),
+    ];
+    for (locale, options, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "[NaN, Infinity, -Infinity]\
+                 .map(v => new Intl.NumberFormat('{locale}', {options}).format(v)).join('|')"
+            ),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_nan_and_infinity_from_strings_parts_and_to_locale_string() {
+    let cases = [
+        (
+            "['abc', '1e400', '-1e400', 'Infinity', ' -Infinity ', 'infinity', undefined]\
+             .map(v => new Intl.NumberFormat('en-US').format(v)).join('|')",
+            "NaN|∞|-∞|∞|-∞|NaN|NaN",
+        ),
+        // A string keeps the digits that a Number would lose.
+        (
+            "new Intl.NumberFormat('en-US').format('12345678901234567890')",
+            "12,345,678,901,234,567,890",
+        ),
+        (
+            "new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD' })\
+             .formatToParts(-Infinity).map(p => p.type + ':' + p.value).join('|')",
+            "minusSign:-|currency:$|infinity:∞",
+        ),
+        (
+            "new Intl.NumberFormat('en-US', { style: 'percent' })\
+             .formatToParts(NaN).map(p => p.type + ':' + p.value).join('|')",
+            "nan:NaN|percentSign:%",
+        ),
+        (
+            "new Intl.NumberFormat('en-US').formatToParts(NaN)\
+             .map(p => p.type + ':' + p.value).join('|')",
+            "nan:NaN",
+        ),
+        (
+            "[NaN.toLocaleString('en-US'), Infinity.toLocaleString('en-US'),\
+              (-Infinity).toLocaleString('de-DE'),\
+              NaN.toLocaleString('en-US', { style: 'currency', currency: 'USD' })].join('|')",
+            "NaN|∞|-∞|$NaN",
+        ),
+    ];
+    for (script, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            script,
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+// No locale of the bundled data writes anything after the digits of a plain number, so what
+// `replace_digits` keeps there is checked on parts made by hand.
+#[test]
+fn nf_replace_digits_keeps_both_sides() {
+    use super::FormattedNumber;
+
+    let mut number = FormattedNumber::symbol("(", "literal");
+    number.extend(&FormattedNumber::symbol("1", "integer"));
+    number.extend(&FormattedNumber::symbol(",", "group"));
+    number.extend(&FormattedNumber::symbol("000", "integer"));
+    number.extend(&FormattedNumber::symbol("-", "minusSign"));
+
+    let result = number.replace_digits(&FormattedNumber::symbol("∞", "infinity"));
+    let kinds: Vec<_> = result.parts.iter().map(|part| part.kind).collect();
+    assert_eq!(result.text, "(∞-");
+    assert_eq!(kinds, ["literal", "infinity", "minusSign"]);
+}
