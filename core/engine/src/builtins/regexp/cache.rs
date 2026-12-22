@@ -76,6 +76,7 @@ impl RegExpCache {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{Context, Source};
 
     fn wide(cache: &mut RegExpCache, text: &JsString) -> Rc<[u16]> {
         cache.wide(text, text.as_str().as_latin1().unwrap())
@@ -104,6 +105,17 @@ mod tests {
     }
 
     #[test]
+    fn the_text_is_let_go_at_the_end_of_a_job() {
+        let context = &mut Context::default();
+        context
+            .eval(Source::from_bytes("/b/.exec('ab'.repeat(200))"))
+            .unwrap();
+        assert!(context.regexp_cache.input.is_some());
+        context.clear_kept_objects();
+        assert!(context.regexp_cache.input.is_none());
+    }
+
+    #[test]
     fn a_pattern_is_compiled_once_for_each_meaning() {
         let mut cache = RegExpCache::default();
         let mut compiled = 0;
@@ -120,6 +132,16 @@ mod tests {
         assert!(!Rc::ptr_eq(&plain, &get("a+", RegExpFlags::IGNORE_CASE)));
         assert!(!Rc::ptr_eq(&plain, &get("b+", RegExpFlags::empty())));
         assert_eq!(compiled, 3);
+
+        // A very long pattern is not kept.
+        let long = JsString::from("a".repeat(RegExpCache::PATTERN_MAX + 1).as_str());
+        for _ in 0..2 {
+            let kept = cache.matchers.len();
+            cache
+                .matcher(&long, RegExpFlags::empty(), || Regex::new("a"))
+                .unwrap();
+            assert_eq!(cache.matchers.len(), kept);
+        }
 
         for i in 0..2 * RegExpCache::MATCHERS_MAX {
             cache
