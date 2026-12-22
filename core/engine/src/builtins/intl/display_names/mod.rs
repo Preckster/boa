@@ -333,10 +333,10 @@ impl DisplayNames {
         // whole code have none.
         let script = script.map(|script| self.names.first(&self.tables("s", "ss"), script));
         let region = region.map(|region| self.names.first(&self.tables("r", "rs"), region));
-        let variants = id
-            .variants
-            .iter()
-            .map(|variant| self.names.get("v", &variant.as_str().cow_to_ascii_uppercase()));
+        let variants = id.variants.iter().map(|variant| {
+            self.names
+                .get("v", &variant.as_str().cow_to_ascii_uppercase())
+        });
         let Some(qualifiers) = script
             .into_iter()
             .chain(region)
@@ -365,7 +365,12 @@ impl DisplayNames {
         let qualifiers = qualifiers
             .into_iter()
             .map(brackets)
-            .reduce(|all, next| separator.cow_replace("{0}", &all).cow_replace("{1}", &next).into_owned())
+            .reduce(|all, next| {
+                separator
+                    .cow_replace("{0}", &all)
+                    .cow_replace("{1}", &next)
+                    .into_owned()
+            })
             .unwrap_or_default();
         let name = self
             .names
@@ -384,7 +389,7 @@ impl DisplayNames {
         if !alpha && !digit {
             return Ok(None);
         }
-        let mut code = code.to_ascii_uppercase();
+        let mut code = code.cow_to_ascii_uppercase().into_owned();
         // A region that was renamed or split (`BU`, `SU`) has the name of its successor.
         if let Ok(mut locale) = format!("und-{code}").parse::<Locale>() {
             context
@@ -392,7 +397,7 @@ impl DisplayNames {
                 .locale_canonicalizer()?
                 .canonicalize(&mut locale);
             if let Some(region) = locale.id.region {
-                code = region.as_str().to_owned();
+                region.as_str().clone_into(&mut code);
             }
         }
         let name = self.names.first(&self.tables("r", "rs"), &code);
@@ -404,7 +409,7 @@ impl DisplayNames {
         if code.len() != 4 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
             return None;
         }
-        let mut code = code.to_ascii_lowercase();
+        let mut code = code.cow_to_ascii_lowercase().into_owned();
         code[..1].make_ascii_uppercase();
         // The name of a script that stands alone differs from the name in a language's: "Simplified
         // Han", and "Chinese (Simplified)". SpiderMonkey has the first only in the long style.
@@ -421,7 +426,7 @@ impl DisplayNames {
         if code.len() != 3 || !code.bytes().all(|b| b.is_ascii_alphabetic()) {
             return None;
         }
-        let code = code.to_ascii_uppercase();
+        let code = code.cow_to_ascii_uppercase().into_owned();
         // The short and narrow styles give the symbol.
         let tables: &[&str] = match self.style {
             Style::Long => &["c"],
@@ -440,7 +445,7 @@ impl DisplayNames {
         if !code.split('-').all(part) {
             return None;
         }
-        let code = code.to_ascii_lowercase();
+        let code = code.cow_to_ascii_lowercase().into_owned();
         // CLDR's JSON files have the old names of two calendars.
         let key = match code.as_str() {
             "gregory" => "gregorian",
