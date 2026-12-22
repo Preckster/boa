@@ -238,8 +238,9 @@ impl<'a> JsStr<'a> {
         // a. Let candidate be the substring of string from i to i + searchLen.
         // b. If candidate is the same sequence of code units as searchValue, return i.
         // 8. Return -1.
-        self.windows(search_value.len())
-            .skip(from_index)
+        // NOTE: `Windows` can only skip one position at a time, so the part before `fromIndex` is cut off.
+        self.get(from_index..)?
+            .windows(search_value.len())
             .position(|s| s == search_value)
             .map(|i| i + from_index)
     }

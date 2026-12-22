@@ -939,4 +939,23 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn the_error_for_setting_an_immutable_binding_says_whether_it_is_strict() {
+        let outer = Scope::new(Scope::new_global(), true);
+        let inner = Scope::new(outer.clone(), false);
+        let (strict, silent) = (JsString::from("strict"), JsString::from("silent"));
+        outer.create_immutable_binding(strict.clone(), true);
+        outer.create_immutable_binding(silent.clone(), false);
+        for scope in [&outer, &inner] {
+            assert!(matches!(
+                scope.set_mutable_binding(strict.clone()),
+                Err(BindingLocatorError::MutateImmutable)
+            ));
+            assert!(matches!(
+                scope.set_mutable_binding(silent.clone()),
+                Err(BindingLocatorError::Silent)
+            ));
+        }
+    }
 }
