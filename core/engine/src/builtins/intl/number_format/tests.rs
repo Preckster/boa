@@ -276,3 +276,21 @@ fn nf_nan_and_infinity_from_strings_parts_and_to_locale_string() {
         )]);
     }
 }
+
+// No locale of the bundled data writes anything after the digits of a plain number, so what
+// `replace_digits` keeps there is checked on parts made by hand.
+#[test]
+fn nf_replace_digits_keeps_both_sides() {
+    use super::FormattedNumber;
+
+    let mut number = FormattedNumber::symbol("(", "literal");
+    number.extend(&FormattedNumber::symbol("1", "integer"));
+    number.extend(&FormattedNumber::symbol(",", "group"));
+    number.extend(&FormattedNumber::symbol("000", "integer"));
+    number.extend(&FormattedNumber::symbol("-", "minusSign"));
+
+    let result = number.replace_digits(&FormattedNumber::symbol("∞", "infinity"));
+    let kinds: Vec<_> = result.parts.iter().map(|part| part.kind).collect();
+    assert_eq!(result.text, "(∞-");
+    assert_eq!(kinds, ["literal", "infinity", "minusSign"]);
+}
