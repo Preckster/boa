@@ -2424,7 +2424,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             Declaration::ClassDeclaration(class) => self.compile_class(class.as_ref().into(), None),
             Declaration::Lexical(lexical) => self.compile_lexical_decl(lexical),
             _ => {}
-        })
+        });
     }
 
     /// Compiles a function AST Node into bytecode, and returns its index into
