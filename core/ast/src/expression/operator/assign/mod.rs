@@ -136,7 +136,7 @@ impl AssignTarget {
     /// Converts the left-hand-side Expression of an assignment expression into an [`AssignTarget`].
     /// Returns `None` if the given Expression is an invalid left-hand-side for a assignment expression.
     #[must_use]
-    pub fn from_expression(expression: &Expression, strict: bool) -> Option<Self> {
+    pub fn from_expression(expression: Expression, strict: bool) -> Option<Self> {
         match expression {
             Expression::ObjectLiteral(object) => {
                 let pattern = object.to_pattern(strict)?;
@@ -155,16 +155,18 @@ impl AssignTarget {
     ///
     /// The `AssignmentTargetType` of the expression must be `simple`.
     #[must_use]
-    pub fn from_expression_simple(expression: &Expression, strict: bool) -> Option<Self> {
+    pub fn from_expression_simple(expression: Expression, strict: bool) -> Option<Self> {
         match expression {
             Expression::Identifier(id)
                 if strict && (id.sym() == Sym::EVAL || id.sym() == Sym::ARGUMENTS) =>
             {
                 None
             }
-            Expression::Identifier(id) => Some(Self::Identifier(*id)),
-            Expression::PropertyAccess(access) => Some(Self::Access(access.clone())),
-            Expression::Parenthesized(p) => Self::from_expression_simple(p.expression(), strict),
+            Expression::Identifier(id) => Some(Self::Identifier(id)),
+            Expression::PropertyAccess(access) => Some(Self::Access(access)),
+            Expression::Parenthesized(p) => {
+                Self::from_expression_simple(p.expression().clone(), strict)
+            }
             _ => None,
         }
     }
