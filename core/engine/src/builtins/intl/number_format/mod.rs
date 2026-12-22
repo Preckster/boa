@@ -49,6 +49,8 @@ pub(crate) use options::*;
 mod tests;
 
 mod currency_digits;
+mod non_finite;
+pub(crate) use non_finite::NonFinite;
 mod styled;
 pub(crate) use styled::FormattedNumber;
 use styled::{NumberPart, StyleFormatter};
@@ -177,6 +179,8 @@ pub(crate) struct NumberFormat {
     digit_options: DigitFormatOptions,
     use_grouping: GroupingStrategy,
     sign_display: SignDisplay,
+    /// The number that is formatted where the value is `NaN` or infinite.
+    stand_in: Decimal,
     bound_format: Option<JsFunction>,
 }
 
@@ -198,7 +202,12 @@ impl NumberFormat {
     ///
     /// [full]: https://tc39.es/ecma402/#sec-formatnumber
     /// [parts]: https://tc39.es/ecma402/#sec-formatnumbertoparts
-    pub(crate) fn format(&self, value: &mut Decimal) -> FormattedNumber {
+    pub(crate) fn format(&self, value: &mut IntlMathematicalValue) -> FormattedNumber {
+        let value = match value {
+            IntlMathematicalValue::Finite(value) => value,
+            IntlMathematicalValue::NonFinite(value) => return self.format_non_finite(*value),
+        };
+
         // TODO: Missing support from ICU4X for Scientific/Engineering notation.
 
         // A percentage of 0.256 is 25.6, which is what is rounded.
@@ -527,7 +536,7 @@ impl NumberFormat {
         let mut options = DecimalFormatterOptions::default();
         options.grouping_strategy = Some(use_grouping);
 
-        let (formatter, style, numbering_system) = {
+        let (formatter, style, stand_in, numbering_system) = {
             struct RequestInspector<'a> {
                 inner: &'a dyn DynamicDataProvider<BufferMarker>,
                 nu: Cell<Option<Box<DataMarkerAttributes>>>,
@@ -604,6 +613,9 @@ impl NumberFormat {
             let style = StyleFormatter::try_new(&locale, &unit_options, &inspector)
                 .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?;
 
+            let stand_in = non_finite::stand_in(&locale, &inspector)
+                .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?;
+
             let nu = (|| {
                 let nu = inspector.nu.into_inner()?;
                 let nu = Value::try_from_str(&nu).ok()?;
@@ -615,7 +627,7 @@ impl NumberFormat {
                 )
             })?;
 
-            (formatter, style, nu)
+            (formatter, style, stand_in, nu)
         };
 
         Ok(NumberFormat {
@@ -627,6 +639,7 @@ impl NumberFormat {
             digit_options,
             use_grouping,
             sign_display,
+            stand_in,
             bound_format: None,
         })
     }
@@ -984,21 +997,49 @@ fn unwrap_number_format(nf: &JsValue, context: &mut Context) -> JsResult<JsObjec
         .into())
 }
 
+/// What [`ToIntlMathematicalValue`][spec] returns: a mathematical value, `not-a-number` or one of
+/// the infinities.
+///
+/// [spec]: https://tc39.es/ecma402/#sec-tointlmathematicalvalue
+pub(crate) enum IntlMathematicalValue {
+    /// A finite number, with all of its digits.
+    Finite(Decimal),
+    /// `NaN`, `Infinity` or `-Infinity`.
+    NonFinite(NonFinite),
+}
+
+impl IntlMathematicalValue {
+    /// The value of a Number.
+    pub(crate) fn from_f64(x: f64) -> JsResult<Self> {
+        Ok(if x.is_nan() {
+            Self::NonFinite(NonFinite::NaN)
+        } else if x == f64::INFINITY {
+            Self::NonFinite(NonFinite::Infinity)
+        } else if x == f64::NEG_INFINITY {
+            Self::NonFinite(NonFinite::NegativeInfinity)
+        } else {
+            Self::Finite(
+                Decimal::try_from_f64(x, FloatPrecision::RoundTrip)
+                    .map_err(|err| JsNativeError::range().with_message(err.to_string()))?,
+            )
+        })
+    }
+}
+
 /// Abstract operation [`ToIntlMathematicalValue ( value )`][spec].
 ///
 /// [spec]: https://tc39.es/ecma402/#sec-tointlmathematicalvalue
 pub(crate) fn to_intl_mathematical_value(
     value: &JsValue,
     context: &mut Context,
-) -> JsResult<Decimal> {
+) -> JsResult<IntlMathematicalValue> {
     // 1. Let primValue be ? ToPrimitive(value, number).
     let prim_value = value.to_primitive(context, PreferredType::Number)?;
 
-    // TODO: Add support in `Decimal` for infinity and NaN, which
-    // should remove the returned errors.
     match prim_value.variant() {
         // 2. If Type(primValue) is BigInt, return ℝ(primValue).
         JsVariant::BigInt(bi) => Decimal::try_from_str(&bi.to_string())
+            .map(IntlMathematicalValue::Finite)
             .map_err(|err| JsNativeError::range().with_message(err.to_string()).into()),
         // 3. If Type(primValue) is String, then
         //     a. Let str be primValue.
@@ -1013,11 +1054,12 @@ pub(crate) fn to_intl_mathematical_value(
             //     c. If rounded is +∞𝔽, return positive-infinity.
             //     d. If rounded is +0𝔽 and intlMV < 0, return negative-zero.
             //     e. If rounded is +0𝔽, return 0.
-            js_string_to_fixed_decimal(&s).ok_or_else(|| {
-                JsNativeError::syntax()
-                    .with_message("could not parse the provided string")
-                    .into()
-            })
+            let number = s.to_number();
+            match js_string_to_fixed_decimal(&s) {
+                // The text has more digits than a Number keeps.
+                Some(exact) if number.is_finite() => Ok(IntlMathematicalValue::Finite(exact)),
+                _ => IntlMathematicalValue::from_f64(number),
+            }
         }
         // 4. Else,
         _ => {
@@ -1026,18 +1068,15 @@ pub(crate) fn to_intl_mathematical_value(
             // c. Let str be Number::toString(x, 10).
             let x = prim_value.to_number(context)?;
 
-            Decimal::try_from_f64(x, FloatPrecision::RoundTrip)
-                .map_err(|err| JsNativeError::range().with_message(err.to_string()).into())
+            IntlMathematicalValue::from_f64(x)
         }
     }
 }
 
-/// Abstract operation [`StringToNumber ( str )`][spec], but specialized for the conversion
-/// to a `FixedDecimal`.
+/// The exact value of a string that [`StringToNumber ( str )`][spec] reads as a finite number, or
+/// `None` where a `Decimal` cannot hold it.
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-stringtonumber
-// TODO: Introduce `Infinity` and `NaN` to `Decimal` to make this operation
-// infallible.
 pub(crate) fn js_string_to_fixed_decimal(string: &JsString) -> Option<Decimal> {
     // 1. Let text be ! StringToCodePoints(str).
     // 2. Let literal be ParseText(text, StringNumericLiteral).
@@ -1046,10 +1085,8 @@ pub(crate) fn js_string_to_fixed_decimal(string: &JsString) -> Option<Decimal> {
         return None;
     };
     // 4. Return StringNumericValue of literal.
-    match string.as_str() {
-        "" => return Some(Decimal::from(0)),
-        "-Infinity" | "Infinity" | "+Infinity" => return None,
-        _ => {}
+    if string.is_empty() {
+        return Some(Decimal::from(0));
     }
 
     let mut s = string.bytes();
@@ -1057,10 +1094,6 @@ pub(crate) fn js_string_to_fixed_decimal(string: &JsString) -> Option<Decimal> {
         (Some(b'0'), Some(b'b' | b'B')) => Some(2),
         (Some(b'0'), Some(b'o' | b'O')) => Some(8),
         (Some(b'0'), Some(b'x' | b'X')) => Some(16),
-        // Make sure that no further variants of "infinity" are parsed.
-        (Some(b'i' | b'I'), _) => {
-            return None;
-        }
         _ => None,
     };
 
