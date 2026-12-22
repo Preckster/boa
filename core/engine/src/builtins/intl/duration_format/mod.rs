@@ -661,16 +661,21 @@ impl DurationFormat {
         context: &mut Context,
     ) -> JsResult<Vec<Piece>> {
         let object = this.as_object();
-        let duration_format = object
+        let object = object
             .as_ref()
-            .and_then(|object| object.downcast_ref::<Self>())
+            .filter(|object| object.is::<Self>())
             .ok_or_else(|| {
                 JsNativeError::typ().with_message(format!(
                     "`{method}` can only be called on a `DurationFormat` object"
                 ))
             })?;
         let duration = duration_record(args.get_or_undefined(0), context)?;
-        duration_format.partition(&duration, context)
+        // Borrowed only now: reading the duration runs the page's code, which may write to
+        // the object.
+        object
+            .downcast_ref::<Self>()
+            .js_expect("the type was checked above")?
+            .partition(&duration, context)
     }
 
     /// [`Intl.DurationFormat.prototype.format ( duration )`][spec]

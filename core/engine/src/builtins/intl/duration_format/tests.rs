@@ -144,3 +144,28 @@ fn duration_format_errors() {
         ),
     ]);
 }
+
+/// A duration whose getter writes to the `DurationFormat` that reads it.
+const WRITING_DURATION: &str = indoc! {r#"
+    const formatter = new Intl.DurationFormat("en");
+    const duration = { get hours() { formatter.x = 1; return 1; } };
+"#};
+
+#[test]
+fn duration_format_format_may_write_to_its_object() {
+    run_test_actions([
+        TestAction::run(WRITING_DURATION),
+        text("formatter.format(duration)", "1 hr"),
+    ]);
+}
+
+#[test]
+fn duration_format_to_parts_may_write_to_its_object() {
+    run_test_actions([
+        TestAction::run(WRITING_DURATION),
+        text(
+            "formatter.formatToParts(duration).map(part => part.value).join('')",
+            "1 hr",
+        ),
+    ]);
+}
