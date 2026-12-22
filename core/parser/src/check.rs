@@ -249,6 +249,8 @@ struct Context {
     breaks: u32,
     labels: usize,
     number: u32,
+    /// An `eval` that is not strict was seen here, not in a function inside: it can add variables.
+    eval: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -308,6 +310,8 @@ struct Checker<'a> {
     /// The names that each function takes from outside.
     lists: Vec<u32>,
     records: Vec<Record>,
+    /// Which records are inside a function to which an `eval` can add variables: from and to, in order.
+    evals: Vec<(usize, usize)>,
     /// What was seen in this function.
     seen: LateFlags,
     /// The number of the name `arguments`.
@@ -375,6 +379,7 @@ impl<'a> Checker<'a> {
             breaks: 0,
             labels: 0,
             number: 0,
+            eval: false,
         };
         Self {
             text,
@@ -403,6 +408,7 @@ impl<'a> Checker<'a> {
             starts_of_scopes: Vec::new(),
             lists: Vec::new(),
             records: Vec::new(),
+            evals: Vec::new(),
             seen: LateFlags::empty(),
             arguments: NONE,
             own: NONE,
@@ -1062,6 +1068,7 @@ impl<'a> Checker<'a> {
     /// Forgets what was seen since the mark: it is read again.
     fn back_to(&mut self, mark: &Mark) {
         self.records.truncate(mark.records);
+        self.forget_evals(mark.records);
         self.lists.truncate(mark.lists);
         self.seen = mark.seen;
         for id in self.stack.drain(mark.stack..) {
@@ -1134,6 +1141,26 @@ impl<'a> Checker<'a> {
         (self.lists.len() <= self.text.len() * 2 + 1000).then_some(())
     }
 
+    fn direct_eval(&mut self) {
+        self.seen |= LateFlags::EVAL;
+        // In strict code the variables of the text are its own.
+        self.context.eval |= !self.context.strict;
+    }
+
+    fn forget_evals(&mut self, record: usize) {
+        while self.evals.pop_if(|(from, _)| *from >= record).is_some() {}
+    }
+
+    /// At the end of a function whose first record, or that of a function inside, is `from`. What a name
+    /// means in the functions inside depends on whether an `eval` in this one ran before they were parsed.
+    /// So they do not wait.
+    fn settle_evals(&mut self, from: usize) {
+        if self.context.eval && from < self.records.len() {
+            self.forget_evals(from);
+            self.evals.push((from, self.records.len()));
+        }
+    }
+
     /// What was seen in a function counts for the function around it, as far as it means the same there.
     fn seen_inside(&mut self, outer: LateFlags, arrow: bool) {
         let shared = if arrow {
@@ -1168,7 +1195,13 @@ impl<'a> Checker<'a> {
             place.0 = byte;
             place.1 as u32
         };
-        for record in &self.records {
+        let mut evals = self.evals.iter().peekable();
+        for (index, record) in self.records.iter().enumerate() {
+            while evals.next_if(|(_, to)| *to <= index).is_some() {}
+            let mut flags = record.flags;
+            if evals.peek().is_some_and(|(from, _)| *from <= index) {
+                flags |= LateFlags::EVAL;
+            }
             while let Some((end, index)) = ends.pop_if(|(end, _)| *end <= record.open) {
                 let end = unit(end);
                 let function: &mut CheckedFunction = &mut functions[index];
@@ -1193,7 +1226,7 @@ impl<'a> Checker<'a> {
             functions.push(CheckedFunction {
                 open,
                 end: 0,
-                flags: record.flags,
+                flags,
                 names: (first, count),
             });
         }
@@ -1852,6 +1885,7 @@ impl<'a> Checker<'a> {
         name: Option<Word>,
     ) -> R<usize> {
         let own = std::mem::replace(&mut self.own, NONE);
+        let first_record = self.records.len();
         let outer = self.enter(role, asynchronous, generator);
         let seen = std::mem::replace(&mut self.seen, LateFlags::empty());
         let from = self.open();
@@ -1872,6 +1906,7 @@ impl<'a> Checker<'a> {
         if matches!(role, Role::Constructor | Role::DerivedConstructor) {
             self.records[record].flags |= LateFlags::CONSTRUCTOR;
         }
+        self.settle_evals(first_record);
         self.seen_inside(seen, false);
         self.context = outer;
         // Only now, so that the token after the function is read outside it.
@@ -1899,6 +1934,7 @@ impl<'a> Checker<'a> {
             breaks: 0,
             labels: self.labels.len(),
             number: self.functions,
+            eval: false,
         };
         outer
     }
@@ -1968,6 +2004,7 @@ impl<'a> Checker<'a> {
     /// An arrow function. The token is its first parameter or the `(`.
     fn arrow(&mut self, asynchronous: bool, no_in: bool) -> R<E> {
         let first = self.t.start;
+        let first_record = self.records.len();
         let outer = self.enter(Role::Arrow, asynchronous, false);
         let seen = std::mem::replace(&mut self.seen, LateFlags::empty());
         // `yield` and `await` around the function still count in its parameters.
@@ -2011,6 +2048,7 @@ impl<'a> Checker<'a> {
         if first == self.parenthesis_of_arrow {
             self.on_the_spot(record);
         }
+        self.settle_evals(first_record);
         self.seen_inside(seen, true);
         self.context = outer;
         if braces {
@@ -2111,6 +2149,10 @@ impl<'a> Checker<'a> {
             let token = self.t;
             self.next();
             let ends_line = self.t.line && token.word == Word::Async;
+            if fixed && ends_line && self.modifies() {
+                // Right, and Boa's parser refuses it.
+                return None;
+            }
             if self.modifies()
                 && !ends_line
                 && !(self.t.tok == Tok::Star && token.word != Word::Async)
@@ -2504,7 +2546,7 @@ impl<'a> Checker<'a> {
             match self.t.tok {
                 Tok::ParenOpen => {
                     if e & EVAL != 0 {
-                        self.seen |= LateFlags::EVAL;
+                        self.direct_eval();
                     }
                     let asynchronous = e & ASYNC != 0 && !self.t.line && arrow && !start.odd;
                     let arguments = (self.t, self.at);
@@ -2534,7 +2576,7 @@ impl<'a> Checker<'a> {
                     if self.t.tok == Tok::OptionalDot {
                         chain = true;
                         if e & EVAL != 0 {
-                            self.seen |= LateFlags::EVAL;
+                            self.direct_eval();
                         }
                         if matches!(
                             self.peek().tok,
@@ -2711,6 +2753,9 @@ impl<'a> Checker<'a> {
                             let before = (self.t, self.at);
                             self.next();
                             if self.peek().tok == Tok::Arrow {
+                                if matches!(self.t.word, Word::Let | Word::Async) {
+                                    return None;
+                                }
                                 self.parenthesis_of_arrow = usize::MAX;
                                 return self.arrow(true, no_in);
                             }
@@ -2761,6 +2806,7 @@ impl<'a> Checker<'a> {
     fn parser_takes(&self, word: Word) -> bool {
         match word {
             Word::Let => false,
+            Word::Await => !matches!(self.t.tok, Tok::Slash | Tok::SlashAssign),
             Word::Async => matches!(
                 self.t.tok,
                 Tok::Dot
@@ -2784,7 +2830,9 @@ impl<'a> Checker<'a> {
             let good = match self.t.word {
                 Word::Yield => !generator && !self.context.strict,
                 Word::Await => !asynchronous && !self.context.static_block,
-                Word::Reserved | Word::Let | Word::Static => !self.context.strict,
+                // Right in sloppy code, and Boa's parser refuses it.
+                Word::Let => false,
+                Word::Reserved | Word::Static => !self.context.strict,
                 word => word > Word::With,
             };
             if !good {
@@ -2960,8 +3008,12 @@ impl<'a> Checker<'a> {
             }
             *proto = true;
         }
+        // After a computed name or a number Boa's parser takes only a variable or a property, without a
+        // default.
+        let plain = !name.computed && name.token.tok != Tok::Number;
+        let wanted = if plain { TARGET | DEFAULT } else { SIMPLE };
         Some(
-            if e & (TARGET | DEFAULT) != 0 && e & PARENTHESES == 0 {
+            if e & wanted != 0 && e & PARENTHESES == 0 {
                 TARGET
             } else {
                 0
@@ -3101,7 +3153,8 @@ mod tests {
         "switch(a){case b:{let c}default:let c;case d:function e(){}}",
         "try{a()}catch({b,c:[d]}){let e=b}finally{f}",
         "x=a?.[b].c?.(d)?.e",
-        "x=a??(b||c)&&d",
+        "x=a??(b||c&&d)",
+        "({[a]:b,[c]:d.e,1:f,2:g[h],'i':j=k,'l':[m]}=n)",
         "x=`a${b?`c${d}`:''}e`.f",
         "x=/[/]\\/(?<a>b)/giu.test(c)",
         "x=a/b/c+/d/.e",
@@ -3143,6 +3196,16 @@ mod tests {
         "({a:(b)}=1)",
         "({...(a)}=1)",
         "for([(a)]of b);",
+        "await/1",
+        "x=function let(){}",
+        "async let=>1",
+        "async async=>1",
+        "class a{static async\nb(){}}",
+        "({[a]:[b]}=c)",
+        "({[a]:{b}}=c)",
+        "({[a]:b=1}=c)",
+        "({1:[b]}=c)",
+        "({1:b=1}=c)",
     ];
 
     const WRONG: &[&str] = &[
@@ -3207,6 +3270,7 @@ mod tests {
         "new a?.b",
         "a??b||c",
         "a&&b??c",
+        "a??(b||c)&&d",
         "-a**b",
         "a++++",
         "++a++",
@@ -3584,6 +3648,22 @@ mod tests {
             ("function f(){class A{b=eval('a')}}", "!eval"),
             ("function f(){class A{static{eval('a')}}}", "!eval"),
             ("function f(){()=>eval('a')}", "!eval"),
+            // The `eval` can add an `a` to `f`, and not to `h`.
+            (
+                "function f(){eval('var a');()=>{()=>{a}}}function h(){a}",
+                "!a eval|!a|!a|a",
+            ),
+            ("function f(){()=>{a};eval?.('var a')}", "!a eval|!a"),
+            ("function f(b=()=>{a},c=eval('var a')){}", "!a|!a eval"),
+            ("x=>[()=>{a},eval('var a'),()=>{a}];()=>{a}", "!a|!a|a"),
+            ("(b=()=>{a},c=eval('var a'))=>{()=>{a}};()=>{a}", "!a|!a eval|!a|a"),
+            ("function f(){function g(){eval('a')}function h(){a}}", "!a eval|!eval|a"),
+            ("function f(){{function g(){eval('a');()=>{a}}}eval('a');()=>{a}}", "!a eval|!a eval|!a|!a"),
+            // It can add nothing in strict code, and in a script only to the global object.
+            ("function f(){'use strict';eval('var a');()=>{a}}", "!a eval|a"),
+            ("eval('var a');function f(){a}", "a"),
+            // Read as a value first.
+            ("((a,b)=>{eval('c');()=>{c}},()=>{c})", "!c eval|!c|c"),
         ] {
             let found = table(text);
             if found != wanted {
