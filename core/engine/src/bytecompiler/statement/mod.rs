@@ -15,6 +15,11 @@ mod with;
 impl ByteCompiler<'_> {
     /// Compiles a [`Statement`] `boa_ast` node.
     pub fn compile_stmt(&mut self, node: &Statement, use_expr: bool, root_statement: bool) {
+        boa_ast::stack::with_room(|| self.compile_stmt_unchecked(node, use_expr, root_statement));
+    }
+
+    /// `compile_stmt`, without the check against the stack.
+    fn compile_stmt_unchecked(&mut self, node: &Statement, use_expr: bool, root_statement: bool) {
         match node {
             Statement::Var(var) => self.compile_var_decl(var),
             Statement::If(node) => self.compile_if(node, use_expr),

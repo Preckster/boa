@@ -121,6 +121,15 @@ where
 
         while let Some(token) = cursor.peek(0, interner)?.cloned() {
             let lhs_span_start = lhs.span().start();
+            if matches!(
+                token.kind(),
+                TokenKind::Punctuator(
+                    Punctuator::OpenParen | Punctuator::Dot | Punctuator::OpenBracket
+                ) | TokenKind::TemplateNoSubstitution { .. }
+                    | TokenKind::TemplateMiddle { .. }
+            ) {
+                cursor.chain_link()?;
+            }
             match token.kind() {
                 TokenKind::Punctuator(Punctuator::OpenParen) => {
                     let (args, args_span) = Arguments::new(self.allow_yield, self.allow_await)

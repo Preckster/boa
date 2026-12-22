@@ -432,6 +432,16 @@ impl JsObject {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        crate::recursion::guard(|| self.call_unchecked(this, args, context))
+    }
+
+    /// `call`, without the check against the stack.
+    fn call_unchecked(
+        &self,
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // SKIP: 1. If argumentsList is not present, set argumentsList to a new empty List.
         // SKIP: 2. If IsCallable(F) is false, throw a TypeError exception.
         // NOTE(HalidOdat): For object's that are not callable we implement a special __call__ internal method
@@ -478,6 +488,16 @@ impl JsObject {
     #[track_caller]
     #[inline]
     pub fn construct(
+        &self,
+        args: &[JsValue],
+        new_target: Option<&Self>,
+        context: &mut Context,
+    ) -> JsResult<Self> {
+        crate::recursion::guard(|| self.construct_unchecked(args, new_target, context))
+    }
+
+    /// `construct`, without the check against the stack.
+    fn construct_unchecked(
         &self,
         args: &[JsValue],
         new_target: Option<&Self>,

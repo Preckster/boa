@@ -92,6 +92,7 @@ macro_rules! expression {
                     match *tok.kind() {
                         TokenKind::Punctuator(op) if $( op == $op )||* => {
                             cursor.advance(interner);
+                            cursor.chain_link()?;
                             lhs = Binary::new(
                                 op.as_binary_op().expect("Could not get binary operation."),
                                 lhs,
@@ -164,6 +165,7 @@ where
                     }
 
                     cursor.advance(interner);
+                    cursor.chain_link()?;
 
                     lhs = Binary::new(
                         Punctuator::Comma
@@ -274,6 +276,7 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     previous = PreviousExpr::Logical;
                     let rhs =
                         BitwiseORExpression::new(self.allow_in, self.allow_yield, self.allow_await)
@@ -293,15 +296,19 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     previous = PreviousExpr::Logical;
-                    let rhs = Self::with_previous(
-                        self.allow_in,
-                        self.allow_yield,
-                        self.allow_await,
-                        PreviousExpr::Logical,
-                    )
-                    .parse(cursor, interner)?
-                    .try_into_expression()?;
+                    let rhs = cursor
+                        .nested(|cursor| {
+                            Self::with_previous(
+                                self.allow_in,
+                                self.allow_yield,
+                                self.allow_await,
+                                PreviousExpr::Logical,
+                            )
+                            .parse(cursor, interner)
+                        })?
+                        .try_into_expression()?;
                     current_node =
                         Binary::new(BinaryOp::Logical(LogicalOp::Or), current_node, rhs).into();
                 }
@@ -315,6 +322,7 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     previous = PreviousExpr::Coalesce;
                     let rhs =
                         BitwiseORExpression::new(self.allow_in, self.allow_yield, self.allow_await)
@@ -545,7 +553,9 @@ where
                     }
                     TokenKind::Keyword((Keyword::In, false)) => {
                         cursor.advance(interner);
+                        cursor.chain_link()?;
                         cursor.advance(interner);
+                        cursor.chain_link()?;
 
                         let rhs = ShiftExpression::new(self.allow_yield, self.allow_await)
                             .parse(cursor, interner)?
@@ -577,6 +587,7 @@ where
                         || op == Punctuator::GreaterThanOrEq =>
                 {
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     lhs = Binary::new(
                         op.as_binary_op().expect("Could not get binary operation."),
                         lhs,
@@ -597,6 +608,7 @@ where
                         || (op == Keyword::In && self.allow_in == AllowIn(true)) =>
                 {
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     lhs = Binary::new(
                         op.as_binary_op().expect("Could not get binary operation."),
                         lhs,

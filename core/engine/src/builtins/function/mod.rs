@@ -399,6 +399,27 @@ impl BuiltInFunctionObject {
         generator: bool,
         context: &mut Context,
     ) -> JsResult<JsObject> {
+        boa_ast::stack::with_tree_room(|| {
+            Self::create_dynamic_function_unchecked(
+                constructor,
+                new_target,
+                args,
+                r#async,
+                generator,
+                context,
+            )
+        })
+    }
+
+    /// `create_dynamic_function`, without the check against the stack.
+    fn create_dynamic_function_unchecked(
+        constructor: JsObject,
+        new_target: &JsValue,
+        args: &[JsValue],
+        r#async: bool,
+        generator: bool,
+        context: &mut Context,
+    ) -> JsResult<JsObject> {
         // 1. If newTarget is undefined, set newTarget to constructor.
         let new_target = if new_target.is_undefined() {
             constructor.into()

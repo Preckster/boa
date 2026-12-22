@@ -771,6 +771,18 @@ impl Json {
         holder: &JsObject,
         context: &mut Context,
     ) -> JsResult<Option<JsString>> {
+        crate::recursion::guard(|| {
+            Self::serialize_json_property_unchecked(state, key, holder, context)
+        })
+    }
+
+    /// `serialize_json_property`, without the check against the stack.
+    fn serialize_json_property_unchecked(
+        state: &mut StateRecord,
+        key: JsString,
+        holder: &JsObject,
+        context: &mut Context,
+    ) -> JsResult<Option<JsString>> {
         // 1. Let value be ? Get(holder, key).
         let mut value = holder.get(key.clone(), context)?;
 

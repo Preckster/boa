@@ -27,6 +27,7 @@ use boa_ast::{
         contains_invalid_object_literal, lexically_declared_names, var_declared_names,
     },
     scope::Scope,
+    stack,
 };
 use boa_interner::{Interner, Sym};
 use rustc_hash::FxHashSet;
@@ -164,7 +165,8 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        let (mut ast, source) = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
+        let (mut ast, source) =
+            stack::with_tree_room(|| ScriptParser::new(false).parse(&mut self.cursor, interner))?;
         if let Err(reason) = ast.analyze_scope(scope, interner) {
             return Err(Error::scope_analysis(reason));
         }
@@ -207,7 +209,8 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         R: ReadChar,
     {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        let (mut module, source) = ModuleParser.parse(&mut self.cursor, interner)?;
+        let (mut module, source) =
+            stack::with_tree_room(|| ModuleParser.parse(&mut self.cursor, interner))?;
         if let Err(reason) = module.analyze_scope(scope, interner) {
             return Err(Error::scope_analysis(reason));
         }
@@ -229,7 +232,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        ScriptParser::new(direct).parse(&mut self.cursor, interner)
+        stack::with_tree_room(|| ScriptParser::new(direct).parse(&mut self.cursor, interner))
     }
 
     /// Parses the full input as an [ECMAScript `FunctionBody`][spec] into the boa AST representation.

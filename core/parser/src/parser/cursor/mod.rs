@@ -7,9 +7,14 @@ use crate::{
     parser::{OrAbrupt, ParseResult},
     source::ReadChar,
 };
-use boa_ast::{LinearPosition, PositionGroup, Punctuator, Spanned};
+use boa_ast::{LinearPosition, Position, PositionGroup, Punctuator, Spanned, stack};
 use boa_interner::Interner;
 use buffered_lexer::BufferedLexer;
+
+/// The error for a script that is nested too deeply.
+fn too_deep() -> Error {
+    Error::general("too much recursion", Position::new(1, 1))
+}
 
 /// The result of a peek for a semicolon.
 #[derive(Debug)]
@@ -37,6 +42,12 @@ pub(super) struct Cursor<R> {
 
     /// Tracks the number of tagged templates that are currently being parsed.
     tagged_templates_count: u32,
+
+    /// How many recursive parsers are running, one inside the other.
+    depth: usize,
+
+    /// The depth of the deepest node so far inside the innermost of them, an upper bound.
+    deepest: usize,
 }
 
 impl<R> Cursor<R>
@@ -51,7 +62,37 @@ where
             json_parse: false,
             identifier: 0,
             tagged_templates_count: 0,
+            depth: 0,
+            deepest: 0,
         }
+    }
+
+    /// Runs `parse`, which is one more level of nesting: every parser that can reach itself again
+    /// does so through this.
+    pub(super) fn nested<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> ParseResult<T>,
+    ) -> ParseResult<T> {
+        if self.depth >= stack::MAX_TREE_DEPTH {
+            return Err(too_deep());
+        }
+        let deepest = self.deepest;
+        self.depth += 1;
+        self.deepest = self.depth;
+        let result = stack::guard_tree(|| parse(self)).unwrap_or_else(|| Err(too_deep()));
+        self.depth -= 1;
+        self.deepest = self.deepest.max(deepest);
+        result
+    }
+
+    /// Counts a node that a loop puts above what it has parsed, as in `a+b+c`: such a chain makes a
+    /// deep tree without any recursion.
+    pub(super) fn chain_link(&mut self) -> ParseResult<()> {
+        self.deepest += 1;
+        if self.deepest > stack::MAX_TREE_DEPTH {
+            return Err(too_deep());
+        }
+        Ok(())
     }
 
     /// Sets the goal symbol of the cursor to `Module`.

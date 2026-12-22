@@ -480,9 +480,10 @@ where
                     "multiple expressions in parenthesized expression",
                 ));
             }
-            if let InnerExpression::Expression(expression) = &expressions[0] {
+            // Moved, not copied: a copy recurses on the depth of what is in the parentheses.
+            if let Some(InnerExpression::Expression(expression)) = expressions.pop() {
                 return Ok(ast::Expression::Parenthesized(Parenthesized::new(
-                    expression.clone(),
+                    expression,
                     Span::new(span_start.start(), span.end()),
                 ))
                 .into());
@@ -579,8 +580,19 @@ fn expression_to_formal_parameters(
             ));
         }
         ast::Expression::Binary(bin_op) if bin_op.op() == BinaryOp::Comma => {
-            expression_to_formal_parameters(bin_op.lhs(), parameters, strict, span)?;
-            expression_to_formal_parameters(bin_op.rhs(), parameters, strict, span)?;
+            // A list of many parameters is a deep chain of commas: a loop, not a recursion.
+            let mut items = vec![bin_op.rhs()];
+            let mut first = bin_op.lhs();
+            while let ast::Expression::Binary(comma) = first
+                && comma.op() == BinaryOp::Comma
+            {
+                items.push(comma.rhs());
+                first = comma.lhs();
+            }
+            items.push(first);
+            for item in items.into_iter().rev() {
+                expression_to_formal_parameters(item, parameters, strict, span)?;
+            }
         }
         ast::Expression::Assign(assign) => match assign.lhs() {
             AssignTarget::Identifier(ident) => {
