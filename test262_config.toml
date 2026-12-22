@@ -9,7 +9,6 @@ features = [
 
     "symbols-as-weakmap-keys",
     "Intl-enumeration",
-    "Intl.DurationFormat",
     "regexp-duplicate-named-groups",
     "explicit-resource-management",
     "joint-iteration",
