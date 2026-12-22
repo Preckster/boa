@@ -4,6 +4,7 @@ use boa_interner::{Interner, Sym, ToIndentedString};
 
 use crate::{
     ModuleItemList, StatementList,
+    name_cache::NameCache,
     scope::Scope,
     scope_analyzer::{
         EvalDeclarationBindings, analyze_binding_escapes, collect_bindings,
@@ -58,8 +59,9 @@ impl Script {
         scope: &Scope,
         interner: &Interner,
     ) -> Result<(), &'static str> {
-        collect_bindings(self, self.strict(), false, scope, interner)?;
-        analyze_binding_escapes(self, false, scope.clone(), interner)?;
+        let names = NameCache::new(interner);
+        collect_bindings(self, self.strict(), false, scope, &names)?;
+        analyze_binding_escapes(self, false, scope.clone(), &names)?;
         optimize_scope_indices(self, scope);
         Ok(())
     }
@@ -77,19 +79,20 @@ impl Script {
         annex_b_function_names: &[Sym],
         interner: &Interner,
     ) -> Result<EvalDeclarationBindings, String> {
+        let names = NameCache::new(interner);
         let bindings = eval_declaration_instantiation_scope(
             self,
             strict,
             variable_scope,
             lexical_scope,
             annex_b_function_names,
-            interner,
+            &names,
         )?;
 
-        if let Err(reason) = collect_bindings(self, strict, true, lexical_scope, interner) {
+        if let Err(reason) = collect_bindings(self, strict, true, lexical_scope, &names) {
             return Err(format!("Failed to analyze scope: {reason}"));
         }
-        if let Err(reason) = analyze_binding_escapes(self, true, lexical_scope.clone(), interner) {
+        if let Err(reason) = analyze_binding_escapes(self, true, lexical_scope.clone(), &names) {
             return Err(format!("Failed to analyze scope: {reason}"));
         }
 
@@ -186,8 +189,9 @@ impl Module {
         scope: &Scope,
         interner: &Interner,
     ) -> Result<(), &'static str> {
-        collect_bindings(self, true, false, scope, interner)?;
-        analyze_binding_escapes(self, false, scope.clone(), interner)?;
+        let names = NameCache::new(interner);
+        collect_bindings(self, true, false, scope, &names)?;
+        analyze_binding_escapes(self, false, scope.clone(), &names)?;
         optimize_scope_indices(self, &self.scope.clone());
 
         Ok(())
