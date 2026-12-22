@@ -1,6 +1,10 @@
-use crate::parser::tests::{check_invalid_script, check_script_parser};
+use crate::{
+    Parser, Source,
+    parser::tests::{check_invalid_script, check_script_parser},
+};
 use boa_ast::{
     Declaration, Expression, LinearPosition, LinearSpan, Span, Statement, StatementList,
+    StatementListItem,
     declaration::{LexicalDeclaration, Variable},
     expression::{
         Call, Identifier, Parenthesized, RegExpLiteral,
@@ -12,8 +16,9 @@ use boa_ast::{
         },
     },
     function::{AsyncArrowFunction, FormalParameter, FormalParameterList, FunctionBody},
+    scope::Scope,
 };
-use boa_interner::{Interner, Sym};
+use boa_interner::{Interner, Sym, ToInternedString};
 use boa_macros::utf16;
 
 /// Checks numeric operations
@@ -1247,4 +1252,139 @@ fn check_non_reserved_identifiers() {
     check_non_reserved_identifier!("of");
     check_non_reserved_identifier!("set");
     check_non_reserved_identifier!("target");
+}
+
+/// The script with parentheses around every operation, by the tree that the parser made.
+fn grouped(source: &str) -> Option<String> {
+    fn write(expression: &Expression, interner: &Interner) -> String {
+        match expression {
+            Expression::Binary(binary) => format!(
+                "({} {} {})",
+                write(binary.lhs(), interner),
+                binary.op(),
+                write(binary.rhs(), interner)
+            ),
+            Expression::BinaryInPrivate(binary) => {
+                format!("(# in {})", write(binary.rhs(), interner))
+            }
+            other => other.to_interned_string(interner),
+        }
+    }
+    let interner = &mut Interner::default();
+    let script = Parser::new(Source::from_bytes(source))
+        .parse_script(&Scope::new_global(), interner)
+        .ok()?;
+    let [StatementListItem::Statement(statement)] = script.statements().statements() else {
+        panic!("one statement: {source}");
+    };
+    let Statement::Expression(expression) = statement.as_ref() else {
+        panic!("an expression: {source}");
+    };
+    Some(write(expression, interner))
+}
+
+#[test]
+fn every_pair_of_operators_groups_by_precedence_and_to_the_left() {
+    // From the weakest to the strongest.
+    let levels: [&[&str]; 8] = [
+        &["|"],
+        &["^"],
+        &["&"],
+        &["==", "!=", "===", "!=="],
+        &["<", ">", "<=", ">=", "instanceof", "in"],
+        &["<<", ">>", ">>>"],
+        &["+", "-"],
+        &["*", "/", "%"],
+    ];
+    let operators: Vec<(usize, &str)> = levels
+        .iter()
+        .enumerate()
+        .flat_map(|(level, operators)| operators.iter().map(move |operator| (level, *operator)))
+        .collect();
+    for (first, one) in &operators {
+        for (second, two) in &operators {
+            let expected = if second > first {
+                format!("(a {one} (b {two} c))")
+            } else {
+                format!("((a {one} b) {two} c)")
+            };
+            let source = format!("a {one} b {two} c");
+            assert_eq!(grouped(&source), Some(expected), "{source}");
+            for (third, three) in &operators {
+                // Three operators: the weakest is the last to be done, and of equals the last one.
+                let source = format!("a {one} b {two} c {three} d");
+                let expected = if third <= first && third <= second {
+                    format!(
+                        "({} {three} d)",
+                        grouped(&format!("a {one} b {two} c")).unwrap()
+                    )
+                } else if second <= first {
+                    format!("((a {one} b) {two} (c {three} d))")
+                } else {
+                    let right = grouped(&format!("b {two} c {three} d")).unwrap();
+                    format!("(a {one} {right})")
+                };
+                assert_eq!(grouped(&source), Some(expected), "{source}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_private_name_in_an_object_is_a_whole_relational_expression() {
+    let parses = |expression: &str| {
+        let source = format!("class A {{ #a; m(b, c, d) {{ return {expression}; }} }}");
+        Parser::new(Source::from_bytes(&source))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .is_ok()
+    };
+    for valid in [
+        "#a in b",
+        "#a in b + c",
+        "#a in b << c",
+        "#a in b == c",
+        "c == #a in b",
+        "c == #a in b == d",
+        "c & #a in b | d",
+        "#a in b && #a in c",
+    ] {
+        assert!(parses(valid), "{valid}");
+    }
+    for invalid in [
+        "#a",
+        "#a + b",
+        "#a in b < c",
+        "#a in b in c",
+        "#a in b instanceof c",
+        "c == #a in b < d",
+        "c == #a in b in d",
+        "c < #a in b",
+        "c + #a in b",
+        "#a \\u0069n b",
+        "b \\u0069n c",
+        "b + c \\u0069n d",
+    ] {
+        assert!(!parses(invalid), "{invalid}");
+    }
+}
+
+#[test]
+fn in_ends_the_expression_in_the_head_of_a_for() {
+    check_invalid_script("for (var a = b in c;;) {}");
+    check_invalid_script("for (var a = b + b in c;;) {}");
+    check_invalid_script("for (a \\u0069n b) {}");
+    for valid in [
+        "for (var a = (b in c);;) {}",
+        "for (a in b) {}",
+        "for (a in b + c) {}",
+        "for (var a = b instanceof c;;) {}",
+        "for (var a = b < c;;) {}",
+    ] {
+        assert!(
+            Parser::new(Source::from_bytes(valid))
+                .parse_script(&Scope::new_global(), &mut Interner::default())
+                .is_ok(),
+            "{valid}"
+        );
+    }
 }

@@ -7,7 +7,7 @@
 #[cfg(feature = "annex-b")]
 use crate::operations::annex_b_function_declarations_names;
 use crate::{
-    Declaration, Module, Script, StatementListItem, ToJsString,
+    Declaration, Module, Script, StatementListItem,
     declaration::{Binding, ExportDeclaration, LexicalDeclaration, VariableList},
     expression::{Identifier, literal::ObjectMethodDefinition},
     function::{
@@ -16,6 +16,7 @@ use crate::{
         ClassExpression, FormalParameterList, FunctionBody, FunctionDeclaration,
         FunctionExpression, GeneratorDeclaration, GeneratorExpression,
     },
+    name_cache::{NameCache, ToCachedJsString},
     operations::{
         ContainsSymbol, LexicallyScopedDeclaration, VarScopedDeclaration, bound_names, contains,
         lexically_declared_names, lexically_scoped_declarations, var_declared_names,
@@ -29,7 +30,7 @@ use crate::{
     },
     visitor::{NodeRef, NodeRefMut, VisitorMut},
 };
-use boa_interner::{Interner, Sym};
+use boa_interner::Sym;
 use rustc_hash::FxHashMap;
 use std::ops::ControlFlow;
 
@@ -42,7 +43,7 @@ pub(crate) fn collect_bindings<'a, N>(
     strict: bool,
     eval: bool,
     scope: &Scope,
-    interner: &Interner,
+    interner: &NameCache<'_>,
 ) -> Result<(), &'static str>
 where
     &'a mut N: Into<NodeRefMut<'a>>,
@@ -68,7 +69,7 @@ pub(crate) fn analyze_binding_escapes<'a, N>(
     node: &'a mut N,
     in_eval: bool,
     scope: Scope,
-    interner: &Interner,
+    interner: &NameCache<'_>,
 ) -> Result<(), &'static str>
 where
     &'a mut N: Into<NodeRefMut<'a>>,
@@ -90,7 +91,7 @@ struct BindingEscapeAnalyzer<'interner> {
     scope: Scope,
     direct_eval: bool,
     with: bool,
-    interner: &'interner Interner,
+    interner: &'interner NameCache<'interner>,
 }
 
 impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
@@ -580,7 +581,7 @@ struct BindingCollectorVisitor<'interner> {
     scope: Scope,
     /// How many arrow functions are nested directly in each other at this point (0 outside an arrow function).
     arrow_depth: usize,
-    interner: &'interner Interner,
+    interner: &'interner NameCache<'interner>,
 }
 
 impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
@@ -1742,7 +1743,7 @@ impl ScopeIndexVisitor {
 fn global_declaration_instantiation(
     script: &Script,
     env: &Scope,
-    interner: &Interner,
+    interner: &NameCache<'_>,
 ) -> Result<(), &'static str> {
     // 1. Let lexNames be the LexicallyDeclaredNames of script.
     let lex_names = lexically_declared_names(script);
@@ -1819,7 +1820,7 @@ fn global_declaration_instantiation(
 fn block_declaration_instantiation<'a, N>(
     block: &'a N,
     scope: Scope,
-    interner: &Interner,
+    interner: &NameCache<'_>,
 ) -> Option<Scope>
 where
     &'a N: Into<NodeRef<'a>>,
@@ -1882,7 +1883,7 @@ fn function_declaration_instantiation(
     arrow: bool,
     strict: bool,
     function_scope: Scope,
-    interner: &Interner,
+    interner: &NameCache<'_>,
 ) -> FunctionScopes {
     let mut scopes = FunctionScopes {
         function_scope,
@@ -2203,7 +2204,7 @@ fn function_declaration_instantiation(
 /// Abstract operation [`InitializeEnvironment ( )`][spec].
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-source-text-module-record-initialize-environment
-fn module_instantiation(module: &Module, env: &Scope, interner: &Interner) {
+fn module_instantiation(module: &Module, env: &Scope, interner: &NameCache<'_>) {
     for entry in module.items().import_entries() {
         let local_name = entry.local_name().to_js_string(interner);
         env.create_immutable_binding(local_name, true);
@@ -2310,7 +2311,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
     var_env: &Scope,
     lex_env: &Scope,
     #[allow(unused_variables)] annex_b_function_names: &[Sym],
-    interner: &Interner,
+    interner: &NameCache<'_>,
 ) -> Result<EvalDeclarationBindings, String> {
     let mut result = EvalDeclarationBindings::default();
 
@@ -2350,7 +2351,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
             //    declaration so it doesn't need to be checked for var/let hoisting conflicts.
             // 2. For each element name of varNames, do
             for name in &var_names {
-                let name = interner.resolve_expect(*name).utf16().into();
+                let name = name.to_js_string(interner);
 
                 // a. If ! thisEnv.HasBinding(name) is true, then
                 if this_env.has_binding(&name) {
@@ -2411,7 +2412,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
             declared_function_names.push(name.sym());
 
             // 3. Insert d as the first element of functionsToInitialize.
-            functions_to_initialize.push(declaration.clone());
+            functions_to_initialize.push(*declaration);
         }
     }
 
@@ -2455,7 +2456,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
         };
 
         // a.i. For each String vn of the BoundNames of d, do
-        for name in bound_names(&declaration) {
+        for name in bound_names(declaration) {
             // 1. If declaredFunctionNames does not contain vn, then
             if !declared_function_names.contains(&name) {
                 // a. If varEnv is a Global Environment Record, then

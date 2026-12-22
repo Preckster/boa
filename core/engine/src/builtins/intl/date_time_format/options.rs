@@ -333,6 +333,19 @@ impl FormatOptions {
         matches!(self.year, Some(Year::Numeric))
     }
 
+    /// Whether the year is asked for as `"2-digit"`.
+    pub(super) fn has_two_digit_year(&self) -> bool {
+        matches!(self.year, Some(Year::TwoDigit))
+    }
+
+    pub(super) fn has_year(&self) -> bool {
+        self.year.is_some()
+    }
+
+    pub(super) fn has_era(&self) -> bool {
+        self.era.is_some()
+    }
+
     /// Whether anything but a date is asked for, so that the text has more than the date.
     pub(super) fn has_more_than_date(&self) -> bool {
         self.has_time_defaults() || self.time_zone_name.is_some()
