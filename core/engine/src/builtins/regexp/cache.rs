@@ -1,0 +1,135 @@
+//! What regular expressions keep from one use to the next.
+
+use std::rc::Rc;
+
+use boa_parser::lexer::regex::RegExpFlags;
+use regress::Regex;
+use rustc_hash::FxHashMap;
+
+use crate::JsString;
+
+/// The [`Regex`] of a pattern is made once, and the wide form of a long text once and not for each match.
+#[derive(Debug, Default)]
+pub(crate) struct RegExpCache {
+    matchers: FxHashMap<(JsString, u8), Rc<Regex>>,
+    /// The last long text, and the same with 16 bits for each character. Until the end of the job.
+    input: Option<(JsString, Rc<[u16]>)>,
+}
+
+impl RegExpCache {
+    /// With so many patterns the next one starts over.
+    const MATCHERS_MAX: usize = 256;
+    /// A longer pattern is not kept.
+    const PATTERN_MAX: usize = 1 << 14;
+    /// A shorter text is not kept, so that a use of one does not drop the long text of the loop around it.
+    const INPUT_MIN: usize = 256;
+
+    /// The matcher of a pattern, from `compile` if it is not known.
+    pub(super) fn matcher<E>(
+        &mut self,
+        pattern: &JsString,
+        flags: RegExpFlags,
+        compile: impl FnOnce() -> Result<Regex, E>,
+    ) -> Result<Rc<Regex>, E> {
+        // The other flags (g, y and d) say how a matcher is used, not what it matches.
+        let flags = flags
+            & (RegExpFlags::IGNORE_CASE
+                | RegExpFlags::MULTILINE
+                | RegExpFlags::DOT_ALL
+                | RegExpFlags::UNICODE
+                | RegExpFlags::UNICODE_SETS);
+        let key = (pattern.clone(), flags.bits());
+        if let Some(matcher) = self.matchers.get(&key) {
+            return Ok(matcher.clone());
+        }
+        let matcher = Rc::new(compile()?);
+        if pattern.len() <= Self::PATTERN_MAX {
+            if self.matchers.len() >= Self::MATCHERS_MAX {
+                self.matchers.clear();
+            }
+            self.matchers.insert(key, matcher.clone());
+        }
+        Ok(matcher)
+    }
+
+    /// `units`, which are the text of `input`, with 16 bits each.
+    pub(super) fn wide(&mut self, input: &JsString, units: &[u8]) -> Rc<[u16]> {
+        if let Some((known, wide)) = &self.input
+            // The same place in memory: `known` keeps it, and the text of a string never changes.
+            && known.as_str().as_latin1().is_some_and(|known| std::ptr::eq(known, units))
+        {
+            return wide.clone();
+        }
+        let wide: Rc<[u16]> = units.iter().copied().map(u16::from).collect();
+        if units.len() >= Self::INPUT_MIN {
+            self.input = Some((input.clone(), wide.clone()));
+        }
+        wide
+    }
+
+    /// Lets go of the text.
+    pub(crate) fn clear_input(&mut self) {
+        self.input = None;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn wide(cache: &mut RegExpCache, text: &JsString) -> Rc<[u16]> {
+        cache.wide(text, text.as_str().as_latin1().unwrap())
+    }
+
+    #[test]
+    fn a_long_text_is_made_wide_once() {
+        let mut cache = RegExpCache::default();
+        let long = JsString::from("ab".repeat(200).as_str());
+        let other = JsString::from("ac".repeat(200).as_str());
+        let short = JsString::from("short");
+
+        let first = wide(&mut cache, &long);
+        assert_eq!(&*first, long.to_vec().as_slice());
+        assert_eq!(&*wide(&mut cache, &short), short.to_vec().as_slice());
+        assert!(Rc::ptr_eq(&first, &wide(&mut cache, &long)));
+
+        assert_eq!(&*wide(&mut cache, &other), other.to_vec().as_slice());
+        // A part that starts in the same place is another text.
+        let part = other.get_expect(..300);
+        assert_eq!(&*wide(&mut cache, &part), part.to_vec().as_slice());
+
+        let last = wide(&mut cache, &long);
+        cache.clear_input();
+        assert_eq!(Rc::strong_count(&last), 1);
+    }
+
+    #[test]
+    fn a_pattern_is_compiled_once_for_each_meaning() {
+        let mut cache = RegExpCache::default();
+        let mut compiled = 0;
+        let mut get = |pattern: &str, flags| {
+            cache
+                .matcher(&JsString::from(pattern), flags, || {
+                    compiled += 1;
+                    Regex::new(pattern)
+                })
+                .unwrap()
+        };
+        let plain = get("a+", RegExpFlags::empty());
+        assert!(Rc::ptr_eq(&plain, &get("a+", RegExpFlags::GLOBAL)));
+        assert!(!Rc::ptr_eq(&plain, &get("a+", RegExpFlags::IGNORE_CASE)));
+        assert!(!Rc::ptr_eq(&plain, &get("b+", RegExpFlags::empty())));
+        assert_eq!(compiled, 3);
+
+        for i in 0..2 * RegExpCache::MATCHERS_MAX {
+            cache
+                .matcher(
+                    &JsString::from(format!("a{i}").as_str()),
+                    RegExpFlags::empty(),
+                    || Regex::new("a"),
+                )
+                .unwrap();
+            assert!(cache.matchers.len() <= RegExpCache::MATCHERS_MAX);
+        }
+    }
+}

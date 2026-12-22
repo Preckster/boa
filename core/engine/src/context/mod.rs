@@ -20,7 +20,8 @@ use crate::js_error;
 use crate::module::DynModuleLoader;
 use crate::vm::{CodeBlock, RuntimeLimits, create_function_object_fast};
 use crate::{
-    HostDefined, JsNativeError, JsResult, JsString, JsValue, Source, builtins,
+    HostDefined, JsNativeError, JsResult, JsString, JsValue, Source,
+    builtins::{self, regexp::RegExpCache},
     class::{Class, ClassBuilder},
     job::{JobExecutor, SimpleJobExecutor},
     js_string,
@@ -106,6 +107,8 @@ pub struct Context {
     pub(crate) vm: Vm,
 
     pub(crate) kept_alive: Vec<JsObject>,
+
+    pub(crate) regexp_cache: RegExpCache,
 
     can_block: bool,
 
@@ -511,6 +514,7 @@ impl Context {
     #[inline]
     pub fn clear_kept_objects(&mut self) {
         self.kept_alive.clear();
+        self.regexp_cache.clear_input();
     }
 
     /// Retrieves the current stack trace of the context.
@@ -1287,6 +1291,7 @@ impl ContextBuilder {
             #[cfg(feature = "fuzz")]
             instructions_remaining: self.instructions_remaining,
             kept_alive: Vec::new(),
+            regexp_cache: RegExpCache::default(),
             host_hooks,
             clock,
             job_executor,
