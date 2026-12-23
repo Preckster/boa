@@ -6,7 +6,7 @@
 use crate::{Parser, Source, check};
 use boa_ast::{
     Declaration, StatementListItem,
-    function::{FunctionBody, FunctionTable},
+    function::{FormalParameterList, FunctionBody, FunctionTable},
     scope::Scope,
 };
 use boa_interner::Interner;
@@ -33,7 +33,11 @@ fn analyze_g(script: &str, names: bool) -> Result<(), &'static str> {
         .names_from_outside(checked.functions().len() - 1)
         .cloned()
         .collect();
-    let count = if names { uses.len() as u32 } else { 0 };
+    let count = if names {
+        u32::try_from(uses.len()).expect("few names")
+    } else {
+        0
+    };
     g.names = (0, count);
     // Only `g` is in the table, so the function around it is parsed with the script.
     let table = FunctionTable::new([g].into(), (0..count).collect(), uses.into());
@@ -53,7 +57,7 @@ fn analyze_g(script: &str, names: bool) -> Result<(), &'static str> {
     let mut body = Parser::new(Source::from_utf16(text))
         .parse_late_body(late, interner)
         .expect("g is right");
-    late.analyze_scope(&mut Default::default(), &mut body, interner)
+    late.analyze_scope(&mut FormalParameterList::default(), &mut body, interner)
         .map(|_| ())
 }
 
