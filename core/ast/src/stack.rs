@@ -25,8 +25,8 @@ const RED_ZONE: usize = if cfg!(debug_assertions) {
 };
 
 /// The same where a syntax tree is built or given up, which is by recursion without any check: it
-/// has to hold the drop of a tree of [`MAX_TREE_DEPTH`], measured at 160 bytes a level in a debug
-/// build and 64 in a release build.
+/// has to hold the drop of a tree of [`MAX_TREE_DEPTH`]. Measured over 27 shapes of tree, each as
+/// deep as the parser takes it: at most 1408 KiB in a debug build and 896 KiB in a release build.
 const TREE_ZONE: usize = if cfg!(debug_assertions) {
     3 * 1024 * 1024
 } else {
