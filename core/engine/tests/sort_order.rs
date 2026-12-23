@@ -58,6 +58,25 @@ fn a_comparison_that_contradicts_itself() {
     );
 }
 
+/// A comparison that answers zero means "equal" for typed arrays too: such elements keep their order.
+#[test]
+fn a_typed_array_keeps_equal_elements_in_order() {
+    holds(
+        "let good = true;
+         const compare = (a, b) => (a / 4 | 0) - (b / 4 | 0);
+         for (const length of [2, 8, 11, 128]) {
+             for (const zero of [compare, (a, b) => compare(a, b) || -0]) {
+                 const a = Int32Array.from({ length }, (_, i) => length - 1 - i);
+                 for (const s of [a.toSorted(zero), a.sort(zero)]) {
+                     good &&= s.every((x, i) =>
+                         i === 0 || (s[i - 1] >> 2) < (x >> 2) || ((s[i - 1] >> 2) === (x >> 2) && s[i - 1] > x));
+                 }
+             }
+         }
+         good",
+    );
+}
+
 /// A comparison that throws half way: the error arrives, the array is as it was, nothing panics.
 #[test]
 fn a_comparison_that_throws() {
