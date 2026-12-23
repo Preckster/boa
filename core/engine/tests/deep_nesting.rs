@@ -6,8 +6,14 @@
 use std::{cell::RefCell, rc::Rc};
 
 use boa_engine::{
-    Context, JsResult, JsValue, Module, NativeFunction, Script, Source, ast::stack,
-    builtins::promise::PromiseState, gc as boa_gc, js_string, module::MapModuleLoader,
+    Context, JsResult, JsValue, Module, NativeFunction, Script, Source,
+    ast::{
+        scope::Scope,
+        stack,
+        visitor::{VisitWith, Visitor},
+    },
+    builtins::promise::PromiseState,
+    gc as boa_gc, interner::Interner, js_string, module::MapModuleLoader,
 };
 
 const DEEP: usize = 100_000;
@@ -632,5 +638,82 @@ fn the_budget_is_set_by_the_embedder() {
         assert_eq!(caught(&with_nested_array("String(a)")), "RangeError");
         stack::set_budget(stack::DEFAULT_BUDGET);
         assert_eq!(caught(&nest_source("(", "1", ")", 3_000)), "ran");
+    });
+}
+
+/// Runs `f` with about `left` bytes of the thread's stack unused.
+#[inline(never)]
+fn with_little_left<T>(left: usize, f: &mut dyn FnMut() -> T) -> T {
+    if stack::remaining().expect("the stack that is left is known") <= left {
+        return f();
+    }
+    let used = std::hint::black_box([0_u8; 1024]);
+    let result = with_little_left(left, f);
+    std::hint::black_box(&used);
+    result
+}
+
+/// What is left of the stack, such that the first check of a recursion passes and a later level has
+/// to take a new piece. With the stack used up further, the first check of any kind takes one, and
+/// the others are not needed.
+fn just_above_the_checks() -> [usize; 3] {
+    let (zone, unit) = if cfg!(debug_assertions) {
+        (1024 * 1024, 4 * 1024)
+    } else {
+        (256 * 1024, 1024)
+    };
+    [16, 64, 192].map(|margin| zone + margin * unit)
+}
+
+/// Each recursion of the compiler and of the visitors that it uses checks the stack itself.
+#[test]
+fn each_recursion_of_the_compiler_takes_room() {
+    on_a_small_thread(|| {
+        let half = stack::MAX_TREE_DEPTH / 3;
+        for source in [
+            format!("if (0) {{ let {}a{} = 0 }}", "[".repeat(half), "]".repeat(half)),
+            format!("if (0) {{ let {}b{} = 0 }}", "{a:".repeat(half), "}".repeat(half)),
+            format!(
+                "function f() {{ {}var x; }}",
+                "if(1)".repeat(stack::MAX_TREE_DEPTH - 30)
+            ),
+            format!("function f() {{ {}let x;{} }}", "{".repeat(half), "}".repeat(half)),
+        ] {
+            for left in just_above_the_checks() {
+                let mut context = Context::default();
+                stack::set_budget(4 * stack::DEFAULT_BUDGET);
+                let script = Script::parse(Source::from_bytes(&source), None, &mut context)
+                    .expect("parsed");
+                with_little_left(left, &mut || {
+                    script.codeblock(&mut context).expect("compiled");
+                });
+            }
+        }
+    });
+}
+
+/// Nested functions are copied and walked through `Declaration`, which checks the stack itself.
+#[test]
+fn nested_declarations_are_copied_and_walked() {
+    struct Walk;
+    impl<'ast> Visitor<'ast> for Walk {
+        type BreakTy = std::convert::Infallible;
+    }
+
+    on_a_small_thread(|| {
+        let half = stack::MAX_TREE_DEPTH / 3;
+        let source = "function f(){".repeat(half) + &"}".repeat(half);
+        stack::set_budget(4 * stack::DEFAULT_BUDGET);
+        let script = boa_parser::Parser::new(Source::from_bytes(&source))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .expect("parsed");
+        for left in just_above_the_checks() {
+            let copy = with_little_left(left, &mut || script.clone());
+            with_little_left(left, &mut || {
+                let _ = copy.visit_with(&mut Walk);
+            });
+            stack::with_tree_room(|| drop(copy));
+        }
+        stack::with_tree_room(|| drop(script));
     });
 }
