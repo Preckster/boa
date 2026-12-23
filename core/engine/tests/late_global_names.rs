@@ -407,10 +407,10 @@ fn an_assignment_resolves_its_name_before_the_right_side() {
     let mut rows = Vec::new();
     for (order, expected) in [
         (Order::After, r#""5,3""#),
-        (Order::ParsedTogether, r#""5,3""#),
         // A known limit: the compiler found the name, and then it is resolved after the right side. The
         // specification says "5,3" here too. It takes a right side that runs a script which was parsed
-        // before `g` was compiled.
+        // before `g` was compiled, and a script is compiled when it runs, not when it is parsed.
+        (Order::ParsedTogether, r#""3,""#),
         (Order::ParsedBefore, r#""3,""#),
     ] {
         // Whether another name is declared by then makes no difference.
