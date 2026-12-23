@@ -52,10 +52,7 @@ fn only_environments_that_something_keeps_move_to_the_heap() {
             10,
         ),
         // Two function objects of one call keep the same environment.
-        (
-            "function f(a) { return [() => a, () => a]; } f(1);",
-            1,
-        ),
+        ("function f(a) { return [() => a, () => a]; } f(1);", 1),
         // The block is around the function that uses it, and the function `f` is around the block.
         (
             "function f(a) { { let b = a; return () => a + b; } } f(1);",
