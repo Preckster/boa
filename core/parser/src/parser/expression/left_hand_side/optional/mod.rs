@@ -3,7 +3,7 @@ mod tests;
 
 use crate::{
     Error,
-    lexer::{Token, TokenKind},
+    lexer::{InputElement, Token, TokenKind},
     parser::{
         AllowAwait, AllowYield, OrAbrupt, ParseResult, TokenParser, cursor::Cursor,
         expression::Expression, expression::left_hand_side::arguments::Arguments,
@@ -105,7 +105,12 @@ where
 
         let mut items = Vec::new();
 
-        while let Some(token) = cursor.peek(0, interner)? {
+        loop {
+            // After an operand a `/` is a division.
+            cursor.set_goal(InputElement::Div);
+            let Some(token) = cursor.peek(0, interner)? else {
+                break;
+            };
             let token_span = token.span();
             let shorted = match token.kind() {
                 TokenKind::Punctuator(Punctuator::Optional) => {
