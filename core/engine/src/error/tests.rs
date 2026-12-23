@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::{
     Context, JsError, Source,
-    builtins::promise::PromiseState,
+    builtins::{function::OrdinaryFunction, promise::PromiseState},
     module::Module,
     vm::{shadow_stack::ShadowEntry, source_info::SourcePath},
 };
@@ -162,6 +162,17 @@ fn a_read_of_a_missing_name_is_placed_at_the_name() {
         ("function f() {\n    return missing;\n}\nf();", 2, 12),
         ("let a = 1;\n  [a, missing];", 2, 7),
         ("1;\n({ missing });", 2, 4),
+        (
+            "function f() {\n    let q = 1;\n    return q + missing;\n}\nf();",
+            3,
+            16,
+        ),
+        // Read before its declaration: a name with no register yet, which throws.
+        (
+            "function f() {\n    let a = [q];\n    let q;\n}\nf();",
+            2,
+            14,
+        ),
     ] {
         let mut context = Context::default();
         let source = Source::from_bytes(code).with_path(Path::new("test.js"));
@@ -181,6 +192,26 @@ fn a_read_of_a_missing_name_is_placed_at_the_name() {
             "{code:?}"
         );
     }
+}
+
+/// A name that has its own register is only moved, which cannot throw, so it gets no position.
+#[test]
+fn a_read_of_a_name_in_a_register_has_no_position() {
+    let mut context = Context::default();
+    let mut positions = |code: &str| {
+        let function = context
+            .eval(Source::from_bytes(code))
+            .expect("the code runs");
+        let function = function.as_object().expect("a function");
+        let function = function
+            .downcast_ref::<OrdinaryFunction>()
+            .expect("an ordinary function");
+        function.codeblock().source_info().map().entries().len()
+    };
+    assert_eq!(
+        positions("(function () { let q = 1; return { q }; })"),
+        positions("(function () { let q = 1; return { q: 1 }; })"),
+    );
 }
 
 /// Sanity check: `context.eval()` errors include a backtrace (relates to
