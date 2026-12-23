@@ -26,7 +26,10 @@ use self::{
     block::BlockStatement,
     break_stm::BreakStatement,
     continue_stm::ContinueStatement,
-    declaration::{Declaration, ExportDeclaration, ImportDeclaration, allowed_token_after_let},
+    declaration::{
+        Declaration, ExportDeclaration, ImportDeclaration, allowed_token_after_let,
+        await_using_declares, using_declares,
+    },
     expression::ExpressionStatement,
     if_stm::IfStatement,
     iteration::{DoWhileStatement, ForStatement, WhileStatement},
@@ -55,7 +58,7 @@ use boa_ast::{
     self as ast, Keyword, Punctuator, Span, Spanned,
     pattern::{ArrayPattern, ArrayPatternElement, ObjectPattern, ObjectPatternElement},
 };
-use boa_interner::Interner;
+use boa_interner::{Interner, Sym};
 use boa_macros::utf16;
 
 pub(in crate::parser) use declaration::ClassTail;
@@ -229,6 +232,27 @@ where
     }
 }
 
+/// Refuses a `using` or `await using` declaration that stands directly in a script, a module, a
+/// function body or a class static block.
+///
+/// Nothing disposes of what such a declaration holds, and the byte-code compiler cannot bind its
+/// name in a script or a function. The language has no `using` directly in a script either. In a
+/// block the declaration is taken.
+fn refuse_using(declaration: &ast::Declaration, position: Position) -> ParseResult<()> {
+    use ast::declaration::LexicalDeclaration::{AwaitUsing, Using};
+
+    if matches!(
+        declaration,
+        ast::Declaration::Lexical(Using(_) | AwaitUsing(_))
+    ) {
+        return Err(Error::general(
+            "`using` is only supported inside a block",
+            position,
+        ));
+    }
+    Ok(())
+}
+
 /// Reads a list of statements.
 ///
 /// More information:
@@ -243,9 +267,16 @@ pub(super) struct StatementList {
     break_nodes: &'static [TokenKind],
     directive_prologues: bool,
     strict: bool,
+    takes_using: bool,
 }
 
 impl StatementList {
+    /// The list is all of a script, a function body or a static block: see [`refuse_using`].
+    pub(super) const fn without_using(mut self) -> Self {
+        self.takes_using = false;
+        self
+    }
+
     /// Creates a new `StatementList` parser.
     pub(super) fn new<Y, A, R>(
         allow_yield: Y,
@@ -267,6 +298,7 @@ impl StatementList {
             break_nodes,
             directive_prologues,
             strict,
+            takes_using: true,
         }
     }
 }
@@ -299,6 +331,7 @@ where
 
         loop {
             let peek_token = cursor.peek(0, interner)?;
+            let item_position = peek_token.map(|token| token.span().start());
             if let Some(peek_token) = peek_token {
                 linear_pos_end = peek_token.linear_span().end();
                 end_position = Some(peek_token.span().end());
@@ -318,6 +351,13 @@ where
             let item =
                 StatementListItem::new(self.allow_yield, self.allow_await, self.allow_return)
                     .parse(cursor, interner)?;
+
+            if !self.takes_using
+                && let ast::StatementListItem::Declaration(declaration) = &item
+                && let Some(position) = item_position
+            {
+                refuse_using(declaration, position)?;
+            }
 
             if directive_prologues {
                 if let ast::StatementListItem::Statement(statement) = &item {
@@ -421,15 +461,27 @@ where
     type Output = ast::StatementListItem;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        // A line terminator before the first token takes a place in the peek buffer.
+        let using_at = usize::from(
+            cursor
+                .peek_is_line_terminator(0, interner)?
+                .unwrap_or(false),
+        );
         let tok = cursor.peek(0, interner).or_abrupt()?;
 
         match tok.kind().clone() {
-            TokenKind::Keyword((
-                Keyword::Function | Keyword::Class | Keyword::Const | Keyword::Using,
-                _,
-            )) => Declaration::new(self.allow_yield, self.allow_await)
-                .parse(cursor, interner)
-                .map(ast::StatementListItem::from),
+            TokenKind::Keyword((Keyword::Function | Keyword::Class | Keyword::Const, _)) => {
+                Declaration::new(self.allow_yield, self.allow_await)
+                    .parse(cursor, interner)
+                    .map(ast::StatementListItem::from)
+            }
+            TokenKind::IdentifierName((Sym::USING, _))
+                if using_declares(cursor, using_at, interner)? =>
+            {
+                Declaration::new(self.allow_yield, self.allow_await)
+                    .parse(cursor, interner)
+                    .map(ast::StatementListItem::from)
+            }
             TokenKind::Keyword((Keyword::Let, false))
                 if allowed_token_after_let(cursor.peek(1, interner)?) =>
             {
@@ -439,11 +491,7 @@ where
             }
             TokenKind::Keyword((Keyword::Await, false)) => {
                 // Check if this is `await using`
-                // Per spec, there must be [no LineTerminator here] between `await` and `using`
-                if let Some(next_tok) = cursor.peek_no_skip_line_term(1, interner)?
-                    && next_tok.kind() != &TokenKind::LineTerminator
-                    && matches!(next_tok.kind(), TokenKind::Keyword((Keyword::Using, false)))
-                {
+                if await_using_declares(cursor, interner)? {
                     return Declaration::new(self.allow_yield, self.allow_await)
                         .parse(cursor, interner)
                         .map(ast::StatementListItem::from);
@@ -1009,8 +1057,9 @@ where
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let tok = cursor.peek(0, interner).or_abrupt()?;
+        let position = tok.span().start();
 
-        match tok.kind() {
+        let item = match tok.kind() {
             TokenKind::Keyword((Keyword::Export, false)) => ExportDeclaration
                 .parse(cursor, interner)
                 .map(Box::new)
@@ -1029,6 +1078,19 @@ where
             _ => StatementListItem::new(false, true, false)
                 .parse(cursor, interner)
                 .map(Self::Output::StatementListItem),
+        }?;
+
+        match &item {
+            Self::Output::StatementListItem(ast::StatementListItem::Declaration(declaration)) => {
+                refuse_using(declaration, position)?;
+            }
+            Self::Output::ExportDeclaration(export) => {
+                if let ast::declaration::ExportDeclaration::Declaration(declaration) = &**export {
+                    refuse_using(declaration, position)?;
+                }
+            }
+            _ => {}
         }
+        Ok(item)
     }
 }

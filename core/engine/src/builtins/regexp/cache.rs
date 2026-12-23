@@ -189,7 +189,8 @@ mod tests {
     #[test]
     fn a_pattern_does_not_keep_the_text_it_is_a_part_of() {
         let mut cache = RegExpCache::default();
-        let text = JsString::from("ab".repeat(1000).as_str());
+        // Short enough that a part of it is not copied.
+        let text = JsString::from("ab".repeat(500).as_str());
         let pattern = text.get_expect(..100);
         // The part refers to the text, or this test shows nothing.
         assert_eq!(text.refcount(), Some(2));

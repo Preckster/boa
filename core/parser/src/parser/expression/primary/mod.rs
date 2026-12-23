@@ -449,6 +449,9 @@ where
             }
         };
 
+        // The `)` ends an operand, whatever stood last inside it, so a `/` here is a division.
+        cursor.set_goal(InputElement::Div);
+
         let is_arrow = if cursor.peek(0, interner)?.map(Token::kind)
             == Some(&TokenKind::Punctuator(Punctuator::Arrow))
         {

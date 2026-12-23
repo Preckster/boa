@@ -1,7 +1,7 @@
 use crate::parser::tests::{check_invalid_script, check_module_parser, check_script_parser};
 use crate::{Parser, Source};
 use boa_ast::{
-    Declaration, ModuleItem, Span, Statement,
+    Declaration, Expression, ModuleItem, Span, Statement, StatementListItem,
     declaration::{
         ExportDeclaration, ExportSpecifier, ImportAttribute, ImportDeclaration, ImportKind,
         LexicalDeclaration, ModuleSpecifier, ReExportKind, VarDeclaration, Variable,
@@ -667,28 +667,26 @@ fn import_non_string_attribute_value() {
 #[test]
 fn using_declaration() {
     let interner = &mut Interner::default();
-    check_script_parser(
-        "using x = resource;",
-        vec![
-            Declaration::Lexical(LexicalDeclaration::Using(
-                vec![Variable::from_identifier(
+    check_in_block(
+        "{ using x = resource; }",
+        &[Declaration::Lexical(LexicalDeclaration::Using(
+            vec![Variable::from_identifier(
+                Identifier::new(
+                    interner.get_or_intern_static("x", utf16!("x")),
+                    Span::new((1, 9), (1, 10)),
+                ),
+                Some(
                     Identifier::new(
-                        interner.get_or_intern_static("x", utf16!("x")),
-                        Span::new((1, 7), (1, 8)),
-                    ),
-                    Some(
-                        Identifier::new(
-                            interner.get_or_intern_static("resource", utf16!("resource")),
-                            Span::new((1, 11), (1, 19)),
-                        )
-                        .into(),
-                    ),
-                )]
-                .try_into()
-                .unwrap(),
-            ))
-            .into(),
-        ],
+                        interner.get_or_intern_static("resource", utf16!("resource")),
+                        Span::new((1, 13), (1, 21)),
+                    )
+                    .into(),
+                ),
+            )]
+            .try_into()
+            .unwrap(),
+        ))
+        .into()],
         interner,
     );
 }
@@ -697,43 +695,41 @@ fn using_declaration() {
 #[test]
 fn using_declaration_multiple() {
     let interner = &mut Interner::default();
-    check_script_parser(
-        "using a = res1, b = res2;",
-        vec![
-            Declaration::Lexical(LexicalDeclaration::Using(
-                vec![
-                    Variable::from_identifier(
-                        Identifier::new(
-                            interner.get_or_intern_static("a", utf16!("a")),
-                            Span::new((1, 7), (1, 8)),
-                        ),
-                        Some(
-                            Identifier::new(
-                                interner.get_or_intern_static("res1", utf16!("res1")),
-                                Span::new((1, 11), (1, 15)),
-                            )
-                            .into(),
-                        ),
+    check_in_block(
+        "{ using a = res1, b = res2; }",
+        &[Declaration::Lexical(LexicalDeclaration::Using(
+            vec![
+                Variable::from_identifier(
+                    Identifier::new(
+                        interner.get_or_intern_static("a", utf16!("a")),
+                        Span::new((1, 9), (1, 10)),
                     ),
-                    Variable::from_identifier(
+                    Some(
                         Identifier::new(
-                            interner.get_or_intern_static("b", utf16!("b")),
-                            Span::new((1, 17), (1, 18)),
-                        ),
-                        Some(
-                            Identifier::new(
-                                interner.get_or_intern_static("res2", utf16!("res2")),
-                                Span::new((1, 21), (1, 25)),
-                            )
-                            .into(),
-                        ),
+                            interner.get_or_intern_static("res1", utf16!("res1")),
+                            Span::new((1, 13), (1, 17)),
+                        )
+                        .into(),
                     ),
-                ]
-                .try_into()
-                .unwrap(),
-            ))
-            .into(),
-        ],
+                ),
+                Variable::from_identifier(
+                    Identifier::new(
+                        interner.get_or_intern_static("b", utf16!("b")),
+                        Span::new((1, 19), (1, 20)),
+                    ),
+                    Some(
+                        Identifier::new(
+                            interner.get_or_intern_static("res2", utf16!("res2")),
+                            Span::new((1, 23), (1, 27)),
+                        )
+                        .into(),
+                    ),
+                ),
+            ]
+            .try_into()
+            .unwrap(),
+        ))
+        .into()],
         interner,
     );
 }
@@ -741,7 +737,7 @@ fn using_declaration_multiple() {
 /// Checks that `using` declaration without initializer fails.
 #[test]
 fn using_declaration_no_init() {
-    check_invalid_script("using x;");
+    check_invalid_script("{ using x; }");
 }
 
 /// Checks `await using` declaration parsing in async function.
@@ -750,7 +746,7 @@ fn await_using_declaration() {
     let interner = &mut Interner::default();
     // await using is only valid in async contexts, so we test it inside an async function
     // We just verify it parses without error
-    let source = Source::from_bytes("async function f() { await using x = resource; }");
+    let source = Source::from_bytes("async function f() { { await using x = resource; } }");
     let mut parser = Parser::new(source);
     let scope = boa_ast::scope::Scope::new_global();
     let result = parser.parse_script(&scope, interner);
@@ -765,14 +761,14 @@ fn await_using_declaration() {
 #[test]
 fn await_using_declaration_no_init() {
     // Test in async function context
-    check_invalid_script("async function f() { await using x; }");
+    check_invalid_script("async function f() { { await using x; } }");
 }
 
 /// Checks that `await using` is only valid in async contexts.
 #[test]
 fn await_using_requires_async_context() {
     // Should fail in non-async context (top-level script)
-    check_invalid_script("await using x = resource;");
+    check_invalid_script("{ await using x = resource; }");
 }
 
 /// Checks that line terminator between `await` and `using` is rejected.
@@ -781,11 +777,11 @@ fn await_using_requires_async_context() {
 #[test]
 fn await_using_no_line_terminator() {
     // Line terminator between await and using should fail
-    check_invalid_script("async function f() { await\nusing x = resource; }");
+    check_invalid_script("async function f() { { await\nusing x = resource; } }");
 
     // Without line terminator should succeed
     let interner = &mut Interner::default();
-    let source = Source::from_bytes("async function f() { await using x = resource; }");
+    let source = Source::from_bytes("async function f() { { await using x = resource; } }");
     let mut parser = Parser::new(source);
     let scope = boa_ast::scope::Scope::new_global();
     let result = parser.parse_script(&scope, interner);
@@ -801,86 +797,95 @@ fn await_using_no_line_terminator() {
 /// The grammar uses ~Pattern parameter which means destructuring is NOT allowed.
 #[test]
 fn using_no_destructuring_object() {
-    check_invalid_script("using {x, y} = resource;");
+    check_invalid_script("{ using {x, y} = resource; }");
 }
 
-/// Checks that destructuring patterns are rejected for `using` declarations.
+/// Checks that `using` declares no array pattern: with a `[` after it `using` is a name, and this
+/// is an assignment to a member of it.
 #[test]
 fn using_no_destructuring_array() {
-    check_invalid_script("using [a, b] = resource;");
+    let script = Parser::new(Source::from_bytes("using [a, b] = resource;"))
+        .parse_script(
+            &boa_ast::scope::Scope::new_global(),
+            &mut Interner::default(),
+        )
+        .expect("an assignment");
+    assert!(matches!(
+        script.statements().statements(),
+        [StatementListItem::Statement(statement)]
+            if matches!(**statement, Statement::Expression(Expression::Assign(_)))
+    ));
 }
 
 /// Checks that destructuring patterns are rejected for `await using` declarations.
 #[test]
 fn await_using_no_destructuring_object() {
-    check_invalid_script("async function f() { await using {x, y} = resource; }");
+    check_invalid_script("async function f() { { await using {x, y} = resource; } }");
 }
 
 /// Checks that destructuring patterns are rejected for `await using` declarations.
 #[test]
 fn await_using_no_destructuring_array() {
-    check_invalid_script("async function f() { await using [a, b] = resource; }");
+    check_invalid_script("async function f() { { await using [a, b] = resource; } }");
 }
 
 /// Checks that `using let` is rejected (let is not allowed as a bound name).
 #[test]
 fn using_let_rejected() {
-    check_invalid_script("using let = resource;");
+    check_invalid_script("{ using let = resource; }");
 }
 
 /// Checks that duplicate names in `using` declarations are rejected.
 #[test]
 fn using_duplicate_names() {
-    check_invalid_script("using x = r1, x = r2;");
+    check_invalid_script("{ using x = r1, x = r2; }");
 }
 
 /// Checks that `await using` with duplicate names is rejected.
 #[test]
 fn await_using_duplicate_names() {
-    check_invalid_script("async function f() { await using x = r1, x = r2; }");
+    check_invalid_script("async function f() { { await using x = r1, x = r2; } }");
 }
 
 /// Checks that `using` works with valid identifiers.
 #[test]
 fn using_valid_identifiers() {
     let interner = &mut Interner::default();
-    check_script_parser(
-        "using x = resource, y = resource2;",
-        vec![
-            Declaration::Lexical(LexicalDeclaration::Using(
-                vec![
-                    Variable::from_identifier(
-                        Identifier::new(
-                            interner.get_or_intern_static("x", utf16!("x")),
-                            Span::new((1, 7), (1, 8)),
-                        ),
-                        Some(
-                            Identifier::new(
-                                interner.get_or_intern_static("resource", utf16!("resource")),
-                                Span::new((1, 11), (1, 19)),
-                            )
-                            .into(),
-                        ),
+    check_in_block(
+        "{ using x = resource, y = resource2; }",
+        &[Declaration::Lexical(LexicalDeclaration::Using(
+            vec![
+                Variable::from_identifier(
+                    Identifier::new(
+                        interner.get_or_intern_static("x", utf16!("x")),
+                        Span::new((1, 9), (1, 10)),
                     ),
-                    Variable::from_identifier(
+                    Some(
                         Identifier::new(
-                            interner.get_or_intern_static("y", utf16!("y")),
-                            Span::new((1, 21), (1, 22)),
-                        ),
-                        Some(
-                            Identifier::new(
-                                interner.get_or_intern_static("resource2", utf16!("resource2")),
-                                Span::new((1, 25), (1, 34)),
-                            )
-                            .into(),
-                        ),
+                            interner.get_or_intern_static("resource", utf16!("resource")),
+                            Span::new((1, 13), (1, 21)),
+                        )
+                        .into(),
                     ),
-                ]
-                .try_into()
-                .unwrap(),
-            ))
-            .into(),
-        ],
+                ),
+                Variable::from_identifier(
+                    Identifier::new(
+                        interner.get_or_intern_static("y", utf16!("y")),
+                        Span::new((1, 23), (1, 24)),
+                    ),
+                    Some(
+                        Identifier::new(
+                            interner.get_or_intern_static("resource2", utf16!("resource2")),
+                            Span::new((1, 27), (1, 36)),
+                        )
+                        .into(),
+                    ),
+                ),
+            ]
+            .try_into()
+            .unwrap(),
+        ))
+        .into()],
         interner,
     );
 }
@@ -889,7 +894,7 @@ fn using_valid_identifiers() {
 #[test]
 fn await_using_valid_identifiers() {
     let interner = &mut Interner::default();
-    let source = Source::from_bytes("async function f() { await using x = r1, y = r2; }");
+    let source = Source::from_bytes("async function f() { { await using x = r1, y = r2; } }");
     let mut parser = Parser::new(source);
     let scope = boa_ast::scope::Scope::new_global();
     let result = parser.parse_script(&scope, interner);
@@ -898,4 +903,106 @@ fn await_using_valid_identifiers() {
         "Failed to parse await using with multiple bindings: {:?}",
         result.err()
     );
+}
+
+/// Checks that `export` takes no `using` that is written with an escape.
+#[test]
+fn export_using_with_an_escape() {
+    assert!(
+        Parser::new(Source::from_bytes("export us\\u0069ng x = null;"))
+            .parse_module(
+                &boa_ast::scope::Scope::new_global(),
+                &mut Interner::default()
+            )
+            .is_err()
+    );
+}
+
+/// Checks that the script is one block and that the block holds these items.
+fn check_in_block(source: &str, items: &[StatementListItem], interner: &mut Interner) {
+    let script = Parser::new(Source::from_bytes(source))
+        .parse_script(&boa_ast::scope::Scope::new_global(), interner)
+        .expect("failed to parse");
+    let [StatementListItem::Statement(statement)] = script.statements().statements() else {
+        panic!("not one statement: {source}");
+    };
+    let Statement::Block(block) = &**statement else {
+        panic!("not a block: {source}");
+    };
+    assert_eq!(block.statement_list().statements(), items);
+}
+
+/// Why `using` is refused where it stands directly in a script, a module or a body.
+const ONLY_IN_A_BLOCK: &str = "only supported inside a block";
+
+/// Nothing disposes of what `using` holds at the end of a script or a body, and the engine
+/// panicked there.
+#[test]
+fn using_directly_in_a_script_or_a_body_is_refused() {
+    let interner = &mut Interner::default();
+    for source in [
+        "using x = null",
+        "0; using x = null",
+        "'use strict'\nusing x = null",
+        "(function () { using x = null })",
+        "(function () { 0\n using x = null })",
+        "function f() { using x = null }",
+        "(() => { using x = null })",
+        "({ m() { using x = null } })",
+        "({ get g() { using x = null } })",
+        "({ set s(v) { using x = null } })",
+        "(function* () { using x = null })",
+        "(class { constructor() { using x = null } })",
+        "(class { static m() { using x = null } })",
+        "(class { static { using x = null } })",
+        "(async function () { await using x = null })",
+        "(async () => { await using x = null })",
+        "({ async m() { await using x = null } })",
+        "(async function* () { await using x = null })",
+        "(async function () { using x = null })",
+    ] {
+        let error = Parser::new(Source::from_bytes(source))
+            .parse_script(&boa_ast::scope::Scope::new_global(), interner)
+            .expect_err(source)
+            .to_string();
+        assert!(error.contains(ONLY_IN_A_BLOCK), "{source}: {error}");
+    }
+    for source in [
+        "using x = null",
+        "await using x = null",
+        "0\nusing x = null",
+        "export using x = null",
+        "export await using x = null",
+        "function f() { using x = null }",
+    ] {
+        let error = Parser::new(Source::from_bytes(source))
+            .parse_module(&boa_ast::scope::Scope::new_global(), interner)
+            .expect_err(source)
+            .to_string();
+        assert!(error.contains(ONLY_IN_A_BLOCK), "{source}: {error}");
+    }
+}
+
+/// The neighbours of the refused places: a block anywhere takes the declaration.
+#[test]
+fn using_in_a_block_is_taken() {
+    let interner = &mut Interner::default();
+    for source in [
+        "{ using x = null }",
+        "if (a) { using x = null }",
+        "(function () { { using x = null } })",
+        "(() => { try { using x = null } finally {} })",
+        "(class { static { { using x = null } } })",
+        "(async function () { { await using x = null } })",
+        "function f() { switch (0) { default: using x = null } }",
+    ] {
+        Parser::new(Source::from_bytes(source))
+            .parse_script(&boa_ast::scope::Scope::new_global(), interner)
+            .expect(source);
+    }
+    for source in ["{ using x = null }", "{ await using x = null }"] {
+        Parser::new(Source::from_bytes(source))
+            .parse_module(&boa_ast::scope::Scope::new_global(), interner)
+            .expect(source);
+    }
 }

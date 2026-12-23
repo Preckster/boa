@@ -337,7 +337,6 @@ impl Json {
             JsValue::null(),
         );
 
-        context.realm().resize_global_env();
         let record = context.run();
         context.vm.pop_frame();
 

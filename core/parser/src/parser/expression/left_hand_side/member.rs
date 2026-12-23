@@ -233,9 +233,12 @@ where
             return Ok(lhs);
         };
 
-        cursor.set_goal(InputElement::TemplateTail);
-
-        while let Some(tok) = cursor.peek(0, interner)? {
+        loop {
+            // After an operand a `/` is a division.
+            cursor.set_goal(InputElement::TemplateTail);
+            let Some(tok) = cursor.peek(0, interner)? else {
+                break;
+            };
             match tok.kind() {
                 TokenKind::Punctuator(Punctuator::Dot) => {
                     cursor
