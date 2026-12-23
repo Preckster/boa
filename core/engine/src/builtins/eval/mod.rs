@@ -103,17 +103,16 @@ impl Eval {
         //     c. If code is no-code, return x.
         // TODO: rework parser to take an iterator of `u32` unicode codepoints
         let x_arg = x;
-        let x = match x.as_string() {
-            Some(string) => string,
-            None => {
-                let Some(code) = x
-                    .as_object()
-                    .and_then(|object| context.host_hooks().get_code_for_eval(&object, context))
-                else {
-                    return Ok(x.clone());
-                };
-                code
-            }
+        let x = if let Some(string) = x.as_string() {
+            string
+        } else {
+            let Some(code) = x
+                .as_object()
+                .and_then(|object| context.host_hooks().get_code_for_eval(&object, context))
+            else {
+                return Ok(x.clone());
+            };
+            code
         };
 
         // Because of implementation details the following code differs from the spec.
