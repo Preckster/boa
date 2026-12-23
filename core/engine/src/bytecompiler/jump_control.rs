@@ -57,6 +57,15 @@ pub(crate) enum JumpRecordAction {
     /// Both `continue` and `break` must go through the finally, but the `continue` goes to the beginning of the loop,
     /// and the `break` goes to the end of the loop, this is solved by having a jump table (See [`crate::vm::opcode::Opcode::JumpTable`])
     /// at the end of finally (It is constructed in [`ByteCompiler::pop_try_with_finally_control_info()`]).
+    /// Takes the value of a `return` off the stack while a `finally` block runs: an exception
+    /// that is caught inside of the block may leave values on the stack above it.
+    StashReturnValue {
+        register: u32,
+    },
+    /// Puts the value of a `return` back on the stack after the `finally` block.
+    UnstashReturnValue {
+        register: u32,
+    },
     HandleFinally {
         /// Jump table index.
         index: u32,
@@ -111,6 +120,12 @@ impl JumpRecord {
                     for _ in 0..count {
                         compiler.bytecode.emit_pop_environment();
                     }
+                }
+                JumpRecordAction::StashReturnValue { register } => {
+                    compiler.bytecode.emit_pop_into_register(register.into());
+                }
+                JumpRecordAction::UnstashReturnValue { register } => {
+                    compiler.bytecode.emit_push_from_register(register.into());
                 }
                 JumpRecordAction::HandleFinally {
                     index: value,
@@ -229,6 +244,8 @@ pub(crate) struct JumpControlInfo {
     pub(crate) jumps: Vec<JumpRecord>,
     current_open_environments_count: u32,
     pub(crate) finally_throw: Option<(u32, u32)>,
+    /// The register for the value of a `return` while the `finally` block runs.
+    pub(crate) finally_return_value: Option<u32>,
 }
 
 bitflags! {
@@ -267,6 +284,7 @@ impl JumpControlInfo {
             jumps: Vec::new(),
             current_open_environments_count,
             finally_throw: None,
+            finally_return_value: None,
         }
     }
 
@@ -582,10 +600,12 @@ impl ByteCompiler<'_> {
         &mut self,
         flag: &Register,
         index: &Register,
+        return_value: &Register,
         use_expr: bool,
     ) {
-        let new_info = JumpControlInfo::new(self.current_open_environments_count)
+        let mut new_info = JumpControlInfo::new(self.current_open_environments_count)
             .with_try_with_finally_flag(flag, index);
+        new_info.finally_return_value = Some(return_value.index());
 
         self.push_control_info(new_info, use_expr);
     }

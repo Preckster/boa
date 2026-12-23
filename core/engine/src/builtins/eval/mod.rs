@@ -256,6 +256,10 @@ impl Eval {
 
         let mut annex_b_function_names = Vec::new();
 
+        if !strict && !variable_scope.is_global() {
+            variable_scope.before_eval_declarations();
+        }
+
         prepare_eval_declaration_instantiation(
             &mut annex_b_function_names,
             &body,

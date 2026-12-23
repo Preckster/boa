@@ -2461,10 +2461,18 @@ pub(crate) fn eval_declaration_instantiation_scope(
                 let f = name.to_js_string(interner);
                 // i. Let bindingExists be ! varEnv.HasBinding(F).
                 // ii. If bindingExists is false, then
-                if !var_env.has_binding(&f) {
+                // A binding that an earlier `eval` added may not exist in this environment.
+                if !var_env.has_binding(&f) || var_env.is_eval_binding(&f) {
                     // i. Perform ! varEnv.CreateMutableBinding(F, true).
                     // ii. Perform ! varEnv.InitializeBinding(F, undefined).
-                    let binding = var_env.create_mutable_binding(f, true);
+                    let binding = if var_env.has_binding(&f) {
+                        var_env
+                            .get_binding_reference(&f)
+                            .expect("binding must exist")
+                            .locator()
+                    } else {
+                        var_env.create_mutable_binding(f, true)
+                    };
                     result
                         .new_annex_b_function_names
                         .push(IdentifierReference::new(

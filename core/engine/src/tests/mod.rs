@@ -15,6 +15,7 @@ mod iterators;
 mod job;
 mod operators;
 mod promise;
+mod random_programs;
 mod spread;
 mod to_string;
 

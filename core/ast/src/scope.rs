@@ -206,6 +206,8 @@ pub(crate) struct Inner {
     function: bool,
     // Has the `this` been accessed/escaped outside the function environment boundary.
     this_escaped: Cell<bool>,
+    /// The number of bindings before the first direct `eval` added one to this scope.
+    before_eval: Cell<Option<u32>>,
 
     context: Rc<ScopeContext>,
 }
@@ -222,6 +224,7 @@ impl Scope {
                 bindings: RefCell::default(),
                 function: true,
                 this_escaped: Cell::new(false),
+                before_eval: Cell::new(None),
                 context: Rc::default(),
             }),
         }
@@ -237,6 +240,7 @@ impl Scope {
                 bindings: RefCell::default(),
                 function,
                 this_escaped: Cell::new(false),
+                before_eval: Cell::new(None),
                 context: parent.inner.context.clone(),
                 outer: Some(parent),
             }),
@@ -348,6 +352,29 @@ impl Scope {
     #[allow(clippy::cast_possible_truncation)]
     pub fn num_bindings(&self) -> u32 {
         self.inner.bindings.borrow().len() as u32
+    }
+
+    /// Has to be called before a direct `eval` declares its variables in this scope. The bindings
+    /// that are added from then on do not exist in an environment of the scope until the `eval`
+    /// has run there.
+    pub fn before_eval_declarations(&self) {
+        if self.inner.before_eval.get().is_none() {
+            self.inner.before_eval.set(Some(self.num_bindings()));
+        }
+    }
+
+    /// The index of the first binding that a direct `eval` added to this scope.
+    #[must_use]
+    pub fn first_eval_binding(&self) -> Option<u32> {
+        self.inner.before_eval.get()
+    }
+
+    /// Whether a direct `eval` added the binding `name` to this scope.
+    pub(crate) fn is_eval_binding(&self, name: &JsString) -> bool {
+        let first = self.first_eval_binding();
+        let bindings = self.inner.bindings.borrow();
+        let position = bindings.iter().position(|binding| &binding.name == name);
+        first.is_some_and(|first| position.is_some_and(|position| position >= first as usize))
     }
 
     /// Returns the number of bindings in this scope that are not local.
