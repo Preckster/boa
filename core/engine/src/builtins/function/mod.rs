@@ -1025,10 +1025,19 @@ pub(crate) fn function_call(
     };
 
     let env_fp = environments.len() as u32;
+    let lexical_this = code.this_mode == ThisMode::Lexical;
+    let strict = code.strict();
+    let has_binding_identifier = code.has_binding_identifier();
+    let has_function_scope = code.has_function_scope();
+
+    // The `this` value on the stack is made the right one below.
+    let mut flags = CallFrameFlags::empty();
+    flags.set(CallFrameFlags::THIS_VALUE_CACHED, !lexical_this);
 
     let frame = CallFrame::new(code, script_or_module, environments.into(), realm)
         .with_argument_count(argument_count as u32)
-        .with_env_fp(env_fp);
+        .with_env_fp(env_fp)
+        .with_flags(flags);
 
     #[cfg(feature = "native-backtrace")]
     {
@@ -1040,48 +1049,35 @@ pub(crate) fn function_call(
     }
 
     context.vm.push_frame(frame);
-    context.vm.set_return_value(JsValue::undefined());
 
     let context = context.context();
 
-    let lexical_this_mode = context.vm.frame().code_block.this_mode == ThisMode::Lexical;
-    let this = if lexical_this_mode {
-        ThisBindingStatus::Lexical
-    } else {
+    // `OrdinaryCallBindThis`: in sloppy code `this` is always an object. Most often it is one already.
+    if !lexical_this && !strict && !context.vm.stack.this_ref(context.vm.frame()).is_object() {
         let this = context.vm.stack.get_this(context.vm.frame());
-        if context.vm.frame().code_block.strict() {
-            context.vm.frame_mut().flags |= CallFrameFlags::THIS_VALUE_CACHED;
-            ThisBindingStatus::Initialized(this)
-        } else if this.is_null_or_undefined() {
-            context.vm.frame_mut().flags |= CallFrameFlags::THIS_VALUE_CACHED;
-            let this: JsValue = context.realm().global_this().clone().into();
-            context.vm.stack.set_this(
-                context.vm.frames.last().js_expect("frame must exist")?,
-                this.clone(),
-            );
-            ThisBindingStatus::Initialized(this)
+        // The frame is pushed, so the realm is the one of the function.
+        let this = if this.is_null_or_undefined() {
+            context.realm().global_this().clone()
         } else {
-            let this: JsValue = this
-                .to_object(context)
+            this.to_object(context)
                 .js_expect("conversion cannot fail")?
-                .into();
-            context.vm.frame_mut().flags |= CallFrameFlags::THIS_VALUE_CACHED;
-            context.vm.stack.set_this(
-                context.vm.frames.last().js_expect("frame must exist")?,
-                this.clone(),
-            );
-            ThisBindingStatus::Initialized(this)
-        }
-    };
+        };
+        context.vm.stack.set_this(
+            context.vm.frames.last().js_expect("frame must exist")?,
+            this.into(),
+        );
+    }
 
+    if !has_binding_identifier && !has_function_scope {
+        return Ok(CallValue::Ready);
+    }
+
+    let vm = &mut context.vm;
+    let frame = vm.frames.last_mut().js_expect("frame must exist")?;
+    let global = frame.realm.environment();
     let mut last_env = 0;
 
-    let has_binding_identifier = context.vm.frame().code_block().has_binding_identifier();
-    let has_function_scope = context.vm.frame().code_block().has_function_scope();
-
     if has_binding_identifier {
-        let frame = context.vm.frame_mut();
-        let global = frame.realm.environment();
         let index = frame.environments.push_lexical(1, global);
         frame.environments.put_lexical_value(
             BindingLocatorScope::Stack(index),
@@ -1093,9 +1089,12 @@ pub(crate) fn function_call(
     }
 
     if has_function_scope {
-        let scope = context.vm.frame().code_block().constant_scope(last_env);
-        let frame = context.vm.frame_mut();
-        let global = frame.realm.environment();
+        let this = if lexical_this {
+            ThisBindingStatus::Lexical
+        } else {
+            ThisBindingStatus::Initialized(vm.stack.get_this(frame))
+        };
+        let scope = frame.code_block.constant_scope(last_env);
         frame.environments.push_function(
             scope,
             FunctionSlots::new(this, function_object.clone(), None),
@@ -1206,7 +1205,6 @@ fn function_construct(
     }
 
     context.vm.push_frame(frame);
-    context.vm.set_return_value(JsValue::undefined());
 
     let mut last_env = 0;
 

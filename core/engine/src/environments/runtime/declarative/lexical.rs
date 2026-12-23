@@ -11,7 +11,7 @@ impl LexicalEnvironment {
     /// Creates a new `LexicalEnvironment`.
     pub(crate) fn new(bindings: u32) -> Self {
         Self {
-            bindings: GcRefCell::new(vec![None; bindings as usize]),
+            bindings: GcRefCell::new((0..bindings).map(|_| None).collect()),
         }
     }
 

@@ -342,6 +342,24 @@ impl JsObject {
         }
     }
 
+    /// `self.__call__(argument_count).resolve(context)`, without a second reference to the function object.
+    #[inline]
+    #[track_caller]
+    pub(crate) fn call_and_resolve(
+        &self,
+        argument_count: usize,
+        context: &mut Context,
+    ) -> JsResult<bool> {
+        let call = self.vtable().__call__;
+        let native_source_info = NativeSourceInfo::caller();
+        call(
+            self,
+            argument_count,
+            &mut InternalMethodCallContext::with_native_source_info(context, native_source_info),
+        )?
+        .resolve(context)
+    }
+
     /// Internal method `[[Construct]]`
     ///
     /// The caller must ensure that the following values are pushed on the stack.
