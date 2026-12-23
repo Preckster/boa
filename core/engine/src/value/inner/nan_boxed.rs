@@ -1119,3 +1119,24 @@ fn a_dropped_value_gives_its_text_back() {
     assert_eq!(text.refcount(), before);
     assert!(before.is_some());
 }
+
+#[test]
+fn a_value_dropped_in_place_gives_back_what_it_holds() {
+    let text = JsString::from("a text that is not one of the static ones");
+    let value = NanBoxedValue::string(text.clone());
+    assert_eq!(text.refcount(), Some(2));
+    value.drop_here();
+    assert_eq!(text.refcount(), Some(1));
+
+    let before = boa_gc::control::live_allocations();
+    let object = JsObject::with_null_proto();
+    let made = boa_gc::control::live_allocations();
+    assert!(made > before);
+    let value = NanBoxedValue::object(object);
+    value.drop_here();
+    boa_gc::force_collect();
+    assert!(boa_gc::control::live_allocations() < made);
+
+    NanBoxedValue::integer32(1).drop_here();
+    NanBoxedValue::undefined().drop_here();
+}

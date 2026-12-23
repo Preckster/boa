@@ -131,6 +131,8 @@ impl JsValue {
             // SAFETY: `this` is not used afterwards, and it is not dropped.
             unsafe { std::ptr::read(&raw const this.0) }.drop_here();
         }
+        #[cfg(feature = "jsvalue-enum")]
+        drop(self);
     }
 
     /// Create a new [`JsValue`] from an inner value.
