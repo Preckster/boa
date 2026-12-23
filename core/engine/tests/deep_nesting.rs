@@ -113,7 +113,10 @@ throws! {
     proxy_trap_that_recurses: "RangeError", String::from("var p = new Proxy({}, { get() { return p.a } }); p.a");
     instanceof_of_bound_functions: "RangeError", format!("var f = function() {{}}; for (var i = 0; i < {DEEP}; i++) {BIND} ({{}}) instanceof f");
     regular_expression_groups: "SyntaxError", format!("new RegExp('('.repeat({DEEP}) + ')'.repeat({DEEP}))");
-    json_parse: "SyntaxError", format!("JSON.parse('['.repeat({DEEP}) + ']'.repeat({DEEP}))");
+    // Without a reviver `JSON.parse` keeps its nesting on a stack of its own: any depth runs.
+    json_parse: "ran", format!("JSON.parse('['.repeat({DEEP}) + ']'.repeat({DEEP}))");
+    // With one the text is checked first, and that check stops at 128 levels.
+    json_parse_with_reviver: "SyntaxError", format!("JSON.parse('['.repeat({DEEP}) + ']'.repeat({DEEP}), (k, v) => v)");
     news_of_proxies: "RangeError", format!("var f = function() {{}}; for (var i = 0; i < {DEEP}; i++) f = new Proxy(f, {{}}); new f()");
     proxies_of_proxies: "RangeError", format!("var p = {{}}; for (var i = 0; i < {DEEP}; i++) p = new Proxy(p, {{}}); p.a");
 }
