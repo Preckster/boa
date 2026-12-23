@@ -13,9 +13,9 @@ mod generators;
 mod intl_host;
 mod iterators;
 mod job;
-mod open_environments;
 #[cfg(feature = "annex-b")]
 mod late;
+mod open_environments;
 mod operators;
 mod promise;
 mod spread;
