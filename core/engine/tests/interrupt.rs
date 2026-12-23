@@ -1,5 +1,7 @@
 //! The host stops a running script with [`Context::interrupt_flag`].
 
+#![allow(unused_crate_dependencies)]
+
 use std::{
     sync::{
         Arc,

@@ -1,5 +1,7 @@
 //! `sort` puts in order, keeps equal elements in theirs, and survives any comparison.
 
+#![allow(unused_crate_dependencies)]
+
 use boa_engine::{Context, Source};
 
 fn holds(script: &str) {
