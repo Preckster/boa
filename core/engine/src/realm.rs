@@ -15,7 +15,7 @@ use crate::{
         HostHooks,
         intrinsics::{Intrinsics, StandardConstructor},
     },
-    environments::DeclarativeEnvironment,
+    environments::{DeclarativeEnvironment, GlobalNames},
     module::Module,
     object::shape::RootShape,
 };
@@ -65,6 +65,11 @@ struct Inner {
     #[unsafe_ignore_trace]
     scope: Scope,
 
+    /// Which bindings of the global scope are declared by now.
+    // Safety: Nothing in `GlobalNames` needs tracing.
+    #[unsafe_ignore_trace]
+    global_names: GlobalNames,
+
     global_object: JsObject,
     global_this: JsObject,
     template_map: GcRefCell<FxHashMap<u64, JsObject>>,
@@ -94,6 +99,7 @@ impl Realm {
                 intrinsics,
                 environment,
                 scope,
+                global_names: GlobalNames::default(),
                 global_object,
                 global_this,
                 template_map: GcRefCell::default(),
@@ -184,19 +190,38 @@ impl Realm {
         &self.inner.loaded_modules
     }
 
-    /// Resizes the number of bindings on the global environment.
-    pub(crate) fn resize_global_env(&self) {
-        let binding_number = self.scope().num_bindings();
+    /// Returns which bindings of the global scope are declared by now.
+    pub(crate) fn global_names(&self) -> &GlobalNames {
+        &self.inner.global_names
+    }
+
+    /// Declares a `let`, `const` or `class` of a script that starts to run, without a value.
+    pub(crate) fn declare_global_name(&self, name: &JsString) {
+        let binding = self
+            .scope()
+            .get_binding(name)
+            .expect("parsing the script put its names into the global scope");
+        let index = binding.binding_index();
+
         let env = self
             .environment()
             .kind()
             .as_global()
             .expect("Realm should only store global environments");
         let mut bindings = env.bindings().borrow_mut();
-
-        if bindings.len() < binding_number as usize {
-            bindings.resize(binding_number as usize, None);
+        if bindings.len() <= index as usize {
+            bindings.resize(index as usize + 1, None);
         }
+
+        let mutable = self.scope().is_binding_mutable(name) == Some(true);
+        self.global_names().declare(index, mutable);
+    }
+
+    /// Finds the index of a declared `let`, `const` or `class` of the global scope.
+    #[cold]
+    pub(crate) fn find_declared_name(&self, name: &JsString) -> Option<u32> {
+        let index = self.scope().get_binding(name)?.binding_index();
+        self.global_names().is_declared(index).then_some(index)
     }
 
     pub(crate) fn push_template(&self, site: u64, template: JsObject) {

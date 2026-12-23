@@ -321,6 +321,13 @@ impl Scope {
     ) -> Result<IdentifierReference, BindingLocatorError> {
         if binding.is_mutable() {
             Ok(self.reference(binding))
+        } else if self.is_global() {
+            // Whether the script of a global `const` has run is known only when the name is set.
+            Ok(IdentifierReference::new(
+                BindingLocator::global(binding.name.clone()),
+                false,
+                true,
+            ))
         } else if binding.is_strict() {
             Err(BindingLocatorError::MutateImmutable)
         } else {
@@ -554,6 +561,9 @@ impl Scope {
     }
 
     /// Return the binding locator for a mutable binding.
+    ///
+    /// A `const` of the global scope gives the locator of a name that was not found, and is looked up
+    /// when it is set.
     ///
     /// # Errors
     /// Returns an error if the binding is not mutable or does not exist.
@@ -978,6 +988,20 @@ mod tests {
                 scope.set_mutable_binding(silent.clone()),
                 Err(BindingLocatorError::Silent)
             ));
+        }
+    }
+
+    #[test]
+    fn a_global_const_is_looked_up_by_its_name_when_it_is_set() {
+        let global = Scope::new_global();
+        let inner = Scope::new(global.clone(), true);
+        let name = JsString::from("a");
+        global.create_immutable_binding(name.clone(), true);
+        for scope in [&global, &inner] {
+            let reference = scope.set_mutable_binding(name.clone()).unwrap();
+            assert!(reference.is_global_object());
+            let found = scope.get_identifier_reference(name.clone());
+            assert!(!found.is_global_object());
         }
     }
 }

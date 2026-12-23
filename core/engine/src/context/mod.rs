@@ -987,7 +987,17 @@ impl Context {
             }
         }
 
-        self.create_globals(codeblock, false)
+        self.create_globals(codeblock, false)?;
+
+        // 15. For each element d of lexDeclarations, do
+        // Note: The specification does this before it creates the functions and variables, which runs no
+        //       code of the program. After it, no name is declared by a script that fails here.
+        for global_lex in &codeblock.global_lexs {
+            let name = codeblock.constant_string(*global_lex as usize);
+            self.realm().declare_global_name(&name);
+        }
+
+        Ok(())
     }
 
     /// `EvalDeclarationInstantiation ( body, varEnv, lexEnv, privateEnv, strict )`
