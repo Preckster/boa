@@ -45,7 +45,7 @@ pub use class::{
     ClassMethodDefinition, PrivateFieldDefinition, PrivateName, StaticBlockBody,
 };
 pub use generator::{GeneratorDeclaration, GeneratorExpression};
-pub use late::{CheckedFunction, FunctionTable, LateFlags};
+pub use late::{CheckedFunction, FunctionTable, LateBody, LateFlags};
 pub use ordinary_function::{FunctionDeclaration, FunctionExpression};
 pub use parameters::{FormalParameter, FormalParameterList, FormalParameterListFlags};
 
@@ -69,6 +69,10 @@ use crate::{
 pub struct FunctionBody {
     pub(crate) statements: StatementList,
     span: Span,
+    /// If this is there, the body was checked and not parsed, and `statements` is empty.
+    #[cfg_attr(feature = "serde", serde(skip))]
+    #[cfg_attr(feature = "arbitrary", arbitrary(default))]
+    pub(crate) late: Option<Box<LateBody>>,
 }
 
 impl FunctionBody {
@@ -76,7 +80,35 @@ impl FunctionBody {
     #[inline]
     #[must_use]
     pub fn new(statements: StatementList, span: Span) -> Self {
-        Self { statements, span }
+        Self {
+            statements,
+            span,
+            late: None,
+        }
+    }
+
+    /// Creates a `FunctionBody` that was checked and not parsed.
+    #[must_use]
+    pub fn new_late(late: LateBody, linear_pos_end: LinearPosition, span: Span) -> Self {
+        let strict = late.function().flags.contains(LateFlags::STRICT);
+        Self {
+            statements: StatementList::new([], linear_pos_end, strict),
+            span,
+            late: Some(Box::new(late)),
+        }
+    }
+
+    /// What is known of a body that was checked and not parsed.
+    #[inline]
+    #[must_use]
+    pub fn late(&self) -> Option<&LateBody> {
+        self.late.as_deref()
+    }
+
+    /// Gets the statement list, to change it.
+    #[inline]
+    pub fn statement_list_mut(&mut self) -> &mut StatementList {
+        &mut self.statements
     }
 
     /// Gets the list of statements.

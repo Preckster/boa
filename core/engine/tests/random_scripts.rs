@@ -4,7 +4,9 @@
 #![allow(unused_crate_dependencies, clippy::print_stdout)]
 
 use boa_ast::scope::Scope;
-use boa_engine::{Context, Source, error::EngineError, script::Script};
+use boa_engine::{
+    Context, Module, Source, builtins::promise::PromiseState, error::EngineError, script::Script,
+};
 use boa_interner::{Interner, ToInternedString};
 use boa_parser::Parser;
 use cow_utils::CowUtils;
@@ -283,6 +285,40 @@ fn declared(r: &mut Rng) -> &'static str {
     }
 }
 
+/// A statement with a `using` or `await using` declaration of `d`, in one of the places where one can
+/// be written.
+fn placed_using(r: &mut Rng, d: &str) -> String {
+    let decl = r.pick(&["using", "await using"]);
+    let a = if decl == "using" { "" } else { "async " };
+    let u = format!("{decl} {d} = null; F.push(() => {d});");
+    let place = r.below(12);
+    let code = match place {
+        0 => u,
+        1 => format!("{{ {u} }}"),
+        2 => format!("switch (0) {{ default: {u} }}"),
+        3 => format!("({a}function () {{ {{ {u} }} }})();"),
+        4 => format!("({a}function () {{ {u} }})();"),
+        5 => format!("({a}() => {{ {u} }})();"),
+        6 => format!("({{ {a}m() {{ {u} }} }}).m();"),
+        7 => format!("({a}function* () {{ {u} }})().next();"),
+        8 => format!("(class {{ static {{ {u} }} }});"),
+        9 => format!("new (class {{ constructor() {{ {u} }} }})();"),
+        10 => format!("({{ get g() {{ {u} }} }}).g;"),
+        _ => format!("new Function(`{u}`)();"),
+    };
+    // A block can stand in the script itself.
+    if matches!(place, 1..=3) && r.one_in(2) {
+        return code;
+    }
+    // Refused where it stands directly in a script or a body: in `eval`, so that the rest of the
+    // script still runs.
+    let code = code
+        .cow_replace("\\", "\\\\")
+        .cow_replace("'", "\\'")
+        .into_owned();
+    format!("try {{ eval('{code}'); }} catch (e) {{ L.push(e.name); }}")
+}
+
 #[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
     let k = r.below(100);
@@ -306,7 +342,7 @@ fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
         s
     };
     let inner = |r: &mut Rng| code(r, strict);
-    let kind = match r.below(33) {
+    let kind = match r.below(34) {
         // Neither `with` nor `delete` of a name parses in strict code.
         18 | 24 if strict => 8,
         kind => kind,
@@ -408,6 +444,7 @@ fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
             "try {{ new (class {{ m() {{ (function {d}() {{ G(); {} try {{ {d} = {k}; }} catch (e) {{ L.push(e.name); }} }})(); }} }})().m(); }} catch (e) {{ L.push(e.name); }}",
             code(r, true)
         ),
+        32 => placed_using(r, d),
         _ => format!(
             "try {{ (class {d} {{ static x = {n}; static m() {{ {} }} }}).m(); }} catch (e) {{ L.push(e.name); }}",
             code(r, true)
@@ -427,12 +464,36 @@ fn program_case(r: &mut Rng) -> String {
     s
 }
 
+/// A module with `using` declarations at its top, exported, and in blocks and functions.
+fn module_case(r: &mut Rng) -> String {
+    let mut s = String::from("const F = [], L = [];\n");
+    for i in 0..=r.below(3) {
+        let d = format!("m{i}");
+        // Now and then directly at the top of the module or exported, which refuses the whole module.
+        let code = if r.one_in(10) {
+            let export = r.pick(&["", "export "]);
+            let decl = r.pick(&["using", "await using"]);
+            format!("{export}{decl} {d} = null;")
+        } else {
+            placed_using(r, &d)
+        };
+        s.push_str(&code);
+        s.push('\n');
+    }
+    s
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     /// One expression in some context. It is only parsed: the grammar is what it tries.
     Expression,
     /// A program about names (bindings, `eval`, `with`, closures, classes). It is run.
     Program,
+    /// The same programs, each run twice with and twice without `Context::set_late_functions`: both
+    /// give the same. The second time the functions are parsed already.
+    Late,
+    /// A module with `using` declarations. It is run.
+    Module,
 }
 
 impl Kind {
@@ -440,7 +501,8 @@ impl Kind {
         let r = &mut Rng::new(seed);
         match self {
             Self::Expression => expression_case(r),
-            Self::Program => program_case(r),
+            Self::Program | Self::Late => program_case(r),
+            Self::Module => module_case(r),
         }
     }
 
@@ -448,6 +510,8 @@ impl Kind {
         match self {
             Self::Expression => "expressions",
             Self::Program => "programs",
+            Self::Late => "late",
+            Self::Module => "modules",
         }
     }
 }
@@ -460,20 +524,45 @@ fn parse(source: &str) -> String {
     }
 }
 
-fn run(source: &str) -> String {
+fn run_module(source: &str) -> String {
     let context = &mut Context::default();
+    context.runtime_limits_mut().set_loop_iteration_limit(5000);
+    context.runtime_limits_mut().set_recursion_limit(80);
+    let module = match Module::parse(Source::from_bytes(source), None, context) {
+        Ok(module) => module,
+        Err(e) => return format!("syntax {e}"),
+    };
+    let promise = module.load_link_evaluate(context);
+    if let Err(e) = context.run_jobs() {
+        return format!("threw {e}");
+    }
+    match promise.state() {
+        PromiseState::Rejected(e) => format!("threw {}", e.display()),
+        state => format!("ran {state:?}"),
+    }
+}
+
+fn run(source: &str, late: bool, times: usize) -> String {
+    let context = &mut Context::default();
+    context.set_late_functions(late);
     context.runtime_limits_mut().set_loop_iteration_limit(5000);
     context.runtime_limits_mut().set_recursion_limit(80);
     let script = match Script::parse(Source::from_bytes(source), None, context) {
         Ok(script) => script,
         Err(e) => return format!("syntax {e}"),
     };
-    match script.evaluate(context) {
-        Ok(value) => format!("ran {}", value.display()),
-        // Some panics are caught inside the engine and come out as an error.
-        Err(e) if matches!(e.as_engine(), Some(EngineError::Panic(_))) => format!("PANIC {e}"),
-        Err(e) => format!("threw {e}"),
+    let mut all = Vec::new();
+    for _ in 0..times {
+        all.push(match script.evaluate(context) {
+            Ok(value) => format!("ran {}", value.display()),
+            // Some panics are caught inside the engine and come out as an error.
+            Err(e) if matches!(e.as_engine(), Some(EngineError::Panic(_))) => {
+                return format!("PANIC {e}");
+            }
+            Err(e) => format!("threw {e}"),
+        });
     }
+    all.join(" then ")
 }
 
 thread_local! {
@@ -484,7 +573,16 @@ thread_local! {
 fn outcome(kind: Kind, source: &str) -> String {
     catch_unwind(AssertUnwindSafe(|| match kind {
         Kind::Expression => parse(source),
-        Kind::Program => run(source),
+        Kind::Program => run(source, false, 1),
+        Kind::Late => {
+            let (now, late) = (run(source, false, 2), run(source, true, 2));
+            if now == late {
+                late
+            } else {
+                format!("PANIC not the same with late functions: {late}, without: {now}")
+            }
+        }
+        Kind::Module => run_module(source),
     }))
     .unwrap_or_else(|_| format!("PANIC {}", PANIC.take()))
     .cow_replace("\n", "\\n")
@@ -534,7 +632,7 @@ fn panics(kind: Kind, all: &[(u64, String)]) -> (usize, String) {
 
 #[test]
 fn random_scripts_do_not_panic() {
-    for kind in [Kind::Expression, Kind::Program] {
+    for kind in [Kind::Expression, Kind::Program, Kind::Late, Kind::Module] {
         let all = outcomes(kind, 0, 3000, 4);
         let (count, text) = panics(kind, &all);
         assert_eq!(count, 0, "{text}");
@@ -561,7 +659,7 @@ fn random_scripts_long() {
     let out = std::env::var_os("RANDOM_OUT").map(std::path::PathBuf::from);
 
     let mut failed = 0;
-    for kind in [Kind::Expression, Kind::Program] {
+    for kind in [Kind::Expression, Kind::Program, Kind::Late, Kind::Module] {
         if let Ok(seed) = std::env::var("RANDOM_SHOW") {
             let source = kind.script(seed.parse().expect("a number"));
             println!(

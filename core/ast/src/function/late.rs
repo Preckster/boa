@@ -3,9 +3,17 @@
 //! This file belongs to the topic `late-parse` of the Preckster fork of Boa (see `PRECK.md`). It is not
 //! part of Boa 0.22.0.
 
-use crate::LinearPosition;
+use super::{FormalParameterList, FunctionBody};
+use crate::{
+    LinearPosition, Position,
+    expression::Identifier,
+    scope::{FunctionScopes, Scope},
+    scope_analyzer::analyze_late_function,
+};
 use bitflags::bitflags;
+use boa_interner::Interner;
 use boa_string::JsString;
+use std::rc::Rc;
 
 bitflags! {
     /// What a check of the syntax found out about a function.
@@ -112,5 +120,82 @@ impl FunctionTable {
         self.uses[first as usize..(first + count) as usize]
             .iter()
             .map(|name| &self.names[*name as usize])
+    }
+}
+
+/// What the parser leaves in the place of a body that it did not read, and all that is needed to
+/// read it later.
+#[derive(Debug, Clone, PartialEq)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct LateBody {
+    /// The functions of the script.
+    pub table: Rc<FunctionTable>,
+    /// Which of them this is.
+    pub index: usize,
+    /// Where its `{` is.
+    pub start: Position,
+    /// Whether the code around it is strict.
+    pub strict: bool,
+    /// Whether `yield` is an operator in it.
+    pub allow_yield: bool,
+    /// Whether `await` is an operator in it.
+    pub allow_await: bool,
+    /// The rest is what the scope analysis had found when it came to the function.
+    pub(crate) scope: Option<Scope>,
+    pub(crate) name: Option<Identifier>,
+    pub(crate) arrow: bool,
+    pub(crate) strict_script: bool,
+    pub(crate) direct_eval: bool,
+    pub(crate) with: bool,
+}
+
+impl LateBody {
+    /// Creates the place holder of a body.
+    #[must_use]
+    pub const fn new(
+        table: Rc<FunctionTable>,
+        index: usize,
+        start: Position,
+        strict: bool,
+        allow_yield: bool,
+        allow_await: bool,
+    ) -> Self {
+        Self {
+            table,
+            index,
+            start,
+            strict,
+            allow_yield,
+            allow_await,
+            scope: None,
+            name: None,
+            arrow: false,
+            strict_script: false,
+            direct_eval: false,
+            with: false,
+        }
+    }
+
+    /// The entry of the table.
+    #[must_use]
+    pub fn function(&self) -> &CheckedFunction {
+        self.table.function(self.index)
+    }
+
+    /// Analyses the scopes of the function, now that its body is there.
+    ///
+    /// Gives its scopes and the scope that holds the name of a function expression.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the scope analysis, and a variable of the code around the function that this
+    /// function uses and that the analysis of that code did not know about.
+    pub fn analyze_scope(
+        &self,
+        parameters: &mut FormalParameterList,
+        body: &mut FunctionBody,
+        interner: &Interner,
+    ) -> Result<(FunctionScopes, Option<Scope>), &'static str> {
+        analyze_late_function(self, parameters, body, interner)
     }
 }
