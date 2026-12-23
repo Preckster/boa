@@ -191,6 +191,15 @@ mod bits {
     // The constant `-0` value.
     pub(super) const VALUE_NEGATIVE_ZERO: u64 = (-0f64).to_bits();
 
+    /// The bits that all kinds with a pointer have, and no other: object, string, symbol and bigint.
+    const MASK_POINTER: u64 = MASK_NAN | 0xC_0000_0000_0000;
+
+    /// Checks that a value holds a pointer.
+    #[inline(always)]
+    pub(super) const fn is_pointer(value: u64) -> bool {
+        value & MASK_POINTER == MASK_POINTER
+    }
+
     /// Checks that a value is a valid boolean (either true or false).
     #[inline(always)]
     pub(super) const fn is_bool(value: u64) -> bool {
@@ -821,9 +830,14 @@ impl NanBoxedValue {
     }
 }
 
-impl Drop for NanBoxedValue {
-    #[inline(always)]
-    fn drop(&mut self) {
+impl NanBoxedValue {
+    /// Drops what the value points to.
+    ///
+    /// # Safety
+    ///
+    /// Only for [`Drop::drop`]: the value must not be used afterwards.
+    #[inline(never)]
+    unsafe fn drop_pointer(&self) {
         match self.value() & bits::MASK_KIND {
             bits::MASK_OBJECT => {
                 unsafe { ManuallyDrop::into_inner(self.as_object_unchecked()) };
@@ -838,6 +852,18 @@ impl Drop for NanBoxedValue {
                 unsafe { ManuallyDrop::into_inner(self.as_bigint_unchecked()) };
             }
             _ => {}
+        }
+    }
+}
+
+impl Drop for NanBoxedValue {
+    // Most values that are dropped are numbers, booleans and `undefined`: registers of a call that ends. With
+    // only this test in it, the drop is put into its callers, and those values cost no call.
+    #[inline(always)]
+    fn drop(&mut self) {
+        if bits::is_pointer(self.value()) {
+            // SAFETY: The value is dropped now, and nothing uses it afterwards.
+            unsafe { self.drop_pointer() };
         }
     }
 }
@@ -1041,4 +1067,38 @@ fn symbol() {
     let sym = JsSymbol::new(None).unwrap();
     let v = NanBoxedValue::symbol(sym.clone());
     assert_type!(v is symbol(sym));
+}
+
+/// The drop looks only at `is_pointer`: a kind that it misses would never be freed.
+#[test]
+fn is_pointer_knows_every_kind() {
+    const POINTERS: [u64; 4] = [
+        bits::MASK_OBJECT,
+        bits::MASK_STRING,
+        bits::MASK_SYMBOL,
+        bits::MASK_BIGINT,
+    ];
+    for top in 0..=u16::MAX {
+        for rest in [0, 1, 0xFFFF_FFFF_FFFF] {
+            let value = u64::from(top) << 48 | rest;
+            assert_eq!(
+                bits::is_pointer(value),
+                POINTERS.contains(&(value & bits::MASK_KIND)),
+                "{value:#x}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_dropped_value_gives_its_text_back() {
+    let text = JsString::from("a text of its own");
+    let before = text.refcount();
+    let value = NanBoxedValue::string(text.clone());
+    let second = value.clone();
+    assert_eq!(text.refcount(), before.map(|count| count + 2));
+    drop(value);
+    drop(second);
+    assert_eq!(text.refcount(), before);
+    assert!(before.is_some());
 }

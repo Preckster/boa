@@ -2,7 +2,7 @@ use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 
 use crate::{
     Context, JsError, JsExpect, JsNativeError, JsResult, JsString,
-    environments::Environment,
+    environments::EnvironmentRef,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
 
@@ -165,15 +165,15 @@ fn verify_undeclared(locator: &mut BindingLocator, context: &mut Context) -> JsR
                 key.to_std_string_escaped()
             )),
             BindingLocatorScope::Stack(index) => match context.environment_expect(index) {
-                Environment::Declarative(_) => Some(format!(
+                EnvironmentRef::Declarative(_) => Some(format!(
                     "cannot assign to uninitialized binding `{}`",
                     key.to_std_string_escaped()
                 )),
-                Environment::Object(_) if strict => Some(format!(
+                EnvironmentRef::Object(_) if strict => Some(format!(
                     "cannot assign to uninitialized property `{}`",
                     key.to_std_string_escaped()
                 )),
-                Environment::Object(_) => None,
+                EnvironmentRef::Object(_) => None,
             },
         };
 
