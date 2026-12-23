@@ -843,3 +843,35 @@ fn a_function_in_a_block_of_an_eval_is_a_var_of_one_call() {
             .map(|&(script, expected)| TestAction::assert_eq(script, JsString::from(expected))),
     );
 }
+
+#[cfg(feature = "annex-b")]
+#[test]
+fn a_function_in_a_block_of_an_eval_in_a_block_is_a_var_of_the_function() {
+    // The scopes of the block were made before the call, so their outer scope is not the copy that
+    // has the `var`s of the `eval`.
+    assert_each_gives(&[
+        (
+            "(function () { { let x = 0; eval('{ function g() { return 1 } }'); (() => x); } return typeof g })()",
+            "function",
+        ),
+        (
+            "(function (a = 1) { { let x = 0; eval('{ function g() { return 1 } }'); (() => x); } return typeof g })()",
+            "function",
+        ),
+    ]);
+}
+
+#[test]
+fn the_scopes_in_a_computed_name_of_a_class_method_have_their_places() {
+    // The functions around the arrow function need no environment at run time.
+    assert_each_gives(&[
+        (
+            "(function () { return (class { static [(function () { var u; return (function () { let a = 'k'; return (() => a)() })() })()]() { return 1 } }).k() })()",
+            "1",
+        ),
+        (
+            "(function () { return new (class { [(function () { var u; return (function () { let a = 'k'; return (() => a)() })() })()]() { return 2 } })().k() })()",
+            "2",
+        ),
+    ]);
+}
