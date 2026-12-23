@@ -55,6 +55,9 @@ thread_local! {
     static BUDGET: Cell<usize> = const { Cell::new(DEFAULT_BUDGET) };
     static GROWN: Cell<usize> = const { Cell::new(0) };
     static LEVELS: Cell<usize> = const { Cell::new(0) };
+    /// The end of the stack that was running at the last look, and where on it that look was.
+    /// Between the two is that stack, so a check from there needs no new look. `(0, 0)`: none.
+    static KNOWN: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
 }
 
 /// Sets how many bytes of stack, beyond the thread's own, recursion on this thread may take.
@@ -79,9 +82,31 @@ pub fn remaining() -> Option<usize> {
     stacker::remaining_stack()
 }
 
+/// Whether less than `needed` bytes are left.
+///
+/// [`stacker::remaining_stack`] is a call that the compiler cannot inline, and it was the larger part
+/// of what the checks cost, so its answer is kept for as long as it can be trusted.
+#[inline]
 fn is_below(needed: usize) -> bool {
+    let marker = 0_u8;
+    let here = std::ptr::from_ref(std::hint::black_box(&marker)).addr();
+    let (end, seen) = KNOWN.get();
+    // Above `seen` may be another stack, which someone else has switched to.
+    if here <= seen && here.checked_sub(end).is_some_and(|left| left >= needed) {
+        return false;
+    }
+    look(here, needed)
+}
+
+#[cold]
+#[inline(never)]
+fn look(here: usize, needed: usize) -> bool {
     // Where the stack that is left is unknown, nothing is done.
-    remaining().is_some_and(|left| left < needed)
+    let Some(left) = remaining() else {
+        return false;
+    };
+    KNOWN.set((here.saturating_sub(left), here));
+    left < needed
 }
 
 /// Whether [`guard_tree`] would run its closure where it is: the usual case, which a caller can take
@@ -125,6 +150,8 @@ fn on_new_segment<T>(f: impl FnOnce() -> T) -> T {
     impl Drop for Count {
         fn drop(&mut self) {
             GROWN.set(GROWN.get() - SEGMENT);
+            // The piece is gone, and something else may be mapped where it was.
+            KNOWN.set((0, 0));
         }
     }
     GROWN.set(GROWN.get() + SEGMENT);
@@ -186,5 +213,24 @@ pub fn with_tree_room<T>(f: impl FnOnce() -> T) -> T {
         on_new_segment(f)
     } else {
         f()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TREE_ZONE, has_tree_room};
+
+    #[test]
+    fn a_stack_that_someone_else_switched_to_is_looked_at() {
+        std::thread::Builder::new()
+            .stack_size(4 * TREE_ZONE)
+            .spawn(|| {
+                assert!(has_tree_room());
+                stacker::grow(TREE_ZONE / 2, || assert!(!has_tree_room()));
+                assert!(has_tree_room());
+            })
+            .expect("a thread")
+            .join()
+            .expect("the checks");
     }
 }
