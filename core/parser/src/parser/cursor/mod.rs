@@ -228,8 +228,15 @@ where
     ) -> ParseResult<()> {
         match self.peek_semicolon(interner)? {
             SemicolonResult::Found(Some(tk)) => match *tk.kind() {
-                TokenKind::Punctuator(Punctuator::Semicolon) | TokenKind::LineTerminator => {
+                TokenKind::Punctuator(Punctuator::Semicolon) => {
                     let _next = self.buffered_lexer.next(false, interner)?;
+                    Ok(())
+                }
+                TokenKind::LineTerminator => {
+                    let _next = self.buffered_lexer.next(false, interner)?;
+                    // A `;` on a later line still ends this statement: none is inserted before it,
+                    // so it is not an empty statement of its own (`a \n ; else b`).
+                    self.next_if(Punctuator::Semicolon, interner)?;
                     Ok(())
                 }
                 _ => Ok(()),

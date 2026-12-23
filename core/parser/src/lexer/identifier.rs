@@ -4,7 +4,7 @@ use crate::lexer::{
     Cursor, Error, StringLiteral, Token, TokenKind, Tokenizer, token::ContainsEscapeSequence,
 };
 use crate::source::ReadChar;
-use boa_ast::PositionGroup;
+use boa_ast::{Keyword, PositionGroup};
 use boa_interner::Interner;
 use icu_properties::props::{IdContinue, IdStart};
 use icu_properties::{CodePointSetData, CodePointSetDataBorrowed};
@@ -74,18 +74,23 @@ impl<R> Tokenizer<R> for Identifier {
         let contains_escaped_chars =
             Self::take_identifier_name(cursor, start_pos, self.init, &mut identifier_name)?;
 
-        let token_kind = match identifier_name.parse() {
-            Ok(keyword) => TokenKind::Keyword((keyword, contains_escaped_chars)),
-            Err(_) if identifier_name == "true" => {
+        // `using` is a name almost everywhere. Only the parser knows where it starts a declaration.
+        let keyword = identifier_name
+            .parse::<Keyword>()
+            .ok()
+            .filter(|&keyword| keyword != Keyword::Using);
+        let token_kind = match keyword {
+            Some(keyword) => TokenKind::Keyword((keyword, contains_escaped_chars)),
+            None if identifier_name == "true" => {
                 TokenKind::BooleanLiteral((true, ContainsEscapeSequence(contains_escaped_chars)))
             }
-            Err(_) if identifier_name == "false" => {
+            None if identifier_name == "false" => {
                 TokenKind::BooleanLiteral((false, ContainsEscapeSequence(contains_escaped_chars)))
             }
-            Err(_) if identifier_name == "null" => {
+            None if identifier_name == "null" => {
                 TokenKind::NullLiteral(ContainsEscapeSequence(contains_escaped_chars))
             }
-            Err(_) => TokenKind::IdentifierName((
+            None => TokenKind::IdentifierName((
                 interner.get_or_intern(identifier_name.as_str()),
                 ContainsEscapeSequence(contains_escaped_chars),
             )),
