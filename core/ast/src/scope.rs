@@ -321,6 +321,13 @@ impl Scope {
     ) -> Result<IdentifierReference, BindingLocatorError> {
         if binding.is_mutable() {
             Ok(self.reference(binding))
+        } else if self.is_global() {
+            // Whether the script of a global `const` has run is known only when the name is set.
+            Ok(IdentifierReference::new(
+                BindingLocator::global(binding.name.clone()),
+                false,
+                true,
+            ))
         } else if binding.is_strict() {
             Err(BindingLocatorError::MutateImmutable)
         } else {
@@ -439,6 +446,10 @@ impl Scope {
         let mut current = self;
         loop {
             if let Some(binding) = current.inner.bindings.borrow_mut().find_mut(key) {
+                let context = &current.inner.context;
+                if current.inner.unique_id < context.compiled_before.get() && !binding.escapes() {
+                    context.missed.set(true);
+                }
                 binding.flags.insert(BindingFlags::ACCESSED);
                 if crossed_function_border || eval_or_with {
                     binding.flags.insert(BindingFlags::ESCAPES);
@@ -454,6 +465,17 @@ impl Scope {
                 return;
             }
         }
+    }
+
+    /// Runs `analyze` on a function in this scope, whose own code is compiled already. Gives also whether
+    /// the function used a variable from outside that no other function was expected to use.
+    pub(crate) fn analyze_late<T>(&self, analyze: impl FnOnce() -> T) -> (T, bool) {
+        let context = &self.inner.context;
+        context.compiled_before.set(context.unique_id_ctr.get() + 1);
+        context.missed.set(false);
+        let result = analyze();
+        context.compiled_before.set(0);
+        (result, context.missed.get())
     }
 
     /// Escape enclosing function environment's `this`.
@@ -540,6 +562,9 @@ impl Scope {
 
     /// Return the binding locator for a mutable binding.
     ///
+    /// A `const` of the global scope gives the locator of a name that was not found, and is looked up
+    /// when it is set.
+    ///
     /// # Errors
     /// Returns an error if the binding is not mutable or does not exist.
     pub fn set_mutable_binding(
@@ -606,6 +631,13 @@ struct ScopeContext {
     ///
     /// Only used in the root scope.
     unique_id_ctr: Cell<u32>,
+
+    /// While a function is analysed late: the unique ID of its first scope. The scopes with smaller ones
+    /// belong to code that is compiled already.
+    compiled_before: Cell<u32>,
+
+    /// Such a function used a variable of that code that the code keeps in a register.
+    missed: Cell<bool>,
 }
 
 impl ScopeContext {
@@ -956,6 +988,20 @@ mod tests {
                 scope.set_mutable_binding(silent.clone()),
                 Err(BindingLocatorError::Silent)
             ));
+        }
+    }
+
+    #[test]
+    fn a_global_const_is_looked_up_by_its_name_when_it_is_set() {
+        let global = Scope::new_global();
+        let inner = Scope::new(global.clone(), true);
+        let name = JsString::from("a");
+        global.create_immutable_binding(name.clone(), true);
+        for scope in [&global, &inner] {
+            let reference = scope.set_mutable_binding(name.clone()).unwrap();
+            assert!(reference.is_global_object());
+            let found = scope.get_identifier_reference(name.clone());
+            assert!(!found.is_global_object());
         }
     }
 }

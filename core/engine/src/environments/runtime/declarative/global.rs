@@ -16,12 +16,9 @@ impl GlobalEnvironment {
 
     /// Gets the binding value from the environment by it's index.
     ///
-    /// # Panics
-    ///
-    /// Panics if the binding value is out of range or not initialized.
-    #[track_caller]
+    /// A binding that is out of range belongs to a script that has not run, and has no value.
     pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
-        self.bindings.borrow()[index as usize].clone()
+        self.bindings.borrow().get(index as usize)?.clone()
     }
 
     /// Sets the binding value from the environment by index.

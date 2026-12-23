@@ -128,6 +128,9 @@ pub struct Context {
     module_loader: Rc<dyn DynModuleLoader>,
 
     optimizer_options: OptimizerOptions,
+
+    /// Whether a function of a script is parsed when it is first called.
+    late_functions: bool,
     root_shape: RootShape,
 
     /// Unique identifier for each parser instance used during the context lifetime.
@@ -483,6 +486,33 @@ impl Context {
     #[inline]
     pub fn set_optimizer_options(&mut self, optimizer_options: OptimizerOptions) {
         self.optimizer_options = optimizer_options;
+    }
+
+    /// Whether [`Script::parse`][crate::Script::parse] leaves the functions of a script until they are
+    /// first called.
+    #[inline]
+    #[must_use]
+    pub const fn late_functions(&self) -> bool {
+        self.late_functions
+    }
+
+    /// Sets whether the functions of the scripts that are parsed from now on are only checked, and
+    /// parsed and compiled when they are first called. It is off by default.
+    ///
+    /// What a script does is the same with and without it, and errors of the syntax come before the
+    /// script runs in both cases, with two exceptions:
+    ///
+    /// - Boa's parser refuses some code that is right. Without this setting the whole script fails. With
+    ///   it, if the code is in a function that waits, each call of that function throws a `SyntaxError`,
+    ///   and the rest of the script runs.
+    /// - The compiler decides once whether a name is a `let`, `const` or `class` of the global scope or
+    ///   has to be looked up at each use, by the scripts that are parsed at that time. A function that
+    ///   waits is compiled later and can find a name that was not there when its script was compiled.
+    ///   Both ways give the value of the same variable, except where an assignment `x = f()` resolves
+    ///   `x` before `f` runs the script that declares it.
+    #[inline]
+    pub const fn set_late_functions(&mut self, late_functions: bool) {
+        self.late_functions = late_functions;
     }
 
     /// Changes the strictness mode of the context.
@@ -968,7 +998,17 @@ impl Context {
             }
         }
 
-        self.create_globals(codeblock, false)
+        self.create_globals(codeblock, false)?;
+
+        // 15. For each element d of lexDeclarations, do
+        // Note: The specification does this before it creates the functions and variables, which runs no
+        //       code of the program. After it, no name is declared by a script that fails here.
+        for global_lex in &codeblock.global_lexs {
+            let name = codeblock.constant_string(*global_lex as usize);
+            self.realm().declare_global_name(&name);
+        }
+
+        Ok(())
     }
 
     /// `EvalDeclarationInstantiation ( body, varEnv, lexEnv, privateEnv, strict )`
@@ -1297,6 +1337,7 @@ impl ContextBuilder {
             job_executor,
             module_loader,
             optimizer_options: OptimizerOptions::OPTIMIZE_ALL,
+            late_functions: false,
             root_shape,
             parser_identifier: 0,
             can_block: self.can_block,
