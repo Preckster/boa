@@ -76,6 +76,13 @@ fn assert_accessor_sees_this(context: &mut Context) {
 fn an_accessor_of_the_global_object() {
     let mut context = context_with_accessor(|context| context.global_object());
     assert_accessor_sees_this(&mut context);
+    // A read by the host while the global object's realm is current.
+    let this = eval(&mut context, "this").expect("this");
+    let global = context.global_object();
+    let found = global
+        .get(js_string!("me"), &mut context)
+        .expect("a value");
+    assert_eq!(found, this);
 }
 
 #[test]
