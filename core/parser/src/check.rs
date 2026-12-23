@@ -31,8 +31,8 @@ use crate::lexer::{identifier::Identifier, regex::RegExpFlags};
 /// Functions with a body of less than `least` bytes are left out of the table.
 #[must_use]
 pub fn functions(units: &[u16], strict: bool, least: u32) -> Option<FunctionTable> {
-    // Positions are 32 bits wide here.
-    if units.len() > (u32::MAX / 4) as usize {
+    // The check knows only the grammar with annex B. Positions are 32 bits wide here.
+    if !cfg!(feature = "annex-b") || units.len() > (u32::MAX / 4) as usize {
         return None;
     }
     let text = String::from_utf16(units).ok()?;
@@ -105,11 +105,11 @@ enum Word {
     Reserved, Let, Static, Yield,
     // Names, but not to be bound in strict mode.
     Eval, Arguments,
-    Await, Async, Of, Get, Set, Constructor, Proto, Plain,
+    Await, Async, Of, Using, Get, Set, Constructor, Plain,
 }
 
 fn word(text: &[u8]) -> Word {
-    if !(2..=11).contains(&text.len()) || !(text[0].is_ascii_lowercase() || text[0] == b'_') {
+    if !(2..=11).contains(&text.len()) || !text[0].is_ascii_lowercase() {
         return Word::Plain;
     }
     match text {
@@ -160,10 +160,10 @@ fn word(text: &[u8]) -> Word {
         b"await" => Word::Await,
         b"async" => Word::Async,
         b"of" => Word::Of,
+        b"using" => Word::Using,
         b"get" => Word::Get,
         b"set" => Word::Set,
         b"constructor" => Word::Constructor,
-        b"__proto__" => Word::Proto,
         _ => Word::Plain,
     }
 }
@@ -175,7 +175,7 @@ struct Token {
     end: usize,
     /// A line ended before it.
     line: bool,
-    /// A name with an escape, or a string or number that strict mode forbids.
+    /// A string or a number that strict mode forbids.
     odd: bool,
     word: Word,
     /// The number of the name.
@@ -245,6 +245,8 @@ struct Context {
     /// In the value of a class field or in a static block, where `arguments` is an error.
     field: bool,
     static_block: bool,
+    /// In the expression after a `case`, also in a function there.
+    case: bool,
     loops: u32,
     breaks: u32,
     labels: usize,
@@ -326,12 +328,30 @@ struct Checker<'a> {
     parenthesis_of_arrow: usize,
     declared: Vec<Declared>,
     scope: u32,
+    /// Where the token after a `;` starts that is the first token of its line.
+    after_semicolon: usize,
+    /// Where the token after an arrow function with braces starts, or after brackets that end with one.
+    after_arrow: usize,
+    /// In the parameters of an arrow function.
+    arrow_parameters: bool,
+    /// What the functions after a `case` declare, up to the end of the function around the `switch`.
+    case_names: Vec<u32>,
+    /// The labels one after another that were read ahead: from, to, and whether a loop follows.
+    row: (usize, usize, bool),
+    /// Where the declarations of the innermost class start in `private_declared`.
+    private_from: usize,
+    /// For each name its last declaration as a private one.
+    private_last: Vec<u32>,
+    /// How many steps went into searches that a script can make long.
+    steps: usize,
     hoisted: Vec<u32>,
     labels: Vec<(u32, bool)>,
     /// A binding that strict mode forbids was seen in the head of this function.
     not_strict: bool,
     twice: bool,
-    private_declared: Vec<(u32, u8)>,
+    /// The private names of the open classes: name, halves (see `private_declare`), and the declaration of the
+    /// same name in a class around it.
+    private_declared: Vec<(u32, u8, u32)>,
     private_used: Vec<u32>,
     classes: u32,
     /// Where the native stack ended at the start.
@@ -375,6 +395,7 @@ impl<'a> Checker<'a> {
             new_target: false,
             field: false,
             static_block: false,
+            case: false,
             loops: 0,
             breaks: 0,
             labels: 0,
@@ -395,6 +416,14 @@ impl<'a> Checker<'a> {
             used_in: Vec::new(),
             declared: Vec::new(),
             scope: 0,
+            after_semicolon: usize::MAX,
+            after_arrow: usize::MAX,
+            arrow_parameters: false,
+            case_names: Vec::new(),
+            row: (usize::MAX, 0, false),
+            private_from: 0,
+            private_last: Vec::new(),
+            steps: 0,
             hoisted: Vec::new(),
             labels: Vec::new(),
             not_strict: false,
@@ -432,7 +461,7 @@ impl<'a> Checker<'a> {
         while self.t.tok != Tok::Eof {
             self.item(true)?;
         }
-        Some(())
+        self.no_clash_with_case(0)
     }
 
     // The lexer.
@@ -492,7 +521,9 @@ impl<'a> Checker<'a> {
                     self.at = at + 2;
                 }
                 b'<' if self.text[self.at..].starts_with(b"<!--") => self.line_comment(),
-                b'-' if (self.t.line || self.t.end == 0)
+                // Boa's parser does not take it before the first token.
+                b'-' if self.t.line
+                    && self.t.end != 0
                     && self.text[self.at..].starts_with(b"-->") =>
                 {
                     self.line_comment();
@@ -635,9 +666,13 @@ impl<'a> Checker<'a> {
                     self.at = at;
                     return self.bad();
                 }
-                // The letters outside ASCII are hashed by their first byte only.
-                at += c.len_utf8() - 1;
+                // The last byte is hashed below.
+                for _ in 1..c.len_utf8() {
+                    hash = (hash ^ u32::from(self.byte(at))).wrapping_mul(0x0100_0193);
+                    at += 1;
+                }
             }
+            let byte = self.byte(at);
             hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
             at += 1;
         }
@@ -651,6 +686,15 @@ impl<'a> Checker<'a> {
         self.t.id = self.intern(hash, start as u32, (at - start) as u32);
         if self.t.word == Word::Arguments {
             self.arguments = self.t.id;
+        }
+        self.many_steps();
+    }
+
+    /// Whoever knows the hash can write names that all fall on one place of the table, and each is then
+    /// held against all the others. No other script comes near this limit.
+    fn many_steps(&mut self) {
+        if self.steps > self.text.len() * 2 + 1000 {
+            self.bad();
         }
     }
 
@@ -673,12 +717,14 @@ impl<'a> Checker<'a> {
                 return id;
             }
             slot = (slot + 1) & mask;
+            self.steps += 1;
         }
         let id = self.names.len() as u32;
         self.table[slot] = id;
         self.names.push(new);
         self.last.push(NONE);
         self.used_in.push(NONE);
+        self.private_last.push(NONE);
         if self.names.len() * 2 > self.table.len() {
             let mask = self.table.len() * 2 - 1;
             self.table = vec![NONE; mask + 1];
@@ -716,20 +762,21 @@ impl<'a> Checker<'a> {
             plain.extend_from_slice(c.encode_utf8(&mut [0; 4]).as_bytes());
         }
         self.at = at;
+        // A word of the grammar with an escape in it is a name in some places and an error in others, and
+        // Boa's parser has its own view of some. Nobody writes one.
+        if word(&plain) != Word::Plain {
+            return self.bad();
+        }
         self.t.end = at;
         self.t.tok = tok;
-        self.t.odd = true;
-        self.t.word = word(&plain);
+        self.t.word = Word::Plain;
         let mut hash = 0x811C_9DC5_u32;
-        for c in String::from_utf8_lossy(&plain).chars() {
-            hash = (hash ^ u32::from(c.encode_utf8(&mut [0; 4]).as_bytes()[0]))
-                .wrapping_mul(0x0100_0193);
+        for byte in &plain {
+            hash = (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
         }
         self.escaped.push(plain.into());
         self.t.id = self.intern(hash, self.escaped.len() as u32 - 1, NONE);
-        if self.t.word == Word::Arguments {
-            self.arguments = self.t.id;
-        }
+        self.many_steps();
     }
 
     /// `u0041` or `u{41}`, after the backslash.
@@ -859,6 +906,59 @@ impl<'a> Checker<'a> {
         }
         self.t.tok = Tok::Text;
         self.t.end = self.at;
+    }
+
+    /// Whether the value of this string is `known`, which has only letters of ASCII. An octal escape counts as
+    /// the letter that is wanted: such a string is not worth more.
+    fn is_text(&mut self, string: Token, known: &[u8]) -> bool {
+        let raw = &self.text[string.start + 1..string.end - 1];
+        if !raw.contains(&b'\\') {
+            return raw == known;
+        }
+        let at = std::mem::replace(&mut self.at, string.start + 1);
+        let mut known = known.iter();
+        let same = loop {
+            if self.at == string.end - 1 {
+                break known.next().is_none();
+            }
+            let mut value = u32::from(self.byte(self.at));
+            self.at += 1;
+            if value == u32::from(b'\\') {
+                let kind = self.byte(self.at);
+                match kind {
+                    b'u' => value = self.unicode_escape().unwrap_or(0),
+                    b'x' => {
+                        let digit = |at| char::from(self.byte(at)).to_digit(16).unwrap_or(0);
+                        value = digit(self.at + 1) * 16 + digit(self.at + 2);
+                        self.at += 3;
+                    }
+                    b'0'..=b'9' => break true,
+                    // A line that goes on in the next one.
+                    b'\n' | b'\r' => {
+                        self.at +=
+                            1 + usize::from(kind == b'\r' && self.byte(self.at + 1) == b'\n');
+                        continue;
+                    }
+                    0xE2 if self.separator(self.at) => {
+                        self.at += 3;
+                        continue;
+                    }
+                    b'b' | b'f' | b'n' | b'r' | b't' | b'v' => break false,
+                    _ => {
+                        value = u32::from(kind);
+                        self.at += 1;
+                    }
+                }
+            }
+            if known
+                .next()
+                .is_none_or(|letter| u32::from(*letter) != value)
+            {
+                break false;
+            }
+        };
+        self.at = at;
+        same
     }
 
     /// After a backslash in a string or a template. Gives whether strict mode forbids it.
@@ -1005,8 +1105,18 @@ impl<'a> Checker<'a> {
         self.eat(tok).then_some(())
     }
 
+    /// Over the bracket that ends a value. After an arrow function with braces Boa's parser takes the next
+    /// `/` for the start of a regular expression, also when brackets were closed between.
+    fn end_brackets(&mut self) {
+        let after = self.t.start == self.after_arrow;
+        self.next();
+        if after {
+            self.after_arrow = self.t.start;
+        }
+    }
+
     fn is(&self, word: Word) -> bool {
-        self.t.tok == Tok::Name && self.t.word == word && !self.t.odd
+        self.t.tok == Tok::Name && self.t.word == word
     }
 
     fn eat_word(&mut self, word: Word) -> bool {
@@ -1026,13 +1136,20 @@ impl<'a> Checker<'a> {
     }
 
     fn semicolon(&mut self) -> R {
-        if self.eat(Tok::Semicolon)
-            || self.t.line
-            || matches!(self.t.tok, Tok::BraceClose | Tok::Eof)
-        {
+        let alone = self.t.line;
+        if self.eat(Tok::Semicolon) {
+            if alone {
+                self.after_semicolon = self.t.start;
+            }
             return Some(());
         }
-        None
+        (self.t.line || matches!(self.t.tok, Tok::BraceClose | Tok::Eof)).then_some(())
+    }
+
+    /// For Boa's parser a line break before a `;` ends the statement, and the `;` is one of its own. So
+    /// nothing that belongs to the statement before may follow such a `;`.
+    fn no_lone_semicolon(&self) -> R {
+        (self.after_semicolon != self.t.start).then_some(())
     }
 
     /// Whether the token is a name that can stand for a variable here.
@@ -1042,7 +1159,12 @@ impl<'a> Checker<'a> {
                 word if word <= Word::With => false,
                 Word::Yield => !self.context.strict && !self.context.generator,
                 Word::Reserved | Word::Let | Word::Static => !self.context.strict,
-                Word::Await => !self.context.asynchronous && !self.context.static_block,
+                // In the value of a class field it is a name, and Boa's parser refuses it in some functions.
+                Word::Await => {
+                    !self.context.asynchronous && !self.context.static_block && !self.context.field
+                }
+                // Boa's parser reads it as the start of a declaration in most places.
+                Word::Using => false,
                 Word::Arguments => !self.context.field,
                 _ => true,
             }
@@ -1139,6 +1261,13 @@ impl<'a> Checker<'a> {
         self.lists.extend_from_slice(&self.stack[start..]);
         self.records[record].names = (first, self.lists.len() as u32 - first);
         (self.lists.len() <= self.text.len() * 2 + 1000).then_some(())
+    }
+
+    /// At the end of a function. If it is after a `case` itself, its names count further out as well.
+    fn forget_case_names(&mut self, from: usize) {
+        if !self.context.case {
+            self.case_names.truncate(from);
+        }
     }
 
     fn direct_eval(&mut self) {
@@ -1249,14 +1378,21 @@ impl<'a> Checker<'a> {
     }
 
     fn declare(&mut self, id: u32, kind: Kind) -> R {
+        if self.context.case && matches!(kind, Kind::Var | Kind::Parameter | Kind::Function) {
+            self.case_names.push(id);
+        }
         let before = self.last[id as usize];
         if before != NONE {
             let old = self.declared[before as usize];
             if old.scope == self.scope {
                 let clash = match kind {
                     Kind::Lexical => true,
-                    Kind::Var => matches!(old.kind, Kind::Lexical | Kind::BlockFunction),
-                    Kind::Function => old.kind == Kind::Lexical,
+                    // In a static block Boa's parser takes a function for a lexical name.
+                    Kind::Var => {
+                        matches!(old.kind, Kind::Lexical | Kind::BlockFunction)
+                            || (self.context.static_block && old.kind == Kind::Function)
+                    }
+                    Kind::Function => old.kind == Kind::Lexical || self.context.static_block,
                     Kind::BlockFunction => old.kind != Kind::BlockFunction || self.context.strict,
                     Kind::Parameter | Kind::Catch => {
                         self.twice = true;
@@ -1281,8 +1417,30 @@ impl<'a> Checker<'a> {
         Some(())
     }
 
+    /// For Boa's parser the parameters and the `var`s of a function after `case` are `var`s of the function
+    /// around the `switch`. So no block between may have a lexical name like one of them, and neither may a
+    /// script or a static block. In the body of a function it does not look.
+    /// `from`: where the declarations of the scope start that ends here.
+    fn no_clash_with_case(&mut self, from: usize) -> R {
+        self.steps += self.case_names.len();
+        let clash = self.case_names.iter().any(|id| {
+            let last = self.last[*id as usize];
+            last != NONE
+                && last as usize >= from
+                && match self.declared[last as usize].kind {
+                    Kind::Lexical | Kind::BlockFunction => true,
+                    Kind::Function => self.context.static_block,
+                    _ => false,
+                }
+        });
+        (!clash).then_some(())
+    }
+
     /// Ends a scope. The `var`s of a block belong to the scope around it too.
     fn close(&mut self, from: usize, block: bool) -> R {
+        if block || self.context.static_block {
+            self.no_clash_with_case(from)?;
+        }
         let start = self.starts_of_scopes.pop().unwrap_or(0);
         if block && self.declared.len() > from {
             // A `var` belongs to the function, so its name stays on the stack.
@@ -1365,9 +1523,19 @@ impl<'a> Checker<'a> {
                             self.value(false)?;
                         }
                     } else {
-                        self.property_name(false)?;
+                        let name = self.property_name(false)?;
                         self.expect(Tok::Colon)?;
-                        self.binding_with_default(kind)?;
+                        // The same rule as for an object that becomes a pattern (`object_member`).
+                        let plain = !name.computed && name.token.tok != Tok::Number;
+                        let simple = self.t.tok == Tok::Name;
+                        self.binding(kind)?;
+                        if self.arrow_parameters && !plain && (!simple || self.t.tok == Tok::Assign)
+                        {
+                            return None;
+                        }
+                        if self.eat(Tok::Assign) {
+                            self.value(false)?;
+                        }
                     }
                     if self.t.tok != Tok::BraceClose {
                         self.expect(Tok::Comma)?;
@@ -1435,6 +1603,7 @@ impl<'a> Checker<'a> {
             }
             self.next();
             self.semicolon()?;
+            self.no_lone_semicolon()?;
         }
         Some(())
     }
@@ -1442,7 +1611,7 @@ impl<'a> Checker<'a> {
     /// A statement or a declaration. `top`: of a script or a function, not of a block.
     fn item(&mut self, top: bool) -> R {
         self.level()?;
-        if self.t.tok == Tok::Name && !self.t.odd {
+        if self.t.tok == Tok::Name {
             let word = self.t.word;
             match word {
                 Word::Function => return self.function_declaration(top),
@@ -1462,11 +1631,7 @@ impl<'a> Checker<'a> {
                 }
                 Word::Async => {
                     let next = self.peek();
-                    if next.tok == Tok::Name
-                        && next.word == Word::Function
-                        && !next.line
-                        && !next.odd
-                    {
+                    if next.tok == Tok::Name && next.word == Word::Function && !next.line {
                         return self.function_declaration(top);
                     }
                 }
@@ -1480,7 +1645,7 @@ impl<'a> Checker<'a> {
         let next = self.peek();
         match next.tok {
             Tok::BracketOpen | Tok::BraceOpen => true,
-            Tok::Name => !matches!(next.word, Word::In | Word::Instanceof) || next.odd,
+            Tok::Name => !matches!(next.word, Word::In | Word::Instanceof),
             _ => false,
         }
     }
@@ -1582,7 +1747,7 @@ impl<'a> Checker<'a> {
                 self.next();
                 return Some(());
             }
-            Tok::Name if !self.t.odd => {}
+            Tok::Name => {}
             _ => return self.expression_statement(),
         }
         match self.t.word {
@@ -1595,7 +1760,9 @@ impl<'a> Checker<'a> {
                 self.next();
                 self.condition()?;
                 self.branch()?;
-                if self.eat_word(Word::Else) {
+                if self.is(Word::Else) {
+                    self.no_lone_semicolon()?;
+                    self.next();
                     self.branch()?;
                 }
                 Some(())
@@ -1609,6 +1776,7 @@ impl<'a> Checker<'a> {
             Word::Do => {
                 self.next();
                 self.body()?;
+                self.no_lone_semicolon()?;
                 if !self.eat_word(Word::While) {
                     return None;
                 }
@@ -1693,7 +1861,7 @@ impl<'a> Checker<'a> {
             }
             Word::Async => {
                 let next = self.peek();
-                if next.tok == Tok::Name && next.word == Word::Function && !next.line && !next.odd {
+                if next.tok == Tok::Name && next.word == Word::Function && !next.line {
                     return None;
                 }
                 self.expression_statement()
@@ -1722,16 +1890,22 @@ impl<'a> Checker<'a> {
         {
             return None;
         }
-        // The label belongs to a loop if one follows, with or without more labels between.
-        let (t, at) = (self.t, self.at);
-        while self.t.tok == Tok::Name && self.t.word > Word::With {
-            self.next();
-            if !self.eat(Tok::Colon) {
-                break;
+        // The label belongs to a loop if one follows, with or without more labels between. A row of labels
+        // is read ahead once.
+        if !(self.row.0..=self.row.1).contains(&self.t.start) {
+            let (t, at) = (self.t, self.at);
+            while self.t.tok == Tok::Name && self.t.word > Word::With {
+                self.next();
+                if !self.eat(Tok::Colon) {
+                    break;
+                }
             }
+            let is_loop = self.is(Word::For) || self.is(Word::While) || self.is(Word::Do);
+            self.row = (t.start, self.t.start, is_loop);
+            self.steps += self.t.start - t.start;
+            (self.t, self.at) = (t, at);
         }
-        let is_loop = self.is(Word::For) || self.is(Word::While) || self.is(Word::Do);
-        (self.t, self.at) = (t, at);
+        let is_loop = self.row.2;
         self.labels.push((id, is_loop));
         if self.is(Word::Function) {
             if no_function || self.context.strict || self.peek().tok == Tok::Star {
@@ -1790,7 +1964,9 @@ impl<'a> Checker<'a> {
         let mut default = false;
         while self.t.tok != Tok::BraceClose {
             if self.eat_word(Word::Case) {
+                let around = std::mem::replace(&mut self.context.case, true);
                 self.expression(false)?;
+                self.context.case = around;
             } else if self.eat_word(Word::Default) && !default {
                 default = true;
             } else {
@@ -1838,7 +2014,7 @@ impl<'a> Checker<'a> {
             let is_let = start.word == Word::Let && start.tok == Tok::Name;
             each = e & TARGET != 0
                 && !(is_let && self.is(Word::Of))
-                && !(e & ASYNC != 0 && !start.odd && !waits && self.is(Word::Of));
+                && !(e & ASYNC != 0 && !waits && self.is(Word::Of));
             plain = e & INIT == 0;
             while plain && self.eat(Tok::Comma) {
                 self.value(true)?;
@@ -1889,6 +2065,7 @@ impl<'a> Checker<'a> {
         let outer = self.enter(role, asynchronous, generator);
         let seen = std::mem::replace(&mut self.seen, LateFlags::empty());
         let from = self.open();
+        let case_names = self.case_names.len();
         let before = (self.not_strict, self.twice);
         (self.not_strict, self.twice) = (false, false);
         if let Some(name) = name {
@@ -1902,6 +2079,7 @@ impl<'a> Checker<'a> {
         self.finish_function(from, settled, false, own);
         let start = self.starts_of_scopes.last().copied().unwrap_or(0);
         self.close(from, false)?;
+        self.forget_case_names(case_names);
         self.list_names(record, start)?;
         if matches!(role, Role::Constructor | Role::DerivedConstructor) {
             self.records[record].flags |= LateFlags::CONSTRUCTOR;
@@ -1930,6 +2108,7 @@ impl<'a> Checker<'a> {
             new_target: !arrow || outer.new_target,
             field: arrow && outer.field,
             static_block: false,
+            case: outer.case,
             loops: 0,
             breaks: 0,
             labels: self.labels.len(),
@@ -1960,6 +2139,10 @@ impl<'a> Checker<'a> {
                 simple = false;
             }
             if self.t.tok != Tok::ParenClose {
+                // Not after the only parameter of a setter.
+                if role == Role::Setter {
+                    return None;
+                }
                 self.expect(Tok::Comma)?;
             }
         }
@@ -2012,14 +2195,17 @@ impl<'a> Checker<'a> {
         self.context.asynchronous |= outer.asynchronous;
         self.context.static_block = outer.static_block;
         let from = self.open();
+        let case_names = self.case_names.len();
         let before = (self.not_strict, self.twice);
         (self.not_strict, self.twice) = (false, false);
+        let around = std::mem::replace(&mut self.arrow_parameters, true);
         let simple = if self.eat(Tok::ParenOpen) {
             self.parameters(Role::Arrow)?
         } else {
             self.binding_name(Kind::Parameter)?;
             true
         };
+        self.arrow_parameters = around;
         if self.t.line || !self.eat(Tok::Arrow) {
             return None;
         }
@@ -2042,6 +2228,7 @@ impl<'a> Checker<'a> {
         self.finish_function(from, settled, true, NONE);
         let start = self.starts_of_scopes.last().copied().unwrap_or(0);
         self.close(from, false)?;
+        self.forget_case_names(case_names);
         if let Some(record) = record {
             self.list_names(record, start)?;
         }
@@ -2053,6 +2240,7 @@ impl<'a> Checker<'a> {
         self.context = outer;
         if braces {
             self.next();
+            self.after_arrow = self.t.start;
         }
         Some(ARROW)
     }
@@ -2068,6 +2256,9 @@ impl<'a> Checker<'a> {
             self.bound(self.t.word)?;
             if declares {
                 self.declare(self.t.id, Kind::Lexical)?;
+            } else if matches!(self.t.word, Word::Of | Word::Async) {
+                // Right, and Boa's parser refuses it.
+                return None;
             }
             self.next();
         } else if declares {
@@ -2080,7 +2271,8 @@ impl<'a> Checker<'a> {
                 return None;
             }
         }
-        let private = (self.private_declared.len(), self.private_used.len());
+        let used = self.private_used.len();
+        let around = std::mem::replace(&mut self.private_from, self.private_declared.len());
         self.classes += 1;
         self.expect(Tok::BraceOpen)?;
         let mut constructor = false;
@@ -2091,13 +2283,11 @@ impl<'a> Checker<'a> {
         }
         self.classes -= 1;
         // What this class does not declare, one around it must.
-        let mut kept = private.1;
-        for at in private.1..self.private_used.len() {
+        let mut kept = used;
+        for at in used..self.private_used.len() {
             let id = self.private_used[at];
-            if !self.private_declared[private.0..]
-                .iter()
-                .any(|(declared, _)| *declared == id)
-            {
+            let last = self.private_last[id as usize];
+            if last == NONE || (last as usize) < self.private_from {
                 if self.classes == 0 {
                     return None;
                 }
@@ -2106,7 +2296,12 @@ impl<'a> Checker<'a> {
             }
         }
         self.private_used.truncate(kept);
-        self.private_declared.truncate(private.0);
+        // Each class around it looks at these again.
+        self.steps += kept - used;
+        for (id, _, before) in self.private_declared.drain(self.private_from..) {
+            self.private_last[id as usize] = before;
+        }
+        self.private_from = around;
         self.context.strict = strict;
         self.next();
         Some(())
@@ -2175,22 +2370,8 @@ impl<'a> Checker<'a> {
         }
         let name = name?;
         let special = asynchronous || generator || role != Role::Method;
-        let is = |known: Word, text: &[u8]| {
-            !name.computed
-                && match name.token.tok {
-                    Tok::Name => name.token.word == known,
-                    Tok::Text => &self.text[name.token.start + 1..name.token.end - 1] == text,
-                    _ => false,
-                }
-        };
-        let is_constructor = is(Word::Constructor, b"constructor");
-        let is_prototype = !name.computed
-            && match name.token.tok {
-                Tok::Name => self.name_text(self.names[name.token.id as usize]) == b"prototype",
-                Tok::Text => &self.text[name.token.start + 1..name.token.end - 1] == b"prototype",
-                _ => false,
-            };
-        if fixed && is_prototype {
+        let is_constructor = self.is_named(name, b"constructor");
+        if fixed && self.is_named(name, b"prototype") {
             return None;
         }
         if name.token.tok == Tok::Private && !name.computed {
@@ -2207,7 +2388,9 @@ impl<'a> Checker<'a> {
         }
         if self.t.tok == Tok::ParenOpen {
             if is_constructor && !fixed {
-                if special || *constructor {
+                // With an escape in the name it is a plain method for Boa's parser.
+                let escape = self.text[name.token.start..name.token.end].contains(&b'\\');
+                if special || *constructor || escape {
                     return None;
                 }
                 *constructor = true;
@@ -2224,6 +2407,10 @@ impl<'a> Checker<'a> {
             return None;
         }
         if self.eat(Tok::Assign) {
+            // Boa's parser takes the name of the field for a use, if there is an arrow function.
+            if self.is_named(name, b"arguments") {
+                return None;
+            }
             let outer = self.enter_field();
             let seen = std::mem::replace(&mut self.seen, LateFlags::empty());
             self.value(false)?;
@@ -2233,19 +2420,30 @@ impl<'a> Checker<'a> {
         self.semicolon()
     }
 
-    fn private_declare(&mut self, id: u32, half: u8) -> R {
-        // The names of the classes around this one are in the same list, so each has the depth of its class.
-        let class = self.classes;
-        for (old, what) in self.private_declared.iter().rev() {
-            if *old == id && u32::from(*what >> 3) == class & 31 {
-                let (old, new) = (what & 7, half);
-                if old & 3 == 3 || new & 3 == 3 || old & new & 3 != 0 || (old ^ new) & 4 != 0 {
-                    return None;
-                }
+    /// Whether a property that is not computed has this name.
+    fn is_named(&mut self, name: Property, known: &[u8]) -> bool {
+        !name.computed
+            && match name.token.tok {
+                Tok::Name => self.name_text(self.names[name.token.id as usize]) == known,
+                Tok::Text => self.is_text(name.token, known),
+                _ => false,
             }
+    }
+
+    /// `half` is 1 for a getter, 2 for a setter, 3 for all else, and 4 more if it is static.
+    fn private_declare(&mut self, id: u32, half: u8) -> R {
+        let before = self.private_last[id as usize];
+        if before != NONE && before as usize >= self.private_from {
+            // A getter and a setter may share a name, if both are static or none is.
+            let old = &mut self.private_declared[before as usize].1;
+            if *old & half & 3 != 0 || (*old ^ half) & 4 != 0 {
+                return None;
+            }
+            *old |= half;
+            return Some(());
         }
-        self.private_declared
-            .push((id, half | ((class & 31) as u8) << 3));
+        self.private_last[id as usize] = self.private_declared.len() as u32;
+        self.private_declared.push((id, half, before));
         Some(())
     }
 
@@ -2350,7 +2548,7 @@ impl<'a> Checker<'a> {
     }
 
     fn yields(&mut self, no_in: bool) -> R<E> {
-        if self.context.parameters || self.t.odd {
+        if self.context.parameters {
             return None;
         }
         self.next();
@@ -2360,6 +2558,10 @@ impl<'a> Checker<'a> {
         if self.eat(Tok::Star) {
             self.value(no_in)?;
             return Some(OTHER);
+        }
+        // `/=/` is right here, and Boa's parser refuses it.
+        if self.t.tok == Tok::SlashAssign {
+            return None;
         }
         let ends = matches!(
             self.t.tok,
@@ -2400,7 +2602,7 @@ impl<'a> Checker<'a> {
             Tok::PlusMinus => 9,
             Tok::Star | Tok::Slash => 10,
             Tok::Power => 11,
-            Tok::Name if !self.t.odd => match self.t.word {
+            Tok::Name => match self.t.word {
                 Word::Instanceof => 7,
                 Word::In if !no_in => 7,
                 _ => 0,
@@ -2412,7 +2614,9 @@ impl<'a> Checker<'a> {
     /// Operators that bind more than `least`.
     fn binary(&mut self, least: u8, no_in: bool) -> R<E> {
         self.level()?;
-        let mut left = if self.t.tok == Tok::Private {
+        let private = self.t.tok == Tok::Private;
+        let mut compared = false;
+        let mut left = if private {
             // `#a in b`.
             self.private_use()?;
             self.next();
@@ -2425,6 +2629,16 @@ impl<'a> Checker<'a> {
         };
         loop {
             let precedence = self.precedence(no_in);
+            if matches!(self.t.tok, Tok::Slash | Tok::SlashAssign)
+                && self.t.start == self.after_arrow
+            {
+                return None;
+            }
+            // After `#a in b` Boa's parser takes no second comparison.
+            if private && compared && precedence == 7 {
+                return None;
+            }
+            compared = true;
             if precedence <= least {
                 return Some(left);
             }
@@ -2466,7 +2680,7 @@ impl<'a> Checker<'a> {
                 let e = self.operand(no_in)?;
                 return (e & SIMPLE != 0).then_some(OTHER);
             }
-            Tok::Name if !self.t.odd => match self.t.word {
+            Tok::Name => match self.t.word {
                 Word::Typeof | Word::Void => {
                     self.next();
                     self.operand(no_in)?;
@@ -2535,6 +2749,7 @@ impl<'a> Checker<'a> {
             return Some(e);
         }
         let mut chain = false;
+        let super_end = self.t.start;
         loop {
             match self.t.tok {
                 Tok::Dot | Tok::OptionalDot | Tok::BracketOpen | Tok::ParenOpen | Tok::Tick => {}
@@ -2548,7 +2763,7 @@ impl<'a> Checker<'a> {
                     if e & EVAL != 0 {
                         self.direct_eval();
                     }
-                    let asynchronous = e & ASYNC != 0 && !self.t.line && arrow && !start.odd;
+                    let asynchronous = e & ASYNC != 0 && !self.t.line && arrow;
                     let arguments = (self.t, self.at);
                     let mark = self.mark();
                     let good = self.arguments();
@@ -2560,7 +2775,22 @@ impl<'a> Checker<'a> {
                         self.parenthesis_of_arrow = usize::MAX;
                         return self.arrow(true, no_in);
                     }
-                    if good? & INIT != 0 || (e & ASYNC != 0 && !start.odd) {
+                    if good? & INIT != 0 || e & ASYNC != 0 {
+                        return None;
+                    }
+                    // Boa's parser takes no `super().a`.
+                    if start.tok == Tok::Name
+                        && start.word == Word::Super
+                        && arguments.0.start == super_end
+                        && matches!(
+                            self.t.tok,
+                            Tok::Dot
+                                | Tok::OptionalDot
+                                | Tok::BracketOpen
+                                | Tok::ParenOpen
+                                | Tok::Tick
+                        )
+                    {
                         return None;
                     }
                     e = OTHER;
@@ -2601,7 +2831,10 @@ impl<'a> Checker<'a> {
     fn property(&mut self) -> R<E> {
         if self.eat(Tok::BracketOpen) {
             self.expression(false)?;
-            self.expect(Tok::BracketClose)?;
+            if self.t.tok != Tok::BracketClose {
+                return None;
+            }
+            self.end_brackets();
             return Some(OTHER);
         }
         self.next();
@@ -2636,7 +2869,6 @@ impl<'a> Checker<'a> {
         self.next();
         if self.eat(Tok::Dot) {
             let good = self.t.tok == Tok::Name
-                && !self.t.odd
                 && &self.text[self.t.start..self.t.end] == b"target"
                 && self.context.new_target;
             self.seen |= LateFlags::NEW_TARGET;
@@ -2646,7 +2878,9 @@ impl<'a> Checker<'a> {
         self.arrow_at = usize::MAX;
         let e = if self.is(Word::New) {
             self.new_expression()?
-        } else if self.is(Word::Import) {
+        } else if self.is(Word::Import)
+            || (self.is(Word::Super) && self.peek().tok == Tok::ParenOpen)
+        {
             return None;
         } else {
             self.primary(false)?
@@ -2693,79 +2927,77 @@ impl<'a> Checker<'a> {
             }
             _ => return None,
         }
-        if !self.t.odd {
-            match self.t.word {
-                Word::Function => {
-                    let spot = self.parenthesis_at == self.t.start;
-                    self.next();
-                    self.function_value(false, spot)?;
-                    return Some(OTHER);
-                }
-                Word::Class => {
-                    self.next();
-                    self.class(false)?;
-                    return Some(OTHER);
-                }
-                Word::This | Word::Null | Word::True | Word::False => {
-                    if self.t.word == Word::This {
-                        self.seen |= LateFlags::THIS;
-                    }
-                    self.next();
-                    return Some(OTHER);
-                }
-                Word::Super => {
-                    self.next();
-                    self.seen |= if self.t.tok == Tok::ParenOpen {
-                        LateFlags::SUPER_CALL
-                    } else {
-                        LateFlags::SUPER_PROPERTY
-                    };
-                    let good = match self.t.tok {
-                        Tok::Dot => self.context.super_property && self.peek().tok == Tok::Name,
-                        Tok::BracketOpen => self.context.super_property,
-                        Tok::ParenOpen => self.context.super_call,
-                        _ => false,
-                    };
-                    return good.then_some(OTHER);
-                }
-                Word::Import => {
-                    self.next();
-                    self.expect(Tok::ParenOpen)?;
-                    self.value(false)?;
-                    if self.eat(Tok::Comma) && self.t.tok != Tok::ParenClose {
-                        self.value(false)?;
-                        self.eat(Tok::Comma);
-                    }
-                    self.expect(Tok::ParenClose)?;
-                    return Some(OTHER);
-                }
-                Word::Async => {
-                    let next = self.peek();
-                    if next.tok == Tok::Name && !next.line {
-                        if next.word == Word::Function && !next.odd {
-                            let spot = self.parenthesis_at == self.t.start;
-                            self.next();
-                            self.next();
-                            self.function_value(true, spot)?;
-                            return Some(OTHER);
-                        }
-                        if can_be_arrow && next.word > Word::With {
-                            let before = (self.t, self.at);
-                            self.next();
-                            if self.peek().tok == Tok::Arrow {
-                                if matches!(self.t.word, Word::Let | Word::Async) {
-                                    return None;
-                                }
-                                self.parenthesis_of_arrow = usize::MAX;
-                                return self.arrow(true, no_in);
-                            }
-                            // `for (async of a)` and `for (async in a)`.
-                            (self.t, self.at) = before;
-                        }
-                    }
-                }
-                _ => {}
+        match self.t.word {
+            Word::Function => {
+                let spot = self.parenthesis_at == self.t.start;
+                self.next();
+                self.function_value(false, spot)?;
+                return Some(OTHER);
             }
+            Word::Class => {
+                self.next();
+                self.class(false)?;
+                return Some(OTHER);
+            }
+            Word::This | Word::Null | Word::True | Word::False => {
+                if self.t.word == Word::This {
+                    self.seen |= LateFlags::THIS;
+                }
+                self.next();
+                return Some(OTHER);
+            }
+            Word::Super => {
+                self.next();
+                self.seen |= if self.t.tok == Tok::ParenOpen {
+                    LateFlags::SUPER_CALL
+                } else {
+                    LateFlags::SUPER_PROPERTY
+                };
+                let good = match self.t.tok {
+                    Tok::Dot => self.context.super_property && self.peek().tok == Tok::Name,
+                    Tok::BracketOpen => self.context.super_property,
+                    Tok::ParenOpen => self.context.super_call,
+                    _ => false,
+                };
+                return good.then_some(OTHER);
+            }
+            Word::Import => {
+                self.next();
+                self.expect(Tok::ParenOpen)?;
+                self.value(false)?;
+                if self.eat(Tok::Comma) && self.t.tok != Tok::ParenClose {
+                    self.value(false)?;
+                    self.eat(Tok::Comma);
+                }
+                self.expect(Tok::ParenClose)?;
+                return Some(OTHER);
+            }
+            Word::Async => {
+                let next = self.peek();
+                if next.tok == Tok::Name && !next.line {
+                    if next.word == Word::Function {
+                        let spot = self.parenthesis_at == self.t.start;
+                        self.next();
+                        self.next();
+                        self.function_value(true, spot)?;
+                        return Some(OTHER);
+                    }
+                    if can_be_arrow && next.word > Word::With {
+                        let before = (self.t, self.at);
+                        self.next();
+                        if self.peek().tok == Tok::Arrow {
+                            if matches!(self.t.word, Word::Let | Word::Async) {
+                                return None;
+                            }
+                            self.parenthesis_of_arrow = usize::MAX;
+                            return self.arrow(true, no_in);
+                        }
+                        // `for (async of a)` and `for (async in a)`.
+                        (self.t, self.at) = before;
+                    }
+                }
+            }
+            _ => {}
         }
         if !self.is_identifier() {
             return None;
@@ -2786,7 +3018,7 @@ impl<'a> Checker<'a> {
         let token = self.t;
         self.used(token.id);
         self.next();
-        if !token.odd && !self.parser_takes(token.word) {
+        if !self.parser_takes(token.word) {
             return None;
         }
         let mut e = NAME | VARIABLE;
@@ -2831,7 +3063,7 @@ impl<'a> Checker<'a> {
                 Word::Yield => !generator && !self.context.strict,
                 Word::Await => !asynchronous && !self.context.static_block,
                 // Right in sloppy code, and Boa's parser refuses it.
-                Word::Let => false,
+                Word::Let | Word::Using => false,
                 Word::Reserved | Word::Static => !self.context.strict,
                 word => word > Word::With,
             };
@@ -2884,7 +3116,10 @@ impl<'a> Checker<'a> {
             init |= self.assignment(false)? & INIT;
             e = OTHER;
         }
-        self.expect(Tok::ParenClose)?;
+        if self.t.tok != Tok::ParenClose {
+            return None;
+        }
+        self.end_brackets();
         Some(e | init)
     }
 
@@ -2908,7 +3143,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        self.next();
+        self.end_brackets();
         Some(target | init)
     }
 
@@ -2932,7 +3167,7 @@ impl<'a> Checker<'a> {
                 self.expect(Tok::Comma)?;
             }
         }
-        self.next();
+        self.end_brackets();
         Some(target | init)
     }
 
@@ -2965,7 +3200,6 @@ impl<'a> Checker<'a> {
                         computed: false,
                     })
                 }
-                _ if token.odd => return None,
                 _ => match token.word {
                     Word::Get => role = Role::Getter,
                     Word::Set => role = Role::Setter,
@@ -2993,21 +3227,14 @@ impl<'a> Checker<'a> {
             return None;
         }
         self.expect(Tok::Colon)?;
-        let is_proto = !name.computed
-            && match name.token.tok {
-                Tok::Name => name.token.word == Word::Proto,
-                Tok::Text => &self.text[name.token.start + 1..name.token.end - 1] == b"__proto__",
-                _ => false,
-            };
-        let e = self.assignment(false)?;
-        let mut init = e & INIT;
-        if is_proto {
-            // Twice is an error in an object and none in a pattern.
+        if self.is_named(name, b"__proto__") {
+            // Twice is an error in an object and none in a pattern, but Boa's parser refuses most of those.
             if *proto {
-                init = INIT;
+                return None;
             }
             *proto = true;
         }
+        let e = self.assignment(false)?;
         // After a computed name or a number Boa's parser takes only a variable or a property, without a
         // default.
         let plain = !name.computed && name.token.tok != Tok::Number;
@@ -3017,12 +3244,12 @@ impl<'a> Checker<'a> {
                 TARGET
             } else {
                 0
-            } | init,
+            } | (e & INIT),
         )
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "annex-b"))]
 mod tests {
     use super::Checker;
     use crate::{Parser, Source};
@@ -3114,7 +3341,6 @@ mod tests {
         "\\u0061=1",
         "function a(){new.target;()=>new.target}",
         "a={__proto__:1,'b':2}",
-        "({__proto__:a,__proto__:b}=c)",
         "x=async function(){}",
         "for(async of=>1;;);",
         "let of=1",
@@ -3174,6 +3400,41 @@ mod tests {
         "[a,,b=1,[c]=[],{d,e:f=2}]=g",
         "({a:b.c,[d]:e[f],g=1,...h.i}=j)",
         "var{a=1,b:{c}={},...d}=e,[f,,g=1,...h]=i",
+        "class a{'c\\u006fnstructo'=1;'constructor\\n'=1;'x\\\ny'=2}",
+        "a={'\\u00e9':1,'\\x41':2,'\\\n':3,'\\n':4}",
+        "class a extends b{constructor(){new super.c;new super.d()}}",
+        "class a extends b{constructor(){super(),this.c}}",
+        "if(a)b;\nelse c",
+        "if(a)b\n;c",
+        "do a;\nwhile(b)\n;c",
+        "'use strict'\na\n;b",
+        "a((b)=>{c})/d",
+        "(a=>b)/c",
+        "[a]/b",
+        "(()=>{},a)/b",
+        "switch(a){case b=>1:c}",
+        "let c;switch(a){case b=>1:let d}",
+        "function f(){let b;switch(a){case b=>1:}}",
+        "()=>{let b;switch(a){case b=>1:}}",
+        "let b;function f(){switch(a){case b=>1:}}",
+        "let b;()=>{switch(a){case b=>1:}}",
+        "let b;switch(a){case 1:c(b=>1)}",
+        "let b;switch(b=>1){}",
+        "function b(){}switch(a){case b=>1:}",
+        "switch(a){case b:let c}",
+        "class a{static arguments(){}}",
+        "class a{static{function b(){}function c(){}var d}}",
+        "class a{#a;m(){#a in b&&c in d;#a in b==c}}",
+        "({[a]:b})=>1",
+        "function f({[a]:b=1,1:[c]}){}",
+        "({'a':b=1,c:[d]})=>1",
+        "(a,b=({[c]:d})=>1)=>{}",
+        "class a{get #b(){}set #b(c){}static #c;m(){class d{#b;e(){this.#b;this.#c}}this.#b}}",
+        "class a{m(){this.#b}#b}",
+        "a:b:c:for(;;){continue a;continue b}",
+        "class of{}",
+        "a.using;a={using:1}",
+        "\\u0061b:for(;;)break \\u0061b",
     ];
 
     /// Right, and Boa's parser refuses them. So the check has to refuse them as well.
@@ -3203,10 +3464,79 @@ mod tests {
         "({[a]:b=1}=c)",
         "({1:[b]}=c)",
         "({1:b=1}=c)",
+        "using",
+        "using=1",
+        "using(a)",
+        "using[a]",
+        "using\na",
+        "for(using of a);",
+        "async function f(){await using[a]}",
+        "if(a)b\n;else c",
+        "if(a)var b\n;else c",
+        "do a\n;while(b)",
+        "if(a)while(b)c\n;else d",
+        "(()=>{})/a",
+        "switch(a){case b=>1:let b}",
+        "switch(a){case{c(b){}}:let b}",
+        "let b;switch(a){case b=>1:}",
+        "for(let b of a)switch(a){case b=>1:}",
+        "{switch(a){case b=>1:}let b}",
+        "try{}catch([b]){switch(a){case b=>1:}}",
+        "{function b(){}switch(a){case b=>1:}}",
+        "class c{static{function b(){}switch(a){case b=>1:}}}",
+        "{let b;switch(a){case function(){var b}:}}",
+        "{let b;switch(a){case function(){function b(){}}:}}",
+        "{let b;switch(a){case()=>{c=>{};switch(a){case b=>1:}}:}}",
+        "class a{arguments=()=>{}}",
+        "class a{'arguments'=()=>{}}",
+        "class a{static{function b(){}function b(){}}}",
+        "class a{static{var b;function b(){}}}",
+        "class a{static{function b(){}var b}}",
+        "class a extends b{constructor(){super().c}}",
+        "class a extends b{constructor(){super()()}}",
+        "class a extends b{constructor(){super()`a`}}",
+        "class a extends b{constructor(){super()[c]}}",
+        "x=class of{}",
+        "x=class async{}",
+        "x=function using(){}",
+        "class a extends b{'c\\u006fnstructor'(){super()}}",
+        "function*f(){yield/=/}",
+        "class a{#a;m(){#a in b in c}}",
+        "class a{#a;m(){#a in b<c}}",
+        "class a{#a;m(){#a in b instanceof c}}",
+        "({[a]:b=1})=>1",
+        "({[a]:[b]})=>1",
+        "({1:b=1})=>1",
+        "({__proto__:a,__proto__:b})=>1",
+        "[{__proto__:a,__proto__:b}]=1",
+        "({a:{__proto__:a,__proto__:b}}=1)",
+        "l\\u0065t:a",
+        "\\u0061sync:a",
+        "\\u0061sync/a",
+        "class a{st\\u0061tic\nb}",
+        "class a{\\u0061sync\nb(){}}",
+        "async function f(){class a{b=await}}",
+        "async function f(){class a{b=\\u0061wait}}",
+        "-->a",
+        "#!a\n-->b",
     ];
 
     /// Right, and the check refuses them although the parser takes them. Rare, and it costs only time.
-    const TOO_CAREFUL: &[&str] = &["async\n(a)", "let=1;let.a", "x=let", "for(let in a);"];
+    const TOO_CAREFUL: &[&str] = &[
+        "[()=>{}]/a",
+        "((()=>{}))/a",
+        "class a{'c\\u006fnstructor'(){}}",
+        "async\n(a)",
+        "let=1;let.a",
+        "x=let",
+        "for(let in a);",
+        "({__proto__:a,__proto__:b}=c)",
+        "a.\\u0069f",
+        "'a'\n;b",
+        "'a'\n;'use strict';017",
+        "class a{b=await}",
+        "class a{arguments=1}",
+    ];
 
     const WRONG: &[&str] = &[
         "(",
@@ -3372,10 +3702,29 @@ mod tests {
         "a?.b`c`",
         "a={g\\u0065t b(){}}",
         "new import(a)",
+        "class a{'c\\u006fnstructor'=1}",
+        "class a{'c\\x6fnstructor'=1}",
+        "class a{'con\\\nstructor'=1}",
+        "class a{'\\constructor'=1}",
+        "class a{'c\\u{6f}nstructor'(){}constructor(){}}",
+        "class a{static 'pr\\u006ftotype'(){}}",
+        "({__proto__:1,'__pr\\u006fto__':2})",
+        "({'__prot\\\no__':1,\"__proto__\":2})",
+        "class a extends b{constructor(){new super()}}",
+        "class a extends b{constructor(){new super().c}}",
+        "class a extends b{constructor(){()=>new super()}}",
+        "({set a(b,){}})",
+        "class a{set b(c,){}}",
+        "class a{get #b(){}get #b(){}}",
+        "class a{get #b(){}static set #b(c){}}",
+        "class a{get #b(){}set #b(c){}#b}",
+        "class a{m(){class c{#b}this.#b}}",
     ];
 
     /// Boa's parser takes these, though the specification does not.
     const PARSER_TAKES: &[&str] = &[
+        "class a{'c\\u{6f}nstructor'(){}constructor(){}}",
+        "class a{set b(c,){}}",
         "let[a]",
         "new a?.b",
         "class a{#b;c(){delete((this?.a.#b))}}",
@@ -3410,7 +3759,10 @@ mod tests {
                 taken.push(*text);
             }
         }
-        assert_eq!(taken, PARSER_TAKES);
+        taken.sort_unstable();
+        let mut wanted = PARSER_TAKES.to_vec();
+        wanted.sort_unstable();
+        assert_eq!(taken, wanted);
     }
 
     /// What the check accepts the parser accepts too: otherwise an error would come at a call and not
@@ -3466,6 +3818,21 @@ mod tests {
             "'use strict';",
             "#b",
             "{a=1}",
+            "\n;",
+            " using ",
+            " set ",
+            " extends ",
+            " super()",
+            "-->",
+            "()=>{}",
+            "l\\u0065t ",
+            "\\u0061sync ",
+            "\\u0061wait ",
+            "st\\u0061tic ",
+            "'c\\u006fnstructor'",
+            "'pr\\u006ftotype'",
+            "'__pr\\u006fto__'",
+            "__proto__",
         ];
         let mut wrong = Vec::new();
         let mut accepted = 0;
@@ -3578,6 +3945,94 @@ mod tests {
         // A long function in brackets, as every bundle has it, is no reason to refuse.
         let calls = "a(b,(c)=>{d});".repeat(1000);
         assert!(good(&format!("(()=>{{{calls}}})()")));
+    }
+
+    /// Inputs that a page can make long, and that a simple search would go through again for each name.
+    #[test]
+    fn searches_have_a_limit() {
+        let steps = |text: &str, wanted: bool| {
+            let mut checker = Checker::new(text.as_bytes());
+            assert_eq!(checker.script().is_ok(), wanted, "{:.80}", text);
+            assert!(
+                checker.steps < 3 * text.len() + 2000,
+                "{} steps",
+                checker.steps
+            );
+            checker.steps
+        };
+        let letter = |n: usize| char::from_u32(0x5000 + n as u32).expect("a letter");
+        let many = |one: &dyn Fn(usize) -> String| (0..10_000).map(one).collect::<String>();
+        // Names outside ASCII, plain and with an escape, are as far apart as others.
+        let far = steps(
+            &many(&|n| format!("{}{}a;", letter(n % 100), letter(n / 100))),
+            true,
+        );
+        assert!(far < 20_000, "{far}");
+        let far = steps(
+            &many(&|n| format!("{}\\u{{{:x}}}a;", letter(n % 100), 0x5000 + n / 100)),
+            true,
+        );
+        assert!(far < 20_000, "{far}");
+        steps(
+            &format!("class a{{{}}}", many(&|n| format!("#p{n};"))),
+            true,
+        );
+        // Read ahead once. Boa's parser would need a level of the stack for each, and so does the check.
+        steps(&(many(&|n| format!("l{n}:")) + ";"), false);
+        let uses = many(&|n| format!("this.#p{n};"));
+        let declared = many(&|n| format!("#p{n};"));
+        steps(
+            &format!(
+                "class a{{{}{uses}{}{declared}}}",
+                "m(){class b{".repeat(50) + "m(){",
+                "}".to_owned() + &"}}".repeat(50)
+            ),
+            false,
+        );
+    }
+
+    /// Different names with one hash, as somebody who knows the hash can make them.
+    #[test]
+    fn names_with_one_hash_are_refused() {
+        // Two pairs of letters `xy` that give the same hash from the same start would do; it is simpler to
+        // fill the table by hand.
+        let text = "a;".repeat(2000);
+        let mut checker = Checker::new(text.as_bytes());
+        for start in 0..1000 {
+            // Each is a longer part of the text than the one before, with the same hash.
+            checker.intern(7, 0, start + 1);
+        }
+        assert!(checker.steps > text.len() * 2 + 1000);
+        assert!(checker.script().is_err());
+    }
+
+    /// Strings with an escape that are names the grammar knows.
+    #[test]
+    fn the_value_of_a_string_counts() {
+        for (string, wanted) in [
+            ("'ab'", true),
+            (r"'a\u0062'", true),
+            (r"'\u{61}b'", true),
+            (r"'\x61\x62'", true),
+            ("'a\\\nb'", true),
+            ("'a\\\r\nb'", true),
+            ("'a\\\u{2028}b'", true),
+            (r"'\ab'", true),
+            ("'a'", false),
+            (r"'\x61'", false),
+            (r"'a\x62c'", false),
+            (r"'a\b'", false),
+            (r"'a\n'", false),
+            // An octal escape is not looked at.
+            (r"'a\142'", true),
+            (r"'c\142'", false),
+        ] {
+            let mut checker = Checker::new(string.as_bytes());
+            checker.next();
+            let (token, at) = (checker.t, checker.at);
+            assert_eq!(checker.is_text(token, b"ab"), wanted, "{string}");
+            assert_eq!(checker.at, at, "{string}");
+        }
     }
 
     /// A name that is used forty functions deep is in forty lists.
