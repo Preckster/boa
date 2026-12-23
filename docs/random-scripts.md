@@ -4,13 +4,16 @@
 the engine, and its output shows where two builds differ. A seed gives the same script in every build,
 as long as the generator itself is the same.
 
-There are three kinds of run:
+There are four kinds of run:
 
 - **expressions**: one expression in some context, parsed and printed back (the grammar);
 - **programs**: names, bindings, `eval`, `with`, closures and classes, run with limits on loops and
   recursion;
 - **late**: the same programs, each run twice with and twice without `Context::set_late_functions(true)`; a program
-  that does not give the same both times counts as a panic.
+  that does not give the same both times counts as a panic;
+- **modules**: `using` declarations in a module, run.
+
+Programs and modules write `using` and `await using` in every place where one can be written.
 
 The short run is part of the ordinary tests (3,000 scripts of each kind):
 
@@ -32,7 +35,7 @@ It runs `RANDOM_COUNT` scripts of **each** kind on all processors and fails if a
 | --- | --- | --- |
 | `RANDOM_COUNT` | how many seeds | 100000 |
 | `RANDOM_FROM` | the first seed | 0 |
-| `RANDOM_OUT` | an existing directory for `expressions.txt`, `programs.txt` and `late.txt`, one line per seed: the result, the error or the panic | not written |
+| `RANDOM_OUT` | an existing directory for `expressions.txt`, `programs.txt`, `late.txt` and `modules.txt`, one line per seed: the result, the error or the panic | not written |
 | `RANDOM_SHOW` | a seed: print its scripts and what they give, and run nothing else | |
 
 A panic that the engine cannot unwind from (a stack overflow, running out of memory) ends the whole

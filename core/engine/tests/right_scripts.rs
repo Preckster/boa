@@ -102,8 +102,6 @@ fn using_still_declares() {
         ("{ using of = null; String(of) }", "null"),
         ("{ using yield = null; String(yield) }", "null"),
         ("{ using let_ = null, b = null; String(b) }", "null"),
-        // Inside a block: a `using` that stands directly in a function body makes the engine
-        // panic, which is a fault of its own.
         (
             "(function () { { using x = undefined; return 'ok' } })()",
             "ok",
