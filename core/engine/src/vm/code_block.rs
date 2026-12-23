@@ -8,6 +8,7 @@ use crate::{
         OrdinaryObject,
         function::{OrdinaryFunction, ThisMode},
     },
+    environments::GlobalNameCache,
     object::JsObject,
 };
 use bitflags::bitflags;
@@ -152,6 +153,10 @@ pub struct CodeBlock {
     #[unsafe_ignore_trace]
     pub(crate) bindings: Box<[BindingLocator]>,
 
+    /// Where the names in `bindings` that no scope had were found, up to the last such name.
+    #[unsafe_ignore_trace]
+    pub(crate) global_names: Box<[GlobalNameCache]>,
+
     /// Exception [`Handler`]s.
     #[unsafe_ignore_trace]
     pub(crate) handlers: ThinVec<Handler>,
@@ -185,6 +190,7 @@ impl CodeBlock {
             bytecode: Bytecode::default(),
             constants: ThinVec::default(),
             bindings: Box::default(),
+            global_names: Box::default(),
             flags: Cell::new(flags),
             length,
             register_count: 0,

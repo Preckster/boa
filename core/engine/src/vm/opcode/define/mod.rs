@@ -1,5 +1,9 @@
-use super::{IndexOperand, RegisterOperand};
+use super::{
+    IndexOperand, RegisterOperand,
+    set::name::{verify_initialized, verify_mutable},
+};
 use crate::{Context, JsResult, JsValue, vm::opcode::Operation};
+use boa_ast::scope::BindingLocatorScope;
 
 pub(crate) mod class;
 pub(crate) mod own_property;
@@ -92,7 +96,17 @@ impl DefInitVar {
             context.restore_deleted_binding(&binding_locator);
         }
 
-        context.find_runtime_binding(&mut binding_locator)?;
+        // The compiler leaves a name to be looked up here if it is a global `const` or was not found.
+        let by_name = binding_locator.is_global();
+        context.find_runtime_name(&mut binding_locator, index.into())?;
+        if by_name {
+            if binding_locator.scope() == BindingLocatorScope::GlobalDeclarative {
+                verify_initialized(&mut binding_locator, context)?;
+                verify_mutable(&binding_locator, context)?;
+            }
+        } else {
+            context.skip_undeclared_name(&mut binding_locator);
+        }
         context.set_binding(&binding_locator, value.clone(), strict)?;
 
         Ok(())
