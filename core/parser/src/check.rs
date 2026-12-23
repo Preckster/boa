@@ -3736,7 +3736,11 @@ mod tests {
             }
         }
         for text in &texts {
-            assert_eq!(super::utf8(text), String::from_utf16(text).ok(), "{text:x?}");
+            assert_eq!(
+                super::utf8(text),
+                String::from_utf16(text).ok(),
+                "{text:x?}"
+            );
         }
     }
 

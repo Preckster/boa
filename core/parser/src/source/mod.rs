@@ -282,13 +282,18 @@ mod tests {
         for before in 0..=130 {
             for middle in ["", "\u{e9}", "\u{2028}", "\u{1F600}", "\u{1F600}\u{e9}"] {
                 for after in [0, 1, 70] {
-                    texts.push(format!("{}{middle}{}", "a".repeat(before), "b".repeat(after)).into());
+                    texts.push(
+                        format!("{}{middle}{}", "a".repeat(before), "b".repeat(after)).into(),
+                    );
                 }
             }
         }
         for text in &texts {
             let expected: Vec<u16> = str::from_utf8(text).unwrap().encode_utf16().collect();
-            assert_eq!(Source::from_bytes(text).into_code_units().unwrap(), expected);
+            assert_eq!(
+                Source::from_bytes(text).into_code_units().unwrap(),
+                expected
+            );
             assert_eq!(step_by_step(UTF8Input::new(&text[..])), expected);
             let slow = Source::from_reader(Slow(text, false), None);
             assert_eq!(slow.into_code_units().unwrap(), expected);

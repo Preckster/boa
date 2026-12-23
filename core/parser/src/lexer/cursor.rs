@@ -277,14 +277,23 @@ fn position_after(start: Position, units: &[u16]) -> Position {
         // Small sums in `u16` let the compiler look at eight units at once.
         units
             .chunks(1 << 12)
-            .map(|part| usize::from(part.iter().map(|&unit| u16::from(wanted(unit))).sum::<u16>()))
+            .map(|part| {
+                usize::from(
+                    part.iter()
+                        .map(|&unit| u16::from(wanted(unit)))
+                        .sum::<u16>(),
+                )
+            })
             .sum()
     }
     fn pairs(units: &[u16], first: impl Fn(u16) -> bool, second: impl Fn(u16) -> bool) -> usize {
         if count(units, &first) == 0 {
             return 0;
         }
-        units.windows(2).filter(|pair| first(pair[0]) && second(pair[1])).count()
+        units
+            .windows(2)
+            .filter(|pair| first(pair[0]) && second(pair[1]))
+            .count()
     }
     let ends_line = |unit| matches!(unit, 0xA | 0xD | 0x2028 | 0x2029);
     let to_u32 = |count| u32::try_from(count).expect("a script is shorter than 4 GiB");
@@ -294,7 +303,10 @@ fn position_after(start: Position, units: &[u16]) -> Position {
         (start.line_number(), start.column_number(), units)
     } else {
         let lines = ends - pairs(units, |unit| unit == 0xD, |unit| unit == 0xA);
-        let last = units.iter().rposition(|&unit| ends_line(unit)).expect("there is one");
+        let last = units
+            .iter()
+            .rposition(|&unit| ends_line(unit))
+            .expect("there is one");
         (start.line_number() + to_u32(lines), 1, &units[last + 1..])
     };
     // A surrogate pair is one column.
