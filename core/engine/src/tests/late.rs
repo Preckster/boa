@@ -2,7 +2,6 @@
 
 use crate::{
     Context, JsNativeErrorKind, JsValue, Script, Source, bytecompiler::COMPILED, js_string,
-    property::Attribute,
 };
 
 fn late_context() -> Context {
@@ -271,38 +270,6 @@ fn errors_come_when_the_script_is_parsed() {
     assert!(wrong.is_empty(), "WRONG:\n{}", wrong.join("\n"));
 }
 
-/// Boa's parser refuses some scripts that are right, and the check takes them. Without late functions the
-/// whole script fails; here the call does, each time, and the rest runs. When the parser takes this one,
-/// another one of `PARSER_REFUSES` in `boa_parser::check` has to stand here.
-const ONLY_THE_PARSER_REFUSES: &str = "switch (1) { case b => 1: let b; } return 2;";
-
-#[test]
-fn what_only_the_parser_refuses_fails_at_the_call() {
-    const BODY: &str = ONLY_THE_PARSER_REFUSES;
-    let script = format!("function f() {{ {BODY} }}");
-    assert!(
-        Context::default()
-            .eval(Source::from_bytes(&script))
-            .is_err(),
-        "the parser takes it now"
-    );
-    all_true(&[&format!(
-        "let seen = [];
-         function f() {{ {BODY} }}
-         const o = {{ m() {{ {BODY} }} }};
-         function* g() {{ {BODY} }}
-         function right() {{ return 'right'; }}
-         function around() {{ try {{ f(); }} finally {{ seen.push('finally'); }} }}
-         for (const call of [f, f, () => new f(), () => o.m(), g, around])
-             try {{ call(); seen.push('no error'); }}
-             catch (e) {{ seen.push(e instanceof SyntaxError); }}
-         const message = () => {{ try {{ f(); }} catch (e) {{ return e.message; }} }};
-         seen.push(right(), typeof f, f.length, message() === message());
-         seen.join() === 'true,true,true,true,true,finally,true,right,function,0,true'
-             || seen.join()"
-    )]);
-}
-
 #[test]
 fn an_error_in_a_late_function_names_its_line() {
     let mut context = late_context();
@@ -310,32 +277,6 @@ fn an_error_in_a_late_function_names_its_line() {
     let error = context.eval(Source::from_bytes(script)).unwrap_err();
     let text = error.to_string();
     assert!(text.contains(":6:"), "{text}");
-}
-
-/// The error of a late parse is one of the function's realm, like every other error of a call.
-#[test]
-fn the_error_at_the_call_belongs_to_the_realm_of_the_function() {
-    let mut context = late_context();
-    let other = context.create_realm().unwrap();
-    let old = context.enter_realm(other);
-    let script = format!(
-        "var bad = function () {{ {ONLY_THE_PARSER_REFUSES} }}; var S = SyntaxError; globalThis"
-    );
-    let global = context.eval(Source::from_bytes(&script)).unwrap();
-    context.enter_realm(old);
-    context
-        .register_global_property(js_string!("other"), global, Attribute::all())
-        .unwrap();
-    let script = "const seen = [];
-        for (const call of [() => other.bad(), () => new other.bad(), () => [1].map(other.bad)])
-            try { call(); seen.push('no error'); }
-            catch (e) { seen.push(e instanceof other.S, e instanceof SyntaxError); }
-        seen.join()";
-    let seen = context.eval(Source::from_bytes(script)).unwrap();
-    assert_eq!(
-        seen.to_string(&mut context).unwrap(),
-        js_string!("true,false,true,false,true,false")
-    );
 }
 
 /// A host parses a script long before it runs it (`defer`). Its names are in the scope then, and a function

@@ -15,7 +15,7 @@ use crate::{
         expression::{AssignmentExpression, Expression},
         statement::{
             Statement,
-            declaration::{LexicalDeclaration, allowed_token_after_let},
+            declaration::{LexicalDeclaration, allowed_token_after_let, using_declares},
             variable::VariableDeclarationList,
         },
     },
@@ -34,6 +34,27 @@ use boa_ast::{
 };
 use boa_interner::{Interner, Sym};
 use rustc_hash::FxHashSet;
+
+/// Whether the head of a `for (;;)` starts with `using name =`, or with `await using name =` if
+/// `await_tokens` is 1.
+///
+/// `for (using x of y)` is not parsed: there `using` stays an ordinary name.
+fn using_in_for_head<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    await_tokens: usize,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    // A line terminator before the first token takes a place in the buffer.
+    let line_break = usize::from(
+        cursor
+            .peek_is_line_terminator(0, interner)?
+            .unwrap_or(false),
+    );
+    Ok(using_declares(cursor, line_break + await_tokens, interner)?
+        && cursor
+            .peek(await_tokens + 2, interner)?
+            .is_some_and(|token| token.kind() == &TokenKind::Punctuator(Punctuator::Assign)))
+}
 
 /// For statement parsing
 ///
@@ -131,6 +152,24 @@ where
                     .parse(cursor, interner)?
                     .into(),
             ),
+            TokenKind::IdentifierName((Sym::USING, _))
+                if using_in_for_head(cursor, 0, interner)? =>
+            {
+                Some(
+                    LexicalDeclaration::new(false, self.allow_yield, self.allow_await, true)
+                        .parse(cursor, interner)?
+                        .into(),
+                )
+            }
+            TokenKind::Keyword((Keyword::Await, false))
+                if using_in_for_head(cursor, 1, interner)? =>
+            {
+                Some(
+                    LexicalDeclaration::new(false, self.allow_yield, self.allow_await, true)
+                        .parse(cursor, interner)?
+                        .into(),
+                )
+            }
             TokenKind::Keyword((Keyword::Async, false)) if !r#await => {
                 if matches!(
                     cursor.peek(1, interner).or_abrupt()?.kind(),

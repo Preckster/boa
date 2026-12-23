@@ -3,12 +3,13 @@
 
 #![allow(unused_crate_dependencies)]
 
-use boa_engine::{Context, Script, Source};
+use boa_engine::{Context, Module, Script, Source};
 
 /// Runs the script and its jobs. It gives the global `r`, or if there is none the value of the
-/// script, as a string.
-fn run(script: &str) -> Result<String, String> {
+/// script, as a string. With `late`, functions are parsed when they are first called.
+fn run(script: &str, late: bool) -> Result<String, String> {
     let context = &mut Context::default();
+    context.set_late_functions(late);
     let value = context
         .eval(Source::from_bytes(script))
         .map_err(|error| error.to_string())?;
@@ -31,9 +32,11 @@ fn check_right(cases: &[(&str, &str)]) {
     let wrong: Vec<_> = cases
         .iter()
         .filter_map(|&(script, expected)| {
-            let got = run(script);
-            (got.as_deref() != Ok(expected))
-                .then(|| format!("{script:?}: expected {expected}, got {got:?}"))
+            [false, true].into_iter().find_map(|late| {
+                let got = run(script, late);
+                (got.as_deref() != Ok(expected))
+                    .then(|| format!("{script:?} (late: {late}): expected {expected}, got {got:?}"))
+            })
         })
         .collect();
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
@@ -355,4 +358,328 @@ fn division_wrong_neighbours() {
         "(() => {}) / / 1",
         "(a) /= / 1",
     ]);
+}
+
+#[test]
+fn a_call_of_a_function_named_async() {
+    check_right(&[
+        ("function async(f) { return f() } async(() => 1)", "1"),
+        ("function async(f) { return f() } async((() => 2))", "2"),
+        (
+            "function async(f) { return f() } async(function () { return 3 })",
+            "3",
+        ),
+        ("function async(f) { return f(4) } async(x => x)", "4"),
+        (
+            "function async(f) { return f(5) } async(async x => r = x); r",
+            "5",
+        ),
+        ("function async() { return 6 } async()", "6"),
+        ("function async() { return 7 } async()\n{}", "7"),
+        ("function async(a) { return a } async(8)", "8"),
+        ("function async(a) { return a } async('9')", "9"),
+        ("function async(a) { return a } async(`10`)", "10"),
+        ("function async(a) { return a.source } async(/11/)", "11"),
+        ("function async(a) { return a } async(-12)", "-12"),
+        (
+            "function async(a) { return a } var o = { p: 13 }; async(o.p)",
+            "13",
+        ),
+        (
+            "function async(a) { return a } var f = () => 14; async(f())",
+            "14",
+        ),
+        (
+            "function async(a) { return a } var x = 30; async(x / 2)",
+            "15",
+        ),
+        ("function async(a) { return a } async\n(16)", "16"),
+        // Arrow functions still are arrow functions.
+        ("(async () => { r = 17 })()", "17"),
+        ("(async (a) => { r = a })(18)", "18"),
+        ("(async (a, b) => { r = b })(0, 19)", "19"),
+        ("(async (a = 20) => { r = a })()", "20"),
+        ("(async ({ a }) => { r = a })({ a: 21 })", "21"),
+        ("(async ([a]) => { r = a })([22])", "22"),
+        ("(async (...a) => { r = a })(23)", "23"),
+        ("(async (of, yield) => { r = of + yield })(20, 4)", "24"),
+        ("var async = 50, a = 2, b = 1; async/a/b", "25"),
+        ("var async = 52; async /= 2; async", "26"),
+        ("var f = async => 27; f()", "27"),
+        ("var f = async=>()=>async; f(28)()", "28"),
+        ("var f = async async => { r = async }; f(29)", "29"),
+    ]);
+}
+
+#[test]
+fn async_wrong_neighbours() {
+    check_refused(&[
+        "async(() => {}) => 1",
+        "async(1) => 1",
+        "async() \n => 1",
+        "async(a.b) => 1",
+        "async(a)\n=> 1",
+        "async\n(a) => 1",
+        "\\u0061sync () => 1",
+        "\\u0061sync x => 1",
+        "async =>\n",
+        "async\n=> 1",
+        "async (function () {}) {}",
+    ]);
+}
+
+#[test]
+fn using_in_the_head_of_a_for() {
+    check_right(&[
+        ("for (using a = null;;) { r = String(a); break }", "null"),
+        (
+            "{ for (using a = null, b = undefined;;) { r = String(b); break } }",
+            "undefined",
+        ),
+        ("for (\nusing a = null;;) { r = 'a'; break }", "a"),
+        (
+            "function f() { for (using a = null;;) return String(a) } f()",
+            "null",
+        ),
+        (
+            "async function f() { for (await using a = null;;) { r = String(a); break } } f()",
+            "null",
+        ),
+        ("var using; for (using = 1;;) break; using", "1"),
+        ("var using = 2; for (using; using < 3; using++); using", "3"),
+    ]);
+    check_refused(&[
+        "for (using a;;) ;",
+        "for (using\na = null;;) ;",
+        "for (using a = null, a = null;;) ;",
+        "for (using a = null of []) ;",
+        "for (using a = null in {}) ;",
+        "function f() { for (await using a = null;;) ; }",
+    ]);
+}
+
+#[test]
+fn names_in_class_bodies_and_cases() {
+    check_right(&[
+        ("switch (1) { case b => 1: let b }; 1", "1"),
+        ("switch (1) { case { m(b) {} }: let b }; 2", "2"),
+        (
+            "class A { arguments = () => {} } new A().arguments.name",
+            "arguments",
+        ),
+        (
+            "class A { 'arguments' = () => {} } new A().arguments.name",
+            "arguments",
+        ),
+        (
+            "class A { b = { arguments: () => {} } } new A().b.arguments.name",
+            "arguments",
+        ),
+        (
+            "var r; class A { static { r = ({ arguments: () => {} }).arguments.name } }",
+            "arguments",
+        ),
+        (
+            "class A { b = class { #c() { return arguments.length } d() { return this.#c(3) } } } new (new A().b)().d()",
+            "1",
+        ),
+        (
+            "var r; class A { static { r = new (class { #c() { return arguments[0] } d() { return this.#c(4) } })().d() } }",
+            "4",
+        ),
+        (
+            "var r; class A { static { function b() { return 0 } function b() { return 5 } r = b() } }",
+            "5",
+        ),
+        (
+            "var r; class A { static { var b; function b() {} r = typeof b } }",
+            "function",
+        ),
+        ("class of {} of.name", "of"),
+        ("(class async {}).name", "async"),
+        ("(class of {}).name", "of"),
+    ]);
+    check_refused(&[
+        "class a { b = arguments }",
+        "class a { b = () => arguments }",
+        "class a { b = { arguments } }",
+        "class a { b = { [arguments]: 1 } }",
+        "class a { b = class { [arguments]() {} } }",
+        "class a { b = class extends arguments {} }",
+        "class a { static { arguments } }",
+        "class a { static { let b; function b() {} } }",
+        "class a { static { let b; var b } }",
+        "switch (1) { case 0: var b; case 1: let b }",
+    ]);
+}
+
+#[test]
+fn super_calls() {
+    check_right(&[
+        (
+            "var r; class B { constructor() { this.c = 1 } } class A extends B { constructor() { r = super().c } } new A(); r",
+            "1",
+        ),
+        (
+            "var r; class B { constructor() { return () => 2 } } class A extends B { constructor() { r = super()() } } new A(); r",
+            "2",
+        ),
+        (
+            "var r; class B { constructor() { return s => s[0] } } class A extends B { constructor() { r = super()`3` } } new A(); r",
+            "3",
+        ),
+        (
+            "var r; class B { constructor() { return ['4'] } } class A extends B { constructor() { r = super()[0] } } new A(); r",
+            "4",
+        ),
+        (
+            "var r; class B {} class A extends B { constructor() { class d { [super()]() { return 5 } } r = new d()['[object Object]']() } } new A(); r",
+            "5",
+        ),
+        (
+            "var r; class B {} class A extends B { constructor() { var d = class { [(super(), 'e')]() { return 6 } }; r = new d().e() } } new A(); r",
+            "6",
+        ),
+    ]);
+    check_refused(&[
+        "class a { constructor() { super().b } }",
+        "class a extends Object { m() { super().b } }",
+        "class a { [super()]() {} }",
+        "class a { m() { class b { [super()]() {} } } }",
+        "({ [super()]() {} })",
+        "class a extends Object { constructor() { new super() } }",
+    ]);
+}
+
+#[test]
+fn slashes_and_private_names() {
+    check_right(&[
+        ("function* g() { yield/=/ } g().next().value.source", "="),
+        ("function* g() { yield /a/ } g().next().value.source", "a"),
+        (
+            "class C { #a; m() { return #a in this in { true: 1 } } } new C().m()",
+            "true",
+        ),
+        (
+            "class C { #a; m() { return #a in this < 2 } } new C().m()",
+            "true",
+        ),
+        (
+            "class C { #a; m() { return #a in this instanceof Boolean } } new C().m()",
+            "false",
+        ),
+        (
+            "class C { #a; *m() { yield #a in this } } String(new C().m().next().value)",
+            "true",
+        ),
+    ]);
+    check_refused(&[
+        "class c { #a; m(b, c) { b < #a in c } }",
+        "class c { #a; *m(b) { yield #a } }",
+    ]);
+}
+
+#[test]
+fn patterns_in_arrow_parameters() {
+    check_right(&[
+        ("var a = 'k'; (({ [a]: b = 1 }) => b)({})", "1"),
+        ("var a = 'k'; (({ [a]: b = 1 }) => b)({ k: 2 })", "2"),
+        ("var a = 'k'; (({ [a]: [b] }) => b)({ k: [3] })", "3"),
+        ("var a = 'k'; (({ [a]: { b } }) => b)({ k: { b: 4 } })", "4"),
+        ("(({ 1: b = 5 }) => b)({})", "5"),
+        ("var a = 'k', b; ({ [a]: b = 6 } = {}); b", "6"),
+    ]);
+    check_refused(&[
+        "({ [a]: 1 }) => 1",
+        "({ [a]: b += 1 }) => 1",
+        "({ a() {} }) => 1",
+    ]);
+}
+
+#[test]
+fn names_written_with_escapes() {
+    check_right(&[
+        ("l\\u0065t: for (;;) break let; 1", "1"),
+        ("\\u0061sync: for (;;) break async; 2", "2"),
+        ("async: for (;;) break async; 3", "3"),
+        ("of: for (;;) break of; 4", "4"),
+        ("let: for (;;) break let; 5", "5"),
+        ("var async = 12, a = 2; \\u0061sync/a", "6"),
+        (
+            "class A { st\\u0061tic\nb() { return 7 } } new A().b() + ('static' in new A() ? '' : ' no')",
+            "7",
+        ),
+        (
+            "class A { \\u0061sync\nb() { return 8 } } new A().b() + ('async' in new A() ? '' : ' no')",
+            "8",
+        ),
+        (
+            "class A { async\nb() { return 9 } } new A().b() + ('async' in new A() ? '' : ' no')",
+            "9",
+        ),
+    ]);
+    check_refused(&[
+        "'use strict'; l\\u0065t: ;",
+        "class a { st\\u0061tic b }",
+        "class a { \\u0061sync b() {} }",
+        "class a { st\\u0061tic\n{} }",
+    ]);
+}
+
+#[test]
+fn await_is_a_name_in_a_class_field() {
+    check_right(&[(
+        "var await = 1; async function f() { class A { b = await } r = new A().b } f()",
+        "1",
+    )]);
+    check_refused(&[
+        "async function f() { class a { b = await 1 } }",
+        "async function f() { class a { #b = await 1 } }",
+    ]);
+}
+
+#[test]
+fn labels_and_with() {
+    check_right(&[
+        ("a: with (() => { a: ; }) b: ; 1", "1"),
+        // Not run: the engine loops on a `continue` that names an outer label of a loop.
+        ("function f() { a: b: c: for (;;) continue b } 2", "2"),
+    ]);
+    check_refused(&[
+        "a: with (1) a: ;",
+        "a: b: a: ;",
+        "a: b: for (;;) { } continue a",
+        "a: b: { for (;;) continue a }",
+    ]);
+}
+
+#[test]
+fn an_export_list_at_the_end_of_a_module() {
+    for module in ["var a; export { a }", "export {}", "var a; export { a }\n"] {
+        let parsed = Module::parse(Source::from_bytes(module), None, &mut Context::default());
+        assert!(parsed.is_ok(), "{module:?}: {parsed:?}");
+    }
+    for module in ["var a; export { a } b", "export {", "class A { b = await }"] {
+        let parsed = Module::parse(Source::from_bytes(module), None, &mut Context::default());
+        assert!(parsed.is_err(), "{module:?}");
+    }
+}
+
+/// `-->` at the start of the text, and after a line break that the parser has already passed.
+#[cfg(feature = "annex-b")]
+#[test]
+fn an_html_close_comment_in_more_places() {
+    check_right(&[
+        ("--> a\n1", "1"),
+        ("  -->a\n2", "2"),
+        ("#!a\n-->b\n3", "3"),
+        ("eval('--> a\\n4')", "4"),
+        ("function* g() { let a = yield\n-->\n} g().next(); 5", "5"),
+        ("class A { b = () => {}\n-->\n} 6", "6"),
+        (
+            "{ let b; switch (1) { case function () { c: function b() {} }: } } 7",
+            "7",
+        ),
+    ]);
+    check_refused(&["1 --> a", "  #!a\n1", "-- > a", ";--> a"]);
 }
