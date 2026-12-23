@@ -1,21 +1,15 @@
 //! Boa's implementation of ECMAScript's `FinalizationRegistry` object.
 
-use std::{
-    cell::{Cell, RefCell},
-    slice,
-};
+use std::{cell::Cell, slice};
 
 use boa_gc::{Ephemeron, Finalize, Gc, Trace, WeakGc};
 
 use crate::{
     Context, JsArgs, JsData, JsObject, JsResult, JsSymbol, JsValue, JsVariant,
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
-    job::{Job, JobCallback, NativeAsyncJob},
+    job::{Job, JobCallback},
     js_error, js_string,
-    object::{
-        ErasedVTableObject, JsFunction, VTableObject,
-        internal_methods::get_prototype_from_constructor,
-    },
+    object::{ErasedVTableObject, JsFunction, internal_methods::get_prototype_from_constructor},
     property::Attribute,
     realm::Realm,
     string::StaticJsStrings,
@@ -23,8 +17,11 @@ use crate::{
 
 use super::{BuiltInConstructor, BuiltInObject, IntrinsicObject, builder::BuiltInBuilder};
 
+mod cleanup_job;
 #[cfg(test)]
 mod tests;
+
+pub use cleanup_job::FinalizationRegistryCleanupJob;
 
 /// On GG collection, sends a message to a [`FinalizationRegistry`] indicating that it needs to
 /// be collected.
@@ -160,35 +157,9 @@ impl BuiltInConstructor for FinalizationRegistry {
 
         let weak_registry = WeakGc::new(registry.inner());
 
-        {
-            async fn inner_cleanup(
-                weak_registry: WeakGc<VTableObject<FinalizationRegistry>>,
-                receiver: async_channel::Receiver<()>,
-                context: &RefCell<&mut Context>,
-            ) -> JsResult<JsValue> {
-                let Ok(()) = receiver.recv().await else {
-                    return Ok(JsValue::undefined());
-                };
-
-                let Some(registry) = weak_registry.upgrade().map(JsObject::from_inner) else {
-                    return Ok(JsValue::undefined());
-                };
-
-                let result = FinalizationRegistry::cleanup(&registry, &mut context.borrow_mut());
-
-                context
-                    .borrow_mut()
-                    .enqueue_job(Job::FinalizationRegistryCleanupJob(NativeAsyncJob::new(
-                        async move |context| inner_cleanup(weak_registry, receiver, context).await,
-                    )));
-
-                result.map(|()| JsValue::undefined())
-            }
-
-            context.enqueue_job(Job::FinalizationRegistryCleanupJob(NativeAsyncJob::new(
-                async move |ctx| inner_cleanup(weak_registry, receiver, ctx).await,
-            )));
-        }
+        context.enqueue_job(Job::FinalizationRegistryCleanupJob(
+            FinalizationRegistryCleanupJob::new(weak_registry, receiver),
+        ));
 
         // 8. Return finalizationRegistry.
         Ok(registry.upcast().into())

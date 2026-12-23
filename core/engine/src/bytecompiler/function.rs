@@ -1,3 +1,4 @@
+use super::LateFunction;
 use crate::{
     JsString, SpannedSourceText,
     builtins::function::ThisMode,
@@ -9,7 +10,7 @@ use boa_ast::{
     function::{FormalParameterList, FunctionBody},
     scope::{FunctionScopes, Scope},
 };
-use boa_gc::Gc;
+use boa_gc::{Gc, GcRefCell};
 use boa_interner::Interner;
 
 /// `FunctionCompiler` is used to compile AST functions to bytecode.
@@ -25,7 +26,7 @@ pub(crate) struct FunctionCompiler {
     in_with: bool,
     force_function_scope: bool,
     name_scope: Option<Scope>,
-    spanned_source_text: SpannedSourceText,
+    pub(super) spanned_source_text: SpannedSourceText,
     source_path: SourcePath,
 }
 
@@ -123,6 +124,17 @@ impl FunctionCompiler {
         contains_direct_eval: bool,
         interner: &mut Interner,
     ) -> Gc<CodeBlock> {
+        let late = body.late().map(|late| {
+            Box::new(LateFunction {
+                compiler: self.clone(),
+                parameters: parameters.clone(),
+                body: late.clone(),
+                variable_scope: variable_environment.clone(),
+                lexical_scope: lexical_environment.clone(),
+                compiled: GcRefCell::new(None),
+            })
+        });
+
         self.strict = self.strict || body.strict();
 
         let length = parameters.length();
@@ -149,6 +161,12 @@ impl FunctionCompiler {
 
         if self.arrow {
             compiler.this_mode = ThisMode::Lexical;
+        }
+
+        if late.is_some() {
+            let mut code = compiler.finish();
+            code.late = late;
+            return Gc::new(code);
         }
 
         if let Some(scope) = self.name_scope

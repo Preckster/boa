@@ -5,6 +5,9 @@ use crate::{LinearPosition, LinearSpan};
 #[derive(Clone, Debug)]
 pub struct SourceText {
     source_text: Vec<u16>,
+    /// Where the text starts in the whole script, if this is a part of it.
+    #[cfg_attr(feature = "serde", serde(default))]
+    base: usize,
 }
 
 impl SourceText {
@@ -13,25 +16,35 @@ impl SourceText {
     pub fn with_capacity(capacity: usize) -> Self {
         Self {
             source_text: Vec::with_capacity(capacity),
+            base: 0,
+        }
+    }
+
+    /// Constructs an empty `SourceText` for the part of a script that starts at `base`.
+    #[must_use]
+    pub fn new_part(base: LinearPosition, capacity: usize) -> Self {
+        Self {
+            source_text: Vec::with_capacity(capacity),
+            base: base.pos(),
         }
     }
 
     /// Get current `LinearPosition`.
     #[must_use]
     pub fn cur_linear_position(&self) -> LinearPosition {
-        LinearPosition::new(self.source_text.len())
+        LinearPosition::new(self.base + self.source_text.len())
     }
 
     /// Get code points from `pos` to the current end.
     #[must_use]
     pub fn get_code_points_from_pos(&self, pos: LinearPosition) -> &[u16] {
-        &self.source_text[pos.pos()..]
+        &self.source_text[pos.pos() - self.base..]
     }
 
     /// Get code points within `span`.
     #[must_use]
     pub fn get_code_points_from_span(&self, span: LinearSpan) -> &[u16] {
-        &self.source_text[span.start().pos()..span.end().pos()]
+        &self.source_text[span.start().pos() - self.base..span.end().pos() - self.base]
     }
 
     /// Remove last code point.

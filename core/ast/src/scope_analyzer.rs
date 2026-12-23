@@ -14,7 +14,7 @@ use crate::{
         ArrowFunction, AsyncArrowFunction, AsyncFunctionDeclaration, AsyncFunctionExpression,
         AsyncGeneratorDeclaration, AsyncGeneratorExpression, ClassDeclaration, ClassElement,
         ClassExpression, FormalParameterList, FunctionBody, FunctionDeclaration,
-        FunctionExpression, GeneratorDeclaration, GeneratorExpression,
+        FunctionExpression, GeneratorDeclaration, GeneratorExpression, LateBody, LateFlags,
     },
     name_cache::{NameCache, ToCachedJsString},
     operations::{
@@ -30,7 +30,7 @@ use crate::{
     },
     visitor::{NodeRef, NodeRefMut, VisitWith, VisitorMut},
 };
-use boa_interner::Sym;
+use boa_interner::{Interner, Sym};
 use rustc_hash::FxHashMap;
 use std::ops::ControlFlow;
 
@@ -571,6 +571,15 @@ impl BindingEscapeAnalyzer<'_> {
         scopes: &mut FunctionScopes,
         contains_direct_eval: bool,
     ) -> ControlFlow<&'static str> {
+        if let Some(late) = &mut body.late {
+            // It uses these from another function.
+            for name in late.table.names_from_outside(late.index) {
+                self.scope.access_binding(name, true);
+            }
+            late.direct_eval = self.direct_eval;
+            late.with = self.with;
+            return ControlFlow::Continue(());
+        }
         let direct_eval_old = self.direct_eval;
         self.direct_eval = contains_direct_eval || self.direct_eval;
         if self.direct_eval {
@@ -1214,6 +1223,17 @@ impl BindingCollectorVisitor<'_> {
         strict: bool,
         arrow: bool,
     ) -> ControlFlow<&'static str> {
+        if let Some(late) = &mut body.late {
+            if arrow && late.function().flags.contains(LateFlags::THIS) {
+                self.scope
+                    .escape_this_in_function_scope_outside_arrows(self.arrow_depth);
+            }
+            late.scope = Some(self.scope.clone());
+            late.name = name;
+            late.arrow = arrow;
+            late.strict_script = self.strict;
+            return ControlFlow::Continue(());
+        }
         let strict = self.strict || strict;
         let old_arrow_depth = self.arrow_depth;
         self.arrow_depth = if arrow { old_arrow_depth + 1 } else { 0 };
@@ -1289,6 +1309,66 @@ pub(crate) fn optimize_scope_indices_function_constructor(
         // Always force the function scope for the Function constructor.
         true,
     );
+}
+
+/// The scope analysis of a function whose body was left out when its script was analysed.
+pub(crate) fn analyze_late_function(
+    late: &LateBody,
+    parameters: &mut FormalParameterList,
+    body: &mut FunctionBody,
+    interner: &Interner,
+) -> Result<(FunctionScopes, Option<Scope>), &'static str> {
+    let Some(outer) = &late.scope else {
+        return Err("the scope around a late function is not known");
+    };
+    let names = NameCache::new(interner);
+    let mut scopes = FunctionScopes::default();
+    let mut name_scope = None;
+    let (result, missed) = outer.analyze_late(|| {
+        let strict = body.strict();
+        BindingCollectorVisitor {
+            strict: late.strict_script,
+            eval: false,
+            arrow_depth: 0,
+            scope: outer.clone(),
+            interner: &names,
+        }
+        .visit_function_like(
+            body,
+            parameters,
+            &mut scopes,
+            late.name,
+            &mut name_scope,
+            strict,
+            late.arrow,
+        )?;
+        // A function with a direct `eval` in it is never late.
+        BindingEscapeAnalyzer {
+            scope: outer.clone(),
+            direct_eval: late.direct_eval,
+            with: late.with,
+            interner: &names,
+        }
+        .visit_function_like(parameters, body, &mut scopes, false)
+    });
+    if let ControlFlow::Break(reason) = result {
+        return Err(reason);
+    }
+    if missed {
+        return Err("a late function uses a variable that the check did not name");
+    }
+    let mut indices = ScopeIndexVisitor {
+        index: outer.scope_index(),
+    };
+    let _ = indices.visit_function_like(
+        body,
+        parameters,
+        &mut scopes,
+        &mut name_scope,
+        late.arrow,
+        false,
+    );
+    Ok((scopes, name_scope))
 }
 
 struct ScopeIndexVisitor {
@@ -1715,6 +1795,9 @@ impl ScopeIndexVisitor {
         arrow: bool,
         force_function_scope: bool,
     ) -> ControlFlow<()> {
+        if body.late.is_some() {
+            return ControlFlow::Continue(());
+        }
         let index = self.index;
         if let Some(scope) = name_scope {
             if !scope.all_bindings_local() {

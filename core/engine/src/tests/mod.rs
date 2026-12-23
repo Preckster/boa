@@ -13,6 +13,8 @@ mod generators;
 mod intl_host;
 mod iterators;
 mod job;
+#[cfg(feature = "annex-b")]
+mod late;
 mod operators;
 mod promise;
 mod random_programs;
