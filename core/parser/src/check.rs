@@ -329,10 +329,6 @@ struct Checker<'a> {
     parenthesis_of_arrow: usize,
     declared: Vec<Declared>,
     scope: u32,
-    /// Where the token after a `;` starts that is the first token of its line.
-    after_semicolon: usize,
-    /// Where the token after an arrow function with braces starts, or after brackets that end with one.
-    after_arrow: usize,
     /// In the parameters of an arrow function.
     arrow_parameters: bool,
     /// The labels one after another that were read ahead: from, to, and whether a loop follows.
@@ -414,8 +410,6 @@ impl<'a> Checker<'a> {
             used_in: Vec::new(),
             declared: Vec::new(),
             scope: 0,
-            after_semicolon: usize::MAX,
-            after_arrow: usize::MAX,
             arrow_parameters: false,
             row: (usize::MAX, 0, false),
             private_from: 0,
@@ -1070,7 +1064,14 @@ impl<'a> Checker<'a> {
             .ok()?
             .parse()
             .ok()?;
-        regress::backends::try_parse(pattern_text.chars().map(u32::from), flags.into()).ok()?;
+        let pattern: Vec<u32> = pattern_text.chars().map(u32::from).collect();
+        let parse_flags = flags.into();
+        crate::lexer::regex_stack::with_stack_for(&pattern, || {
+            regress::backends::try_parse(pattern.iter().copied(), parse_flags)
+                .map(drop)
+                .ok()
+        })
+        .ok()??;
         self.next();
         Some(())
     }
@@ -1107,16 +1108,6 @@ impl<'a> Checker<'a> {
         self.eat(tok).then_some(())
     }
 
-    /// Over the bracket that ends a value. After an arrow function with braces Boa's parser takes the next
-    /// `/` for the start of a regular expression, also when brackets were closed between.
-    fn end_brackets(&mut self) {
-        let after = self.t.start == self.after_arrow;
-        self.next();
-        if after {
-            self.after_arrow = self.t.start;
-        }
-    }
-
     fn is(&self, word: Word) -> bool {
         self.t.tok == Tok::Name && self.t.word == word
     }
@@ -1138,20 +1129,10 @@ impl<'a> Checker<'a> {
     }
 
     fn semicolon(&mut self) -> R {
-        let alone = self.t.line;
-        if self.eat(Tok::Semicolon) {
-            if alone {
-                self.after_semicolon = self.t.start;
-            }
-            return Some(());
-        }
-        (self.t.line || matches!(self.t.tok, Tok::BraceClose | Tok::Eof)).then_some(())
-    }
-
-    /// For Boa's parser a line break before a `;` ends the statement, and the `;` is one of its own. So
-    /// nothing that belongs to the statement before may follow such a `;`.
-    fn no_lone_semicolon(&self) -> R {
-        (self.after_semicolon != self.t.start).then_some(())
+        (self.eat(Tok::Semicolon)
+            || self.t.line
+            || matches!(self.t.tok, Tok::BraceClose | Tok::Eof))
+        .then_some(())
     }
 
     /// Whether the token is a name that can stand for a variable here.
@@ -1573,9 +1554,6 @@ impl<'a> Checker<'a> {
             }
             self.next();
             self.semicolon()?;
-            if self.t.tok == Tok::Text {
-                self.no_lone_semicolon()?;
-            }
         }
         Some(())
     }
@@ -1733,7 +1711,6 @@ impl<'a> Checker<'a> {
                 self.condition()?;
                 self.branch()?;
                 if self.is(Word::Else) {
-                    self.no_lone_semicolon()?;
                     self.next();
                     self.branch()?;
                 }
@@ -1748,7 +1725,6 @@ impl<'a> Checker<'a> {
             Word::Do => {
                 self.next();
                 self.body()?;
-                self.no_lone_semicolon()?;
                 if !self.eat_word(Word::While) {
                     return None;
                 }
@@ -2206,7 +2182,6 @@ impl<'a> Checker<'a> {
         self.context = outer;
         if braces {
             self.next();
-            self.after_arrow = self.t.start;
         }
         Some(ARROW)
     }
@@ -2596,11 +2571,6 @@ impl<'a> Checker<'a> {
         };
         loop {
             let precedence = self.precedence(no_in);
-            if matches!(self.t.tok, Tok::Slash | Tok::SlashAssign)
-                && self.t.start == self.after_arrow
-            {
-                return None;
-            }
             // After `#a in b` Boa's parser takes no second comparison.
             if private && compared && precedence == 7 {
                 return None;
@@ -2801,7 +2771,7 @@ impl<'a> Checker<'a> {
             if self.t.tok != Tok::BracketClose {
                 return None;
             }
-            self.end_brackets();
+            self.next();
             return Some(OTHER);
         }
         self.next();
@@ -3086,7 +3056,7 @@ impl<'a> Checker<'a> {
         if self.t.tok != Tok::ParenClose {
             return None;
         }
-        self.end_brackets();
+        self.next();
         Some(e | init)
     }
 
@@ -3110,7 +3080,7 @@ impl<'a> Checker<'a> {
                 }
             }
         }
-        self.end_brackets();
+        self.next();
         Some(target | init)
     }
 
@@ -3134,7 +3104,7 @@ impl<'a> Checker<'a> {
                 self.expect(Tok::Comma)?;
             }
         }
-        self.end_brackets();
+        self.next();
         Some(target | init)
     }
 
@@ -3228,6 +3198,18 @@ mod tests {
     }
 
     const RIGHT: &[&str] = &[
+        "[()=>{}]/a",
+        "((()=>{}))/a",
+        "if(a)b\n;else c",
+        "if(a)var b\n;else c",
+        "do a\n;while(b)",
+        "if(a)while(b)c\n;else d",
+        "(()=>{})/a",
+        "({a:()=>{}})/b/c",
+        "(()=>{})\n/a/b",
+        "'a'\n;'b'\n;c",
+        "'use strict'\n;a",
+        "a\n;b",
         "",
         "'a'\n;b",
         "'use strict'\n;(()=>{})()",
@@ -3486,8 +3468,6 @@ mod tests {
 
     /// Right, and the check refuses them although the parser takes them. Rare, and it costs only time.
     const TOO_CAREFUL: &[&str] = &[
-        "[()=>{}]/a",
-        "((()=>{}))/a",
         "class a{'c\\u006fnstructor'(){}}",
         "async\n(a)",
         "let=1;let.a",
@@ -3504,16 +3484,22 @@ mod tests {
         "using\na",
         "for(using of a);",
         "async function f(){await using[a]}",
-        "if(a)b\n;else c",
-        "if(a)var b\n;else c",
-        "do a\n;while(b)",
-        "if(a)while(b)c\n;else d",
-        "(()=>{})/a",
         "x=function using(){}",
     ];
 
     const WRONG: &[&str] = &[
+        "using a=null",
+        "function f(){using a=null}",
+        "()=>{using a=null}",
+        "class a{static{using b=null}}",
+        "async function f(){await using a=null}",
         "'a'\n;'use strict';017",
+        "'a'\n;'use strict'\n;with(a)b",
+        "if(a)b\n;;else c",
+        "do a\n;;while(b)",
+        "()=>{}/a",
+        "()=>{}/a/b",
+        "[()=>{}/a]",
         "(",
         ")",
         "a b",
@@ -3903,6 +3889,20 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(check)
+            .expect("a thread")
+            .join()
+            .expect("no error");
+    }
+
+    /// A long list of alternatives is as deep as it is long in `regress`.
+    #[test]
+    fn a_large_pattern_is_checked_on_a_stack_of_its_own() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                assert!(good(&format!("/{}/", "a|".repeat(100_000))));
+                assert!(!good(&format!("/{}/", "|".repeat(1 << 19))));
+            })
             .expect("a thread")
             .join()
             .expect("no error");

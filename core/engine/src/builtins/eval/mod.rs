@@ -13,7 +13,7 @@ use crate::{
     Context, JsArgs, JsExpect, JsResult, JsString, JsValue, SpannedSourceText,
     builtins::{BuiltInObject, function::OrdinaryFunction},
     bytecompiler::{ByteCompiler, prepare_eval_declaration_instantiation},
-    context::intrinsics::Intrinsics,
+    context::{CompilationType, CompileStrings, intrinsics::Intrinsics},
     environments::SavedEnvironments,
     error::JsNativeError,
     js_string,
@@ -98,10 +98,21 @@ impl Eval {
         // 1. Assert: If direct is false, then strictCaller is also false.
         debug_assert!(direct || !strict);
 
-        // 2. If Type(x) is not String, return x.
+        // 2. If x is not a String, then
+        //     a. If x is an Object, let code be HostGetCodeForEval(x).
+        //     c. If code is no-code, return x.
         // TODO: rework parser to take an iterator of `u32` unicode codepoints
-        let Some(x) = x.as_string() else {
-            return Ok(x.clone());
+        let x_arg = x;
+        let x = if let Some(string) = x.as_string() {
+            string
+        } else {
+            let Some(code) = x
+                .as_object()
+                .and_then(|object| context.host_hooks().get_code_for_eval(&object, context))
+            else {
+                return Ok(x.clone());
+            };
+            code
         };
 
         // Because of implementation details the following code differs from the spec.
@@ -111,10 +122,22 @@ impl Eval {
         // and of the eval function itself.
         let eval_realm = context.realm().clone();
 
-        // 5. Perform ? HostEnsureCanCompileStrings(evalRealm, « », x, direct).
+        // 5. Perform ? HostEnsureCanCompileStrings(evalRealm, « », x, x, compilationType, « », xArg).
+        let strings = CompileStrings {
+            compilation_type: if direct {
+                CompilationType::DirectEval
+            } else {
+                CompilationType::IndirectEval
+            },
+            parameter_strings: &[],
+            body_string: &x,
+            code_string: &x,
+            parameter_args: &[],
+            body_arg: x_arg,
+        };
         context
             .host_hooks()
-            .ensure_can_compile_strings(eval_realm, &[], &x, direct, context)?;
+            .ensure_can_compile_strings(eval_realm, &strings, context)?;
 
         // 11. Perform the following substeps in an implementation-defined order, possibly interleaving parsing and error detection:
         //     a. Let script be ParseText(StringToCodePoints(x), Script).
@@ -241,15 +264,19 @@ impl Eval {
             }
         });
 
-        let (var_environment, mut variable_scope) =
-            if let Some(e) = context.vm.frame().environments.outer_function_environment() {
-                (e.0, e.1)
-            } else {
-                (
-                    context.realm().environment().clone(),
-                    context.realm().scope().clone(),
-                )
-            };
+        let (var_environment, mut variable_scope) = if let Some(e) = context
+            .vm
+            .frame_mut()
+            .environments
+            .outer_function_environment()
+        {
+            (e.0, e.1)
+        } else {
+            (
+                context.realm().environment().clone(),
+                context.realm().scope().clone(),
+            )
+        };
 
         let lexical_scope = lexical_scope.unwrap_or(context.realm().scope().clone());
         let lexical_scope = Scope::new(lexical_scope, strict);
@@ -329,10 +356,10 @@ impl Eval {
         }
 
         let env_fp = context.vm.frame().environments.len() as u32;
-        let environments = context.vm.frame().environments.clone();
+        let environments = context.vm.frame_mut().environments.close().clone();
         let realm = context.realm().clone();
         context.vm.push_frame_with_stack(
-            CallFrame::new(code_block.clone(), None, environments, realm)
+            CallFrame::new(code_block.clone(), None, environments.into(), realm)
                 .with_env_fp(env_fp)
                 .with_flags(CallFrameFlags::EXIT_EARLY),
             JsValue::undefined(),

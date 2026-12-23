@@ -50,6 +50,8 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use std::{cell::RefCell, collections::VecDeque, fmt::Debug, future::Future, pin::Pin};
 
+pub use crate::builtins::finalization_registry::FinalizationRegistryCleanupJob;
+
 /// An ECMAScript [Job Abstract Closure].
 ///
 /// This is basically a synchronous task that needs to be run to progress [`Promise`] objects,
@@ -704,7 +706,6 @@ impl JobCallback {
 ///
 /// Additionally, each job type can have additional requirements that must also be followed in addition
 /// to the previous ones.
-#[non_exhaustive]
 #[derive(Debug)]
 pub enum Job {
     /// A `Promise`-related job.
@@ -733,7 +734,9 @@ pub enum Job {
     /// as being enqueued exactly when a `FinalizationRegistry` needs to call
     /// `FinalizationRegistry::cleanup`, but here it's defined as an async
     /// job that suspends execution until it receives a signal from the engine
-    /// that the `FinalizationRegistry` needs to be cleaned up.
+    /// that the `FinalizationRegistry` needs to be cleaned up. An executor that
+    /// does not run futures can ask the job for that signal instead, see
+    /// [`FinalizationRegistryCleanupJob`].
     ///
     /// # Execution
     ///
@@ -754,7 +757,7 @@ pub enum Job {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-weakref-host-hooks
     /// [execution]: https://tc39.es/ecma262/#sec-weakref-execution
-    FinalizationRegistryCleanupJob(NativeAsyncJob),
+    FinalizationRegistryCleanupJob(FinalizationRegistryCleanupJob),
 }
 
 impl From<NativeAsyncJob> for Job {
@@ -870,7 +873,7 @@ impl ClockJob {
 pub struct SimpleJobExecutor {
     promise_jobs: RefCell<VecDeque<PromiseJob>>,
     async_jobs: RefCell<VecDeque<NativeAsyncJob>>,
-    finalization_registry_jobs: RefCell<VecDeque<NativeAsyncJob>>,
+    finalization_registry_jobs: RefCell<VecDeque<FinalizationRegistryCleanupJob>>,
     clock_jobs: RefCell<BTreeMap<JsInstant, Vec<ClockJob>>>,
     generic_jobs: RefCell<VecDeque<GenericJob>>,
     stop: Arc<AtomicBool>,

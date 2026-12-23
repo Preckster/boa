@@ -44,7 +44,7 @@ pub struct CallFrameLocation {
 }
 
 /// A `CallFrame` holds the state of a function call.
-#[derive(Clone, Debug, Finalize, Trace)]
+#[derive(Debug, Finalize, Trace)]
 pub struct CallFrame {
     pub(crate) code_block: Gc<CodeBlock>,
     pub(crate) pc: u32,
@@ -89,6 +89,21 @@ impl CallFrame {
     #[must_use]
     pub const fn code_block(&self) -> &Gc<CodeBlock> {
         &self.code_block
+    }
+
+    /// The script or module that the code of this call belongs to: the frame's `[[ScriptOrModule]]`.
+    ///
+    /// The code of `eval`, `new Function` and their generator and async kinds belongs to the script or module
+    /// that was running when it was made, through any number of levels, and keeps it when another script calls it.
+    /// [`CallFrame::position`] shows no file for such code ([`SourcePath::Eval`] or [`SourcePath::None`]), so this
+    /// is apart from the path that is shown.
+    ///
+    /// `None` if there is none: code that was made while no script or module was running, as by
+    /// `promise.then(eval)`. A function of that kind that a script calls has the caller's.
+    #[inline]
+    #[must_use]
+    pub const fn script_or_module(&self) -> Option<&ActiveRunnable> {
+        self.active_runnable.as_ref()
     }
 
     /// Retrieves a tuple of `(`[`JsString`]`, `[`SourcePath`]`, `[`Position`]`)` to know the
@@ -155,6 +170,26 @@ impl CallFrame {
             environments,
             realm,
             flags: CallFrameFlags::empty(),
+        }
+    }
+
+    /// Creates a second `CallFrame` with the same state. Both then share the environments, which move to the
+    /// heap for it.
+    pub(crate) fn duplicate(&mut self) -> Self {
+        Self {
+            code_block: self.code_block.clone(),
+            pc: self.pc,
+            fp: self.fp,
+            argument_count: self.argument_count,
+            env_fp: self.env_fp,
+            rp: self.rp,
+            iterators: self.iterators.clone(),
+            binding_stack: self.binding_stack.clone(),
+            loop_iteration_count: self.loop_iteration_count,
+            active_runnable: self.active_runnable.clone(),
+            environments: self.environments.close().clone().into(),
+            realm: self.realm.clone(),
+            flags: self.flags,
         }
     }
 
