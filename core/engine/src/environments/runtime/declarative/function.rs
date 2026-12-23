@@ -24,7 +24,8 @@ impl FunctionEnvironment {
     /// Creates a new `FunctionEnvironment`.
     pub(crate) fn new(bindings_count: u32, slots: FunctionSlots, scope: Scope) -> Self {
         Self {
-            bindings: GcRefCell::new(vec![None; bindings_count as usize]),
+            // Not `vec![None; n]`, which clones a value that it cannot know to be `None`.
+            bindings: GcRefCell::new((0..bindings_count).map(|_| None).collect()),
             own_bindings: bindings_count,
             deleted_bindings: RefCell::default(),
             slots,

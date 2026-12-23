@@ -160,6 +160,11 @@ impl Stack {
         self.stack[frame.this_index()].clone()
     }
 
+    /// Borrow the `this` value of the given frame.
+    pub(crate) fn this_ref(&self, frame: &CallFrame) -> &JsValue {
+        &self.stack[frame.this_index()]
+    }
+
     /// Set the `this` value of the given frame.
     pub(crate) fn set_this(&mut self, frame: &CallFrame, this: JsValue) {
         self.stack[frame.this_index()] = this;
@@ -597,10 +602,9 @@ impl Vm {
 
             let register_count = frame.code_block.register_count as usize;
             frame.rp = self.stack.stack.len() as u32;
-            self.stack.stack.resize(
-                self.stack.stack.len() + register_count,
-                JsValue::undefined(),
-            );
+            self.stack
+                .stack
+                .resize_with(self.stack.stack.len() + register_count, JsValue::undefined);
         }
 
         // Keep carrying the last active runnable in case the current callframe
@@ -636,6 +640,14 @@ impl Vm {
         }
         self.shadow_stack.pop();
         self.frames.pop()
+    }
+
+    /// Like [`Vm::pop_frame`] for a frame that nobody needs any more: it is dropped where it is.
+    fn drop_frame(&mut self) {
+        // Don't drop the dummy frame (index 0).
+        assert!(self.frames.len() > 1, "frame must exist");
+        self.shadow_stack.pop();
+        self.frames.truncate(self.frames.len() - 1);
     }
 
     /// Handles an exception thrown at position `pc`.
@@ -871,7 +883,7 @@ impl Context {
         }
 
         self.vm.stack.push(result);
-        self.vm.pop_frame().expect("frame must exist");
+        self.vm.drop_frame();
         ControlFlow::Continue(())
     }
 
