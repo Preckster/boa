@@ -817,6 +817,7 @@ pub(crate) fn proxy_exotic_get(
     };
 
     // 7. Let trapResult be ? Call(trap, handler, « target, P, Receiver »).
+    let receiver = context.script_receiver(receiver);
     let trap_result = trap.call(
         &handler.into(),
         &[target.clone().into(), key.clone().into(), receiver],
@@ -887,6 +888,7 @@ pub(crate) fn proxy_exotic_set(
     };
 
     // 7. Let booleanTrapResult be ! ToBoolean(? Call(trap, handler, « target, P, V, Receiver »)).
+    let receiver = context.script_receiver(receiver);
     // 8. If booleanTrapResult is false, return false.
     if !trap
         .call(

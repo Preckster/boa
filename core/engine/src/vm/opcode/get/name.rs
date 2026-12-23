@@ -71,8 +71,9 @@ impl GetNameGlobal {
 
                 drop(object_borrowed);
                 if slot.attributes.has_get() && result.is_object() {
+                    let receiver = context.script_receiver(object.clone().into());
                     result = result.as_object().expect("should contain getter").call(
-                        &object.clone().into(),
+                        &receiver,
                         &[],
                         context,
                     )?;

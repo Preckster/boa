@@ -444,6 +444,19 @@ impl Context {
         self.vm.frame().realm.global_object().clone()
     }
 
+    /// `receiver` as the code of a getter, a setter or a proxy trap is to get it: the `this` value of the current
+    /// realm (`HostHooks::create_global_this`) in place of its global object, which the realm may keep from
+    /// script. Any other value, and every value of a realm whose `this` is its global object, is unchanged.
+    pub(crate) fn script_receiver(&self, receiver: JsValue) -> JsValue {
+        let realm = &self.vm.frame().realm;
+        match receiver.as_object() {
+            Some(object) if JsObject::equals(&object, realm.global_object()) => {
+                realm.global_this().clone().into()
+            }
+            _ => receiver,
+        }
+    }
+
     /// Returns the currently active intrinsic constructors and objects.
     #[inline]
     #[must_use]
