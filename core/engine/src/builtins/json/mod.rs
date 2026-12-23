@@ -246,10 +246,12 @@ impl Json {
 
         // Without a reviver nobody asks where in the text a value was, and the value can be made in one
         // pass. What follows is for a reviver, and for the message of the error if the text is not JSON.
-        if !args.get_or_undefined(1).is_callable()
-            && let Some(value) = direct::parse(&text, context)
-        {
-            return Ok(value);
+        if !args.get_or_undefined(1).is_callable() {
+            if let Some(value) = direct::parse(&text, context) {
+                return Ok(value);
+            }
+            // The pass also ends when the host stops the script.
+            context.check_interrupt()?;
         }
 
         let json_string = text
@@ -1151,13 +1153,15 @@ impl Json {
         };
 
         // 5. Let partial be a new empty List.
-        let mut partial = Vec::with_capacity(len as usize);
+        let mut partial =
+            Vec::with_capacity(len.min(crate::builtins::array::PREALLOCATED) as usize);
 
         // 7. Let index be 0.
         let mut index = 0;
 
         // 8. Repeat, while index < len,
         while index < len {
+            context.check_interrupt_every(index)?;
             // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
             let str_p = Self::serialize_json_property(state, index.into(), value, context);
             let str_p = match str_p {

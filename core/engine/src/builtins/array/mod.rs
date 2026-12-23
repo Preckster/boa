@@ -37,6 +37,11 @@ use std::cmp::{Ordering, min};
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
 
 mod array_iterator;
+mod merge_sort;
+
+/// The most slots that a list is given ahead for a length that script names: a length need not have
+/// anything behind it, and a reservation that fails ends the process.
+pub(crate) const PREALLOCATED: u64 = 1 << 16;
 use crate::value::JsVariant;
 pub(crate) use array_iterator::ArrayIterator;
 
@@ -578,6 +583,7 @@ impl Array {
             //     ...
             //     f. Set k to k + 1.
             for k in 0..len {
+                context.check_interrupt_every(k)?;
                 // a. Let Pk be ! ToString(𝔽(k)).
                 // b. Let kValue be ? Get(arrayLike, Pk).
                 let k_value = array_like.get(k, context)?;
@@ -622,6 +628,7 @@ impl Array {
         //     ...
         //     ix. Set k to k + 1.
         for k in 0..9_007_199_254_740_991_u64 {
+            context.check_interrupt_every(k)?;
             // iii. Let next be ? IteratorStepValue(iteratorRecord).
             let Some(next) = iterator_record.step_value(context)? else {
                 // iv. If next is done, then
@@ -809,6 +816,7 @@ impl Array {
                 }
                 // iv. Repeat, while k < len,
                 for k in 0..len {
+                    context.check_interrupt_every(k)?;
                     // 1. Let P be ! ToString(𝔽(k)).
                     // 2. Let exists be ? HasProperty(E, P).
                     // 3. If exists is true, then
@@ -955,6 +963,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt_every(k)?;
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -1002,10 +1011,11 @@ impl Array {
         };
 
         // 5. Let R be the empty String.
-        let mut r = Vec::with_capacity(len as usize + len.saturating_sub(1) as usize);
+        let mut r = Vec::with_capacity((len.min(PREALLOCATED) * 2) as usize);
         // 6. Let k be 0.
         // 7. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt_every(k)?;
             // a. If k > 0, set R to the string-concatenation of R and sep.
             if k > 0 {
                 r.push(separator.clone());
@@ -1084,6 +1094,7 @@ impl Array {
         let mut lower = 0;
         // 5. Repeat, while lower ≠ middle,
         while lower != middle {
+            context.check_interrupt_every(lower)?;
             // a. Let upper be len - lower - 1.
             let upper = len - lower - 1;
             // Skipped: b. Let upperP be ! ToString(𝔽(upper)).
@@ -1154,6 +1165,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for i in 0..len {
+            context.check_interrupt_every(i)?;
             // a. Let from be ! ToString(𝔽(len - k - 1)).
             let from = len - i - 1;
 
@@ -1234,6 +1246,7 @@ impl Array {
         // 5. Let k be 1.
         // 6. Repeat, while k < len,
         for k in 1..len {
+            context.check_interrupt_every(k)?;
             // a. Let from be ! ToString(𝔽(k)).
             let from = k;
             // b. Let to be ! ToString(𝔽(k - 1)).
@@ -1295,6 +1308,7 @@ impl Array {
             let mut k = len;
             // c. Repeat, while k > 0,
             while k > 0 {
+                context.check_interrupt_every(k)?;
                 // i. Let from be ! ToString(𝔽(k - 1)).
                 let from = k - 1;
                 // ii. Let to be ! ToString(𝔽(k + argCount - 1)).
@@ -1361,6 +1375,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt_every(k)?;
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let kPresent be ? HasProperty(O, Pk).
             // c. If kPresent is true, then
@@ -1414,6 +1429,7 @@ impl Array {
         // 5. Let k be 0.
         // 6. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt_every(k)?;
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let k_present be ? HasProperty(O, Pk).
             // c. If k_present is true, then
@@ -1489,6 +1505,7 @@ impl Array {
 
         // 10. Repeat, while k < len,
         while k < len {
+            context.check_interrupt_every(k.unsigned_abs())?;
             // a. Let kPresent be ? HasProperty(O, ! ToString(𝔽(k))).
             // b. If kPresent is true, then
             // b.i. Let elementK be ? Get(O, ! ToString(𝔽(k))).
@@ -1563,6 +1580,7 @@ impl Array {
 
         // 8. Repeat, while k ≥ 0,
         while k >= 0 {
+            context.check_interrupt_every(k.unsigned_abs())?;
             // a. Let kPresent be ? HasProperty(O, ! ToString(𝔽(k))).
             // b. If kPresent is true, then
             // b.i. Let elementK be ? Get(O, ! ToString(𝔽(k))).
@@ -1876,6 +1894,7 @@ impl Array {
 
         // 6. Repeat, while R(sourceIndex) < sourceLen
         while source_index < source_len {
+            context.check_interrupt_every(source_index)?;
             // a. Let P be ToString(sourceIndex)
             let p = source_index;
 
@@ -1992,6 +2011,7 @@ impl Array {
 
         // 11. Repeat, while k < final,
         while k < final_ {
+            context.check_interrupt_every(k)?;
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Perform ? Set(O, Pk, value, true).
@@ -2063,6 +2083,7 @@ impl Array {
 
         // 10. Repeat, while k < len,
         while k < len {
+            context.check_interrupt_every(k.unsigned_abs())?;
             // a. Let elementK be ? Get(O, ! ToString(𝔽(k))).
             let element_k = o.get(k, context)?;
             // b. If SameValueZero(searchElement, elementK) is true, return true.
@@ -2123,6 +2144,7 @@ impl Array {
         let mut n: u64 = 0;
         // 14. Repeat, while k < final,
         while k < final_ {
+            context.check_interrupt_every(k)?;
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -2174,11 +2196,12 @@ impl Array {
         let separator = js_string!(",");
 
         // 4. Let R be the empty String.
-        let mut r = Vec::with_capacity(len as usize + len.saturating_sub(1) as usize);
+        let mut r = Vec::with_capacity((len.min(PREALLOCATED) * 2) as usize);
 
         // 5. Let k be 0.
         // 6. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt_every(k)?;
             // a. If k > 0, then
             if k > 0 {
                 // i. Set R to the string-concatenation of R and separator.
@@ -2300,6 +2323,7 @@ impl Array {
         // 13. Let k be 0.
         // 14. Repeat, while k < actualDeleteCount,
         for k in 0..actual_delete_count {
+            context.check_interrupt_every(k)?;
             // a. Let from be ! ToString(𝔽(actualStart + k)).
             // b. If ? HasProperty(O, from) is true, then
             // b.i. Let fromValue be ? Get(O, from).
@@ -2322,6 +2346,7 @@ impl Array {
                 // a. Set k to actualStart.
                 // b. Repeat, while k < (len - actualDeleteCount),
                 for k in actual_start..(len - actual_delete_count) {
+                    context.check_interrupt_every(k)?;
                     // i. Let from be ! ToString(𝔽(k + actualDeleteCount)).
                     let from = k + actual_delete_count;
 
@@ -2344,6 +2369,7 @@ impl Array {
                 // c. Set k to len.
                 // d. Repeat, while k > (len - actualDeleteCount + itemCount),
                 for k in ((len - actual_delete_count + item_count)..len).rev() {
+                    context.check_interrupt_every(k)?;
                     // i. Perform ? DeletePropertyOrThrow(O, ! ToString(𝔽(k - 1))).
                     o.delete_property_or_throw(k, context)?;
 
@@ -2355,6 +2381,7 @@ impl Array {
                 // a. Set k to (len - actualDeleteCount).
                 // b. Repeat, while k > actualStart,
                 for k in (actual_start..len - actual_delete_count).rev() {
+                    context.check_interrupt_every(k)?;
                     // i. Let from be ! ToString(𝔽(k + actualDeleteCount - 1)).
                     let from = k + actual_delete_count;
 
@@ -2438,6 +2465,7 @@ impl Array {
         let mut i = 0;
         // 16. Repeat, while i < actualStart,
         while i < actual_start {
+            context.check_interrupt_every(i)?;
             //     a. Let Pi be ! ToString(𝔽(i)).
             //     b. Let iValue be ? Get(O, Pi).
             let value = o.get(i, context)?;
@@ -2466,6 +2494,7 @@ impl Array {
 
         // 18. Repeat, while i < newLen,
         while i < new_len {
+            context.check_interrupt_every(i)?;
             //     a. Let Pi be ! ToString(𝔽(i)).
             //     b. Let from be ! ToString(𝔽(r)).
             //     c. Let fromValue be ? Get(O, from).
@@ -2521,6 +2550,7 @@ impl Array {
         let mut to = 0u32;
         // 7. Repeat, while k < len,
         for idx in 0..length {
+            context.check_interrupt_every(idx)?;
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let kPresent be ? HasProperty(O, Pk).
             // c. If kPresent is true, then
@@ -2577,6 +2607,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt_every(k)?;
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let kPresent be ? HasProperty(O, Pk).
             // c. If kPresent is true, then
@@ -2613,11 +2644,12 @@ impl Array {
     {
         // 1. Let items be a new empty List.
         // doesn't matter if it clamps since it's just a best-effort optimization
-        let mut items = Vec::with_capacity(len as usize);
+        let mut items = Vec::with_capacity(len.min(PREALLOCATED) as usize);
 
         // 2. Let k be 0.
         // 3. Repeat, while k < len,
         for i in 0..len {
+            context.check_interrupt_every(i)?;
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. If holes is skip-holes, then
             let read = if skip_holes {
@@ -2640,18 +2672,14 @@ impl Array {
             // e. Set k to k + 1.
         }
         // 4. Sort items using an implementation-defined sequence of calls to SortCompare. If any such call returns an abrupt completion, stop before performing any further calls to SortCompare and return that Completion Record.
-        let mut sort_err = Ok(());
-        items.sort_by(|x, y| {
-            if sort_err.is_ok() {
-                sort_compare(x, y, context).unwrap_or_else(|err| {
-                    sort_err = Err(err);
-                    Ordering::Equal
-                })
-            } else {
-                Ordering::Equal
-            }
-        });
-        sort_err?;
+        let mut comparisons = 0;
+        let order = merge_sort::sorted_positions(items.len(), |x, y| {
+            comparisons += 1;
+            // The host may have asked to stop: the default comparison is all in Rust.
+            context.check_interrupt_every(comparisons)?;
+            sort_compare(&items[x], &items[y], context)
+        })?;
+        let items = order.into_iter().map(|i| items[i].clone()).collect();
 
         // 5. Return items.
         Ok(items)
@@ -2717,6 +2745,7 @@ impl Array {
         //    are deleted to preserve the number of holes that were detected and excluded from the sort.
         // 10. Repeat, while j < len,
         for j in sorted_len..len {
+            context.check_interrupt_every(j)?;
             // a. Perform ? DeletePropertyOrThrow(obj, ! ToString(𝔽(j))).
             obj.delete_property_or_throw(j, context)?;
 
@@ -2830,6 +2859,7 @@ impl Array {
             let mut k_present = false;
             // b. Repeat, while kPresent is false and k < len,
             while !k_present && k < len {
+                context.check_interrupt_every(k)?;
                 // i. Let Pk be ! ToString(𝔽(k)).
                 let pk = k;
                 // ii. Set kPresent to ? HasProperty(O, Pk).
@@ -2854,6 +2884,7 @@ impl Array {
 
         // 9. Repeat, while k < len,
         while k < len {
+            context.check_interrupt_every(k)?;
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -2924,6 +2955,7 @@ impl Array {
             let mut k_present = false;
             // b. Repeat, while kPresent is false and k ≥ 0,
             while !k_present && k >= 0 {
+                context.check_interrupt_every(k.unsigned_abs())?;
                 // i. Let Pk be ! ToString(𝔽(k)).
                 let pk = k;
                 // ii. Set kPresent to ? HasProperty(O, Pk).
@@ -2948,6 +2980,7 @@ impl Array {
 
         // 9. Repeat, while k ≥ 0,
         while k >= 0 {
+            context.check_interrupt_every(k.unsigned_abs())?;
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -3029,6 +3062,7 @@ impl Array {
 
         // 18. Repeat, while count > 0,
         while count > 0 {
+            context.check_interrupt_every(count.unsigned_abs())?;
             // a. Let fromKey be ! ToString(𝔽(from)).
             let from_key = from;
 
@@ -3175,6 +3209,7 @@ impl Array {
         // 8. Let k be 0.
         // 9. Repeat, while k < len,
         for k in 0..len {
+            context.check_interrupt_every(k)?;
             // a. Let Pk be ! ToString(𝔽(k)).
             let from_value = if k == actual_index {
                 // b. If k is actualIndex, let fromValue be value.

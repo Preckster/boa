@@ -1186,21 +1186,30 @@ impl RegExp {
         }
 
         // 13.c. Let r be matcher(input, inputIndex).
+        let stop = &context.vm.interrupt;
         let r: Option<regress::Match> = match (full_unicode, input.as_str().variant()) {
             (true | false, JsStrVariant::Latin1(units)) => {
                 // TODO: Currently regress does not support latin1 encoding.
                 let input = context.regexp_cache.wide(input, units);
 
                 // NOTE: We can use the faster ucs2 variant since there will never be two byte unicode.
-                matcher.find_from_ucs2(&input, last_index as usize).next()
+                matcher
+                    .find_from_ucs2(&input, last_index as usize)
+                    .stop_on(stop)
+                    .next()
             }
-            (true, JsStrVariant::Utf16(input)) => {
-                matcher.find_from_utf16(input, last_index as usize).next()
-            }
-            (false, JsStrVariant::Utf16(input)) => {
-                matcher.find_from_ucs2(input, last_index as usize).next()
-            }
+            (true, JsStrVariant::Utf16(input)) => matcher
+                .find_from_utf16(input, last_index as usize)
+                .stop_on(stop)
+                .next(),
+            (false, JsStrVariant::Utf16(input)) => matcher
+                .find_from_ucs2(input, last_index as usize)
+                .stop_on(stop)
+                .next(),
         };
+
+        // A search that was stopped says nothing: not even that there is no match.
+        context.check_interrupt()?;
 
         let Some(match_value) = r else {
             // d. If r is failure, then

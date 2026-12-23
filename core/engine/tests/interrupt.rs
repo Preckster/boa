@@ -1,0 +1,229 @@
+//! The host stops a running script with [`Context::interrupt_flag`].
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use boa_engine::{
+    Context, JsError, JsResult, JsValue, NativeFunction, Source, error::EngineError,
+    error::RuntimeLimitError, js_string,
+};
+
+/// How long after the request a script may still run. Generous: the machines that test are loaded.
+const SOON: Duration = Duration::from_secs(5);
+
+fn interrupted(error: &JsError) -> bool {
+    matches!(
+        error.as_engine(),
+        Some(EngineError::RuntimeLimit(RuntimeLimitError::Interrupted))
+    )
+}
+
+fn run(context: &mut Context, script: &str) -> Result<JsValue, JsError> {
+    context.eval(Source::from_bytes(script))
+}
+
+/// Runs `script` after `setup`, asks from another thread that it stops, and checks that it does,
+/// that no `catch` or `finally` ran, and that the context goes on.
+fn stops(setup: &str, script: &str) {
+    let mut context = Context::default();
+    // A loop of the setup must not count against anything later.
+    run(&mut context, setup).expect("the setup runs");
+    run(&mut context, "var ran = '';").expect("runs");
+
+    let flag = context.interrupt_flag();
+    let asked = Arc::new(AtomicBool::new(false));
+    let host = thread::spawn({
+        let asked = asked.clone();
+        move || {
+            thread::sleep(Duration::from_millis(100));
+            asked.store(true, Ordering::SeqCst);
+            flag.store(true, Ordering::SeqCst);
+        }
+    });
+
+    let started = Instant::now();
+    let result = run(
+        &mut context,
+        &format!("try {{ {script} }} catch (e) {{ ran += 'catch ' + e }} finally {{ ran += 'finally' }}"),
+    );
+    let took = started.elapsed();
+    host.join().expect("the thread ends");
+
+    let error = result.expect_err(script);
+    assert!(interrupted(&error), "{script}: {error}");
+    assert!(asked.load(Ordering::SeqCst), "{script} ended by itself");
+    assert!(took < SOON, "{script} went on for {took:?}");
+
+    context.interrupt_flag().store(false, Ordering::SeqCst);
+    let after = run(&mut context, "ran + [1, 2].map(x => x * 2)").expect(script);
+    assert_eq!(after.to_string(&mut context).expect("a string"), "2,4", "{script}");
+}
+
+#[test]
+fn loops() {
+    stops("", "for (;;) {}");
+    stops("", "while (true) { continue; }");
+    stops("", "do {} while (true)");
+    stops("", "a: for (;;) { for (;;) { continue a; } }");
+    stops("", "for (let i = 0; ; i++) { let f = () => i; }");
+    stops(
+        "var endless = { [Symbol.iterator]() { return { next: () => ({}) } } };",
+        "for (const x of endless) {}",
+    );
+}
+
+#[test]
+fn calls_without_a_loop() {
+    // Every level calls twice: it would run for longer than the universe.
+    stops("function f(n) { if (n) { f(n - 1); f(n - 1) } }", "f(200)");
+}
+
+#[test]
+fn inside_functions_that_catch() {
+    stops(
+        "function f() { try { for (;;) {} } catch (e) { ran += 'inner catch' } finally { ran += 'inner finally' } }",
+        "f()",
+    );
+    stops("function* g() { try { for (;;) {} } finally { ran += 'g' } }", "g().next()");
+    stops("", "[1].forEach(function () { for (;;) {} })");
+    stops("", "new Promise(() => { for (;;) {} })");
+    stops("", "(async () => { for (;;) {} })()");
+}
+
+#[test]
+fn regular_expressions() {
+    let long = "var long = 'ab'.repeat(100000);";
+    // Backtracking from each start position: minutes.
+    stops(long, "/(?:a|b)*c/.test(long)");
+    stops(long, "/(?:a|b)*c/.exec(long + '\u{100}')");
+    stops(long, "/(?:a|b)*c/u.exec(long + '\u{1F600}')");
+    // Exponential from one start position.
+    stops("var a = 'a'.repeat(64) + 'b';", "/^(a|a)*$/.test(a)");
+    stops("var a = 'a'.repeat(64) + 'b';", "/(?=^(a|a)*$)/.test(a)");
+    stops("var a = 'a'.repeat(64) + 'b';", "/^(?!(a|a)*$)x/.test(a)");
+    // A loop of empty matches never backtracks.
+    stops("", "/(?:^){4000000000}/.test('')");
+    stops(long, "long.replace(/(?:a|b)*c/g, '')");
+    stops(long, "long.split(/(?:a|b)*c/)");
+}
+
+#[test]
+fn a_stopped_search_is_not_a_failed_one() {
+    // `exec` reads `lastIndex` itself, so the flag is set after the check of its call.
+    let mut context = with_stop(
+        "var r = /(?:a|b)*c/g; var last = { valueOf: stop }; r.lastIndex = last;
+         var s = 'ab'.repeat(1000);",
+    );
+    let error = run(&mut context, "r.exec(s)").expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+    context.interrupt_flag().store(false, Ordering::SeqCst);
+    // A failed search would have set it to 0.
+    let kept = run(&mut context, "r.lastIndex === last").expect("runs");
+    assert_eq!(kept.as_boolean(), Some(true));
+}
+
+#[test]
+fn long_loops_of_built_ins() {
+    let huge = "var huge = { length: 2 ** 53 - 1 };";
+    for method in [
+        "indexOf", "lastIndexOf", "includes", "join", "reverse", "fill", "copyWithin",
+    ] {
+        let argument = if method == "copyWithin" { "0, 1" } else { "1" };
+        stops(huge, &format!("Array.prototype.{method}.call(huge, {argument})"));
+    }
+    stops(huge, "Array.prototype.unshift.call({ length: 2 ** 52 }, 1)");
+    stops(huge, "Array.prototype.forEach.call(huge, x => x)");
+    stops(huge, "Array.prototype.reduce.call(huge, x => x)");
+    stops(huge, "Array.prototype.reduceRight.call(huge, x => x)");
+    // `Array.from` refuses a longer one before its loop.
+    stops("", "Array.from({ length: 2 ** 32 - 1 })");
+    stops(huge, "Array.prototype.toLocaleString.call(huge)");
+    stops(huge, "Array.prototype.sort.call(huge)");
+    stops("var sparse = []; sparse.length = 2 ** 32 - 1;", "JSON.stringify(sparse)");
+    stops(huge, "[...Array.prototype.values.call(huge)]");
+    stops("", "Math.max.apply(null, { length: 2 ** 32 })");
+}
+
+#[test]
+fn sort() {
+    let numbers = "var numbers = Array.from({ length: 3000000 }, (_, i) => (i * 7919) % 3000017);";
+    stops(numbers, "for (;;) { numbers.slice().sort() }");
+    stops(numbers, "numbers.sort((a, b) => { for (let i = 0; i < 100; i++) {} return a - b })");
+}
+
+#[test]
+fn repeat_and_json() {
+    stops("", "for (;;) { 'x'.repeat(100000000) }");
+    stops(
+        "var text = '[' + '1,'.repeat(3000000) + '1]';",
+        "for (;;) { JSON.parse(text) }",
+    );
+}
+
+/// A context with a `stop()` that sets the flag. A built-in that calls it while it reads its
+/// arguments is past the check of its own call, so only its loop can notice.
+fn with_stop(setup: &str) -> Context {
+    fn stop(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        context.interrupt_flag().store(true, Ordering::SeqCst);
+        Ok(0.into())
+    }
+    let mut context = Context::default();
+    context
+        .register_global_callable(js_string!("stop"), 0, NativeFunction::from_fn_ptr(stop))
+        .expect("registers");
+    run(&mut context, setup).expect("the setup runs");
+    context
+}
+
+#[test]
+fn built_ins_notice_by_themselves() {
+    let setup = "var numbers = Array.from({ length: 5000 }, (_, i) => i);
+        var sortable = numbers.slice();
+        Object.defineProperty(sortable, 4999, { get: stop, set() {} });
+        var text = '[' + '1,'.repeat(5000) + '1]';";
+    for script in [
+        "numbers.indexOf(-1, { valueOf: stop })",
+        "numbers.join({ toString: stop })",
+        // The last element is read after the last check of the loop that reads them.
+        "sortable.sort()",
+        "new Int32Array(5000).indexOf(1, { valueOf: stop })",
+        "JSON.parse({ toString() { stop(); return text } })",
+        "'x'.repeat({ valueOf() { stop(); return 5000 } })",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+}
+
+#[test]
+fn the_host_may_bring_its_own_flag() {
+    let flag = Arc::new(AtomicBool::new(true));
+    let mut context = Context::default();
+    context.set_interrupt_flag(flag.clone());
+    let error = run(&mut context, "for (;;) {}").expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+    flag.store(false, Ordering::SeqCst);
+    run(&mut context, "for (let i = 0; i < 10; i++) {}").expect("runs");
+}
+
+#[test]
+fn modules_and_jobs() {
+    let mut context = Context::default();
+    run(
+        &mut context,
+        "var ran = ''; function again() { Promise.resolve().then(again) } again();",
+    )
+    .expect("runs");
+    context.interrupt_flag().store(true, Ordering::SeqCst);
+    let error = context.run_jobs().expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+    context.interrupt_flag().store(false, Ordering::SeqCst);
+}

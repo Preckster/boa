@@ -19,6 +19,11 @@ use crate::util::DebugCheckIndex;
 #[cfg(not(feature = "std"))]
 use alloc::vec::Vec;
 use core::ops::Range;
+use core::sync::atomic::{AtomicBool, Ordering};
+
+/// How many steps a search takes between two looks at its stop flag. A step is a backtrack, an
+/// iteration of a loop or a new start position, and may itself scan the whole text.
+const STEPS_BETWEEN_LOOKS: u32 = 256;
 
 #[derive(Clone, Debug)]
 enum BacktrackInsn<Input: InputIndexer> {
@@ -73,6 +78,12 @@ pub(crate) struct MatchAttempter<'a, Input: InputIndexer> {
     re: &'a CompiledRegex,
     bts: Vec<BacktrackInsn<Input>>,
     s: State<Input::Position>,
+    /// Set by another thread to end a search (a change of the Boa fork).
+    stop: Option<&'a AtomicBool>,
+    /// Steps since `stop` was last read.
+    ticks: u32,
+    /// `stop` was seen set. It stays so, whatever the flag does later.
+    stopped: bool,
 }
 
 impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
@@ -80,6 +91,9 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         Self {
             re,
             bts: vec![BacktrackInsn::Exhausted],
+            stop: None,
+            ticks: 0,
+            stopped: false,
             s: State {
                 loops: vec![LoopData::new(entry); re.loops as usize],
                 groups: vec![GroupData::new(); re.groups as usize],
@@ -103,6 +117,23 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         }
     }
 
+    pub(crate) fn set_stop(&mut self, stop: &'a AtomicBool) {
+        self.stop = Some(stop);
+        // Read the flag at the first step.
+        self.ticks = STEPS_BETWEEN_LOOKS - 1;
+    }
+
+    /// Counts a step, and every so often looks at the flag. Returns whether to give up.
+    #[inline(always)]
+    fn step(&mut self) -> bool {
+        self.ticks += 1;
+        if self.ticks >= STEPS_BETWEEN_LOOKS {
+            self.ticks = 0;
+            self.stopped |= self.stop.is_some_and(|stop| stop.load(Ordering::Relaxed));
+        }
+        self.stopped
+    }
+
     fn prepare_to_enter_loop(
         bts: &mut Vec<BacktrackInsn<Input>>,
         pos: Input::Position,
@@ -123,6 +154,11 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         pos: Input::Position,
         ip: IP,
     ) -> Option<IP> {
+        // A loop of empty matches goes forward without ever backtracking.
+        if self.step() {
+            return None;
+        }
+
         let loop_data = &mut self.s.loops[loop_fields.loop_id as usize];
         let iteration = loop_data.iters;
 
@@ -499,6 +535,11 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
         pos: &mut Input::Position,
         _dir: Dir,
     ) -> bool {
+        if self.step() {
+            // Leave the stack as after an exhausted search.
+            self.bts.truncate(1);
+            return false;
+        }
         loop {
             // We always have a single Exhausted instruction backstopping our stack,
             // so we do not need to check for empty bts.
@@ -1071,6 +1112,10 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
     ) -> Option<Match> {
         let inp = self.input;
         loop {
+            if self.matcher.step() {
+                return None;
+            }
+
             // Find the next start location, or None if none.
             // Don't try this unless CODE_UNITS_ARE_BYTES - i.e. don't do byte searches
             // on UTF-16 or UCS2.
@@ -1154,5 +1199,11 @@ impl<'r, 't> exec::Executor<'r, 't> for BacktrackExecutor<'r, AsciiInput<'t>> {
             input,
             matcher: MatchAttempter::new(re, input.left_end()),
         }
+    }
+}
+
+impl<'r, Input: InputIndexer> BacktrackExecutor<'r, Input> {
+    pub(crate) fn set_stop(&mut self, stop: &'r AtomicBool) {
+        self.matcher.set_stop(stop);
     }
 }

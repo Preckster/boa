@@ -54,3 +54,16 @@ impl<Producer: MatchProducer> Iterator for Matches<Producer> {
         self.mp.next_match(pos, &mut self.position)
     }
 }
+
+impl<'r, Input: crate::indexing::InputIndexer>
+    Matches<crate::classicalbacktrack::BacktrackExecutor<'r, Input>>
+{
+    /// Gives up the search soon after `stop` is set, which any thread may do. The iterator then
+    /// yields `None`, or in rare cases (inside a negative lookaround) a match that means nothing:
+    /// the caller must read the flag before it uses the result. (A change of the Boa fork.)
+    #[must_use]
+    pub fn stop_on(mut self, stop: &'r core::sync::atomic::AtomicBool) -> Self {
+        self.mp.set_stop(stop);
+        self
+    }
+}
