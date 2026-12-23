@@ -10,15 +10,17 @@ use boa_ast::{
 
 enum TryVariant<'a> {
     Catch(&'a Catch),
-    Finally((&'a Finally, Register, Register)),
-    CatchFinally((&'a Catch, &'a Finally, Register, Register)),
+    Finally((&'a Finally, Register, Register, Register)),
+    CatchFinally((&'a Catch, &'a Finally, Register, Register, Register)),
 }
 
 impl TryVariant<'_> {
     fn finally_re_throw_register(&self) -> Option<(&Register, &Register)> {
         match self {
             TryVariant::Catch(_) => None,
-            TryVariant::Finally((_, f, i)) | TryVariant::CatchFinally((_, _, f, i)) => Some((f, i)),
+            TryVariant::Finally((_, f, i, _)) | TryVariant::CatchFinally((_, _, f, i, _)) => {
+                Some((f, i))
+            }
         }
     }
 }
@@ -34,12 +36,20 @@ impl ByteCompiler<'_> {
                 self.bytecode.emit_store_true(finally_re_throw.variable());
                 self.bytecode.emit_store_zero(finally_jump_index.variable());
 
+                let finally_return_value = self.register_allocator.alloc();
                 self.push_try_with_finally_control_info(
                     &finally_re_throw,
                     &finally_jump_index,
+                    &finally_return_value,
                     use_expr,
                 );
-                TryVariant::CatchFinally((catch, finally, finally_re_throw, finally_jump_index))
+                TryVariant::CatchFinally((
+                    catch,
+                    finally,
+                    finally_re_throw,
+                    finally_jump_index,
+                    finally_return_value,
+                ))
             }
             (Some(catch), None) => TryVariant::Catch(catch),
             (None, Some(finally)) => {
@@ -49,12 +59,19 @@ impl ByteCompiler<'_> {
                 self.bytecode.emit_store_true(finally_re_throw.variable());
                 self.bytecode.emit_store_zero(finally_jump_index.variable());
 
+                let finally_return_value = self.register_allocator.alloc();
                 self.push_try_with_finally_control_info(
                     &finally_re_throw,
                     &finally_jump_index,
+                    &finally_return_value,
                     use_expr,
                 );
-                TryVariant::Finally((finally, finally_re_throw, finally_jump_index))
+                TryVariant::Finally((
+                    finally,
+                    finally_re_throw,
+                    finally_jump_index,
+                    finally_return_value,
+                ))
             }
             (None, None) => unreachable!("try statement must have either catch or finally"),
         };
@@ -80,7 +97,13 @@ impl ByteCompiler<'_> {
                 self.register_allocator.dealloc(error);
                 self.patch_jump(finally);
             }
-            TryVariant::CatchFinally((c, f, finally_re_throw, finally_jump_index)) => {
+            TryVariant::CatchFinally((
+                c,
+                f,
+                finally_re_throw,
+                finally_jump_index,
+                return_value,
+            )) => {
                 let catch_handler = self.push_handler();
                 let error = self.register_allocator.alloc();
                 self.bytecode.emit_exception(error.variable());
@@ -99,16 +122,27 @@ impl ByteCompiler<'_> {
                     .last_mut()
                     .expect("there should be a try block")
                     .flags |= JumpControlInfoFlags::IN_FINALLY;
+                // The finally block can throw and catch exceptions of its own, so the one
+                // that waits for the end of the block is kept in a register.
+                let has_exception = self.register_allocator.alloc();
+                self.bytecode
+                    .emit_maybe_exception(has_exception.variable(), error.variable());
                 self.compile_finally_stmt(f);
-                self.register_allocator.dealloc(error);
                 let do_not_throw_exit = self.jump_if_false(&finally_re_throw);
+                // No exception means that `return()` was called on a generator.
+                let is_generator_exit = self.jump_if_false(&has_exception);
+                self.bytecode.emit_throw(error.variable());
+                self.patch_jump(is_generator_exit);
                 self.bytecode.emit_re_throw();
                 self.patch_jump(do_not_throw_exit);
+                self.register_allocator.dealloc(has_exception);
+                self.register_allocator.dealloc(error);
                 self.pop_try_with_finally_control_info(finally_start);
                 self.register_allocator.dealloc(finally_re_throw);
                 self.register_allocator.dealloc(finally_jump_index);
+                self.register_allocator.dealloc(return_value);
             }
-            TryVariant::Finally((f, finally_re_throw, finally_jump_index))
+            TryVariant::Finally((f, finally_re_throw, finally_jump_index, return_value))
                 if self.is_generator() =>
             {
                 let catch_handler = self.push_handler();
@@ -150,8 +184,9 @@ impl ByteCompiler<'_> {
                 self.pop_try_with_finally_control_info(finally_start);
                 self.register_allocator.dealloc(finally_re_throw);
                 self.register_allocator.dealloc(finally_jump_index);
+                self.register_allocator.dealloc(return_value);
             }
-            TryVariant::Finally((f, finally_re_throw, finally_jump_index)) => {
+            TryVariant::Finally((f, finally_re_throw, finally_jump_index, return_value)) => {
                 let catch_handler = self.push_handler();
                 let error = self.register_allocator.alloc();
                 self.bytecode.emit_exception(error.variable());
@@ -176,6 +211,7 @@ impl ByteCompiler<'_> {
                 self.pop_try_with_finally_control_info(finally_start);
                 self.register_allocator.dealloc(finally_re_throw);
                 self.register_allocator.dealloc(finally_jump_index);
+                self.register_allocator.dealloc(return_value);
             }
         }
     }
