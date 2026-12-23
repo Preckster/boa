@@ -23,10 +23,21 @@ pub(crate) struct FunctionEnvironment {
 impl FunctionEnvironment {
     /// Creates a new `FunctionEnvironment`.
     pub(crate) fn new(bindings_count: u32, slots: FunctionSlots, scope: Scope) -> Self {
+        // The bindings that a direct `eval` added to the scope in an earlier call do not exist
+        // here until the `eval` runs again.
+        let count = bindings_count as usize;
+        let first_eval = scope
+            .first_eval_binding()
+            .map_or(count, |first| (first as usize).min(count));
+        let mut deleted = Vec::new();
+        if first_eval < count {
+            deleted.resize(first_eval, false);
+            deleted.resize(count, true);
+        }
         Self {
-            bindings: GcRefCell::new(vec![None; bindings_count as usize]),
-            own_bindings: bindings_count,
-            deleted_bindings: RefCell::default(),
+            bindings: GcRefCell::new(vec![None; count]),
+            own_bindings: first_eval as u32,
+            deleted_bindings: RefCell::new(deleted),
             slots,
             scope,
         }
@@ -65,8 +76,14 @@ impl FunctionEnvironment {
     pub(crate) fn extend_from_compile(&self) {
         let compile_bindings_len = self.scope.num_bindings() as usize;
         let mut bindings = self.bindings.borrow_mut();
-        if bindings.len() < compile_bindings_len {
+        let bindings_len = bindings.len();
+        if bindings_len < compile_bindings_len {
             bindings.resize(compile_bindings_len, None);
+
+            // The new ones do not exist until the `eval` declares them.
+            let mut deleted = self.deleted_bindings.borrow_mut();
+            deleted.resize(bindings_len, false);
+            deleted.resize(compile_bindings_len, true);
         }
     }
 
