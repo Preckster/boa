@@ -8,6 +8,37 @@ use crate::{
 };
 use time::{OffsetDateTime, UtcOffset};
 
+/// What asks to compile a string, the `compilationType` of [`HostEnsureCanCompileStrings`][spec].
+///
+/// [spec]: https://tc39.es/ecma262/#sec-hostensurecancompilestrings
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompilationType {
+    /// `eval(x)` called directly.
+    DirectEval,
+    /// `eval` called in any other way.
+    IndirectEval,
+    /// The `Function`, `AsyncFunction`, `GeneratorFunction` or `AsyncGeneratorFunction` constructor.
+    Function,
+}
+
+/// The strings that script asks to compile, as [`HostHooks::ensure_can_compile_strings`] is given them.
+#[derive(Debug, Clone, Copy)]
+pub struct CompileStrings<'a> {
+    /// What asks.
+    pub compilation_type: CompilationType,
+    /// The parameters of a constructor, as strings; none for `eval`.
+    pub parameter_strings: &'a [JsString],
+    /// The body of a constructor, or the text given to `eval`.
+    pub body_string: &'a JsString,
+    /// The whole source text: `function anonymous(a,b\n) {\nbody\n}` for a constructor, and the body for `eval`.
+    pub code_string: &'a JsString,
+    /// The parameters of a constructor, as script passed them; none for `eval`.
+    pub parameter_args: &'a [JsValue],
+    /// The body as script passed it: the last argument of a constructor (`undefined` if it has none), or the
+    /// argument of `eval`.
+    pub body_arg: &'a JsValue,
+}
+
 /// [`Host Hooks`] customizable by the host code or engine.
 ///
 /// Every hook contains on its `Requirements` section the spec requirements
@@ -21,7 +52,7 @@ use time::{OffsetDateTime, UtcOffset};
 /// ```
 /// use boa_engine::{
 ///     JsNativeError, JsResult, JsString, Source,
-///     context::{Context, ContextBuilder, HostHooks},
+///     context::{CompileStrings, Context, ContextBuilder, HostHooks},
 ///     realm::Realm,
 /// };
 /// use std::rc::Rc;
@@ -32,9 +63,7 @@ use time::{OffsetDateTime, UtcOffset};
 ///     fn ensure_can_compile_strings(
 ///         &self,
 ///         _realm: Realm,
-///         _parameters: &[JsString],
-///         _body: &JsString,
-///         _direct: bool,
+///         _strings: &CompileStrings<'_>,
 ///         _context: &mut Context,
 ///     ) -> JsResult<()> {
 ///         Err(JsNativeError::typ()
@@ -112,7 +141,8 @@ pub trait HostHooks {
         // The default implementation of HostPromiseRejectionTracker is to return unused.
     }
 
-    /// [`HostEnsureCanCompileStrings ( calleeRealm, parameterStrings, bodyString, direct )`][spec]
+    /// [`HostEnsureCanCompileStrings ( calleeRealm, parameterStrings, bodyString, codeString,
+    /// compilationType, parameterArgs, bodyArg )`][spec]
     ///
     /// # Requirements
     ///
@@ -123,13 +153,21 @@ pub trait HostHooks {
     fn ensure_can_compile_strings(
         &self,
         _realm: Realm,
-        _parameters: &[JsString],
-        _body: &JsString,
-        _direct: bool,
+        _strings: &CompileStrings<'_>,
         _context: &mut Context,
     ) -> JsResult<()> {
         // The default implementation of HostEnsureCanCompileStrings is to return NormalCompletion(unused).
         Ok(())
+    }
+
+    /// [`HostGetCodeForEval ( argument )`][spec]
+    ///
+    /// The text that `eval` compiles when it is given an object. `None` is the specification's `no-code`: `eval`
+    /// then returns the object as it is.
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-hostgetcodeforeval
+    fn get_code_for_eval(&self, _argument: &JsObject, _context: &mut Context) -> Option<JsString> {
+        None
     }
 
     /// [`HostHasSourceTextAvailable ( func )`][spec]
