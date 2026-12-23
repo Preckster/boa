@@ -1,5 +1,6 @@
 //! What the host is told when script asks to compile a string, and what it can answer (the hooks
 //! `ensure_can_compile_strings` and `get_code_for_eval`).
+#![allow(unused_crate_dependencies)]
 
 use std::{cell::RefCell, rc::Rc};
 
