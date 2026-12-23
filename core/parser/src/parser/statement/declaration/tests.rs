@@ -1,7 +1,7 @@
 use crate::parser::tests::{check_invalid_script, check_module_parser, check_script_parser};
 use crate::{Parser, Source};
 use boa_ast::{
-    Declaration, ModuleItem, Span, Statement,
+    Declaration, Expression, ModuleItem, Span, Statement, StatementListItem,
     declaration::{
         ExportDeclaration, ExportSpecifier, ImportAttribute, ImportDeclaration, ImportKind,
         LexicalDeclaration, ModuleSpecifier, ReExportKind, VarDeclaration, Variable,
@@ -804,10 +804,21 @@ fn using_no_destructuring_object() {
     check_invalid_script("using {x, y} = resource;");
 }
 
-/// Checks that destructuring patterns are rejected for `using` declarations.
+/// Checks that `using` declares no array pattern: with a `[` after it `using` is a name, and this
+/// is an assignment to a member of it.
 #[test]
 fn using_no_destructuring_array() {
-    check_invalid_script("using [a, b] = resource;");
+    let script = Parser::new(Source::from_bytes("using [a, b] = resource;"))
+        .parse_script(
+            &boa_ast::scope::Scope::new_global(),
+            &mut Interner::default(),
+        )
+        .expect("an assignment");
+    assert!(matches!(
+        script.statements().statements(),
+        [StatementListItem::Statement(statement)]
+            if matches!(**statement, Statement::Expression(Expression::Assign(_)))
+    ));
 }
 
 /// Checks that destructuring patterns are rejected for `await using` declarations.
@@ -897,5 +908,18 @@ fn await_using_valid_identifiers() {
         result.is_ok(),
         "Failed to parse await using with multiple bindings: {:?}",
         result.err()
+    );
+}
+
+/// Checks that `export` takes no `using` that is written with an escape.
+#[test]
+fn export_using_with_an_escape() {
+    assert!(
+        Parser::new(Source::from_bytes("export us\\u0069ng x = null;"))
+            .parse_module(
+                &boa_ast::scope::Scope::new_global(),
+                &mut Interner::default()
+            )
+            .is_err()
     );
 }

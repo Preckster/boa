@@ -9,7 +9,7 @@
 
 use crate::{
     Error,
-    lexer::{Error as LexError, Token, TokenKind},
+    lexer::{Error as LexError, InputElement, Token, TokenKind, token::ContainsEscapeSequence},
     parser::{
         AllowAwait, AllowIn, AllowYield, OrAbrupt, ParseResult, TokenParser,
         cursor::{Cursor, SemicolonResult},
@@ -78,7 +78,8 @@ where
         let tok = cursor.next(interner).or_abrupt()?;
 
         let lexical_declaration = match tok.kind() {
-            TokenKind::Keyword((Keyword::Const | Keyword::Let | Keyword::Using, true)) => {
+            TokenKind::Keyword((Keyword::Const | Keyword::Let, true))
+            | TokenKind::IdentifierName((Sym::USING, ContainsEscapeSequence(true))) => {
                 return Err(Error::general(
                     "Keyword must not contain escaped characters",
                     tok.span().start(),
@@ -100,14 +101,16 @@ where
                 self.loop_init,
             )
             .parse(cursor, interner)?,
-            TokenKind::Keyword((Keyword::Using, false)) => BindingList::new(
-                self.allow_in,
-                self.allow_yield,
-                self.allow_await,
-                DeclarationType::Using,
-                self.loop_init,
-            )
-            .parse(cursor, interner)?,
+            TokenKind::IdentifierName((Sym::USING, ContainsEscapeSequence(false))) => {
+                BindingList::new(
+                    self.allow_in,
+                    self.allow_yield,
+                    self.allow_await,
+                    DeclarationType::Using,
+                    self.loop_init,
+                )
+                .parse(cursor, interner)?
+            }
             TokenKind::Keyword((Keyword::Await, false)) => {
                 // Per spec: <https://arai-a.github.io/ecma262-compare/snapshot.html?pr=3000#prod-LexicalDeclaration>
                 // `await using` is only valid when [+Await] is true
@@ -131,7 +134,7 @@ where
                 }
 
                 // Check if this is `await using`
-                if matches!(next_tok.kind(), TokenKind::Keyword((Keyword::Using, false))) {
+                if is_using(next_tok) {
                     cursor.advance(interner); // consume 'using'
                     BindingList::new(
                         self.allow_in,
@@ -176,6 +179,55 @@ where
 
         Ok(lexical_declaration)
     }
+}
+
+/// Whether the token is the word `using`, written without escape sequences.
+fn is_using(token: &Token) -> bool {
+    matches!(
+        token.kind(),
+        TokenKind::IdentifierName((Sym::USING, ContainsEscapeSequence(false)))
+    )
+}
+
+/// Whether the `using` that is `at` places ahead starts a declaration: a name must follow it on the
+/// same line. In all other places it is an ordinary name (`using[a]`, `using = 1`, `using in a`).
+///
+/// `at` counts line terminators, like [`Cursor::peek_no_skip_line_term`].
+pub(in crate::parser) fn using_declares<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    at: usize,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    if !cursor
+        .peek_no_skip_line_term(at, interner)?
+        .is_some_and(is_using)
+    {
+        return Ok(false);
+    }
+    // Where `using` is a name, a `/` after it is a division.
+    cursor.set_goal(InputElement::Div);
+    Ok(cursor
+        .peek_no_skip_line_term(at + 1, interner)?
+        .is_some_and(|name| match name.kind() {
+            TokenKind::IdentifierName(_) => true,
+            TokenKind::Keyword((keyword, _)) => !keyword.to_sym().is_reserved_identifier(),
+            _ => false,
+        }))
+}
+
+/// Whether the next tokens are the start of an `await using` declaration. The first of them must be
+/// `await`.
+pub(in crate::parser) fn await_using_declares<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    // A line terminator before `await` takes a place in the buffer.
+    let await_at = usize::from(
+        cursor
+            .peek_is_line_terminator(0, interner)?
+            .unwrap_or(false),
+    );
+    using_declares(cursor, await_at + 1, interner)
 }
 
 /// Check if the given token is valid after the `let` keyword of a lexical declaration.
@@ -281,6 +333,12 @@ where
             }
 
             match cursor.peek_semicolon(interner)? {
+                // A line break ends the declaration only where no `,` follows it.
+                SemicolonResult::Found(Some(tk)) if tk.kind() == &TokenKind::LineTerminator => {
+                    if cursor.next_if(Punctuator::Comma, interner)?.is_none() {
+                        break;
+                    }
+                }
                 SemicolonResult::Found(_) => break,
                 SemicolonResult::NotFound(tk)
                     if tk.kind() == &TokenKind::Keyword((Keyword::Of, true))

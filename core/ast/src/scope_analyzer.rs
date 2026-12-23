@@ -7,9 +7,9 @@
 #[cfg(feature = "annex-b")]
 use crate::operations::annex_b_function_declarations_names;
 use crate::{
-    Declaration, Module, Script, StatementListItem,
+    Declaration, Expression, Module, Script, StatementListItem,
     declaration::{Binding, ExportDeclaration, LexicalDeclaration, VariableList},
-    expression::{Identifier, literal::ObjectMethodDefinition},
+    expression::{Call, Identifier, literal::ObjectMethodDefinition},
     function::{
         ArrowFunction, AsyncArrowFunction, AsyncFunctionDeclaration, AsyncFunctionExpression,
         AsyncGeneratorDeclaration, AsyncGeneratorExpression, ClassDeclaration, ClassElement,
@@ -28,7 +28,7 @@ use crate::{
         Block, Catch, ForInLoop, ForLoop, ForOfLoop, Switch, With,
         iteration::{ForLoopInitializer, IterableLoopInitializer},
     },
-    visitor::{NodeRef, NodeRefMut, VisitorMut},
+    visitor::{NodeRef, NodeRefMut, VisitWith, VisitorMut},
 };
 use boa_interner::{Interner, Sym};
 use rustc_hash::FxHashMap;
@@ -110,6 +110,17 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         self.scope
             .access_binding(&name, self.direct_eval || self.with);
         ControlFlow::Continue(())
+    }
+
+    fn visit_call_mut(&mut self, node: &'ast mut Call) -> ControlFlow<Self::BreakTy> {
+        // The text that a direct `eval` runs can name `arguments`, which no identifier in the
+        // tree shows. The name is looked up from here, so it reaches the function whose
+        // arguments object the text would read: through arrow functions, and not out of others.
+        if matches!(node.function().flatten(), Expression::Identifier(f) if f.sym() == Sym::EVAL) {
+            self.scope
+                .access_binding(&Sym::ARGUMENTS.to_js_string(self.interner), true);
+        }
+        node.visit_with_mut(self)
     }
 
     fn visit_block_mut(&mut self, node: &'ast mut Block) -> ControlFlow<Self::BreakTy> {
@@ -582,6 +593,15 @@ impl BindingEscapeAnalyzer<'_> {
         std::mem::swap(&mut self.scope, &mut scope);
         self.visit_function_body_mut(body)?;
         std::mem::swap(&mut self.scope, &mut scope);
+        // With parameter expressions a `var arguments` is a second binding, which starts with
+        // the value of the arguments object: the uses of the name in the body find only that one.
+        let arguments = Sym::ARGUMENTS.to_js_string(self.interner);
+        if let Some(var_scope) = &scopes.parameters_scope
+            && var_scope.get_binding(&arguments).is_some()
+            && scopes.parameter_scope().get_binding(&arguments).is_some()
+        {
+            scopes.parameter_scope().access_binding(&arguments, false);
+        }
         if scopes.arguments_object_accessed() && scopes.mapped_arguments_object {
             let parameter_names = bound_names(parameters);
             for name in parameter_names {

@@ -2,7 +2,7 @@ use std::path::Path;
 
 use crate::{
     Context, JsError, Source,
-    builtins::promise::PromiseState,
+    builtins::{function::OrdinaryFunction, promise::PromiseState},
     module::Module,
     vm::{shadow_stack::ShadowEntry, source_info::SourcePath},
 };
@@ -151,6 +151,67 @@ fn explicit_throw_backtrace_preserved_through_promise_rejection() {
     assert_native_frame(&entries[0]);
     assert_bytecode_frame(&entries[1], "<main>", path, 4, 4);
     assert_bytecode_frame(&entries[2], "foo", path, 2, 11);
+}
+
+/// The `ReferenceError` of a name that does not exist is placed at the name, however it is read.
+#[test]
+fn a_read_of_a_missing_name_is_placed_at_the_name() {
+    for (code, line, column) in [
+        ("1;\nmissing();", 2, 1),
+        ("1;\nlet x = missing.x;", 2, 9),
+        ("function f() {\n    return missing;\n}\nf();", 2, 12),
+        ("let a = 1;\n  [a, missing];", 2, 7),
+        ("1;\n({ missing });", 2, 4),
+        (
+            "function f() {\n    let q = 1;\n    return q + missing;\n}\nf();",
+            3,
+            16,
+        ),
+        // Read before its declaration: a name with no register yet, which throws.
+        (
+            "function f() {\n    let a = [q];\n    let q;\n}\nf();",
+            2,
+            14,
+        ),
+    ] {
+        let mut context = Context::default();
+        let source = Source::from_bytes(code).with_path(Path::new("test.js"));
+        let error = context.eval(source).expect_err("the name does not exist");
+        let entry = error
+            .backtrace
+            .as_ref()
+            .and_then(|backtrace| backtrace.iter().last())
+            .expect("a backtrace");
+        let ShadowEntry::Bytecode { pc, source_info } = entry else {
+            panic!("expected a bytecode frame for {code:?}");
+        };
+        let position = source_info.map().find(*pc).expect("a position");
+        assert_eq!(
+            (position.line_number(), position.column_number()),
+            (line, column),
+            "{code:?}"
+        );
+    }
+}
+
+/// A name that has its own register is only moved, which cannot throw, so it gets no position.
+#[test]
+fn a_read_of_a_name_in_a_register_has_no_position() {
+    let mut context = Context::default();
+    let mut positions = |code: &str| {
+        let function = context
+            .eval(Source::from_bytes(code))
+            .expect("the code runs");
+        let function = function.as_object().expect("a function");
+        let function = function
+            .downcast_ref::<OrdinaryFunction>()
+            .expect("an ordinary function");
+        function.codeblock().source_info().map().entries().len()
+    };
+    assert_eq!(
+        positions("(function () { let q = 1; return { q }; })"),
+        positions("(function () { let q = 1; return { q: 1 }; })"),
+    );
 }
 
 /// Sanity check: `context.eval()` errors include a backtrace (relates to
