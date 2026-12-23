@@ -111,8 +111,9 @@ fn an_exception_leaves_the_environments_of_the_handler() {
         "function t(n) { let a = n; if (n < 0) (() => a); if (n === 0) throw a; t(n - 1); }
          function f(b) { try { t(5); } catch (e) { b += e; } if (b < 0) (() => b); return b; } f(3) === 3",
         "function f(a) { a: { let b = 1; if (!a) (() => b); break a; } for (const x of [1, 2]) { let c = x; if (!a) (() => c); if (x === 1) continue; return a + c; } } f(1) === 3",
-        // `h` finds the variables of `g` by their index, so nothing of the `try` may be left below them.
-        "function f(a) { try { let b = 1; if (!a) (() => b); throw b; } catch (e) { a += e; } const g = x => { const h = () => x * 10 + a; return h(); }; return g(5); } f(1) === 52",
+        // Variables are found by their index. If the environment of the `try` stayed, both calls of `g` would have
+        // their `x` in it, and so the same one.
+        "function f(a) { try { let b = 1; if (!a) (() => b); throw b; } catch (e) { a += e; } const g = x => () => x; const p = g(1), q = g(2); return p() * 10 + q() + a; } f(1) === 14",
     ]);
 }
 
