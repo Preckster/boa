@@ -231,8 +231,10 @@ fn calls_inside_calls_have_environments_of_their_own() {
         "function* g(b) { let x = b; yield x; if (!b) yield () => x; yield x + 1; } function h(a, k) { return k ? () => a : a; } const all = []; for (let i = 1; i < 40; i++) { const it = g(i); it.next(); all.push(it); h(i, false); h(i, true)(); } all.every((it, i) => it.next().value === i + 2)",
         // A constructor, `new.target` and `this` in an arrow function.
         "class A { constructor(v) { this.v = v; } get() { return (() => this.v)(); } } class B extends A { constructor(v) { const t = () => this; super(v); this.same = t() === this && new.target === B; } get() { return super.get() + 1; } } let ok = true; for (let i = 0; i < 9; i++) { const b = new B(i); ok &&= b.same && b.get() === i + 1; } ok",
-        // An `eval` adds variables to the environment and deletes them.
-        "function f(s, k) { let a = 1; eval(s); const g = () => typeof v; const r = g(); return k ? r + (delete v) + g() : r + a; } f('var v = 1', true) === 'numbertrueundefined' && f('', false) === 'undefined1'",
+        // An `eval` adds variables to the environment and deletes them. One call for each script: the next
+        // call of a function would find the variables of the `eval` in the call before.
+        "function f(s, k) { let a = 1; eval(s); const g = () => typeof v; const r = g(); return k ? r + (delete v) + g() : r + a; } f('var v = 1', true) === 'numbertrueundefined'",
+        "function f(s, k) { let a = 1; eval(s); const g = () => typeof v; const r = g(); return k ? r + (delete v) + g() : r + a; } f('', false) === 'undefined1'",
     ]);
 }
 
