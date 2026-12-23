@@ -895,6 +895,7 @@ fn proxy_exotic_get_unchecked(
     };
 
     // 7. Let trapResult be ? Call(trap, handler, « target, P, Receiver »).
+    let receiver = context.script_receiver(receiver);
     let trap_result = trap.call(
         &handler.into(),
         &[target.clone().into(), key.clone().into(), receiver],
@@ -976,6 +977,7 @@ fn proxy_exotic_set_unchecked(
     };
 
     // 7. Let booleanTrapResult be ! ToBoolean(? Call(trap, handler, « target, P, V, Receiver »)).
+    let receiver = context.script_receiver(receiver);
     // 8. If booleanTrapResult is false, return false.
     if !trap
         .call(

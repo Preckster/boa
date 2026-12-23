@@ -1,26 +1,31 @@
 use super::ReadChar;
-use std::io::{self, Bytes, Read};
+use std::io::{self, ErrorKind, Read};
 
 /// Input for UTF-8 encoded sources.
 #[derive(Debug)]
 pub struct UTF8Input<R> {
-    input: Bytes<R>,
+    input: R,
 }
 
 impl<R: Read> UTF8Input<R> {
     /// Creates a new `UTF8Input` from a UTF-8 encoded source.
     pub(crate) fn new(iter: R) -> Self {
-        Self {
-            #[allow(clippy::unbuffered_bytes)]
-            input: iter.bytes(),
-        }
+        Self { input: iter }
     }
 }
 
 impl<R: Read> UTF8Input<R> {
     /// Retrieves the next byte
     fn next_byte(&mut self) -> io::Result<Option<u8>> {
-        self.input.next().transpose()
+        let mut byte = 0;
+        loop {
+            match self.input.read(std::slice::from_mut(&mut byte)) {
+                Ok(0) => return Ok(None),
+                Ok(_) => return Ok(Some(byte)),
+                Err(error) if error.kind() == ErrorKind::Interrupted => {}
+                Err(error) => return Err(error),
+            }
+        }
     }
 }
 
@@ -55,7 +60,40 @@ impl<R: Read> ReadChar for UTF8Input<R> {
 
         Ok(Some(ch))
     }
+
+    fn read_rest(&mut self, units: &mut Vec<u16>) -> io::Result<()> {
+        let mut bytes = Vec::new();
+        self.input.read_to_end(&mut bytes)?;
+        units.reserve(bytes.len());
+        let Ok(text) = str::from_utf8(&bytes) else {
+            // Not UTF-8: every byte gives what `next_char` makes of it.
+            let mut rest = UTF8Input::new(&bytes[..]);
+            while let Some(point) = rest.next_char()? {
+                if let Ok(unit) = u16::try_from(point) {
+                    units.push(unit);
+                } else if let Some(character) = char::from_u32(point) {
+                    units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
+                }
+            }
+            return Ok(());
+        };
+        let mut at = 0;
+        while at < bytes.len() {
+            let mut end = bytes.len().min(at + BLOCK);
+            if bytes[at..end].is_ascii() {
+                units.extend(bytes[at..end].iter().map(|&byte| u16::from(byte)));
+            } else {
+                end = text.ceil_char_boundary(end);
+                units.extend(text[at..end].encode_utf16());
+            }
+            at = end;
+        }
+        Ok(())
+    }
 }
+
+/// How many bytes are looked at together. Scripts are nearly all ASCII, which is only widened.
+const BLOCK: usize = 64;
 
 /// Mask of the value bits of a continuation byte.
 const CONT_MASK: u8 = 0b0011_1111;
