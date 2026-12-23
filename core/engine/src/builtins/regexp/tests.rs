@@ -438,3 +438,58 @@ fn last_index_inside_a_surrogate_pair() {
         "#}),
     ]);
 }
+
+/// Without a stack of their own the long lists overflow the 2 `MiB` of this thread.
+#[test]
+fn large_patterns_do_not_end_the_process() {
+    std::thread::Builder::new()
+        .stack_size(2 << 20)
+        .spawn(|| {
+            run_test_actions([
+                TestAction::run(indoc! {r#"
+                    var nest = (open, close, n) => open.repeat(n) + 'a' + close.repeat(n);
+                    var long = 'a|'.repeat(400);
+                    function outcome(pattern, flags) {
+                        try { return new RegExp(pattern, flags).test('a'); }
+                        catch (e) { return e.name; }
+                    }
+                "#}),
+                TestAction::assert("outcome('a|'.repeat(100000)) === true"),
+                TestAction::assert("outcome('b|'.repeat(100000) + 'a', 'u') === true"),
+                // A literal is parsed by the lexer, here the one of `eval`.
+                TestAction::assert("eval('/' + 'a|'.repeat(100000) + '/').test('a')"),
+                TestAction::assert("outcome(nest('(?:' + long, ')', 255)) === true"),
+                TestAction::assert("outcome(nest('(', ')', 255)) === true"),
+                TestAction::assert("outcome(nest('(?=', ')', 255)) === true"),
+                TestAction::assert("outcome(nest('(?:', ')*', 255)) === true"),
+                TestAction::assert("outcome(nest('(?:', ')', 100000)) === 'SyntaxError'"),
+                TestAction::assert("outcome(nest('[', ']', 100000), 'v') === 'SyntaxError'"),
+                TestAction::assert("outcome('a*'.repeat(100000)) !== undefined"),
+                TestAction::assert("outcome('(a)'.repeat(100000)) !== undefined"),
+                TestAction::assert("outcome('a{2}'.repeat(100000)) !== undefined"),
+                // The most that is taken, and the stack that goes with it.
+                // `|` alone collapses early; `a|` stays a list as long as it is written.
+                TestAction::assert("outcome('a|'.repeat(1 << 18)) === true"),
+                TestAction::assert("outcome('|'.repeat(1 << 18)) === true"),
+                TestAction::assert("outcome('|'.repeat((1 << 18) + 1)) === 'SyntaxError'"),
+            ]);
+        })
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
+/// The optimiser of `regress` takes minutes for the longest list that is taken.
+#[test]
+fn long_lists_are_not_optimised() {
+    let no_opt = |pattern: &str| {
+        let pattern: Vec<u32> = pattern.chars().map(u32::from).collect();
+        super::regress_flags(super::RegExpFlags::empty(), &pattern).no_opt
+    };
+    // 5,792 * 11,584 is just under the bound.
+    assert!(!no_opt(&"a|".repeat(5792)));
+    assert!(no_opt(&"a|".repeat(5793)));
+    // Few alternatives that are long, and a long pattern without any.
+    assert!(no_opt(&format!("{}|", "a".repeat(999)).repeat(300)));
+    assert!(!no_opt(&"a".repeat(1 << 20)));
+}
