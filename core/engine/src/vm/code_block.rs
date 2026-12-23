@@ -1116,7 +1116,7 @@ pub(crate) fn create_function_object(
     let is_generator = code.is_generator();
     let function = OrdinaryFunction::new(
         code,
-        context.vm.frame().environments.snapshot_for_closure(),
+        context.vm.frame_mut().environments.close().clone(),
         script_or_module,
         context.realm().clone(),
     );
@@ -1185,7 +1185,7 @@ pub(crate) fn create_function_object_fast(code: Gc<CodeBlock>, context: &mut Con
     let has_prototype_property = code.has_prototype_property();
     let function = OrdinaryFunction::new(
         code,
-        context.vm.frame().environments.snapshot_for_closure(),
+        context.vm.frame_mut().environments.close().clone(),
         script_or_module,
         context.realm().clone(),
     );

@@ -17,8 +17,11 @@ use crate::{
         BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject, OrdinaryObject,
     },
     bytecompiler::FunctionCompiler,
-    context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
-    environments::{EnvironmentStack, FunctionSlots, PrivateEnvironment, ThisBindingStatus},
+    context::{
+        CompilationType, CompileStrings,
+        intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
+    },
+    environments::{ClosedEnvironments, FunctionSlots, PrivateEnvironment, ThisBindingStatus},
     error::JsNativeError,
     js_error, js_string,
     native_function::NativeFunctionObject,
@@ -169,7 +172,7 @@ pub struct OrdinaryFunction {
     pub(crate) code: Gc<CodeBlock>,
 
     /// The `[[Environment]]` internal slot.
-    pub(crate) environments: EnvironmentStack,
+    pub(crate) environments: ClosedEnvironments,
 
     /// The `[[HomeObject]]` internal slot.
     pub(crate) home_object: Option<JsObject>,
@@ -211,7 +214,7 @@ impl JsData for OrdinaryFunction {
 impl OrdinaryFunction {
     pub(crate) fn new(
         code: Gc<CodeBlock>,
-        environments: EnvironmentStack,
+        environments: ClosedEnvironments,
         script_or_module: Option<ActiveRunnable>,
         realm: Realm,
     ) -> Self {
@@ -472,13 +475,40 @@ impl BuiltInFunctionObject {
         };
         let current_realm = context.realm().clone();
 
-        context.host_hooks().ensure_can_compile_strings(
-            current_realm,
-            &param_list,
-            &body,
-            false,
-            context,
-        )?;
+        let prefix = match (r#async, generator) {
+            (false, false) => js_str!("function"),
+            (true, false) => js_str!("async function"),
+            (false, true) => js_str!("function*"),
+            (true, true) => js_str!("async function*"),
+        };
+        // `prefix anonymous(P\n) {\nbody\n}`, with P the parameters with commas between them.
+        let mut code: Vec<u16> = prefix.iter().collect();
+        code.extend(js_str!(" anonymous(").iter());
+        for (index, parameter) in param_list.iter().enumerate() {
+            if index > 0 {
+                code.push(u16::from(b','));
+            }
+            code.extend(parameter.iter());
+        }
+        code.extend(js_str!("\n) {\n").iter());
+        code.extend(body.iter());
+        code.extend(js_str!("\n}").iter());
+        let code_string = JsString::from(&code[..]);
+        let (body_arg, parameter_args) = match args.split_last() {
+            Some((body_arg, parameter_args)) => (body_arg.clone(), parameter_args),
+            None => (JsValue::undefined(), args),
+        };
+        let strings = CompileStrings {
+            compilation_type: CompilationType::Function,
+            parameter_strings: &param_list,
+            body_string: &body,
+            code_string: &code_string,
+            parameter_args,
+            body_arg: &body_arg,
+        };
+        context
+            .host_hooks()
+            .ensure_can_compile_strings(current_realm, &strings, context)?;
 
         let parameters = if param_list.is_empty() {
             FormalParameterList::default()
@@ -1026,7 +1056,7 @@ pub(crate) fn function_call(
 
     let env_fp = environments.len() as u32;
 
-    let frame = CallFrame::new(code, script_or_module, environments, realm)
+    let frame = CallFrame::new(code, script_or_module, environments.into(), realm)
         .with_argument_count(argument_count as u32)
         .with_env_fp(env_fp);
 
@@ -1185,7 +1215,7 @@ fn function_construct(
         Some(this)
     };
 
-    let mut frame = CallFrame::new(code, script_or_module, environments, realm)
+    let mut frame = CallFrame::new(code, script_or_module, environments.into(), realm)
         .with_argument_count(argument_count as u32)
         .with_env_fp(env_fp)
         .with_flags(CallFrameFlags::CONSTRUCT);
