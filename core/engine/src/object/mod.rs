@@ -391,6 +391,7 @@ pub struct FunctionObjectBuilder<'realm> {
     constructor: Option<ConstructorKind>,
     name: JsString,
     length: usize,
+    in_callers_realm: bool,
 }
 
 impl<'realm> FunctionObjectBuilder<'realm> {
@@ -404,6 +405,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
             constructor: None,
             name: js_string!(),
             length: 0,
+            in_callers_realm: false,
         }
     }
 
@@ -440,6 +442,31 @@ impl<'realm> FunctionObjectBuilder<'realm> {
         self
     }
 
+    /// Makes the function run in the realm of the code that calls it, not in a realm of its own.
+    ///
+    /// While it runs, [`Context::realm`] is then the realm that was current at the call. An embedder
+    /// needs this for the traps of a proxy that has to know who is accessing it. The realm given to
+    /// [`Self::new`] still supplies the function object's prototype.
+    ///
+    /// The caller is the innermost function that calls, a built-in one included: called by the
+    /// `Reflect.apply` of another realm, the function sees that other realm. With no script
+    /// running it is the realm that the embedder has entered, and for a handler of a promise the
+    /// realm of the function that settled the promise.
+    ///
+    /// **Where the answer decides about access, script must never hold the function itself**, only
+    /// something that calls it, such as the proxy. Its prototype is of the realm given to
+    /// [`Self::new`], so in any realm `f.call()` runs that realm's `Function.prototype.call` and
+    /// the function sees that realm, and `f.constructor` is that realm's `Function`.
+    ///
+    /// Such a function cannot be a constructor of its own realm: with `new`, the realm of the
+    /// caller is used wherever the function's realm would be.
+    #[inline]
+    #[must_use]
+    pub const fn in_callers_realm(mut self) -> Self {
+        self.in_callers_realm = true;
+        self
+    }
+
     /// Build the function object.
     #[must_use]
     pub fn build(self) -> JsFunction {
@@ -448,7 +475,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
                 f: self.function,
                 name: self.name.clone(),
                 constructor: self.constructor,
-                realm: Some(self.realm.clone()),
+                realm: (!self.in_callers_realm).then(|| self.realm.clone()),
             },
             vec![self.length.into(), self.name.into()],
         );
