@@ -831,6 +831,23 @@ impl NanBoxedValue {
 }
 
 impl NanBoxedValue {
+    /// Drops the value like [`Drop::drop`], with the case of an object put into the caller as well.
+    #[inline(always)]
+    pub(crate) fn drop_here(self) {
+        let this = ManuallyDrop::new(self);
+        let value = this.value();
+        if bits::is_pointer(value) {
+            // SAFETY: The kind says what the pointer is, and `this` is not used afterwards.
+            unsafe {
+                if value & bits::MASK_KIND == bits::MASK_OBJECT {
+                    drop(ManuallyDrop::into_inner(this.as_object_unchecked()));
+                } else {
+                    this.drop_pointer();
+                }
+            }
+        }
+    }
+
     /// Drops what the value points to.
     ///
     /// # Safety
