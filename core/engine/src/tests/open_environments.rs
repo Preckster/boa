@@ -308,11 +308,15 @@ fn a_function_writes_a_variable_of_its_module() {
     // The variables of a module are not in the list of the environment.
     let context = &mut Context::default();
     let source = "let a = 1; function f() { a = a + 1; return a; } f(); globalThis.end = f();";
-    let module = crate::Module::parse(Source::from_bytes(source), None, context).expect("it is right");
+    let module =
+        crate::Module::parse(Source::from_bytes(source), None, context).expect("it is right");
     let promise = module.load_link_evaluate(context);
     context.run_jobs().expect("no job fails");
     assert!(
-        matches!(promise.state(), crate::builtins::promise::PromiseState::Fulfilled(_)),
+        matches!(
+            promise.state(),
+            crate::builtins::promise::PromiseState::Fulfilled(_)
+        ),
         "{:?}",
         promise.state()
     );
