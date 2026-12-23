@@ -31,7 +31,7 @@ use crate::{
     NativeFunction, SpannedSourceText,
     builtins::{Promise, promise::PromiseCapability},
     bytecompiler::{BindingAccessOpcode, ByteCompiler, FunctionSpec, ToJsString},
-    environments::{DeclarativeEnvironment, EnvironmentStack},
+    environments::{ClosedEnvironments, DeclarativeEnvironment, EnvironmentStack},
     job::NativeAsyncJob,
     js_string,
     module::ModuleKind,
@@ -233,7 +233,7 @@ impl ModuleStatus {
 #[boa_gc(unsafe_no_drop)]
 struct SourceTextContext {
     codeblock: Gc<CodeBlock>,
-    environments: EnvironmentStack,
+    environments: ClosedEnvironments,
     realm: Realm,
 }
 
@@ -1921,15 +1921,14 @@ impl SourceTextModule {
         }
 
         // 25. Remove moduleContext from the execution context stack.
-        let frame = context
+        let mut frame = context
             .vm
             .pop_frame()
             .js_expect("There should be a call frame")?;
 
         let env = frame
             .environments
-            .current_declarative_ref(frame.realm.environment())
-            .cloned()
+            .current_declarative(frame.realm.environment())
             .js_expect("frame must have a declarative environment")?;
 
         // 16. Set module.[[Context]] to moduleContext.
@@ -1939,7 +1938,7 @@ impl SourceTextModule {
                 ancestor_index,
                 context: SourceTextContext {
                     codeblock,
-                    environments: frame.environments.clone(),
+                    environments: frame.environments.close().clone(),
                     realm,
                 },
             },
@@ -1982,7 +1981,7 @@ impl SourceTextModule {
         let callframe = CallFrame::new(
             codeblock,
             Some(ActiveRunnable::Module(module_self.clone())),
-            environments,
+            environments.into(),
             realm,
         )
         .with_env_fp(env_fp)

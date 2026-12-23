@@ -323,16 +323,12 @@ impl Json {
 
         let realm = context.realm().clone();
 
-        let env_fp = context.vm.frame().environments.len() as u32;
+        let environments = context.vm.frame_mut().environments.close().clone();
+        let env_fp = environments.len() as u32;
         context.vm.push_frame_with_stack(
-            CallFrame::new(
-                code_block,
-                None,
-                context.vm.frame().environments.clone(),
-                realm,
-            )
-            .with_env_fp(env_fp)
-            .with_flags(CallFrameFlags::EXIT_EARLY),
+            CallFrame::new(code_block, None, environments.into(), realm)
+                .with_env_fp(env_fp)
+                .with_flags(CallFrameFlags::EXIT_EARLY),
             JsValue::undefined(),
             JsValue::null(),
         );
