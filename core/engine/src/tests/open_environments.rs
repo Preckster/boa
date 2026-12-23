@@ -68,22 +68,19 @@ fn only_environments_that_something_keeps_move_to_the_heap() {
         ),
         // `new.target` and `super` need an environment for the call, and nothing keeps it.
         ("function F() { this.a = new.target; } new F(); new F();", 0),
-        (
-            "class A { m() { return 1; } } class B extends A { m() { return super.m(); } } const b = new B();
-             b.m(); b.m();",
-            // Those of the two class names, for the constructors and methods.
-            CLASSES,
-        ),
         // A mapped `arguments` object writes the parameters.
         ("function f(a) { return arguments; } f(1);", 1),
         ("function f(a) { 'use strict'; return arguments; } f(1);", 0),
     ] {
         assert_eq!(closed(script), wanted, "{script}");
     }
-}
 
-/// What making the classes of the test above moves to the heap.
-const CLASSES: usize = 0;
+    // Making a class keeps the environment of its name. Its constructor and a method with `super` need one
+    // for each call, and nothing keeps those.
+    let classes = "class A { m() { return 1; } } class B extends A { m() { return super.m(); } }";
+    let calls = format!("{classes} for (let i = 0; i < 100; i++) new B().m();");
+    assert_eq!(closed(&calls), closed(classes));
+}
 
 #[test]
 fn a_variable_is_one_before_and_after_its_environment_moves() {
