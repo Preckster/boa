@@ -138,7 +138,7 @@ impl BuiltInConstructor for FinalizationRegistry {
         let realm = context.vm.frame().realm.clone();
 
         // 6. Set finalizationRegistry.[[CleanupCallback]] to HostMakeJobCallback(cleanupCallback).
-        let callback = context.host_hooks().make_job_callback(callback, context);
+        let callback = JobCallback::of_running_script(callback, context);
 
         // 7. Set finalizationRegistry.[[Cells]] to a new empty List.
         let cells = Vec::new();
@@ -357,8 +357,7 @@ impl FinalizationRegistry {
                 // b. Remove cell from finalizationRegistry.[[Cells]].
                 let cell = obj.borrow_mut().data_mut().cells.swap_remove(i);
                 // c. Perform ? HostCallJobCallback(callback, undefined, « cell.[[HeldValue]] »).
-                let result = context.host_hooks().call_job_callback(
-                    &callback,
+                let result = callback.run(
                     &JsValue::undefined(),
                     slice::from_ref(&cell.held_value),
                     context,

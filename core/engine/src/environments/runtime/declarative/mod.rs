@@ -240,7 +240,11 @@ impl DeclarativeEnvironment {
     /// Extends the environment with the bindings from the compile time environment.
     pub(crate) fn extend_from_compile(&self) {
         if let Some(env) = self.kind().as_function() {
-            self.bindings.grow(env.compile().num_bindings() as usize);
+            let (before, count) = (self.bindings.len(), env.compile().num_bindings() as usize);
+            if before < count {
+                self.bindings.grow(count);
+                env.bindings_were_added(before, count);
+            }
         }
     }
 }

@@ -24,9 +24,20 @@ pub(crate) struct FunctionEnvironment {
 impl FunctionEnvironment {
     /// Creates a new `FunctionEnvironment`.
     pub(crate) fn new(bindings_count: u32, slots: FunctionSlots, scope: Scope) -> Self {
+        // The bindings that a direct `eval` added to the scope in an earlier call do not exist
+        // here until the `eval` runs again.
+        let count = bindings_count as usize;
+        let first_eval = scope
+            .first_eval_binding()
+            .map_or(count, |first| (first as usize).min(count));
+        let mut deleted = ThinVec::new();
+        if first_eval < count {
+            deleted.resize(first_eval, false);
+            deleted.resize(count, true);
+        }
         Self {
-            own_bindings: bindings_count,
-            deleted_bindings: RefCell::default(),
+            own_bindings: first_eval as u32,
+            deleted_bindings: RefCell::new(deleted),
             slots,
             scope,
         }
@@ -40,6 +51,14 @@ impl FunctionEnvironment {
     /// Gets the compile time environment of this function environment.
     pub(crate) const fn compile(&self) -> &Scope {
         &self.scope
+    }
+
+    /// Says that an `eval` made the list of the values longer, from `before` to `count`.
+    pub(super) fn bindings_were_added(&self, before: usize, count: usize) {
+        // The new ones do not exist until the `eval` declares them.
+        let mut deleted = self.deleted_bindings.borrow_mut();
+        deleted.resize(before, false);
+        deleted.resize(count, true);
     }
 
     pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {

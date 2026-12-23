@@ -398,7 +398,7 @@ impl EnvironmentStack {
     }
 
     /// Get the environment at the given index if it is where the compiler put it: no `with` and no variable
-    /// that an `eval` added can come before it, and none of its variables can be deleted.
+    /// that an `eval` added can come before it. A deleted variable of it has no value.
     #[inline]
     fn get_unchanged(&self, index: usize) -> Option<&DeclarativeEnvironment> {
         let innermost = self.last()?.as_declarative()?;
