@@ -414,7 +414,8 @@ fn key(name: &[u8]) -> u64 {
 
 /// Where the search for a name starts in a table of `mask + 1` places.
 fn first_slot(key: u64, mask: usize) -> usize {
-    (key.wrapping_mul(FACTOR) >> 32) as usize & mask
+    // Only the highest bits of the product depend on every byte of the name.
+    (key.wrapping_mul(FACTOR) >> mask.leading_zeros()) as usize
 }
 
 impl<'a> Checker<'a> {
@@ -4057,6 +4058,32 @@ mod tests {
             checker.t.id
         });
         assert_eq!(ids, [0, 0, 1, 1, 2]);
+    }
+
+    /// Names that differ in one place only, wherever it is, do not fall on few places of the table.
+    #[test]
+    fn like_names_have_different_places() {
+        for size in [3, 4, 7, 8, 9, 12, 16, 17, 30] {
+            for place in 0..size - 2 {
+                let mut text = String::new();
+                for number in 0..1000_u16 {
+                    let other: String = [number / 100, number / 10 % 10, number % 10]
+                        .iter()
+                        .map(|digit| char::from(b'k' + *digit as u8))
+                        .collect();
+                    text += &format!("{}{other}{} ", "a".repeat(place), "a".repeat(size - place - 3));
+                }
+                let mut checker = Checker::new(text.as_bytes());
+                while checker.at + 1 < text.len() {
+                    checker.next();
+                }
+                assert!(
+                    checker.steps < 2000,
+                    "{} steps for names of {size} with the difference at {place}",
+                    checker.steps
+                );
+            }
+        }
     }
 
     /// A word of the grammar is one each time it comes, and a name that only starts like one is not.
