@@ -68,7 +68,7 @@ fn code_made_from_a_string_belongs_to_the_script_that_made_it() {
         "new Function('probe()')();",
         r#"eval("new Function('eval(\"probe()\")')")();"#,
         "['probe()'].forEach(eval);",
-        "[\"probe()\"].map(Function)[0]();",
+        "Reflect.apply(Function, null, ['probe()'])();",
         "Reflect.construct(Function, ['probe()'])();",
         "JSON.parse('1', eval.bind(null, 'probe()'));",
     ] {
