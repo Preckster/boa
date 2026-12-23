@@ -36,6 +36,7 @@ use crate::{
     Context, JsResult, JsValue,
     object::{JsFunction, NativeObject},
     realm::Realm,
+    vm::ActiveRunnable,
 };
 use boa_gc::{Finalize, Trace};
 use futures_concurrency::future::FutureGroup;
@@ -644,6 +645,8 @@ impl PromiseJob {
 pub struct JobCallback {
     callback: JsFunction,
     host_defined: Box<dyn NativeObject>,
+    /// The script or module that was running when the engine made the record: HTML's "active script".
+    script_or_module: Option<ActiveRunnable>,
 }
 
 impl Debug for JobCallback {
@@ -651,7 +654,7 @@ impl Debug for JobCallback {
         f.debug_struct("JobCallback")
             .field("callback", &self.callback)
             .field("host_defined", &"dyn NativeObject")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
@@ -662,7 +665,43 @@ impl JobCallback {
         Self {
             callback,
             host_defined: Box::new(host_defined),
+            script_or_module: None,
         }
+    }
+
+    /// Makes the record with the host's `HostMakeJobCallback`, and keeps the script or module that is running.
+    ///
+    /// The engine keeps it, not the hook, so that a host with hooks of its own need not.
+    pub(crate) fn of_running_script(callback: JsFunction, context: &mut Context) -> Self {
+        let script_or_module = context.get_active_script_or_module();
+        let mut job = context.host_hooks().make_job_callback(callback, context);
+        job.script_or_module = script_or_module;
+        job
+    }
+
+    /// Calls the record with the host's `HostCallJobCallback`. The script or module that added it is the
+    /// running one meanwhile, so that the code which the callback makes from a string belongs to it.
+    pub(crate) fn run(
+        &self,
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        let Some(script_or_module) = self.script_or_module.clone() else {
+            return context
+                .host_hooks()
+                .call_job_callback(self, this, args, context);
+        };
+        let previous = context
+            .vm
+            .frame_mut()
+            .active_runnable
+            .replace(script_or_module);
+        let result = context
+            .host_hooks()
+            .call_job_callback(self, this, args, context);
+        context.vm.frame_mut().active_runnable = previous;
+        result
     }
 
     /// Gets the inner callback of the job.
