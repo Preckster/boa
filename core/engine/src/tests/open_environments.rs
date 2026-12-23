@@ -278,21 +278,27 @@ fn little_memory_waits() {
     assert_eq!(context.vm.spare_environments.len(), (0, 12));
 }
 
-/// The frame of a suspended generator is on the heap, and its open environments are reached through it.
+/// A suspended generator is on the heap and can still have open environments. The collector has to follow them, or
+/// a circle through one is never freed.
 #[test]
-fn a_circle_through_an_open_environment_in_used_memory_is_freed() {
+fn a_circle_through_an_open_environment_is_freed() {
     let mut context = Context::default();
-    let mut live = Vec::new();
-    for _ in 0..4 {
+    let mut run = |script: &str| {
         context
-            .eval(Source::from_bytes(
-                "for (let i = 0; i < 200; i++) (function () { function* h(b) { { let x = b; if (!x) (() => x); yield 1; yield 2; } } const b = {}; b.g = h(b); b.g.next(); })();",
-            ))
-            .expect("the script is right");
+            .eval(Source::from_bytes(script))
+            .expect("the script");
+    };
+    run(
+        "function* h(b) { { let x = b; if (!x) (() => x); yield 1; yield 2; } }
+         function mk() { const b = {}; b.g = h(b); b.g.next(); }",
+    );
+    let counts = [0; 4].map(|_| {
+        run("for (let i = 0; i < 200; i++) mk();");
         for _ in 0..3 {
             boa_gc::force_collect();
         }
-        live.push(boa_gc::control::live_allocations());
-    }
-    assert!(live[3] <= live[1], "{live:?}");
+        boa_gc::control::live_allocations()
+    });
+    // A round that leaks keeps at least one allocation for each of its 200 circles.
+    assert!(counts[3] < counts[0] + 200, "{counts:?}");
 }
