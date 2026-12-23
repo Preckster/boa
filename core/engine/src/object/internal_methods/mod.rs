@@ -799,6 +799,15 @@ pub(crate) fn ordinary_try_get(
     }
 }
 
+/// Whether `[[GetOwnProperty]]` and `[[DefineOwnProperty]]` of the object are the ordinary ones. Not so for
+/// an array (its `length`), a string, a typed array, a mapped `arguments` object, a module and a proxy.
+fn has_ordinary_properties(obj: &JsObject) -> bool {
+    let methods = obj.vtable();
+    methods.__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
+        && methods.__define_own_property__ as usize
+            == ordinary_define_own_property as *const () as usize
+}
+
 /// Abstract operation `OrdinarySet`.
 ///
 /// More information:
@@ -818,6 +827,24 @@ pub(crate) fn ordinary_set(
 
     // OrdinarySetWithOwnDescriptor ( O, P, V, Receiver, ownDesc )
     // https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarysetwithowndescriptor
+
+    // OPTIMIZATION: The usual write is to an own, writable data property of an object that reads and defines
+    // its properties in the ordinary way. All steps below then come to writing its value.
+    if has_ordinary_properties(obj)
+        && receiver
+            .as_object()
+            .is_some_and(|receiver| JsObject::equals(obj, &receiver))
+        && obj
+            .borrow_mut()
+            .properties
+            .write_data_property(&key, &value, context.slot())
+    {
+        context
+            .slot()
+            .attributes
+            .remove(SlotAttributes::NOT_CACHEABLE);
+        return Ok(true);
+    }
 
     let mut has_own_desc = false;
 
