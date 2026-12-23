@@ -59,13 +59,9 @@ pub(crate) enum JumpRecordAction {
     /// at the end of finally (It is constructed in [`ByteCompiler::pop_try_with_finally_control_info()`]).
     /// Takes the value of a `return` off the stack while a `finally` block runs: an exception
     /// that is caught inside of the block may leave values on the stack above it.
-    StashReturnValue {
-        register: u32,
-    },
+    StashReturnValue { register: u32 },
     /// Puts the value of a `return` back on the stack after the `finally` block.
-    UnstashReturnValue {
-        register: u32,
-    },
+    UnstashReturnValue { register: u32 },
     HandleFinally {
         /// Jump table index.
         index: u32,

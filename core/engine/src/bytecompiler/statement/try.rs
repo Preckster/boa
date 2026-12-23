@@ -18,7 +18,9 @@ impl TryVariant<'_> {
     fn finally_re_throw_register(&self) -> Option<(&Register, &Register)> {
         match self {
             TryVariant::Catch(_) => None,
-            TryVariant::Finally((_, f, i, _)) | TryVariant::CatchFinally((_, _, f, i, _)) => Some((f, i)),
+            TryVariant::Finally((_, f, i, _)) | TryVariant::CatchFinally((_, _, f, i, _)) => {
+                Some((f, i))
+            }
         }
     }
 }
@@ -41,7 +43,13 @@ impl ByteCompiler<'_> {
                     &finally_return_value,
                     use_expr,
                 );
-                TryVariant::CatchFinally((catch, finally, finally_re_throw, finally_jump_index, finally_return_value))
+                TryVariant::CatchFinally((
+                    catch,
+                    finally,
+                    finally_re_throw,
+                    finally_jump_index,
+                    finally_return_value,
+                ))
             }
             (Some(catch), None) => TryVariant::Catch(catch),
             (None, Some(finally)) => {
@@ -58,7 +66,12 @@ impl ByteCompiler<'_> {
                     &finally_return_value,
                     use_expr,
                 );
-                TryVariant::Finally((finally, finally_re_throw, finally_jump_index, finally_return_value))
+                TryVariant::Finally((
+                    finally,
+                    finally_re_throw,
+                    finally_jump_index,
+                    finally_return_value,
+                ))
             }
             (None, None) => unreachable!("try statement must have either catch or finally"),
         };
@@ -84,7 +97,13 @@ impl ByteCompiler<'_> {
                 self.register_allocator.dealloc(error);
                 self.patch_jump(finally);
             }
-            TryVariant::CatchFinally((c, f, finally_re_throw, finally_jump_index, return_value)) => {
+            TryVariant::CatchFinally((
+                c,
+                f,
+                finally_re_throw,
+                finally_jump_index,
+                return_value,
+            )) => {
                 let catch_handler = self.push_handler();
                 let error = self.register_allocator.alloc();
                 self.bytecode.emit_exception(error.variable());

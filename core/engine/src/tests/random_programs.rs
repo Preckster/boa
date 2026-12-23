@@ -11,7 +11,9 @@ fn postfix_update_of_a_lexical_variable_gives_a_number() {
         TestAction::assert("{ let a = '5'; a++ === 5 && a === 6 }"),
         TestAction::assert("{ let a = null; a-- === 0 && a === -1 }"),
         TestAction::assert("(function (p) { return p--; })(true) === 1"),
-        TestAction::assert("{ let n = 0; let a = { valueOf() { n++; return 7; } }; a++ === 7 && a === 8 && n === 1 }"),
+        TestAction::assert(
+            "{ let n = 0; let a = { valueOf() { n++; return 7; } }; a++ === 7 && a === 8 && n === 1 }",
+        ),
     ]);
 }
 
@@ -179,5 +181,55 @@ fn a_function_of_eval_is_new_in_every_call() {
         TestAction::assert("inBlock() === 'function true undefined'"),
         #[cfg(feature = "annex-b")]
         TestAction::assert("inBlock() === 'function true undefined'"),
+    ]);
+}
+
+/// 15.7.14: the computed name of a method is evaluated in the scope of the class, so what it uses
+/// has to be there for it.
+#[test]
+fn a_computed_method_name_sees_the_bindings_around_the_class() {
+    run_test_actions([
+        TestAction::assert(indoc! {r#"
+            (function () {
+                let k = 'm';
+                return (function () { class A { [k]() { return 1; } } return new A().m(); })();
+            })() === 1
+        "#}),
+        TestAction::assert(indoc! {r#"
+            (function () {
+                let k = 'm';
+                class A { static [(() => k)()]() { return 2; } }
+                return A.m();
+            })() === 2
+        "#}),
+        TestAction::assert(indoc! {r#"
+            (function () {
+                let k = 'm';
+                const A = class { get [(function () { return k; })()]() { return 3; } };
+                return new A().m;
+            })() === 3
+        "#}),
+    ]);
+}
+
+/// Annex B.3.2.3: the variable for a function in a block is there also when the block never runs,
+/// and a variable that is there already keeps its value.
+#[cfg(feature = "annex-b")]
+#[test]
+fn a_block_function_of_eval_that_is_not_reached() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            var e = 'global';
+            function alone() { eval('if (false) { function e() {} }'); return typeof e; }
+            function after() {
+                eval('var e = 1');
+                eval('if (false) { function e() {} }');
+                return typeof e;
+            }
+        "#}),
+        TestAction::assert("alone() === 'undefined'"),
+        TestAction::assert("alone() === 'undefined'"),
+        TestAction::assert("after() === 'number'"),
+        TestAction::assert("after() === 'number'"),
     ]);
 }
