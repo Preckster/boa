@@ -172,8 +172,8 @@ fn big_integers_are_reported() {
 }
 
 /// 1,000 bindings that a closure keeps, declared where `open` and `close` put them.
-fn bindings(open: &str, close: &str) -> String {
-    let declarations: String = (0..1000).map(|i| format!("let a{i}; ")).collect();
+fn bindings(kind: &str, open: &str, close: &str) -> String {
+    let declarations: String = (0..1000).map(|i| format!("{kind} a{i}; ")).collect();
     let reads: String = (0..1000).map(|i| format!("a{i}, ")).collect();
     format!(
         "function f() {{ {open} {declarations} return () => [{reads}]; {close} }} \
@@ -183,12 +183,13 @@ fn bindings(open: &str, close: &str) -> String {
 
 #[test]
 fn bindings_of_function_environments_are_reported() {
-    assert_collected(&bindings("", ""));
+    // `var`, because a `let` in a function body gets a lexical environment of its own.
+    assert_collected(&bindings("var", "", ""));
 }
 
 #[test]
 fn bindings_of_block_environments_are_reported() {
-    assert_collected(&bindings("{", "}"));
+    assert_collected(&bindings("let", "{", "}"));
 }
 
 #[test]
