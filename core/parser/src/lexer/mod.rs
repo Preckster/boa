@@ -394,6 +394,25 @@ impl<R> Lexer<R> {
         TemplateLiteral.lex(&mut self.cursor, start, interner)
     }
 
+    pub(crate) fn set_start(&mut self, start: PositionGroup, length: usize)
+    where
+        R: ReadChar,
+    {
+        self.cursor.set_start(start, length);
+    }
+
+    /// Reads on until this place. Gives `false` if the lexer is past it.
+    pub(crate) fn skip_to(&mut self, target: boa_ast::LinearPosition) -> std::io::Result<bool>
+    where
+        R: ReadChar,
+    {
+        if self.cursor.linear_pos() > target {
+            return Ok(false);
+        }
+        self.cursor.skip_to(target)?;
+        Ok(true)
+    }
+
     pub(super) fn take_source(&mut self) -> boa_ast::SourceText {
         self.cursor.take_source()
     }

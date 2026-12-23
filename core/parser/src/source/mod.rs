@@ -129,6 +129,26 @@ impl<'path, R> Source<'path, R> {
         }
     }
 
+    /// Reads all of it, as UTF-16 code units.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the reader.
+    pub fn into_code_units(mut self) -> io::Result<Vec<u16>>
+    where
+        R: ReadChar,
+    {
+        let mut units = Vec::new();
+        while let Some(point) = self.reader.next_char()? {
+            if let Ok(unit) = u16::try_from(point) {
+                units.push(unit);
+            } else if let Some(character) = char::from_u32(point) {
+                units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
+            }
+        }
+        Ok(units)
+    }
+
     /// Returns the path (if any) of this source file.
     pub fn path(&self) -> Option<&'path Path> {
         self.path
