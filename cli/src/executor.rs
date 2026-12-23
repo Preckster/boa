@@ -8,7 +8,9 @@ use std::{
 
 use boa_engine::{
     Context, JsResult, JsValue,
-    job::{GenericJob, Job, JobExecutor, NativeAsyncJob, PromiseJob},
+    job::{
+        FinalizationRegistryCleanupJob, GenericJob, Job, JobExecutor, NativeAsyncJob, PromiseJob,
+    },
 };
 use futures_concurrency::future::FutureGroup;
 use smol::{future::FutureExt, stream::StreamExt};
@@ -20,7 +22,7 @@ pub(crate) struct Executor {
     promise_jobs: RefCell<VecDeque<PromiseJob>>,
     async_jobs: RefCell<VecDeque<NativeAsyncJob>>,
     generic_jobs: RefCell<VecDeque<GenericJob>>,
-    finalization_registry_jobs: RefCell<VecDeque<NativeAsyncJob>>,
+    finalization_registry_jobs: RefCell<VecDeque<FinalizationRegistryCleanupJob>>,
     wake_event: Event<()>,
     idle_event: Event<()>,
     idle_counter: Cell<u8>,
@@ -250,7 +252,6 @@ impl JobExecutor for Executor {
             Job::FinalizationRegistryCleanupJob(job) => {
                 self.finalization_registry_jobs.borrow_mut().push_back(job);
             }
-            job => self.printer.print(format!("unsupported job type {job:?}")),
         }
         self.wake_event.notify(u8::MAX);
     }
