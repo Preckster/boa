@@ -604,6 +604,7 @@ pub(crate) fn create_shared_byte_data_block(
     })?;
     buf.resize(size, 0);
     buf.shrink_to_fit();
+    boa_gc::external_memory::allocated(size);
     let (data, align, len, _) = buf.into_raw_parts();
 
     // 3. Return db.

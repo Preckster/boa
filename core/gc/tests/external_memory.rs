@@ -84,7 +84,7 @@ impl Finalize for Finalized {
 }
 
 #[test]
-fn nothing_added_reads_as_boa() {
+fn with_nothing_added_only_the_heap_is_counted() {
     on_a_new_thread(|| {
         assert_eq!(external_memory::bytes(), 0);
         assert_eq!(control::bytes_allocated(), 0);
@@ -123,7 +123,7 @@ fn collections_of_the_next_allocation(external: usize) -> usize {
 }
 
 #[test]
-fn ten_mebibytes_added_make_the_next_allocation_collect() {
+fn twenty_mebibytes_added_make_the_next_allocation_collect() {
     assert_eq!(collections_of_the_next_allocation(TWENTY_MEBIBYTES), 1);
 }
 
@@ -452,4 +452,48 @@ fn bytes_are_given_back_when_a_thread_ends_with_values_in_its_heap() {
 
     // `join` has returned, so the destructors of the thread have run.
     assert_eq!(*seen.lock().unwrap(), [7]);
+}
+
+/// What `allocated` reports is added to the count for one decision: the next allocation collects,
+/// and the collection forgets it.
+#[test]
+fn reported_bytes_bring_one_collection_nearer() {
+    on_a_new_thread(|| {
+        let _first = Gc::new(0_u64);
+        external_memory::allocated(TWENTY_MEBIBYTES);
+        assert_eq!(control::bytes_allocated(), SMALL);
+        assert_eq!(control::collections(), 0);
+
+        let _second = Gc::new(1_u64);
+        assert_eq!(control::collections(), 1);
+        let _third = Gc::new(2_u64);
+        assert_eq!(control::collections(), 1);
+        assert_eq!(control::bytes_allocated(), 3 * SMALL);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
+    });
+}
+
+/// Two reports, each below the threshold, add up.
+#[test]
+fn reported_bytes_add_up_until_a_collection() {
+    on_a_new_thread(|| {
+        external_memory::allocated(FIRST_THRESHOLD / 2);
+        let _first = Gc::new(0_u64);
+        external_memory::allocated(FIRST_THRESHOLD / 2);
+        assert_eq!(control::collections(), 0);
+        let _second = Gc::new(1_u64);
+        assert_eq!(control::collections(), 1);
+    });
+}
+
+/// With the growth rule off, the threshold is compared with the count of the heap alone.
+#[test]
+fn reported_bytes_do_not_count_with_the_growth_rule_off() {
+    on_a_new_thread(|| {
+        control::set_growth(false);
+        external_memory::allocated(TWENTY_MEBIBYTES);
+        let _first = Gc::new(0_u64);
+        let _second = Gc::new(1_u64);
+        assert_eq!(control::collections(), 0);
+    });
 }

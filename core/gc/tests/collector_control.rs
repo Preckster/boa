@@ -86,7 +86,7 @@ impl Drop for Counted {
 }
 
 #[test]
-fn nothing_called_reads_as_boa() {
+fn with_nothing_called_the_growth_rule_alone_collects() {
     on_a_new_thread(|| {
         assert_eq!(control::threshold(), FIRST_THRESHOLD);
         assert!(control::growth());

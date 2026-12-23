@@ -34,8 +34,17 @@
 //! With the growth rule off and more external bytes held than the threshold, every allocation
 //! runs a collection of the whole heap.
 //!
-//! As long as neither [`add`] nor [`subtract`] is called, this module changes nothing in what
-//! the collector does.
+//! As long as neither [`add`] nor [`subtract`] is called, they change nothing in what the
+//! collector does.
+//!
+//! # Memory that is only reported when it is allocated
+//!
+//! Where nobody can easily say when memory is freed, [`allocated`] reports the allocation alone.
+//! Those bytes are no part of [`control::bytes_allocated`][crate::control::bytes_allocated].
+//! With the growth rule on, the allocator adds what was reported since the last collection to the
+//! count when it compares it with the threshold, and every collection starts again from zero.
+//! Boa reports the data of array buffers and the element vectors of objects this way; the text
+//! of strings of 256 bytes or more counts in the same way (with the feature `boa_string`).
 //!
 //! This file belongs to the topic `gc-external-memory` of the Preckster fork of Boa (see
 //! `PRECK.md`). It is not part of Boa 0.22.0.
@@ -93,6 +102,30 @@ pub fn subtract(bytes: usize) {
 #[must_use]
 pub fn bytes() -> usize {
     HELD.with(Cell::get)
+}
+
+// What `allocated` was told on this thread, ever. It wraps.
+thread_local!(static ALLOCATED: Cell<usize> = const { Cell::new(0) });
+
+/// Tells the collector of the calling thread that `bytes` were allocated outside its heap, for a
+/// value in it. Unlike [`add`], the bytes are not held: nothing has to be called when the memory
+/// is freed, and they are forgotten at the next collection, which they bring nearer while the
+/// growth rule is on (see the [module documentation][self]).
+///
+/// No collection runs in this call.
+#[inline]
+pub fn allocated(bytes: usize) {
+    ALLOCATED.with(|total| total.set(total.get().wrapping_add(bytes)));
+}
+
+/// All that was ever allocated outside the heap on this thread, as far as the collector is told.
+/// It wraps, so only the difference of two readings means something.
+#[inline]
+pub(crate) fn outside_total() -> usize {
+    let total = ALLOCATED.with(Cell::get);
+    #[cfg(feature = "boa_string")]
+    let total = total.wrapping_add(boa_string::long_text_allocated());
+    total
 }
 
 // Brings the collector's count up to date, unless the heap cannot be reached: the collector is

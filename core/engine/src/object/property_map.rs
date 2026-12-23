@@ -14,6 +14,23 @@ use rustc_hash::FxHashMap;
 use std::{collections::hash_map, iter::FusedIterator};
 use thin_vec::ThinVec;
 
+/// Tells the collector about the allocation of a new element vector (topic `gc-growth`).
+#[inline]
+fn counted<T>(vec: ThinVec<T>) -> ThinVec<T> {
+    boa_gc::external_memory::allocated(vec.capacity() * size_of::<T>());
+    vec
+}
+
+/// Pushes to an element vector, and tells the collector when that moved it to a larger one.
+#[inline]
+fn push_counted<T>(vec: &mut ThinVec<T>, value: T) {
+    let full = vec.len() == vec.capacity();
+    vec.push(value);
+    if full {
+        boa_gc::external_memory::allocated(vec.capacity() * size_of::<T>());
+    }
+}
+
 /// This represents all the indexed properties.
 ///
 /// The index properties can be stored in two storage methods:
@@ -63,7 +80,7 @@ impl IndexedProperties {
         if elements.is_empty() {
             return Self::default();
         }
-        Self::DenseElement(elements)
+        Self::DenseElement(counted(elements))
     }
 
     #[inline]
@@ -178,7 +195,7 @@ impl IndexedProperties {
                     //
                     // Since the previous key is the current key - 1. Meaning that the elements are continuous.
                     if key == len {
-                        vec.push(val);
+                        push_counted(vec, val);
                         return false;
                     }
 
@@ -188,13 +205,14 @@ impl IndexedProperties {
                 }
 
                 if let Some(num) = value.as_number() {
-                    let mut vec = vec.iter().copied().map(f64::from).collect::<ThinVec<_>>();
+                    let mut vec =
+                        counted(vec.iter().copied().map(f64::from).collect::<ThinVec<_>>());
 
                     // If the key is pointing one past the last element, we push it!
                     //
                     // Since the previous key is the current key - 1. Meaning that the elements are continuous.
                     if key == len {
-                        vec.push(num);
+                        push_counted(&mut vec, num);
                         *self = Self::DenseF64(vec);
                         return false;
                     }
@@ -205,17 +223,18 @@ impl IndexedProperties {
                     return true;
                 }
 
-                let mut vec = vec
-                    .iter()
-                    .copied()
-                    .map(JsValue::from)
-                    .collect::<ThinVec<JsValue>>();
+                let mut vec = counted(
+                    vec.iter()
+                        .copied()
+                        .map(JsValue::from)
+                        .collect::<ThinVec<JsValue>>(),
+                );
 
                 // If the key is pointing one past the last element, we push it!
                 //
                 // Since the previous key is the current key - 1. Meaning that the elements are continuous.
                 if key == len {
-                    vec.push(value.clone());
+                    push_counted(&mut vec, value.clone());
                     *self = Self::DenseElement(vec);
                     return false;
                 }
@@ -233,7 +252,7 @@ impl IndexedProperties {
                     //
                     // Since the previous key is the current key - 1. Meaning that the elements are continuous.
                     if key == len {
-                        vec.push(num);
+                        push_counted(vec, num);
                         return false;
                     }
 
@@ -242,17 +261,18 @@ impl IndexedProperties {
                     return true;
                 }
 
-                let mut vec = vec
-                    .iter()
-                    .copied()
-                    .map(JsValue::from)
-                    .collect::<ThinVec<JsValue>>();
+                let mut vec = counted(
+                    vec.iter()
+                        .copied()
+                        .map(JsValue::from)
+                        .collect::<ThinVec<JsValue>>(),
+                );
 
                 // If the key is pointing one past the last element, we push it!
                 //
                 // Since the previous key is the current key - 1. Meaning that the elements are continuous.
                 if key == len {
-                    vec.push(value.clone());
+                    push_counted(&mut vec, value.clone());
                     *self = Self::DenseElement(vec);
                     return false;
                 }
@@ -269,7 +289,7 @@ impl IndexedProperties {
                 //
                 // Since the previous key is the current key - 1. Meaning that the elements are continuous.
                 if key == len {
-                    vec.push(value.clone());
+                    push_counted(vec, value.clone());
                     return false;
                 }
 
@@ -375,32 +395,33 @@ impl IndexedProperties {
         match self {
             Self::DenseI32(vec) => {
                 if let Some(i) = value.as_i32() {
-                    vec.push(i);
+                    push_counted(vec, i);
                 } else if let Some(n) = value.as_number() {
-                    let mut new_vec: ThinVec<f64> = vec.iter().copied().map(f64::from).collect();
-                    new_vec.push(n);
+                    let mut new_vec: ThinVec<f64> =
+                        counted(vec.iter().copied().map(f64::from).collect());
+                    push_counted(&mut new_vec, n);
                     *self = Self::DenseF64(new_vec);
                 } else {
                     let mut new_vec: ThinVec<JsValue> =
-                        vec.iter().copied().map(JsValue::from).collect();
-                    new_vec.push(value.clone());
+                        counted(vec.iter().copied().map(JsValue::from).collect());
+                    push_counted(&mut new_vec, value.clone());
                     *self = Self::DenseElement(new_vec);
                 }
                 true
             }
             Self::DenseF64(vec) => {
                 if let Some(n) = value.as_number() {
-                    vec.push(n);
+                    push_counted(vec, n);
                 } else {
                     let mut new_vec: ThinVec<JsValue> =
-                        vec.iter().copied().map(JsValue::from).collect();
-                    new_vec.push(value.clone());
+                        counted(vec.iter().copied().map(JsValue::from).collect());
+                    push_counted(&mut new_vec, value.clone());
                     *self = Self::DenseElement(new_vec);
                 }
                 true
             }
             Self::DenseElement(vec) => {
-                vec.push(value.clone());
+                push_counted(vec, value.clone());
                 true
             }
             Self::SparseElement(_) | Self::SparseProperty(_) => false,
@@ -714,7 +735,7 @@ impl PropertyMap {
 
     /// Overrides all the indexed properties, setting it to dense storage.
     pub(crate) fn override_indexed_properties(&mut self, properties: ThinVec<JsValue>) {
-        self.indexed_properties = IndexedProperties::DenseElement(properties);
+        self.indexed_properties = IndexedProperties::DenseElement(counted(properties));
     }
 
     pub(crate) fn get_dense_property(&self, index: u32) -> Option<JsValue> {
@@ -754,7 +775,7 @@ impl PropertyMap {
                             .map(f64::from)
                             .collect::<ThinVec<_>>();
                         properties[index] = value;
-                        self.indexed_properties = IndexedProperties::DenseF64(properties);
+                        self.indexed_properties = IndexedProperties::DenseF64(counted(properties));
 
                         return true;
                     }
@@ -765,7 +786,8 @@ impl PropertyMap {
                             .map(JsValue::from)
                             .collect::<ThinVec<_>>();
                         properties[index] = value.clone();
-                        self.indexed_properties = IndexedProperties::DenseElement(properties);
+                        self.indexed_properties =
+                            IndexedProperties::DenseElement(counted(properties));
 
                         return true;
                     }
@@ -786,7 +808,7 @@ impl PropertyMap {
                         .map(JsValue::from)
                         .collect::<ThinVec<_>>();
                     properties[index] = value.clone();
-                    self.indexed_properties = IndexedProperties::DenseElement(properties);
+                    self.indexed_properties = IndexedProperties::DenseElement(counted(properties));
                     return true;
                 };
 

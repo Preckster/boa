@@ -58,10 +58,12 @@ pub fn growth() -> bool {
 /// than them, and at least `16 MiB`. So it can also come down. With the rule off, the threshold
 /// stays what it is, whatever a collection frees.
 ///
-/// **The bound on garbage that follows:** the collector's count of a heap never goes above
-/// `16 MiB`, or `64 MiB` more than what the last collection that the allocator started left alive,
-/// whichever is larger, plus the one allocation that crosses the line. What a value owns outside
-/// its allocation is not in the count (see [`bytes_allocated`]), and so not in the bound.
+/// **The bound on garbage that follows:** the collector's count of a heap, together with what
+/// was allocated outside it since the last collection
+/// ([`external_memory::allocated`][crate::external_memory::allocated] and the text of long
+/// strings), never goes above `16 MiB`, or `64 MiB` more than what the last collection that the
+/// allocator started left alive, whichever is larger, plus what is allocated between two
+/// allocations of the heap. Memory that is neither counted nor reported is not in the bound.
 ///
 /// With the rule off and more than the threshold still alive, every allocation runs a collection
 /// of the whole heap. A test mode that collects at every allocation wants exactly that; a

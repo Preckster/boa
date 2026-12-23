@@ -53,6 +53,31 @@ fn alloc_overflow() -> ! {
     panic!("detected overflow during string allocation")
 }
 
+/// The text of a string is counted by [`long_text_allocated`] from this many bytes on.
+const LONG_TEXT: usize = 256;
+
+thread_local!(static LONG_TEXT_ALLOCATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[inline]
+fn count_text(bytes: usize) {
+    if bytes >= LONG_TEXT {
+        LONG_TEXT_ALLOCATED.with(|total| total.set(total.get().wrapping_add(bytes)));
+    }
+}
+
+/// The bytes of text that the calling thread has allocated so far for strings of 256 bytes of
+/// text or more. It only rises (and wraps): freeing a string does not take its bytes out. A
+/// string that shares the text of another (a slice) or a static one allocates none.
+///
+/// `boa_gc` reads it, so that a program which drops much text is collected in time. It belongs
+/// to the topic `gc-growth` of the Preckster fork of Boa.
+#[doc(hidden)]
+#[must_use]
+#[inline]
+pub fn long_text_allocated() -> usize {
+    LONG_TEXT_ALLOCATED.with(std::cell::Cell::get)
+}
+
 /// Helper function to check if a `char` is trimmable.
 pub(crate) const fn is_trimmable_whitespace(c: char) -> bool {
     // The rust implementation of `trim` does not regard the same characters whitespace as

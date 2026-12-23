@@ -87,6 +87,8 @@ impl Default for GcConfig {
 struct GcRuntimeData {
     collections: usize,
     bytes_allocated: usize,
+    /// What `external_memory::outside_total` said at the end of the last collection.
+    outside_at_collection: usize,
 }
 
 #[derive(Debug)]
@@ -198,7 +200,15 @@ impl Allocator {
     }
 
     fn manage_state(gc: &mut BoaGc) {
-        if gc.runtime.bytes_allocated > gc.config.threshold {
+        // What was allocated outside the heap since the last collection counts towards the next
+        // one, so that garbage which keeps much behind a small box is found in time. It is not
+        // part of the count of the heap: with the growth rule off, the threshold means what it
+        // meant before.
+        let outside =
+            external_memory::outside_total().wrapping_sub(gc.runtime.outside_at_collection);
+        if gc.runtime.bytes_allocated.saturating_add(outside) > gc.config.threshold
+            && (gc.runtime.bytes_allocated > gc.config.threshold || control::growth())
+        {
             Collector::collect(gc);
 
             // The next collection is some way off from what this one left, further or nearer
@@ -285,6 +295,7 @@ impl Collector {
         gc.weaks.shrink_to(gc.weaks.len() >> 2);
         gc.weak_maps.shrink_to(gc.weak_maps.len() >> 2);
         external_memory::count_after_collection(gc);
+        gc.runtime.outside_at_collection = external_memory::outside_total();
     }
 
     fn trace_non_roots(gc: &BoaGc) {

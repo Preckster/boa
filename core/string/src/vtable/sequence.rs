@@ -86,6 +86,7 @@ impl<T: InternalStringType> SequenceString<T> {
         // we should abort, since an allocation error is pretty unrecoverable for us
         // right now.
         let inner = NonNull::new(inner).ok_or(Some(layout))?;
+        crate::count_text(len * size_of::<T::Byte>());
 
         // SAFETY:
         // `NonNull` verified for us that the pointer returned by `alloc` is valid,

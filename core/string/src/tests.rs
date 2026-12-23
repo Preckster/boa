@@ -642,3 +642,29 @@ fn a_text_cut_piece_by_piece_lets_the_long_text_go() {
     assert_eq!(rest.len(), 1000);
     assert_eq!(base.refcount(), Some(1));
 }
+
+// Topic `gc-growth` of the Preckster fork of Boa: what `long_text_allocated` counts.
+#[test]
+fn long_texts_are_counted_and_short_ones_are_not() {
+    let counted = |make: &dyn Fn() -> JsString| {
+        let before = crate::long_text_allocated();
+        let string = make();
+        let after = crate::long_text_allocated();
+        drop(string);
+        after - before
+    };
+    let built = |len: usize| {
+        let mut builder = Latin1JsStringBuilder::new();
+        builder.extend_from_slice(&vec![b'a'; len]);
+        builder.build().expect("Latin1 text")
+    };
+    let joined = |len: usize| {
+        let half = vec![b'a'; len / 2];
+        JsString::concat(JsStr::latin1(&half), JsStr::latin1(&half))
+    };
+
+    assert_eq!(counted(&|| built(256)), 256);
+    assert_eq!(counted(&|| built(254)), 0);
+    assert_eq!(counted(&|| joined(256)), 256);
+    assert_eq!(counted(&|| joined(254)), 0);
+}
