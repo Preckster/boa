@@ -2193,7 +2193,7 @@ impl Promise {
         let on_fulfilled_job_callback = on_fulfilled
             // 4. Else,
             //   a. Let onFulfilledJobCallback be HostMakeJobCallback(onFulfilled).
-            .map(|f| context.host_hooks().make_job_callback(f, context));
+            .map(|f| JobCallback::of_running_script(f, context));
 
         // 5. If IsCallable(onRejected) is false, then
         //   a. Let onRejectedJobCallback be empty.
@@ -2201,7 +2201,7 @@ impl Promise {
         let on_rejected_job_callback = on_rejected
             // 6. Else,
             //   a. Let onRejectedJobCallback be HostMakeJobCallback(onRejected).
-            .map(|f| context.host_hooks().make_job_callback(f, context));
+            .map(|f| JobCallback::of_running_script(f, context));
 
         // 7. Let fulfillReaction be the PromiseReaction { [[Capability]]: resultCapability, [[Type]]: Fulfill, [[Handler]]: onFulfilledJobCallback }.
         let fulfill_reaction = ReactionRecord {
@@ -2518,7 +2518,7 @@ impl Promise {
 
                     // 13. Let thenJobCallback be HostMakeJobCallback(thenAction).
                     let then_job_callback =
-                        context.host_hooks().make_job_callback(then_action, context);
+                        JobCallback::of_running_script(then_action, context);
 
                     // 14. Let job be NewPromiseResolveThenableJob(promise, resolution, thenJobCallback).
                     let job = new_promise_resolve_thenable_job(
@@ -2628,8 +2628,7 @@ fn new_promise_reaction_job(
                 }
             },
             //   e. Else, let handlerResult be Completion(HostCallJobCallback(handler, undefined, « argument »)).
-            Some(handler) => match context.host_hooks().call_job_callback(
-                &handler,
+            Some(handler) => match handler.run(
                 &JsValue::undefined(),
                 std::slice::from_ref(&argument),
                 context,
@@ -2706,8 +2705,7 @@ fn new_promise_resolve_thenable_job(
         let resolving_functions = Promise::create_resolving_functions(&promise_to_resolve, context);
 
         //    b. Let thenCallResult be Completion(HostCallJobCallback(then, thenable, « resolvingFunctions.[[Resolve]], resolvingFunctions.[[Reject]] »)).
-        let then_call_result = context.host_hooks().call_job_callback(
-            &then,
+        let then_call_result = then.run(
             &thenable,
             &[
                 resolving_functions.resolve.clone().into(),

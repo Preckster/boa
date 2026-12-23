@@ -137,10 +137,53 @@ fn the_page_keeps_its_own_eval() {
 }
 
 #[test]
-fn code_that_no_script_made_has_none() {
-    // `eval` is the job, so no script is running when it makes the code.
-    assert_eq!(
-        seen("Promise.resolve('probe()').then(eval);", ""),
-        vec![None]
+fn what_a_job_makes_belongs_to_the_script_that_added_the_job() {
+    for make in [
+        "Promise.resolve('globalThis.f = () => probe()').then(eval);",
+        "Promise.reject('globalThis.f = () => probe()').catch(eval);",
+        "Promise.resolve('globalThis.f = () => eval(\"probe()\")').then(eval);",
+        "Promise.resolve('globalThis.o = { get x() { probe(); } }; globalThis.f = () => o.x').then(eval);",
+        "Promise.resolve('probe()').then(Function).then(g => { globalThis.f = g; });",
+        // A job that a job adds, with no function of a script between them.
+        "Promise.resolve().then(Promise.prototype.then.bind( \
+             Promise.resolve('globalThis.f = () => probe()'), eval));",
+        // The `then` of a thenable is a job too.
+        "new Promise(resolve => resolve({ then: eval.bind(null, 'globalThis.f = () => probe()') }));",
+    ] {
+        assert_eq!(seen(make, "f();"), all("maker.js", 1), "{make}");
+    }
+}
+
+#[test]
+fn the_page_keeps_its_own_eval_in_a_job() {
+    let (mut context, seen) = context_with_probe();
+    run(&mut context, "maker.js", "Promise.resolve('0').then(eval);");
+    run(
+        &mut context,
+        "page.js",
+        "Promise.resolve('globalThis.f = () => probe()').then(eval);",
     );
+    run(&mut context, "other.js", "f();");
+    assert_eq!(seen.take(), all("page.js", 1));
+}
+
+#[test]
+fn code_that_no_script_made_has_none() {
+    let (mut context, seen) = context_with_probe();
+    // A job of a script has run before, and must have left nothing behind.
+    run(&mut context, "maker.js", "Promise.resolve('0').then(eval);");
+    // The host calls `eval` itself, so no script is running when it makes the code.
+    let eval = context
+        .global_object()
+        .get(js_string!("eval"), &mut context)
+        .expect("`eval` is there");
+    eval.as_callable()
+        .expect("`eval` is a function")
+        .call(
+            &JsValue::undefined(),
+            &[js_string!("probe()").into()],
+            &mut context,
+        )
+        .expect("the code runs");
+    assert_eq!(seen.take(), vec![None]);
 }

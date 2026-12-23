@@ -98,8 +98,11 @@ impl CallFrame {
     /// [`CallFrame::position`] shows no file for such code ([`SourcePath::Eval`] or [`SourcePath::None`]), so this
     /// is apart from the path that is shown.
     ///
-    /// `None` if there is none: code that was made while no script or module was running, as by
-    /// `promise.then(eval)`. A function of that kind that a script calls has the caller's.
+    /// A job (a reaction of a promise, the `then` of a thenable, the callback of a `FinalizationRegistry`) runs
+    /// as the script or module that added it, so what `promise.then(eval)` makes is that script's.
+    ///
+    /// `None` if there is none: code that was made while no script or module was running, as when the host calls
+    /// `eval` itself. A function of that kind that a script calls has the caller's.
     #[inline]
     #[must_use]
     pub const fn script_or_module(&self) -> Option<&ActiveRunnable> {
