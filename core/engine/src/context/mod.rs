@@ -6,7 +6,7 @@ use std::{cell::Cell, path::Path, rc::Rc};
 use boa_ast::StatementList;
 use boa_interner::Interner;
 use boa_parser::source::ReadChar;
-pub use hooks::{DefaultHooks, HostHooks};
+pub use hooks::{CompilationType, CompileStrings, DefaultHooks, HostHooks};
 #[cfg(feature = "intl")]
 pub use icu::IcuError;
 use intrinsics::Intrinsics;
@@ -131,6 +131,9 @@ pub struct Context {
 
     /// Whether a function of a script is parsed when it is first called.
     late_functions: bool,
+
+    /// The script or module of code that is made from a string while none is running.
+    fallback_script_or_module: Option<ActiveRunnable>,
     root_shape: RootShape,
 
     /// Unique identifier for each parser instance used during the context lifetime.
@@ -447,6 +450,19 @@ impl Context {
         self.vm.frame().realm.global_object().clone()
     }
 
+    /// `receiver` as the code of a getter, a setter or a proxy trap is to get it: the `this` value of the current
+    /// realm (`HostHooks::create_global_this`) in place of its global object, which the realm may keep from
+    /// script. Any other value, and every value of a realm whose `this` is its global object, is unchanged.
+    pub(crate) fn script_receiver(&self, receiver: JsValue) -> JsValue {
+        let realm = &self.vm.frame().realm;
+        match receiver.as_object() {
+            Some(object) if JsObject::equals(&object, realm.global_object()) => {
+                realm.global_this().clone().into()
+            }
+            _ => receiver,
+        }
+    }
+
     /// Returns the currently active intrinsic constructors and objects.
     #[inline]
     #[must_use]
@@ -513,6 +529,26 @@ impl Context {
     #[inline]
     pub const fn set_late_functions(&mut self, late_functions: bool) {
         self.late_functions = late_functions;
+    }
+
+    /// Names the script or module that code belongs to when it is made from a string while none is running,
+    /// which happens when the host calls `eval` or `Function` itself, as a browser does for
+    /// `setTimeout(eval, 0, text)`. `None`, the default, leaves such code without one.
+    ///
+    /// A host that hides what some of its scripts do names one of those, so that nothing which it cannot
+    /// trace counts as another's. It changes nothing while a script or module is running.
+    /// See [`CallFrame::script_or_module`](crate::vm::CallFrame::script_or_module).
+    #[inline]
+    pub fn set_fallback_script_or_module(&mut self, script_or_module: Option<ActiveRunnable>) {
+        self.fallback_script_or_module = script_or_module;
+    }
+
+    /// The fallback of [`Context::set_fallback_script_or_module`], if no script or module is running.
+    pub(crate) fn fallback_for_a_string(&self) -> Option<ActiveRunnable> {
+        if self.get_active_script_or_module().is_some() {
+            return None;
+        }
+        self.fallback_script_or_module.clone()
     }
 
     /// Changes the strictness mode of the context.
@@ -1338,6 +1374,7 @@ impl ContextBuilder {
             module_loader,
             optimizer_options: OptimizerOptions::OPTIMIZE_ALL,
             late_functions: false,
+            fallback_script_or_module: None,
             root_shape,
             parser_identifier: 0,
             can_block: self.can_block,

@@ -5,8 +5,8 @@ use crate::lexer::{
     template::TemplateString,
     token::{ContainsEscapeSequence, EscapeSequence, Numeric},
 };
-use crate::source::ReadChar;
-use boa_ast::{Keyword, Position, Span, Spanned};
+use crate::source::{ReadChar, UTF16Input};
+use boa_ast::{Keyword, LinearPosition, Position, PositionGroup, Span, Spanned};
 use boa_interner::Sym;
 use boa_macros::utf16;
 use strum::IntoEnumIterator;
@@ -1201,4 +1201,71 @@ fn a_name_or_string_holds_nothing_of_the_one_before() {
         name(interner, "$"),
     ];
     expect_tokens(&mut lexer, &expected, interner);
+}
+
+/// Reads the same units twice up to `target`, by `skip_to` and one by one, and compares where that ends and
+/// what comes after.
+fn skip_like_steps(units: &[u16], first: usize, peeked: u8, target: usize) {
+    let start = PositionGroup::new(Position::new(3, 7), LinearPosition::new(100));
+    let target = LinearPosition::new(100 + target);
+    let cursors = [true, false].map(|skip| {
+        let mut cursor = Cursor::new(UTF16Input::new(units));
+        cursor.set_start(start, units.len());
+        for _ in 0..first {
+            cursor.next_char().unwrap();
+        }
+        if peeked > 0 {
+            cursor.peek_n(peeked).unwrap();
+        }
+        if skip {
+            cursor.skip_to(target).unwrap();
+        } else {
+            while cursor.linear_pos() < target && cursor.next_char().unwrap().is_some() {}
+        }
+        let place = (cursor.pos(), cursor.linear_pos());
+        let mut after = Vec::new();
+        while let Some(c) = cursor.next_char().unwrap() {
+            after.push((c, cursor.pos(), cursor.linear_pos()));
+        }
+        let source = cursor.take_source();
+        let source = source
+            .get_code_points_from_pos(LinearPosition::new(100))
+            .to_vec();
+        (place, after, source)
+    });
+    assert_eq!(
+        cursors[0], cursors[1],
+        "{units:x?}, {first} read, {peeked} peeked, to {target:?}"
+    );
+}
+
+#[test]
+fn skipping_ends_where_single_steps_end() {
+    const UNITS: [u16; 7] = [0x61, 0xA, 0xD, 0x2028, 0x2029, 0xD83D, 0xDE00];
+    for length in 0..=5_u32 {
+        for number in 0..UNITS.len().pow(length) {
+            let units: Vec<u16> = (0..length)
+                .map(|place| UNITS[number / UNITS.len().pow(place) % UNITS.len()])
+                .collect();
+            for target in 0..=units.len() + 1 {
+                for (first, peeked) in [(0, 0), (0, 2), (1, 0), (1, 1)] {
+                    skip_like_steps(&units, first, peeked, target);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn skipping_a_long_text_counts_all_of_it() {
+    // Longer than the parts in which the units are counted, with every kind of line end.
+    let line = "a\r\nb\n\u{1F600}\r\rc\u{2028}\u{2029}";
+    let mut units: Vec<u16> = line.repeat(5000).encode_utf16().collect();
+    units.extend("\u{1F600}x".repeat(5000).encode_utf16());
+    for target in [4095, 4096, 4097, 50_000, units.len() - 1, units.len()] {
+        skip_like_steps(&units, 0, 0, target);
+    }
+    skip_like_steps(&vec![0xA; 10_000], 0, 0, 9_999);
+    // More line ends than a `u16` can count.
+    skip_like_steps(&vec![0xA; 70_000], 0, 0, 69_999);
 }
