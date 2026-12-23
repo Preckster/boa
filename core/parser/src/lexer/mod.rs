@@ -14,6 +14,7 @@
 
 pub mod error;
 pub mod regex;
+pub mod regex_stack;
 pub mod token;
 
 mod comment;

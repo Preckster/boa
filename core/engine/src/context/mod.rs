@@ -6,7 +6,7 @@ use std::{cell::Cell, path::Path, rc::Rc};
 use boa_ast::StatementList;
 use boa_interner::Interner;
 use boa_parser::source::ReadChar;
-pub use hooks::{DefaultHooks, HostHooks};
+pub use hooks::{CompilationType, CompileStrings, DefaultHooks, HostHooks};
 #[cfg(feature = "intl")]
 pub use icu::IcuError;
 use intrinsics::Intrinsics;
