@@ -6,12 +6,12 @@ use crate::{
     js_string,
     vm::{CodeBlock, CodeBlockFlags, source_info::SourcePath},
 };
+use boa_ast::stack::DeepTree;
 use boa_ast::{
     function::{FormalParameterList, FunctionBody},
     scope::{FunctionScopes, Scope},
 };
 use boa_gc::{Gc, GcRefCell};
-use boa_ast::stack::DeepTree;
 use boa_interner::Interner;
 
 /// `FunctionCompiler` is used to compile AST functions to bytecode.

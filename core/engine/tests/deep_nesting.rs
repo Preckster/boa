@@ -13,7 +13,10 @@ use boa_engine::{
         visitor::{VisitWith, Visitor},
     },
     builtins::promise::PromiseState,
-    gc as boa_gc, interner::Interner, js_string, module::MapModuleLoader,
+    gc as boa_gc,
+    interner::Interner,
+    js_string,
+    module::MapModuleLoader,
 };
 
 const DEEP: usize = 100_000;
@@ -320,7 +323,12 @@ fn native_recursion_past_a_high_limit_throws() {
 }
 
 /// A function that is parsed when it is first called: that call, and the drop of what was kept for
-/// it, may be deep in a recursion.
+/// it, may be deep in a recursion. The check that finds such functions knows only the grammar with
+/// annex B, so without the feature `annex-b` nothing is late.
+///
+/// This shows that both work with little stack left. It does not fail when the room of the late
+/// compile is taken out: the trees that a late function can be tried with here drop in less.
+#[cfg(feature = "annex-b")]
 #[test]
 fn late_functions_are_compiled_and_dropped_deep_in_a_recursion() {
     on_a_small_thread(|| {
@@ -343,8 +351,7 @@ fn late_functions_are_compiled_and_dropped_deep_in_a_recursion() {
                 NativeFunction::from_copy_closure(|_, args, context| {
                     let f = args.first().and_then(JsValue::as_callable);
                     let f = f.expect("a function");
-                    // More than the checks of a recursion keep free. In a release build, whose frames
-                    // for a drop are the larger ones, it is too little for a tree of the largest depth.
+                    // More than the checks of a recursion keep free.
                     let left = if cfg!(debug_assertions) {
                         1152 * 1024
                     } else {
@@ -723,19 +730,31 @@ fn each_recursion_of_the_compiler_takes_room() {
     on_a_small_thread(|| {
         let half = stack::MAX_TREE_DEPTH / 3;
         for source in [
-            format!("if (0) {{ let {}a{} = 0 }}", "[".repeat(half), "]".repeat(half)),
-            format!("if (0) {{ let {}b{} = 0 }}", "{a:".repeat(half), "}".repeat(half)),
+            format!(
+                "if (0) {{ let {}a{} = 0 }}",
+                "[".repeat(half),
+                "]".repeat(half)
+            ),
+            format!(
+                "if (0) {{ let {}b{} = 0 }}",
+                "{a:".repeat(half),
+                "}".repeat(half)
+            ),
             format!(
                 "function f() {{ {}var x; }}",
                 "if(1)".repeat(stack::MAX_TREE_DEPTH - 30)
             ),
-            format!("function f() {{ {}let x;{} }}", "{".repeat(half), "}".repeat(half)),
+            format!(
+                "function f() {{ {}let x;{} }}",
+                "{".repeat(half),
+                "}".repeat(half)
+            ),
         ] {
             for left in just_above_the_checks() {
                 let mut context = Context::default();
                 stack::set_budget(4 * stack::DEFAULT_BUDGET);
-                let script = Script::parse(Source::from_bytes(&source), None, &mut context)
-                    .expect("parsed");
+                let script =
+                    Script::parse(Source::from_bytes(&source), None, &mut context).expect("parsed");
                 with_little_left(left, &mut || {
                     script.codeblock(&mut context).expect("compiled");
                 });
@@ -748,7 +767,7 @@ fn each_recursion_of_the_compiler_takes_room() {
 #[test]
 fn nested_declarations_are_copied_and_walked() {
     struct Walk;
-    impl<'ast> Visitor<'ast> for Walk {
+    impl Visitor<'_> for Walk {
         type BreakTy = std::convert::Infallible;
     }
 
