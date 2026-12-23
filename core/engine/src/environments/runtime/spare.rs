@@ -53,10 +53,10 @@ impl SpareEnvironments {
     /// Drops the last environment of a list and keeps the memory of its variables.
     #[inline]
     pub(super) fn drop_last(&mut self, list: &mut ThinVec<DeclarativeEnvironment>) {
-        let Some(last) = list.last_mut() else {
+        let Some(environment) = list.last_mut() else {
             return;
         };
-        let bindings = last.take_memory();
+        let bindings = environment.take_memory();
         if (1..=Self::BINDINGS).contains(&bindings.capacity()) && self.bindings.len() < Self::COUNT
         {
             self.bindings.push(bindings);

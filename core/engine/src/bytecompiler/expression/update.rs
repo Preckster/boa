@@ -63,13 +63,13 @@ impl ByteCompiler<'_> {
                     }
 
                     if post {
-                        // Save old value to dst (post-increment returns old value).
+                        // `Inc` leaves `ToNumeric` of the old value in its source, which is
+                        // the result of a post-increment, and the new value in the local.
                         compiler.bytecode.emit_move(dst.variable(), local_op);
-                        // Increment in-place.
                         if increment {
-                            compiler.bytecode.emit_inc(local_op, local_op);
+                            compiler.bytecode.emit_inc(local_op, dst.variable());
                         } else {
-                            compiler.bytecode.emit_dec(local_op, local_op);
+                            compiler.bytecode.emit_dec(local_op, dst.variable());
                         }
                     } else {
                         if increment {
@@ -277,18 +277,25 @@ impl ByteCompiler<'_> {
                             receiver.variable(),
                             object.variable(),
                         );
+                        let value = compiler.register_allocator.alloc();
                         if increment {
-                            compiler.bytecode.emit_inc(dst.variable(), dst.variable());
+                            compiler.bytecode.emit_inc(value.variable(), dst.variable());
                         } else {
-                            compiler.bytecode.emit_dec(dst.variable(), dst.variable());
+                            compiler.bytecode.emit_dec(value.variable(), dst.variable());
                         }
                         compiler.bytecode.emit_set_property_by_value(
-                            dst.variable(),
+                            value.variable(),
                             key.variable(),
                             receiver.variable(),
                             object.variable(),
                         );
+                        if !post {
+                            compiler
+                                .bytecode
+                                .emit_move(dst.variable(), value.variable());
+                        }
 
+                        compiler.register_allocator.dealloc(value);
                         compiler.register_allocator.dealloc(receiver);
                         compiler.register_allocator.dealloc(object);
                         compiler.register_allocator.dealloc(key);
