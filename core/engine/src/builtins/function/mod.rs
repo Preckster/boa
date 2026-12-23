@@ -21,7 +21,7 @@ use crate::{
         CompilationType, CompileStrings,
         intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     },
-    environments::{EnvironmentStack, FunctionSlots, PrivateEnvironment, ThisBindingStatus},
+    environments::{ClosedEnvironments, FunctionSlots, PrivateEnvironment, ThisBindingStatus},
     error::JsNativeError,
     js_error, js_string,
     native_function::NativeFunctionObject,
@@ -172,7 +172,7 @@ pub struct OrdinaryFunction {
     pub(crate) code: Gc<CodeBlock>,
 
     /// The `[[Environment]]` internal slot.
-    pub(crate) environments: EnvironmentStack,
+    pub(crate) environments: ClosedEnvironments,
 
     /// The `[[HomeObject]]` internal slot.
     pub(crate) home_object: Option<JsObject>,
@@ -214,7 +214,7 @@ impl JsData for OrdinaryFunction {
 impl OrdinaryFunction {
     pub(crate) fn new(
         code: Gc<CodeBlock>,
-        environments: EnvironmentStack,
+        environments: ClosedEnvironments,
         script_or_module: Option<ActiveRunnable>,
         realm: Realm,
     ) -> Self {
@@ -1056,7 +1056,7 @@ pub(crate) fn function_call(
 
     let env_fp = environments.len() as u32;
 
-    let frame = CallFrame::new(code, script_or_module, environments, realm)
+    let frame = CallFrame::new(code, script_or_module, environments.into(), realm)
         .with_argument_count(argument_count as u32)
         .with_env_fp(env_fp);
 
@@ -1215,7 +1215,7 @@ fn function_construct(
         Some(this)
     };
 
-    let mut frame = CallFrame::new(code, script_or_module, environments, realm)
+    let mut frame = CallFrame::new(code, script_or_module, environments.into(), realm)
         .with_argument_count(argument_count as u32)
         .with_env_fp(env_fp)
         .with_flags(CallFrameFlags::CONSTRUCT);

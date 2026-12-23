@@ -39,7 +39,7 @@ impl HostHooks for Hooks {
         let arguments: Vec<_> = strings
             .parameter_args
             .iter()
-            .map(|value| value.type_of())
+            .map(JsValue::type_of)
             .collect();
         self.asked.borrow_mut().push(format!(
             "{kind} {parameters:?} {arguments:?} {:?} {:?} {}",
