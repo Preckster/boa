@@ -33,8 +33,8 @@ fn context_with_accessor(holder: impl Fn(&mut Context) -> JsObject) -> Context {
         .host_hooks(Rc::new(OtherThis))
         .build()
         .expect("a context");
-    let getter = eval(&mut context, "(function () { 'use strict'; return this; })")
-        .expect("a getter");
+    let getter =
+        eval(&mut context, "(function () { 'use strict'; return this; })").expect("a getter");
     let setter = eval(
         &mut context,
         "(function (value) { 'use strict'; value.seen = this; })",
@@ -79,9 +79,7 @@ fn an_accessor_of_the_global_object() {
     // A read by the host while the global object's realm is current.
     let this = eval(&mut context, "this").expect("this");
     let global = context.global_object();
-    let found = global
-        .get(js_string!("me"), &mut context)
-        .expect("a value");
+    let found = global.get(js_string!("me"), &mut context).expect("a value");
     assert_eq!(found, this);
 }
 
@@ -112,7 +110,10 @@ fn a_proxy_in_the_prototype_chain_of_the_global_object() {
     assert!(context.global_object().set_prototype(Some(proxy)));
     // `var seen` is on the global object, and `this` is another object: names, not properties of `this`.
     assert_true(&mut context, "trapped === this");
-    assert_true(&mut context, "var box = {}; trapped = box; box.seen === this");
+    assert_true(
+        &mut context,
+        "var box = {}; trapped = box; box.seen === this",
+    );
 }
 
 #[test]
@@ -121,7 +122,11 @@ fn a_data_property_stays_on_the_global_object() {
         .host_hooks(Rc::new(OtherThis))
         .build()
         .expect("a context");
-    eval(&mut context, "var declared = 1; declared = 2; undeclared = 3;").expect("writes");
+    eval(
+        &mut context,
+        "var declared = 1; declared = 2; undeclared = 3;",
+    )
+    .expect("writes");
     let global = context.global_object();
     for (name, value) in [("declared", 2), ("undeclared", 3)] {
         let found = global
