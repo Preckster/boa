@@ -50,7 +50,9 @@ fn stops(setup: &str, script: &str) {
     let started = Instant::now();
     let result = run(
         &mut context,
-        &format!("try {{ {script} }} catch (e) {{ ran += 'catch ' + e }} finally {{ ran += 'finally' }}"),
+        &format!(
+            "try {{ {script} }} catch (e) {{ ran += 'catch ' + e }} finally {{ ran += 'finally' }}"
+        ),
     );
     let took = started.elapsed();
     host.join().expect("the thread ends");
@@ -62,7 +64,11 @@ fn stops(setup: &str, script: &str) {
 
     context.interrupt_flag().store(false, Ordering::SeqCst);
     let after = run(&mut context, "ran + [1, 2].map(x => x * 2)").expect(script);
-    assert_eq!(after.to_string(&mut context).expect("a string"), "2,4", "{script}");
+    assert_eq!(
+        after.to_string(&mut context).expect("a string"),
+        "2,4",
+        "{script}"
+    );
 }
 
 #[test]
@@ -90,7 +96,10 @@ fn inside_functions_that_catch() {
         "function f() { try { for (;;) {} } catch (e) { ran += 'inner catch' } finally { ran += 'inner finally' } }",
         "f()",
     );
-    stops("function* g() { try { for (;;) {} } finally { ran += 'g' } }", "g().next()");
+    stops(
+        "function* g() { try { for (;;) {} } finally { ran += 'g' } }",
+        "g().next()",
+    );
     stops("", "[1].forEach(function () { for (;;) {} })");
     stops("", "new Promise(() => { for (;;) {} })");
     stops("", "(async () => { for (;;) {} })()");
@@ -132,10 +141,19 @@ fn a_stopped_search_is_not_a_failed_one() {
 fn long_loops_of_built_ins() {
     let huge = "var huge = { length: 2 ** 53 - 1 };";
     for method in [
-        "indexOf", "lastIndexOf", "includes", "join", "reverse", "fill", "copyWithin",
+        "indexOf",
+        "lastIndexOf",
+        "includes",
+        "join",
+        "reverse",
+        "fill",
+        "copyWithin",
     ] {
         let argument = if method == "copyWithin" { "0, 1" } else { "1" };
-        stops(huge, &format!("Array.prototype.{method}.call(huge, {argument})"));
+        stops(
+            huge,
+            &format!("Array.prototype.{method}.call(huge, {argument})"),
+        );
     }
     stops(huge, "Array.prototype.unshift.call({ length: 2 ** 52 }, 1)");
     stops(huge, "Array.prototype.forEach.call(huge, x => x)");
@@ -145,7 +163,10 @@ fn long_loops_of_built_ins() {
     stops("", "Array.from({ length: 2 ** 32 - 1 })");
     stops(huge, "Array.prototype.toLocaleString.call(huge)");
     stops(huge, "Array.prototype.sort.call(huge)");
-    stops("var sparse = []; sparse.length = 2 ** 32 - 1;", "JSON.stringify(sparse)");
+    stops(
+        "var sparse = []; sparse.length = 2 ** 32 - 1;",
+        "JSON.stringify(sparse)",
+    );
     stops(huge, "[...Array.prototype.values.call(huge)]");
     stops("", "Math.max.apply(null, { length: 2 ** 32 })");
 }
@@ -154,7 +175,10 @@ fn long_loops_of_built_ins() {
 fn sort() {
     let numbers = "var numbers = Array.from({ length: 3000000 }, (_, i) => (i * 7919) % 3000017);";
     stops(numbers, "for (;;) { numbers.slice().sort() }");
-    stops(numbers, "numbers.sort((a, b) => { for (let i = 0; i < 100; i++) {} return a - b })");
+    stops(
+        numbers,
+        "numbers.sort((a, b) => { for (let i = 0; i < 100; i++) {} return a - b })",
+    );
 }
 
 #[test]
