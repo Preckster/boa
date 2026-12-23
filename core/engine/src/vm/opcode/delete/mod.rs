@@ -98,7 +98,8 @@ impl DeleteName {
     ) -> JsResult<()> {
         let mut binding_locator =
             context.vm.frame().code_block.bindings[usize::from(index)].clone();
-        context.find_runtime_binding(&mut binding_locator)?;
+        context.find_runtime_name(&mut binding_locator, index.into())?;
+        context.skip_undeclared_name(&mut binding_locator);
         let deleted = context.delete_binding(&binding_locator)?;
         context.vm.set_register(value.into(), deleted.into());
         Ok(())
