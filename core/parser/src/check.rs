@@ -4,8 +4,11 @@
 //! error in it, where it ends, and which variables it takes from the code around it.
 //!
 //! What the check refuses it does not judge: the parser reads such a script in full and decides. It
-//! refuses some scripts that are right: those that the parser refuses too (the list `NOT_TAKEN` in the
-//! tests), so that no error of the parser comes later than it did, and those that nest very deeply.
+//! refuses some scripts that are right, for example those that nest very deeply. It must never accept a
+//! script that is wrong, because the error would come at a call and not before the script runs.
+//!
+//! Boa's parser refuses some scripts that are right. The check copies the commonest of these faults (the
+//! list `NOT_TAKEN` in the tests) and not all of them (`PARSER_REFUSES`).
 //!
 //! This file belongs to the topic `late-parse` of the Preckster fork of Boa (see `PRECK.md`). It is not
 //! part of Boa 0.22.0.
@@ -245,8 +248,6 @@ struct Context {
     /// In the value of a class field or in a static block, where `arguments` is an error.
     field: bool,
     static_block: bool,
-    /// In the expression after a `case`, also in a function there.
-    case: bool,
     loops: u32,
     breaks: u32,
     labels: usize,
@@ -334,8 +335,6 @@ struct Checker<'a> {
     after_arrow: usize,
     /// In the parameters of an arrow function.
     arrow_parameters: bool,
-    /// What the functions after a `case` declare, up to the end of the function around the `switch`.
-    case_names: Vec<u32>,
     /// The labels one after another that were read ahead: from, to, and whether a loop follows.
     row: (usize, usize, bool),
     /// Where the declarations of the innermost class start in `private_declared`.
@@ -395,7 +394,6 @@ impl<'a> Checker<'a> {
             new_target: false,
             field: false,
             static_block: false,
-            case: false,
             loops: 0,
             breaks: 0,
             labels: 0,
@@ -419,7 +417,6 @@ impl<'a> Checker<'a> {
             after_semicolon: usize::MAX,
             after_arrow: usize::MAX,
             arrow_parameters: false,
-            case_names: Vec::new(),
             row: (usize::MAX, 0, false),
             private_from: 0,
             private_last: Vec::new(),
@@ -461,7 +458,7 @@ impl<'a> Checker<'a> {
         while self.t.tok != Tok::Eof {
             self.item(true)?;
         }
-        self.no_clash_with_case(0)
+        Some(())
     }
 
     // The lexer.
@@ -692,8 +689,13 @@ impl<'a> Checker<'a> {
 
     /// Whoever knows the hash can write names that all fall on one place of the table, and each is then
     /// held against all the others. No other script comes near this limit.
+    fn few_steps(&self) -> R {
+        (self.steps <= self.text.len() * 2 + 1000).then_some(())
+    }
+
+    /// The lexer gives no token then, so that the script is refused.
     fn many_steps(&mut self) {
-        if self.steps > self.text.len() * 2 + 1000 {
+        if self.few_steps().is_none() {
             self.bad();
         }
     }
@@ -1263,13 +1265,6 @@ impl<'a> Checker<'a> {
         (self.lists.len() <= self.text.len() * 2 + 1000).then_some(())
     }
 
-    /// At the end of a function. If it is after a `case` itself, its names count further out as well.
-    fn forget_case_names(&mut self, from: usize) {
-        if !self.context.case {
-            self.case_names.truncate(from);
-        }
-    }
-
     fn direct_eval(&mut self) {
         self.seen |= LateFlags::EVAL;
         // In strict code the variables of the text are its own.
@@ -1378,9 +1373,6 @@ impl<'a> Checker<'a> {
     }
 
     fn declare(&mut self, id: u32, kind: Kind) -> R {
-        if self.context.case && matches!(kind, Kind::Var | Kind::Parameter | Kind::Function) {
-            self.case_names.push(id);
-        }
         let before = self.last[id as usize];
         if before != NONE {
             let old = self.declared[before as usize];
@@ -1417,30 +1409,8 @@ impl<'a> Checker<'a> {
         Some(())
     }
 
-    /// For Boa's parser the parameters and the `var`s of a function after `case` are `var`s of the function
-    /// around the `switch`. So no block between may have a lexical name like one of them, and neither may a
-    /// script or a static block. In the body of a function it does not look.
-    /// `from`: where the declarations of the scope start that ends here.
-    fn no_clash_with_case(&mut self, from: usize) -> R {
-        self.steps += self.case_names.len();
-        let clash = self.case_names.iter().any(|id| {
-            let last = self.last[*id as usize];
-            last != NONE
-                && last as usize >= from
-                && match self.declared[last as usize].kind {
-                    Kind::Lexical | Kind::BlockFunction => true,
-                    Kind::Function => self.context.static_block,
-                    _ => false,
-                }
-        });
-        (!clash).then_some(())
-    }
-
     /// Ends a scope. The `var`s of a block belong to the scope around it too.
     fn close(&mut self, from: usize, block: bool) -> R {
-        if block || self.context.static_block {
-            self.no_clash_with_case(from)?;
-        }
         let start = self.starts_of_scopes.pop().unwrap_or(0);
         if block && self.declared.len() > from {
             // A `var` belongs to the function, so its name stays on the stack.
@@ -1603,7 +1573,9 @@ impl<'a> Checker<'a> {
             }
             self.next();
             self.semicolon()?;
-            self.no_lone_semicolon()?;
+            if self.t.tok == Tok::Text {
+                self.no_lone_semicolon()?;
+            }
         }
         Some(())
     }
@@ -1903,6 +1875,7 @@ impl<'a> Checker<'a> {
             let is_loop = self.is(Word::For) || self.is(Word::While) || self.is(Word::Do);
             self.row = (t.start, self.t.start, is_loop);
             self.steps += self.t.start - t.start;
+            self.few_steps()?;
             (self.t, self.at) = (t, at);
         }
         let is_loop = self.row.2;
@@ -1964,9 +1937,7 @@ impl<'a> Checker<'a> {
         let mut default = false;
         while self.t.tok != Tok::BraceClose {
             if self.eat_word(Word::Case) {
-                let around = std::mem::replace(&mut self.context.case, true);
                 self.expression(false)?;
-                self.context.case = around;
             } else if self.eat_word(Word::Default) && !default {
                 default = true;
             } else {
@@ -2065,7 +2036,6 @@ impl<'a> Checker<'a> {
         let outer = self.enter(role, asynchronous, generator);
         let seen = std::mem::replace(&mut self.seen, LateFlags::empty());
         let from = self.open();
-        let case_names = self.case_names.len();
         let before = (self.not_strict, self.twice);
         (self.not_strict, self.twice) = (false, false);
         if let Some(name) = name {
@@ -2079,7 +2049,6 @@ impl<'a> Checker<'a> {
         self.finish_function(from, settled, false, own);
         let start = self.starts_of_scopes.last().copied().unwrap_or(0);
         self.close(from, false)?;
-        self.forget_case_names(case_names);
         self.list_names(record, start)?;
         if matches!(role, Role::Constructor | Role::DerivedConstructor) {
             self.records[record].flags |= LateFlags::CONSTRUCTOR;
@@ -2108,7 +2077,6 @@ impl<'a> Checker<'a> {
             new_target: !arrow || outer.new_target,
             field: arrow && outer.field,
             static_block: false,
-            case: outer.case,
             loops: 0,
             breaks: 0,
             labels: self.labels.len(),
@@ -2195,7 +2163,6 @@ impl<'a> Checker<'a> {
         self.context.asynchronous |= outer.asynchronous;
         self.context.static_block = outer.static_block;
         let from = self.open();
-        let case_names = self.case_names.len();
         let before = (self.not_strict, self.twice);
         (self.not_strict, self.twice) = (false, false);
         let around = std::mem::replace(&mut self.arrow_parameters, true);
@@ -2228,7 +2195,6 @@ impl<'a> Checker<'a> {
         self.finish_function(from, settled, true, NONE);
         let start = self.starts_of_scopes.last().copied().unwrap_or(0);
         self.close(from, false)?;
-        self.forget_case_names(case_names);
         if let Some(record) = record {
             self.list_names(record, start)?;
         }
@@ -2298,6 +2264,7 @@ impl<'a> Checker<'a> {
         self.private_used.truncate(kept);
         // Each class around it looks at these again.
         self.steps += kept - used;
+        self.few_steps()?;
         for (id, _, before) in self.private_declared.drain(self.private_from..) {
             self.private_last[id as usize] = before;
         }
@@ -3262,6 +3229,8 @@ mod tests {
 
     const RIGHT: &[&str] = &[
         "",
+        "'a'\n;b",
+        "'use strict'\n;(()=>{})()",
         "a",
         "a\nb",
         "a;b",
@@ -3437,7 +3406,25 @@ mod tests {
         "\\u0061b:for(;;)break \\u0061b",
     ];
 
-    /// Right, and Boa's parser refuses them. So the check has to refuse them as well.
+    /// Right, and Boa's parser refuses them, but the check takes them. In a function that waits the error
+    /// comes at the call. Without the check the whole script fails.
+    const PARSER_REFUSES: &[&str] = &[
+        "let a=1\n,b=2",
+        "function a(){const b=1\n,c=2}",
+        "switch(a){case b=>1:let b}",
+        "switch(a){case{c(b){}}:let b}",
+        "let b;switch(a){case b=>1:}",
+        "for(let b of a)switch(a){case b=>1:}",
+        "{switch(a){case b=>1:}let b}",
+        "try{}catch([b]){switch(a){case b=>1:}}",
+        "{function b(){}switch(a){case b=>1:}}",
+        "class c{static{function b(){}switch(a){case b=>1:}}}",
+        "{let b;switch(a){case function(){var b}:}}",
+        "{let b;switch(a){case function(){function b(){}}:}}",
+        "{let b;switch(a){case()=>{c=>{};switch(a){case b=>1:}}:}}",
+    ];
+
+    /// Right, and Boa's parser refuses them. The check refuses them too.
     const NOT_TAKEN: &[&str] = &[
         "async()",
         "async(a,b)",
@@ -3476,17 +3463,6 @@ mod tests {
         "do a\n;while(b)",
         "if(a)while(b)c\n;else d",
         "(()=>{})/a",
-        "switch(a){case b=>1:let b}",
-        "switch(a){case{c(b){}}:let b}",
-        "let b;switch(a){case b=>1:}",
-        "for(let b of a)switch(a){case b=>1:}",
-        "{switch(a){case b=>1:}let b}",
-        "try{}catch([b]){switch(a){case b=>1:}}",
-        "{function b(){}switch(a){case b=>1:}}",
-        "class c{static{function b(){}switch(a){case b=>1:}}}",
-        "{let b;switch(a){case function(){var b}:}}",
-        "{let b;switch(a){case function(){function b(){}}:}}",
-        "{let b;switch(a){case()=>{c=>{};switch(a){case b=>1:}}:}}",
         "class a{arguments=()=>{}}",
         "class a{'arguments'=()=>{}}",
         "class a{static{function b(){}function b(){}}}",
@@ -3532,7 +3508,6 @@ mod tests {
         "for(let in a);",
         "({__proto__:a,__proto__:b}=c)",
         "a.\\u0069f",
-        "'a'\n;b",
         "'a'\n;'use strict';017",
         "class a{b=await}",
         "class a{arguments=1}",
@@ -3746,6 +3721,7 @@ mod tests {
         }
         // Each entry: the script, whether the check takes it, whether the parser does.
         assert_eq!(wrong(RIGHT, (true, true)), []);
+        assert_eq!(wrong(PARSER_REFUSES, (true, false)), []);
         assert_eq!(wrong(NOT_TAKEN, (false, false)), []);
         assert_eq!(wrong(TOO_CAREFUL, (false, true)), []);
     }
@@ -3766,7 +3742,8 @@ mod tests {
     }
 
     /// What the check accepts the parser accepts too: otherwise an error would come at a call and not
-    /// before the script runs. Every script of the list, with one piece removed, doubled or replaced.
+    /// before the script runs. The scripts of `PARSER_REFUSES` are right, and not in here. Every script of
+    /// the other lists, with one piece removed, doubled or replaced.
     #[test]
     fn the_parser_accepts_what_the_check_accepts() {
         const OTHERS: &[&str] = &[
@@ -3981,6 +3958,22 @@ mod tests {
         steps(&(many(&|n| format!("l{n}:")) + ";"), false);
         let row = (0..100).map(|n| format!("l{n}:")).collect::<String>();
         assert!(steps(&(row + ";"), true) < 1000);
+        // Names after a `case`, and blocks that end after them.
+        steps(
+            &format!(
+                "switch(a){{case({})=>1:}}{}",
+                many(&|n| format!("v{n},")),
+                "{}".repeat(10_000)
+            ),
+            true,
+        );
+        let text = format!(
+            "switch(a){{case function(){{{}{}{}}}:}}",
+            "{".repeat(50),
+            many(&|n| format!("var v{n};")),
+            "}".repeat(50)
+        );
+        steps(&text, true);
         let uses = many(&|n| format!("this.#p{n};"));
         let declared = many(&|n| format!("#p{n};"));
         steps(
