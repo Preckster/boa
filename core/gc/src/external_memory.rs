@@ -43,8 +43,9 @@
 //! Those bytes are no part of [`control::bytes_allocated`][crate::control::bytes_allocated].
 //! With the growth rule on, the allocator adds what was reported since the last collection to the
 //! count when it compares it with the threshold, and every collection starts again from zero.
-//! Boa reports the data of array buffers and the element vectors of objects this way; the text
-//! of strings of 256 bytes or more counts in the same way (with the feature `boa_string`).
+//! Boa reports this way the data of array buffers, the elements and named properties of
+//! objects, the entries of maps and sets, the bindings of environments and big integers; the
+//! text of strings counts in the same way (with the feature `boa_string`).
 //!
 //! This file belongs to the topic `gc-external-memory` of the Preckster fork of Boa (see
 //! `PRECK.md`). It is not part of Boa 0.22.0.
@@ -124,7 +125,7 @@ pub fn allocated(bytes: usize) {
 pub(crate) fn outside_total() -> usize {
     let total = ALLOCATED.with(Cell::get);
     #[cfg(feature = "boa_string")]
-    let total = total.wrapping_add(boa_string::long_text_allocated());
+    let total = total.wrapping_add(boa_string::text_allocated());
     total
 }
 

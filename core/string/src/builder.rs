@@ -350,7 +350,7 @@ impl<D: InternalStringType> JsStringBuilder<D> {
         }
 
         let inner = self.inner;
-        crate::count_text(len * size_of::<D::Byte>());
+        crate::count_text(Self::new_layout(len).size());
 
         // SAFETY:
         // `NonNull` verified for us that the pointer returned by `alloc` is valid,

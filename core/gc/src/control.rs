@@ -59,11 +59,13 @@ pub fn growth() -> bool {
 /// stays what it is, whatever a collection frees.
 ///
 /// **The bound on garbage that follows:** the collector's count of a heap, together with what
-/// was allocated outside it since the last collection
-/// ([`external_memory::allocated`][crate::external_memory::allocated] and the text of long
+/// was allocated outside it since the last collection and reported
+/// ([`external_memory::allocated`][crate::external_memory::allocated], and the text of
 /// strings), never goes above `16 MiB`, or `64 MiB` more than what the last collection that the
 /// allocator started left alive, whichever is larger, plus what is allocated between two
-/// allocations of the heap. Memory that is neither counted nor reported is not in the bound.
+/// allocations of the heap. The sizes reported are about those asked from the system. Memory
+/// that is neither counted nor reported is not in the bound (the topic's row in `PRECK.md` says
+/// what that is).
 ///
 /// With the rule off and more than the threshold still alive, every allocation runs a collection
 /// of the whole heap. A test mode that collects at every allocation wants exactly that; a

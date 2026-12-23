@@ -23,6 +23,8 @@ pub(crate) struct FunctionEnvironment {
 impl FunctionEnvironment {
     /// Creates a new `FunctionEnvironment`.
     pub(crate) fn new(bindings_count: u32, slots: FunctionSlots, scope: Scope) -> Self {
+        // Topic `gc-growth` of the Preckster fork: the bindings are outside the collector's heap.
+        boa_gc::external_memory::allocated(bindings_count as usize * size_of::<Option<JsValue>>());
         Self {
             bindings: GcRefCell::new(vec![None; bindings_count as usize]),
             own_bindings: bindings_count,

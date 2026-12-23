@@ -31,6 +31,41 @@ fn push_counted<T>(vec: &mut ThinVec<T>, value: T) {
     }
 }
 
+/// The bytes of the table of a hash map with room for `capacity` entries, about.
+#[inline]
+fn table_bytes<V>(capacity: usize) -> usize {
+    capacity * (size_of::<(u32, V)>() + 1)
+}
+
+/// Boxes a new map of sparse elements, and tells the collector about it (topic `gc-growth`).
+#[inline]
+fn counted_map<V>(map: FxHashMap<u32, V>) -> Box<FxHashMap<u32, V>> {
+    boa_gc::external_memory::allocated(table_bytes::<V>(map.capacity()));
+    Box::new(map)
+}
+
+/// Inserts into a map of sparse elements, tells the collector when that moved it to a larger
+/// table, and returns whether the key was there before.
+#[inline]
+fn insert_counted<V>(map: &mut FxHashMap<u32, V>, key: u32, value: V) -> bool {
+    let capacity = map.capacity();
+    let full = map.len() == capacity;
+    let replaced = map.insert(key, value).is_some();
+    if full && map.capacity() != capacity {
+        boa_gc::external_memory::allocated(table_bytes::<V>(map.capacity()));
+    }
+    replaced
+}
+
+/// Tells the collector about the storage of an object's named properties, if its capacity is not
+/// `before` any more.
+#[inline]
+fn report_storage(storage: &ObjectStorage, before: usize) {
+    if storage.capacity() != before {
+        boa_gc::external_memory::allocated(storage.capacity() * size_of::<JsValue>());
+    }
+}
+
 /// This represents all the indexed properties.
 ///
 /// The index properties can be stored in two storage methods:
@@ -170,12 +205,12 @@ impl IndexedProperties {
                 })
                 .collect(),
             Self::SparseProperty(map) => {
-                return map.insert(key, property).is_some();
+                return insert_counted(map, key, property);
             }
         };
 
         let replaced = descriptors.insert(key, property).is_some();
-        *self = Self::SparseProperty(Box::new(descriptors));
+        *self = Self::SparseProperty(counted_map(descriptors));
         replaced
     }
 
@@ -301,22 +336,22 @@ impl IndexedProperties {
             Self::DenseI32(vec) => {
                 let mut values = Self::convert_dense_to_sparse_values(vec);
                 let replaced = values.insert(key, value.clone()).is_some();
-                *self = Self::SparseElement(Box::new(values));
+                *self = Self::SparseElement(counted_map(values));
                 replaced
             }
             Self::DenseF64(vec) => {
                 let mut values = Self::convert_dense_to_sparse_values(vec);
                 let replaced = values.insert(key, value.clone()).is_some();
-                *self = Self::SparseElement(Box::new(values));
+                *self = Self::SparseElement(counted_map(values));
                 replaced
             }
             Self::DenseElement(vec) => {
                 let mut values = Self::convert_dense_to_sparse_values(vec);
                 let replaced = values.insert(key, value.clone()).is_some();
-                *self = Self::SparseElement(Box::new(values));
+                *self = Self::SparseElement(counted_map(values));
                 replaced
             }
-            Self::SparseElement(map) => map.insert(key, value.clone()).is_some(),
+            Self::SparseElement(map) => insert_counted(map, key, value.clone()),
             Self::SparseProperty(map) => {
                 let descriptor = PropertyDescriptorBuilder::new()
                     .value(value.clone())
@@ -324,7 +359,7 @@ impl IndexedProperties {
                     .enumerable(true)
                     .configurable(true)
                     .build();
-                map.insert(key, descriptor).is_some()
+                insert_counted(map, key, descriptor)
             }
         }
     }
@@ -341,7 +376,7 @@ impl IndexedProperties {
         };
 
         let removed = descriptors.remove(&key).is_some();
-        *self = Self::SparseElement(Box::new(descriptors));
+        *self = Self::SparseElement(counted_map(descriptors));
         removed
     }
 
@@ -432,7 +467,7 @@ impl IndexedProperties {
     pub(crate) fn transform_to_sparse(&mut self) {
         match &*self {
             Self::DenseI32(v) => {
-                *self = Self::SparseElement(Box::new(
+                *self = Self::SparseElement(counted_map(
                     v.into_iter()
                         .copied()
                         .enumerate()
@@ -441,7 +476,7 @@ impl IndexedProperties {
                 ));
             }
             Self::DenseF64(v) => {
-                *self = Self::SparseElement(Box::new(
+                *self = Self::SparseElement(counted_map(
                     v.into_iter()
                         .copied()
                         .enumerate()
@@ -450,7 +485,7 @@ impl IndexedProperties {
                 ));
             }
             Self::DenseElement(v) => {
-                *self = Self::SparseElement(Box::new(
+                *self = Self::SparseElement(counted_map(
                     v.into_iter()
                         .enumerate()
                         .map(|(i, v)| (i as u32, v.clone()))
@@ -522,6 +557,12 @@ impl PropertyMap {
             shape,
             storage: Vec::default(),
         }
+    }
+
+    /// Gives a new object the storage that was made for it.
+    pub(crate) fn set_storage(&mut self, storage: ObjectStorage) {
+        report_storage(&storage, 0);
+        self.storage = storage;
     }
 
     /// Construct a [`PropertyMap`] with the given prototype with a unique [`Shape`].
@@ -643,7 +684,9 @@ impl PropertyMap {
                     }
                     ChangeTransitionAction::Insert => {
                         // insert after index which is (index + 1).
+                        let capacity = self.storage.capacity();
                         self.storage.insert(index, JsValue::undefined());
+                        report_storage(&self.storage, capacity);
                     }
                 }
             }
@@ -691,6 +734,7 @@ impl PropertyMap {
         out_slot.attributes =
             (out_slot.attributes & SlotAttributes::INLINE_CACHE_BITS) | attributes;
 
+        let capacity = self.storage.capacity();
         if attributes.is_accessor_descriptor() {
             self.storage.push(
                 property
@@ -710,6 +754,7 @@ impl PropertyMap {
             self.storage
                 .push(property.value().cloned().unwrap_or_default());
         }
+        report_storage(&self.storage, capacity);
 
         false
     }

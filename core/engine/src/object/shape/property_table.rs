@@ -13,6 +13,20 @@ pub(crate) struct PropertyTableInner {
 }
 
 impl PropertyTableInner {
+    /// Tells the collector about the list of keys (topic `gc-growth`).
+    fn report_keys(&self) {
+        boa_gc::external_memory::allocated(
+            self.keys.capacity() * size_of::<(PropertyKey, Slot)>(),
+        );
+    }
+
+    /// Tells the collector about the table of the map.
+    fn report_map(&self) {
+        boa_gc::external_memory::allocated(
+            self.map.capacity() * (size_of::<(PropertyKey, (u32, Slot))>() + 1),
+        );
+    }
+
     /// Returns a new table with a given minimum capacity.
     pub(crate) fn with_capacity(capacity: usize) -> Self {
         Self {
@@ -58,16 +72,27 @@ impl PropertyTableInner {
             map.insert(key.clone(), (index as u32, *slot));
         }
 
-        Self { map, keys }
+        let table = Self { map, keys };
+        table.report_keys();
+        table.report_map();
+        table
     }
 
     /// Insert a property entry into the table.
     pub(crate) fn insert(&mut self, key: PropertyKey, attributes: SlotAttributes) {
         let slot = Slot::from_previous(self.keys.last().map(|x| x.1), attributes);
         let index = self.keys.len() as u32;
+        let (keys, map) = (self.keys.capacity(), self.map.capacity());
+        let full = self.map.len() == map;
         self.keys.push((key.clone(), slot));
         let value = self.map.insert(key, (index, slot));
         debug_assert!(value.is_none());
+        if self.keys.capacity() != keys {
+            self.report_keys();
+        }
+        if full && self.map.capacity() != map {
+            self.report_map();
+        }
     }
 }
 
@@ -126,8 +151,11 @@ impl PropertyTable {
 
     /// Deep clone the [`PropertyTable`].
     pub(crate) fn deep_clone_all(&self) -> Self {
+        let table = (*self.inner.borrow()).clone();
+        table.report_keys();
+        table.report_map();
         Self {
-            inner: Rc::new(RefCell::new((*self.inner.borrow()).clone())),
+            inner: Rc::new(RefCell::new(table)),
         }
     }
 
