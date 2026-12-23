@@ -101,8 +101,12 @@ impl CallFrame {
     /// A job (a reaction of a promise, the `then` of a thenable, the callback of a `FinalizationRegistry`) runs
     /// as the script or module that added it, so what `promise.then(eval)` makes is that script's.
     ///
-    /// `None` if there is none: code that was made while no script or module was running, as when the host calls
-    /// `eval` itself. A function of that kind that a script calls has the caller's.
+    /// Code that is made from a string while no script or module is running, as when the host calls `eval`
+    /// itself, belongs to the one that the host named with [`Context::set_fallback_script_or_module`].
+    ///
+    /// `None` if there is none: the host named none. A function of that kind that a script calls has the caller's.
+    ///
+    /// [`Context::set_fallback_script_or_module`]: crate::Context::set_fallback_script_or_module
     #[inline]
     #[must_use]
     pub const fn script_or_module(&self) -> Option<&ActiveRunnable> {

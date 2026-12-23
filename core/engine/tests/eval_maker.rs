@@ -187,3 +187,88 @@ fn code_that_no_script_made_has_none() {
         .expect("the code runs");
     assert_eq!(seen.take(), vec![None]);
 }
+
+/// Calls the global `callee` as a host does, with no script running, and keeps what it gives as `made`.
+fn call_from_the_host(context: &mut Context, args: &[JsValue]) {
+    let callee = context
+        .global_object()
+        .get(js_string!("callee"), context)
+        .expect("`callee` is there");
+    let made = callee
+        .as_callable()
+        .expect("`callee` is a function")
+        .call(&JsValue::undefined(), args, context)
+        .expect("the code runs");
+    context
+        .global_object()
+        .set(js_string!("made"), made, false, context)
+        .expect("`made` can be set");
+}
+
+/// Names `fallback.js` as the script of strings that nobody made.
+fn name_a_fallback(context: &mut Context) {
+    let script = Script::parse(
+        Source::from_bytes("").with_path(Path::new("fallback.js")),
+        None,
+        context,
+    )
+    .expect("the script parses");
+    context.set_fallback_script_or_module(Some(ActiveRunnable::Script(script)));
+}
+
+#[test]
+fn a_string_that_the_host_runs_belongs_to_the_fallback() {
+    let define = "globalThis.f = () => probe()";
+    let nested = "eval('globalThis.f = () => eval(\"probe()\")')";
+    let getter = "globalThis.o = { get x() { probe(); } }; globalThis.f = () => o.x";
+    for (callee, args, call) in [
+        ("eval", vec![define], "f();"),
+        ("eval", vec![nested], "f();"),
+        ("eval", vec![getter], "f();"),
+        ("eval", vec!["probe()"], ""),
+        ("Function", vec!["probe()"], "made();"),
+        ("Function", vec!["return eval('probe()')"], "made();"),
+        ("(async () => {}).constructor", vec!["probe()"], "made();"),
+        (
+            "(function* () {}).constructor",
+            vec!["probe()"],
+            "made().next();",
+        ),
+        (
+            "(async function* () {}).constructor",
+            vec!["probe()"],
+            "made().next();",
+        ),
+        (
+            "eval.bind(null, 'globalThis.f = () => probe()')",
+            vec![],
+            "f();",
+        ),
+        (
+            "Reflect.apply.bind(null, eval, null, ['globalThis.f = () => probe()'])",
+            vec![],
+            "f();",
+        ),
+    ] {
+        let (mut context, seen) = context_with_probe();
+        name_a_fallback(&mut context);
+        run(&mut context, "maker.js", &format!("var callee = {callee};"));
+        let args: Vec<JsValue> = args.iter().map(|arg| js_string!(*arg).into()).collect();
+        call_from_the_host(&mut context, &args);
+        run(&mut context, "page.js", call);
+        assert_eq!(seen.take(), all("fallback.js", 1), "{callee} {args:?}");
+    }
+}
+
+#[test]
+fn a_script_that_runs_needs_no_fallback() {
+    let (mut context, seen) = context_with_probe();
+    name_a_fallback(&mut context);
+    run(
+        &mut context,
+        "page.js",
+        "eval('probe()'); new Function('probe()')(); (0, eval)('probe()');
+         Promise.resolve('probe()').then(eval);",
+    );
+    assert_eq!(seen.take(), all("page.js", 4));
+}

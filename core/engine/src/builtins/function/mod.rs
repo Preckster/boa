@@ -679,7 +679,17 @@ impl BuiltInFunctionObject {
             );
 
         let saved = context.vm.frame_mut().environments.pop_to_global();
+        // The new function takes the script or module of this frame, or of one below it.
+        let fallback = context.fallback_for_a_string();
+        let replaced = fallback.is_some();
+        if replaced {
+            context.vm.frame_mut().active_runnable = fallback;
+        }
         let function_object = crate::vm::create_function_object(code, prototype, context);
+        if replaced {
+            // There was none, or there would be no fallback.
+            context.vm.frame_mut().active_runnable = None;
+        }
         context
             .vm
             .frame_mut()

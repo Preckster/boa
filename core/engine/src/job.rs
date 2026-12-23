@@ -654,7 +654,7 @@ impl Debug for JobCallback {
         f.debug_struct("JobCallback")
             .field("callback", &self.callback)
             .field("host_defined", &"dyn NativeObject")
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
