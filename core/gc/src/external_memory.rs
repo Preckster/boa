@@ -27,16 +27,15 @@
 //! Nothing: only their holder can free them. They are in the count before a collection and,
 //! unless a value that the collection frees takes them back, after it. The growth rule (see
 //! [`control::set_growth`][crate::control::set_growth]) treats them as it treats live values:
-//! if more than 70% of the threshold is still counted after a collection that the allocator
-//! started, it raises the threshold to the count divided by 70 and multiplied by 100. Boa never
-//! lowers the threshold, so it stays there when the bytes are taken back later, until
+//! after a collection that the allocator started, the threshold follows from the whole count.
+//! It stays there when the bytes are taken back later, until the next such collection, or until
 //! [`control::set_threshold`][crate::control::set_threshold] sets another.
 //!
 //! With the growth rule off and more external bytes held than the threshold, every allocation
 //! runs a collection of the whole heap.
 //!
-//! As long as neither [`add`] nor [`subtract`] is called, the collector behaves as in Boa
-//! 0.22.0.
+//! As long as neither [`add`] nor [`subtract`] is called, this module changes nothing in what
+//! the collector does.
 //!
 //! This file belongs to the topic `gc-external-memory` of the Preckster fork of Boa (see
 //! `PRECK.md`). It is not part of Boa 0.22.0.
