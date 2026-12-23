@@ -439,7 +439,7 @@ fn last_index_inside_a_surrogate_pair() {
     ]);
 }
 
-/// Without a stack of their own the long lists overflow the 2 MiB of this thread.
+/// Without a stack of their own the long lists overflow the 2 `MiB` of this thread.
 #[test]
 fn large_patterns_do_not_end_the_process() {
     std::thread::Builder::new()
