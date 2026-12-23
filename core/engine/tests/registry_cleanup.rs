@@ -1,5 +1,7 @@
 //! The jobs of `FinalizationRegistry` as a host with an event loop of its own uses them.
 
+#![allow(unused_crate_dependencies)]
+
 use std::cell::RefCell;
 use std::rc::Rc;
 

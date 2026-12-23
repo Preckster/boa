@@ -98,7 +98,6 @@ impl FinalizationRegistryCleanupJob {
 
     /// Waits until the job is ready, and [`run`][Self::run]s it. Ends without a call if the registry is
     /// collected first.
-    #[must_use]
     pub fn call<'a>(self, context: &'a RefCell<&mut Context>) -> BoxedFuture<'a> {
         Box::pin(async move {
             if self.signal.recv().await.is_ok() {
