@@ -135,6 +135,25 @@ fn eval_and_with_see_open_environments() {
     ]);
 }
 
+// The direct way to a variable is only for one that is where the compiler put it (topic `name-access`).
+#[test]
+fn a_variable_that_is_not_where_the_compiler_put_it() {
+    all_true(&[
+        // An `eval` puts another `x` between the variable and its user.
+        "function f(s) { let x = 1; return (function () { eval(s); return (() => x)(); })(); } f('var x = 2') === 2 && f('') === 1",
+        "function f(s) { let x = 1; (function () { eval(s); (() => { x = 5; })(); })(); return x; } f('var x = 2') === 1 && f('') === 5",
+        "function f(s) { let x = 1; return (function () { eval(s); { let y = 3; if (!s) (() => y); return x + y; } })(); } f('var x = 2') === 5",
+        // It is taken away again.
+        "function f(s) { let x = 1; return (function () { eval(s); const g = () => x; const r = g(); delete x; return r * 10 + g(); })(); } f('var x = 2') === 21",
+        "function f() { eval('var v = 1; var g = () => v'); const r = g(); delete v; let e; try { g(); } catch (x) { e = x; } return r === 1 && e instanceof ReferenceError; } f()",
+        // A variable without a value is not written and not read.
+        "function f() { const g = () => { x = 1; }; let e; try { g(); } catch (y) { e = y; } let x; const u = x; g(); return e instanceof ReferenceError && u === undefined && x === 1; } f()",
+        "function f() { const g = () => { x += 1; }; let e; try { g(); } catch (y) { e = y; } let x = 1; g(); return e instanceof ReferenceError && x === 2; } f()",
+        "function f() { const g = () => x; let e; try { g(); } catch (y) { e = y; } let x = 1; return e instanceof ReferenceError && g() === 1; } f()",
+        "function f() { const g = () => { [x] = [1]; }; try { g(); } catch (y) { return y instanceof ReferenceError; } let x; } f()",
+    ]);
+}
+
 #[test]
 fn this_and_super_in_open_environments() {
     all_true(&[
