@@ -85,6 +85,18 @@ fn a_strict_context_is_strict_in_late_functions() {
     assert_eq!(value.as_boolean(), Some(true));
 }
 
+/// What the first line of the script says has to be known when a function in it is parsed.
+#[test]
+fn a_strict_script_is_strict_in_late_functions() {
+    all_true(&[
+        "'use strict'; function f(a) { a = 2; return arguments[0]; } f(1) === 1",
+        "'use strict'; let ok = false;
+         const f = function g() { try { g = 1; } catch (e) { ok = e instanceof TypeError; } }; f(); ok",
+        "'use strict'; function f() { { function g() {} } return typeof g; } f() === 'undefined'",
+        "'use strict'; function f() { return function () { return this; }; } f()() === undefined",
+    ]);
+}
+
 /// Runs each script in a context of its own. Each has to end with `true`. Names all that do not.
 fn all_true(scripts: &[&str]) {
     let wrong: Vec<_> = scripts

@@ -1,6 +1,7 @@
 //! Tests for the parser.
 
 mod format;
+mod late;
 
 use std::convert::TryInto;
 
