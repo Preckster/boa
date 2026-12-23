@@ -32,6 +32,9 @@ fn a_written_property_keeps_its_attributes_and_its_place() {
         "var g = 1; g = 2; globalThis.g = globalThis.g + 1; g === 3",
         // An accessor before it takes two places.
         "const o = { get a() { return 1; }, set a(v) {}, b: 2, c: 3 }; o['b'] = 4; o.b === 4 && o.c === 3 && o.a === 1",
+        // The same place in the code again: the inline cache has the place of the property from the first write.
+        "const o = { a: 1, b: 2, c: 3 }; for (let i = 10; i < 14; i++) o.b = i; o.a === 1 && o.b === 13 && o.c === 3",
+        "const o = { get a() { return 1; }, b: 2, c: 3 }; for (let i = 10; i < 14; i++) o.c = i; o.a === 1 && o.b === 2 && o.c === 13",
         // The value can be the object itself.
         "const o = { a: 1 }; o['a'] = o; o.a.a === o",
         "Reflect.set({ a: 1 }, 'a', 2) === true",
