@@ -66,8 +66,7 @@ pub(crate) struct GeneratorContext {
 impl GeneratorContext {
     /// Creates a new `GeneratorContext` from the current `Context` state.
     pub(crate) fn from_current(context: &mut Context, async_generator: Option<JsObject>) -> Self {
-        let mut frame = context.vm.frame().clone();
-        frame.environments = context.vm.frame().environments.clone();
+        let mut frame = context.vm.frame_mut().duplicate();
         frame.realm = context.realm().clone();
 
         // Split the stack at fp. The split-off portion starts at what was fp,
