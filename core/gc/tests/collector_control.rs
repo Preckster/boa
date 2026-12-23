@@ -240,11 +240,14 @@ fn threshold_after_a_collection_that_leaves(alive: usize) -> usize {
     })
 }
 
-/// The growth rule: three times what is alive, at least 16 MiB, and at most 64 MiB above what is
+/// The growth rule: three times what is alive, at least `16 MiB`, and at most `64 MiB` above what is
 /// alive.
 #[test]
 fn the_threshold_follows_what_is_alive_between_a_floor_and_a_bound() {
-    assert_eq!(threshold_after_a_collection_that_leaves(MIB), FIRST_THRESHOLD);
+    assert_eq!(
+        threshold_after_a_collection_that_leaves(MIB),
+        FIRST_THRESHOLD
+    );
     assert_eq!(
         threshold_after_a_collection_that_leaves(10 * MIB),
         3 * (10 * MIB + SMALL)

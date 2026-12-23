@@ -25,7 +25,7 @@ thread_local!(static GROWTH_OFF: Cell<bool> = const { Cell::new(false) });
 /// Returns the threshold of the calling thread's heap, in bytes.
 ///
 /// An allocation runs a collection first when more bytes than this are allocated. It starts at
-/// 16 MiB, and the growth rule (see [`set_growth`]) moves it.
+/// `16 MiB`, and the growth rule (see [`set_growth`]) moves it.
 #[must_use]
 pub fn threshold() -> usize {
     BOA_GC.with(|current| current.borrow().config.threshold)
@@ -54,12 +54,12 @@ pub fn growth() -> bool {
 /// Switches the growth rule of the calling thread's heap on or off. It is on at the start.
 ///
 /// The growth rule is what the allocator does after a collection that it started itself: the
-/// threshold becomes three times the bytes that are still allocated, but at most 64 MiB more
-/// than them, and at least 16 MiB. So it can also come down. With the rule off, the threshold
+/// threshold becomes three times the bytes that are still allocated, but at most `64 MiB` more
+/// than them, and at least `16 MiB`. So it can also come down. With the rule off, the threshold
 /// stays what it is, whatever a collection frees.
 ///
 /// **The bound on garbage that follows:** the collector's count of a heap never goes above
-/// 16 MiB, or 64 MiB more than what the last collection that the allocator started left alive,
+/// `16 MiB`, or `64 MiB` more than what the last collection that the allocator started left alive,
 /// whichever is larger, plus the one allocation that crosses the line. What a value owns outside
 /// its allocation is not in the count (see [`bytes_allocated`]), and so not in the bound.
 ///
