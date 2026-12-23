@@ -29,6 +29,7 @@ use crate::display::{JsStrDisplayEscaped, JsStrDisplayLossy, JsStringDebugInfo};
 use crate::iter::CodePointsIter;
 use crate::r#type::{Latin1, Utf16};
 pub use crate::vtable::StaticString;
+use crate::vtable::slice::is_shared;
 use crate::vtable::{SequenceString, SliceString};
 #[doc(inline)]
 pub use crate::{
@@ -564,6 +565,10 @@ impl JsString {
     /// range. `end` is 1 past the last character (or `== data.len()`
     /// for the last character).
     ///
+    /// The result shares the characters of `data`, unless that would keep a much
+    /// longer text alive: then it is a copy. A slice shares a text of at most 1024
+    /// code units, or one of which it is at least an eighth.
+    ///
     /// # Safety
     /// It is the responsibility of the caller to ensure:
     ///   - `start` <= `end`. If `start` == `end`, the string is empty.
@@ -571,8 +576,14 @@ impl JsString {
     #[inline]
     #[must_use]
     pub unsafe fn slice_unchecked(data: &JsString, start: usize, end: usize) -> Self {
-        // Safety: invariant stated by this whole function.
-        let slice = Box::new(unsafe { SliceString::new(data, start, end) });
+        // SAFETY: invariant stated by this whole function.
+        let inner = unsafe { data.as_str().get_unchecked(start..end) };
+        let owner = SliceString::owner_of(data);
+        if !is_shared(owner.len(), inner.len()) {
+            return Self::concat_array(&[inner]);
+        }
+        // SAFETY: `inner` points into the characters of `owner`.
+        let slice = Box::new(unsafe { SliceString::new(owner, inner) });
 
         Self {
             ptr: NonNull::from(Box::leak(slice)).cast(),

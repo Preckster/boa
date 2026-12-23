@@ -1018,6 +1018,12 @@ pub(crate) fn function_call(
 
     drop(function);
 
+    let code = if code.late.is_some() {
+        finished_code(function_object, &code, &realm, context)?
+    } else {
+        code
+    };
+
     let env_fp = environments.len() as u32;
 
     let frame = CallFrame::new(code, script_or_module, environments, realm)
@@ -1100,6 +1106,26 @@ pub(crate) fn function_call(
     Ok(CallValue::Ready)
 }
 
+/// The code of a function whose code block is a late one: parsed and compiled now if this is its first
+/// call. The callers ask whether it is late, so that other calls do not pay for this.
+#[cold]
+#[inline(never)]
+fn finished_code(
+    function: &JsObject,
+    code: &Gc<CodeBlock>,
+    realm: &Realm,
+    context: &mut Context,
+) -> JsResult<Gc<CodeBlock>> {
+    let Some(late) = &code.late else {
+        return Ok(code.clone());
+    };
+    let code = late.compiled(realm, context)?;
+    if let Some(mut function) = function.downcast_mut::<OrdinaryFunction>() {
+        function.code = code.clone();
+    }
+    Ok(code)
+}
+
 /// Construct an instance of this object with the specified arguments.
 ///
 /// # Panics
@@ -1127,6 +1153,12 @@ fn function_construct(
     let environments = function.environments.clone();
     let script_or_module = function.script_or_module.clone();
     drop(function);
+
+    let code = if code.late.is_some() {
+        finished_code(this_function_object, &code, &realm, context)?
+    } else {
+        code
+    };
 
     let env_fp = environments.len() as u32;
 

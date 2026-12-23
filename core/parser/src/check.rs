@@ -3520,6 +3520,11 @@ mod tests {
     ];
 
     const WRONG: &[&str] = &[
+        "using a=null",
+        "function f(){using a=null}",
+        "()=>{using a=null}",
+        "class a{static{using b=null}}",
+        "async function f(){await using a=null}",
         "'a'\n;'use strict';017",
         "(",
         ")",

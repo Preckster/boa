@@ -1,7 +1,7 @@
 use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 
 use crate::{
-    Context, JsError, JsExpect, JsNativeError, JsResult,
+    Context, JsError, JsExpect, JsNativeError, JsResult, JsString,
     environments::Environment,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
@@ -22,13 +22,17 @@ impl ThrowMutateImmutable {
             .code_block()
             .constant_string(index.into());
 
-        JsNativeError::typ()
-            .with_message(format!(
-                "cannot mutate an immutable binding '{}'",
-                name.to_std_string_escaped()
-            ))
-            .into()
+        mutate_immutable_error(&name)
     }
+}
+
+fn mutate_immutable_error(name: &JsString) -> JsError {
+    JsNativeError::typ()
+        .with_message(format!(
+            "cannot mutate an immutable binding '{}'",
+            name.to_std_string_escaped()
+        ))
+        .into()
 }
 
 impl Operation for ThrowMutateImmutable {
@@ -55,9 +59,15 @@ impl SetName {
         let mut binding_locator = code_block.bindings[usize::from(index)].clone();
         let strict = code_block.strict();
 
-        context.find_runtime_binding(&mut binding_locator)?;
-
-        verify_initialized(&binding_locator, context)?;
+        // The compiler leaves a name to be looked up here if it is a global `const` or was not found.
+        if binding_locator.is_global() {
+            context.find_runtime_name(&mut binding_locator, index.into())?;
+            verify_initialized(&mut binding_locator, context)?;
+            verify_mutable(&binding_locator, context)?;
+        } else {
+            context.find_runtime_binding(&mut binding_locator)?;
+            verify_initialized(&mut binding_locator, context)?;
+        }
 
         context.set_binding(&binding_locator, value.clone(), strict)?;
 
@@ -93,7 +103,8 @@ impl SetNameByLocator {
             context.find_runtime_binding(&mut binding_locator)?;
         }
 
-        verify_initialized(&binding_locator, context)?;
+        verify_initialized(&mut binding_locator, context)?;
+        verify_mutable(&binding_locator, context)?;
 
         context.set_binding(&binding_locator, value.clone(), strict)?;
 
@@ -107,9 +118,39 @@ impl Operation for SetNameByLocator {
     const COST: u8 = 4;
 }
 
+/// Checks that the binding pointed by `locator` is not a global `const`.
+///
+/// The compiler knows all others.
+pub(crate) fn verify_mutable(locator: &BindingLocator, context: &Context) -> JsResult<()> {
+    if locator.scope() == BindingLocatorScope::GlobalDeclarative
+        && context
+            .realm()
+            .global_names()
+            .is_immutable(locator.binding_index())
+    {
+        return Err(mutate_immutable_error(locator.name()));
+    }
+    Ok(())
+}
+
 /// Checks that the binding pointed by `locator` exists and is initialized.
-fn verify_initialized(locator: &BindingLocator, context: &mut Context) -> JsResult<()> {
-    if !context.is_initialized_binding(locator)? {
+///
+/// The locator is corrected if it names a global binding that is not declared yet.
+#[inline]
+pub(crate) fn verify_initialized(
+    locator: &mut BindingLocator,
+    context: &mut Context,
+) -> JsResult<()> {
+    if context.is_initialized_binding(locator)? {
+        return Ok(());
+    }
+    verify_undeclared(locator, context)
+}
+
+/// Checks a binding that has no value: a name that is not declared yet can be a property of the global
+/// object.
+fn verify_undeclared(locator: &mut BindingLocator, context: &mut Context) -> JsResult<()> {
+    if !(context.skip_undeclared_name(locator) && context.is_initialized_binding(locator)?) {
         let key = locator.name();
         let strict = context.vm.frame().code_block.strict();
 

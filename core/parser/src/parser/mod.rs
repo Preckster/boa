@@ -250,6 +250,28 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         parser.parse(&mut self.cursor, interner)
     }
 
+    /// Leaves the functions of this script that can wait until they are called (see [`crate::check`]).
+    pub fn set_functions(&mut self, functions: std::rc::Rc<boa_ast::function::FunctionTable>) {
+        self.cursor.set_functions(functions);
+    }
+
+    /// Parses the body of a function that was left out. The input is that body, from its `{` to its `}`.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` on any parsing error.
+    pub fn parse_late_body(
+        &mut self,
+        late: &boa_ast::function::LateBody,
+        interner: &mut Interner,
+    ) -> ParseResult<FunctionBody> {
+        self.cursor.set_goal(InputElement::RegExp);
+        self.cursor.set_strict(late.strict);
+        self.cursor.set_called(late);
+        FunctionStatementList::new(late.allow_yield, late.allow_await, "function body")
+            .parse(&mut self.cursor, interner)
+    }
+
     /// Parses the full input as an [ECMAScript `FormalParameterList`][spec] into the boa AST representation.
     ///
     /// # Errors
@@ -389,6 +411,7 @@ where
             self.directive_prologues,
             self.strict,
         )
+        .without_using()
         .parse(cursor, interner)?;
 
         if !self.direct_eval {

@@ -2,12 +2,14 @@
 //!
 //! This module is for the `CodeBlock` which implements a function representation in the VM
 
+use crate::bytecompiler::LateFunction;
 use crate::{
     Context, JsBigInt, JsString, JsValue, SpannedSourceText,
     builtins::{
         OrdinaryObject,
         function::{OrdinaryFunction, ThisMode},
     },
+    environments::GlobalNameCache,
     object::JsObject,
 };
 use bitflags::bitflags;
@@ -152,6 +154,10 @@ pub struct CodeBlock {
     #[unsafe_ignore_trace]
     pub(crate) bindings: Box<[BindingLocator]>,
 
+    /// Where the names in `bindings` that no scope had were found, up to the last such name.
+    #[unsafe_ignore_trace]
+    pub(crate) global_names: Box<[GlobalNameCache]>,
+
     /// Exception [`Handler`]s.
     #[unsafe_ignore_trace]
     pub(crate) handlers: ThinVec<Handler>,
@@ -169,6 +175,9 @@ pub struct CodeBlock {
     // Used for identifying anonymous functions in compiled output and call frames.
     pub(crate) debug_id: u64,
 
+    /// Set if the function was not parsed yet: then there are no instructions here.
+    pub(crate) late: Option<Box<LateFunction>>,
+
     #[cfg(feature = "trace")]
     #[unsafe_ignore_trace]
     pub(crate) traced: Cell<bool>,
@@ -185,6 +194,7 @@ impl CodeBlock {
             bytecode: Bytecode::default(),
             constants: ThinVec::default(),
             bindings: Box::default(),
+            global_names: Box::default(),
             flags: Cell::new(flags),
             length,
             register_count: 0,
@@ -202,6 +212,7 @@ impl CodeBlock {
             global_fns: Box::default(),
             global_vars: Box::default(),
             debug_id: CodeBlock::get_next_codeblock_id(),
+            late: None,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }
