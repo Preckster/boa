@@ -448,6 +448,16 @@ impl<'realm> FunctionObjectBuilder<'realm> {
     /// needs this for the traps of a proxy that has to know who is accessing it. The realm given to
     /// [`Self::new`] still supplies the function object's prototype.
     ///
+    /// The caller is the innermost function that calls, a built-in one included: called by the
+    /// `Reflect.apply` of another realm, the function sees that other realm. With no script
+    /// running it is the realm that the embedder has entered, and for a handler of a promise the
+    /// realm of the function that settled the promise.
+    ///
+    /// **Where the answer decides about access, script must never hold the function itself**, only
+    /// something that calls it, such as the proxy. Its prototype is of the realm given to
+    /// [`Self::new`], so in any realm `f.call()` runs that realm's `Function.prototype.call` and
+    /// the function sees that realm, and `f.constructor` is that realm's `Function`.
+    ///
     /// Such a function cannot be a constructor of its own realm: with `new`, the realm of the
     /// caller is used wherever the function's realm would be.
     #[inline]
