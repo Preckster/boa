@@ -1,6 +1,10 @@
 //! The checks against the stack do nothing where the stack that is left is unknown, so a target or a
 //! sandbox where that is so has to be seen.
-#![allow(unused_crate_dependencies)]
+#![allow(
+    unused_crate_dependencies,
+    clippy::print_stdout,
+    reason = "a test without the harness lists itself on stdout"
+)]
 
 use boa_engine::ast::stack;
 

@@ -12,8 +12,8 @@ use std::path::{Path, PathBuf};
 
 use rustc_hash::FxHashMap;
 
-use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_ast::stack::DeepTree;
+use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source, source::ReadChar};
 
 use crate::{

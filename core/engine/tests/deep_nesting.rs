@@ -353,19 +353,32 @@ fn long_chains_are_walked() {
             "var end = {{ here: 1 }}; var o = end; for (var i = 0; i < {DEEP}; i++) o = Object.create(o);"
         );
         for (then, expected) in [
-            ("[o.here, o.zz, 'here' in o, 'zz' in o].join()", "\"1,,true,false\""),
-            ("o.zz = 2; [o.zz, end.zz, Object.hasOwn(o, 'zz')].join()", "\"2,,true\""),
-            ("var r; with (o) { r = [here, typeof zz].join() } r", "\"1,undefined\""),
+            (
+                "[o.here, o.zz, 'here' in o, 'zz' in o].join()",
+                "\"1,,true,false\"",
+            ),
+            (
+                "o.zz = 2; [o.zz, end.zz, Object.hasOwn(o, 'zz')].join()",
+                "\"2,,true\"",
+            ),
+            (
+                "var r; with (o) { r = [here, typeof zz].join() } r",
+                "\"1,undefined\"",
+            ),
             (
                 "Object.defineProperty(end, 'g', { get() { return this === o }, set(v) { this.s = v } }); o.g = 3; [o.g, o.s].join()",
                 "\"true,3\"",
             ),
-            ("Object.defineProperty(end, 'ro', { value: 1 }); o.ro = 3; o.ro", "1"),
+            (
+                "Object.defineProperty(end, 'ro', { value: 1 }); o.ro = 3; o.ro",
+                "1",
+            ),
         ] {
             assert_eq!(value_of(&format!("{chain} {then}")), expected, "{then}");
         }
 
-        let proxies = format!("var p = []; for (var i = 0; i < {DEEP}; i++) p = new Proxy(p, {{}});");
+        let proxies =
+            format!("var p = []; for (var i = 0; i < {DEEP}; i++) p = new Proxy(p, {{}});");
         assert_eq!(value_of(&format!("{proxies} Array.isArray(p)")), "true");
         // `toString` goes on to read `@@toStringTag` through the proxies, which has a limit.
         assert_eq!(
@@ -411,8 +424,7 @@ fn delegation_past_a_high_limit_throws() {
         ] {
             let mut context = Context::default();
             without_limits_on_levels(&mut context);
-            let source =
-                format!("var out = 'none'; try {{ {code} }} catch (e) {{ out = e.name }}");
+            let source = format!("var out = 'none'; try {{ {code} }} catch (e) {{ out = e.name }}");
             eval(&mut context, &source).expect("caught");
             context.run_jobs().expect("jobs");
             let out = eval(&mut context, "out").expect("out");
@@ -468,11 +480,18 @@ fn kept_scripts_are_dropped_at_the_end_of_the_stack() {
     on_a_small_thread(|| {
         let mut context = Context::default();
         context_with(&mut context, "dropScript", |_, _, context| {
-            drop(Script::parse(Source::from_bytes(&long_sum()), None, context)?);
+            drop(Script::parse(
+                Source::from_bytes(&long_sum()),
+                None,
+                context,
+            )?);
             boa_gc::force_collect();
             Ok(js_string!("dropped").into())
         });
-        assert_eq!(at_the_end_of_the_stack(&mut context, "dropScript()"), "dropped");
+        assert_eq!(
+            at_the_end_of_the_stack(&mut context, "dropScript()"),
+            "dropped"
+        );
     });
 }
 
@@ -516,7 +535,10 @@ fn kept_modules_are_dropped_at_the_end_of_the_stack() {
             boa_gc::force_collect();
             Ok(js_string!("dropped").into())
         });
-        assert_eq!(at_the_end_of_the_stack(&mut context, "dropModule()"), "dropped");
+        assert_eq!(
+            at_the_end_of_the_stack(&mut context, "dropModule()"),
+            "dropped"
+        );
     });
 }
 

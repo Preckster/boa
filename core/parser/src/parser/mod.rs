@@ -167,8 +167,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
         // A tree that the analysis refuses is dropped here too.
         stack::with_tree_room(|| {
-            let (mut ast, source) =
-                ScriptParser::new(false).parse(&mut self.cursor, interner)?;
+            let (mut ast, source) = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
             if let Err(reason) = ast.analyze_scope(scope, interner) {
                 return Err(Error::scope_analysis(reason));
             }
