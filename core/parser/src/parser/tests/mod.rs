@@ -830,3 +830,44 @@ fn invalid_arrow_function() {
     check_invalid_script(r#"(!()=>"#);
     check_invalid_script(r#"!()=>{}"#);
 }
+
+/// An arguments object costs time at every call, so a function has one only when its code names
+/// `arguments` or a direct `eval` can look for it.
+#[test]
+fn a_direct_eval_needs_the_arguments_object_of_its_own_function_only() {
+    for (source, expected) in [
+        ("function f() { eval(''); }", true),
+        ("function f() { (() => eval(''))(); }", true),
+        ("function f() { (async () => eval(''))(); }", true),
+        ("function f() { { (eval)(''); } }", true),
+        ("function f() { return 1; }", false),
+        ("function f() { g(); (g)(); }", false),
+        ("function f() { function g() { eval(''); } }", false),
+        ("function f() { (function () { eval(''); }); }", false),
+        ("function f() { ({ m() { eval(''); } }); }", false),
+        ("function f() { (class { m() { eval(''); } }); }", false),
+        (
+            "function f() { (0, eval)(''); eval?.(''); x.eval(''); }",
+            false,
+        ),
+        ("function f() { ((a = 1) => { var arguments; }); }", false),
+        ("function f(a = 1) { return a; }", false),
+        ("function f(a = eval('')) {}", true),
+        ("function f(a = 1) { var arguments; }", true),
+    ] {
+        let interner = &mut Interner::default();
+        let mut script = Parser::new(Source::from_bytes(source))
+            .parse_script(&Scope::new_global(), interner)
+            .expect("failed to parse");
+        script
+            .analyze_scope(&Scope::new_global(), interner)
+            .expect("failed to analyze");
+        let Some(StatementListItem::Declaration(declaration)) = script.statements().first() else {
+            panic!("expected a declaration");
+        };
+        let Declaration::FunctionDeclaration(f) = declaration.as_ref() else {
+            panic!("expected a function");
+        };
+        assert_eq!(f.scopes().arguments_object_accessed(), expected, "{source}");
+    }
+}

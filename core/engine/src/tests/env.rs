@@ -270,3 +270,127 @@ fn direct_eval_in_a_class_or_object_reads_the_bindings_around_it() {
         ),
     ]);
 }
+
+#[test]
+fn direct_eval_finds_the_arguments_of_its_function() {
+    // Every case is a function expression that is called with `'v'` and gives `'v'`.
+    let cases = [
+        "function () { return eval('arguments[0]'); }",
+        "function () { return (() => eval('arguments[0]'))(); }",
+        "function () { return (() => () => eval('arguments[0]'))()(); }",
+        "function () { return eval('eval(\"arguments[0]\")'); }",
+        "function () { return eval('() => arguments[0]')(); }",
+        "function () { return (eval)('arguments[0]'); }",
+        "function (a) { return eval('arguments[0]'); }",
+        "function (a = 1) { return eval('arguments[0]'); }",
+        "function (a, b = eval('arguments[0]')) { return b; }",
+        "function (a, b = () => eval('arguments[0]')) { return b(); }",
+        "function (...a) { return eval('arguments[0]'); }",
+        "function (a = 1) { var arguments; return eval('arguments[0]'); }",
+        "function (a = 1) { var arguments; return arguments[0]; }",
+        "function (a) { { let b; return eval('arguments[0]'); } }",
+        "function (a) { return Object.keys({ [eval('arguments[0]')]() {} })[0]; }",
+        // A parameter that is itself called `arguments`.
+        "function (arguments) { return eval('arguments'); }",
+        "function (arguments) { return (() => eval('arguments'))(); }",
+    ];
+    // In sloppy and in strict code.
+    for directive in ["", "'use strict'; "] {
+        run_test_actions(
+            cases
+                // Strict code does not allow a parameter called `arguments`.
+                .iter()
+                .filter(|case| directive.is_empty() || !case.starts_with("function (arguments)"))
+                // Nor a `var arguments`.
+                .filter(|case| directive.is_empty() || !case.contains("var arguments"))
+                // A function with such parameters cannot have the directive itself, so it is
+                // strict because the code around it is.
+                .map(|case| {
+                    TestAction::assert_eq(format!("{directive}({case})('v')"), js_str!("v"))
+                }),
+        );
+    }
+
+    // In the other kinds of function.
+    run_test_actions([
+        TestAction::assert_eq(
+            "({ m() { return eval('arguments[0]'); } }).m('v')",
+            js_str!("v"),
+        ),
+        TestAction::assert_eq(
+            "(class { static m() { 'use strict'; return (() => eval('arguments[0]'))(); } }).m('v')",
+            js_str!("v"),
+        ),
+        TestAction::assert_eq(
+            "new (class { constructor() { this.x = eval('arguments[0]'); } })('v').x",
+            js_str!("v"),
+        ),
+        TestAction::assert_eq(
+            "(function* () { yield eval('arguments[0]'); })('v').next().value",
+            js_str!("v"),
+        ),
+        TestAction::assert_eq(
+            "(function* () { 'use strict'; yield (() => eval('arguments[0]'))(); })('v').next().value",
+            js_str!("v"),
+        ),
+        TestAction::assert_eq(
+            "var a; (async function () { a = eval('arguments[0]'); })('v'); a",
+            js_str!("v"),
+        ),
+        // The async arrow function reads the arguments after the outer function awaits it.
+        TestAction::run(
+            "var b; (async function () { 'use strict'; b = await (async () => { await 0; return eval('arguments[0]'); })(); })('v');",
+        ),
+        TestAction::inspect_context(|context| context.run_jobs().unwrap()),
+        TestAction::assert_eq("b", js_str!("v")),
+        TestAction::assert_eq(
+            "var c; (async function* () { c = eval('arguments[0]'); })('v').next(); c",
+            js_str!("v"),
+        ),
+        TestAction::assert_eq(
+            "Function('return eval(\"arguments[0]\")')('v')",
+            js_str!("v"),
+        ),
+        // The object is mapped to the parameters.
+        TestAction::assert_eq(
+            "(function (a) { eval('arguments[0] = \"v\"'); return a; })('w')",
+            js_str!("v"),
+        ),
+        TestAction::assert_eq(
+            "(function (a) { eval('a = \"v\"'); return arguments[0]; })('w')",
+            js_str!("v"),
+        ),
+        // `var arguments` in the text is the arguments object of the function.
+        TestAction::assert_eq(
+            "(function () { eval('var arguments = \"v\"'); return arguments; })('w')",
+            js_str!("v"),
+        ),
+        TestAction::assert_native_error(
+            "(function (a = eval('var arguments')) {})()",
+            JsNativeErrorKind::Syntax,
+            "variable declaration arguments in eval function already exists as a lexical variable",
+        ),
+    ]);
+}
+
+#[test]
+fn a_var_named_like_a_parameter_starts_with_its_value() {
+    // With parameter expressions the body has its own environment for `var`, and a `var` with
+    // the name of a parameter (or `arguments`) is copied into it.
+    let cases = [
+        "function (a, b = 1) { var a; return a; }",
+        "function (a = 1) { var a; return (() => a)(); }",
+        "function (a, b = 1) { var a; return eval('a'); }",
+        "function ([a], b = 1) { var a; return a[0] ?? a; }",
+        "function (a = 1) { var arguments; return arguments[0]; }",
+        "function (a = 1) { var arguments; return eval('arguments[0]'); }",
+        "function (a, b = arguments) { var arguments; return arguments[0]; }",
+        "function (a = 1) { var arguments; return a; }",
+        "function (a, b = eval('1')) { var arguments; return a; }",
+    ];
+    run_test_actions(
+        cases
+            .iter()
+            .map(|case| TestAction::assert_eq(format!("({case})('v')"), js_str!("v"))),
+    );
+}
