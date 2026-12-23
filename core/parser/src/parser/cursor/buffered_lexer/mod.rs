@@ -26,7 +26,11 @@ const PEEK_BUF_SIZE: usize = (MAX_PEEK_SKIP + 1) * 2 + 1;
 /// The place in the buffer after this one.
 #[inline]
 const fn after(index: usize) -> usize {
-    if index + 1 == PEEK_BUF_SIZE { 0 } else { index + 1 }
+    if index + 1 == PEEK_BUF_SIZE {
+        0
+    } else {
+        index + 1
+    }
 }
 
 #[derive(Debug)]
@@ -271,7 +275,8 @@ where
         if skip_n == 1 && self.read_index != self.write_index {
             let second = after(self.read_index);
             if second != self.write_index
-                && let (Some(one), Some(two)) = (&self.peeked[self.read_index], &self.peeked[second])
+                && let (Some(one), Some(two)) =
+                    (&self.peeked[self.read_index], &self.peeked[second])
                 && !matches!(one.kind(), TokenKind::LineTerminator)
                 && !matches!(two.kind(), TokenKind::LineTerminator)
             {

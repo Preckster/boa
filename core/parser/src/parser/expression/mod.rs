@@ -22,7 +22,7 @@ mod tests;
 
 use crate::{
     Error,
-    lexer::{InputElement, TokenKind},
+    lexer::{InputElement, Token, TokenKind},
     parser::{
         AllowAwait, AllowIn, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
         expression::assignment::ExponentiationExpression,
@@ -483,18 +483,22 @@ fn is_one_token<R: ReadChar>(
     interner: &mut Interner,
     ends: impl Fn(Punctuator) -> bool,
 ) -> ParseResult<bool> {
-    let Some(token) = cursor.peek(0, interner)? else {
-        return Ok(false);
-    };
-    if !matches!(
-        token.kind(),
-        TokenKind::IdentifierName(_)
+    let strict = cursor.strict();
+    match cursor.peek(0, interner)?.map(Token::kind) {
+        // An error at this name comes before any error of the token after it.
+        Some(TokenKind::IdentifierName((name, _)))
+            if strict && name.is_strict_reserved_identifier() =>
+        {
+            return Ok(false);
+        }
+        Some(
+            TokenKind::IdentifierName(_)
             | TokenKind::NumericLiteral(_)
             | TokenKind::StringLiteral(_)
             | TokenKind::BooleanLiteral(_)
-            | TokenKind::NullLiteral(_)
-    ) {
-        return Ok(false);
+            | TokenKind::NullLiteral(_),
+        ) => {}
+        _ => return Ok(false),
     }
     // After an operand a `/` is a division. The levels that are left out set the same goal.
     cursor.set_goal(InputElement::TemplateTail);

@@ -183,11 +183,42 @@ mod tests {
 
         // `UTF16Input` gives runs of characters at once, `UTF8Input` gives one after the other.
         for name in [
-            "a", "aZ09_$", "$", "_", "a\u{e9}b", "\u{e9}ab", "a\\u0062c", "a\\u{62}c", "\\u0061bc",
-            "a\u{1D49C}b", "ab\u{200D}c",
-            "'abc'", "\"it's\"", "'a\\'b'", "'a\\nb'", "'a\u{2028}b'", "'\u{1F600}x'", "'a\nb'", "'a\r\nb'", "'\\\r\nb'", "'a",
+            "a",
+            "aZ09_$",
+            "$",
+            "_",
+            "a\u{e9}b",
+            "\u{e9}ab",
+            "a\\u0062c",
+            "a\\u{62}c",
+            "\\u0061bc",
+            "a\u{1D49C}b",
+            "ab\u{200D}c",
+            "'abc'",
+            "\"it's\"",
+            "'a\\'b'",
+            "'a\\nb'",
+            // The end of `\0` is found by a look at the character after it.
+            "'\\0abc'",
+            "'\\07abc'",
+            "'a\u{2028}b'",
+            "'\u{1F600}x'",
+            "'a\nb'",
+            "'a\r\nb'",
+            "'\\\r\nb'",
+            "'a",
         ] {
-            for after in ["", " b", "+b", "\n", "\\", "\u{2028}b", "@", "\u{7f}", "\u{1F600}"] {
+            for after in [
+                "",
+                " b",
+                "+b",
+                "\n",
+                "\\",
+                "\u{2028}b",
+                "@",
+                "\u{7f}",
+                "\u{1F600}",
+            ] {
                 let text = format!("  {name}{after}");
                 let units: Vec<u16> = text.encode_utf16().collect();
                 let read = |token: Result<Option<Token>, Error>| format!("{token:?}");
@@ -202,8 +233,12 @@ mod tests {
                     );
                 }
                 assert_eq!(
-                    at_once.take_source().get_code_points_from_pos(boa_ast::LinearPosition::new(0)),
-                    bytes.take_source().get_code_points_from_pos(boa_ast::LinearPosition::new(0)),
+                    at_once
+                        .take_source()
+                        .get_code_points_from_pos(boa_ast::LinearPosition::new(0)),
+                    bytes
+                        .take_source()
+                        .get_code_points_from_pos(boa_ast::LinearPosition::new(0)),
                     "{text:?}"
                 );
             }

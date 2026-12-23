@@ -128,8 +128,7 @@ impl StringLiteral {
         loop {
             // What stands for itself, up to the end, an escape, a line terminator or half a pair.
             buf.extend_from_slice(cursor.take_run(|unit| {
-                unit != end
-                    && !matches!(unit, 0x5C | 0xA | 0xD | 0x2028 | 0x2029 | 0xD800..=0xDFFF)
+                unit != end && !matches!(unit, 0x5C | 0xA | 0xD | 0x2028 | 0x2029 | 0xD800..=0xDFFF)
             }));
 
             let ch_start_pos = cursor.pos();
