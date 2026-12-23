@@ -842,7 +842,7 @@ pub(crate) fn ordinary_set(
         context
             .slot()
             .attributes
-            .remove(SlotAttributes::NOT_CACHEABLE);
+            .remove(SlotAttributes::PROTOTYPE | SlotAttributes::NOT_CACHEABLE);
         return Ok(true);
     }
 
