@@ -3,9 +3,7 @@
 
 use std::{cell::RefCell, path::Path, rc::Rc};
 
-use boa_engine::{
-    Context, JsValue, NativeFunction, Script, Source, js_string, vm::ActiveRunnable,
-};
+use boa_engine::{Context, JsValue, NativeFunction, Script, Source, js_string, vm::ActiveRunnable};
 
 /// What `probe()` saw, one entry for each call: the path of the script of the innermost frame.
 type Seen = Rc<RefCell<Vec<Option<String>>>>;
@@ -130,7 +128,10 @@ fn the_page_keeps_its_own_eval() {
     );
     // Code that a function of the other script makes belongs to that script, not to the caller.
     assert_eq!(
-        seen("function f() { eval('probe()'); new Function('probe()')(); }", "f();"),
+        seen(
+            "function f() { eval('probe()'); new Function('probe()')(); }",
+            "f();"
+        ),
         all("maker.js", 2)
     );
 }
