@@ -241,15 +241,19 @@ impl Eval {
             }
         });
 
-        let (var_environment, mut variable_scope) =
-            if let Some(e) = context.vm.frame().environments.outer_function_environment() {
-                (e.0, e.1)
-            } else {
-                (
-                    context.realm().environment().clone(),
-                    context.realm().scope().clone(),
-                )
-            };
+        let (var_environment, mut variable_scope) = if let Some(e) = context
+            .vm
+            .frame_mut()
+            .environments
+            .outer_function_environment()
+        {
+            (e.0, e.1)
+        } else {
+            (
+                context.realm().environment().clone(),
+                context.realm().scope().clone(),
+            )
+        };
 
         let lexical_scope = lexical_scope.unwrap_or(context.realm().scope().clone());
         let lexical_scope = Scope::new(lexical_scope, strict);
@@ -329,12 +333,12 @@ impl Eval {
         }
 
         let env_fp = context.vm.frame().environments.len() as u32;
-        let environments = context.vm.frame().environments.clone();
+        let environments = context.vm.frame_mut().environments.close().clone();
         let realm = context.realm().clone();
         // `None` takes the caller's when the frame is pushed.
         let script_or_module = context.fallback_for_a_string();
         context.vm.push_frame_with_stack(
-            CallFrame::new(code_block.clone(), script_or_module, environments, realm)
+            CallFrame::new(code_block.clone(), script_or_module, environments.into(), realm)
                 .with_env_fp(env_fp)
                 .with_flags(CallFrameFlags::EXIT_EARLY),
             JsValue::undefined(),

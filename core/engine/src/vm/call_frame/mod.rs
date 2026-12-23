@@ -44,7 +44,7 @@ pub struct CallFrameLocation {
 }
 
 /// A `CallFrame` holds the state of a function call.
-#[derive(Clone, Debug, Finalize, Trace)]
+#[derive(Debug, Finalize, Trace)]
 pub struct CallFrame {
     pub(crate) code_block: Gc<CodeBlock>,
     pub(crate) pc: u32,
@@ -177,6 +177,26 @@ impl CallFrame {
             environments,
             realm,
             flags: CallFrameFlags::empty(),
+        }
+    }
+
+    /// Creates a second `CallFrame` with the same state. Both then share the environments, which move to the
+    /// heap for it.
+    pub(crate) fn duplicate(&mut self) -> Self {
+        Self {
+            code_block: self.code_block.clone(),
+            pc: self.pc,
+            fp: self.fp,
+            argument_count: self.argument_count,
+            env_fp: self.env_fp,
+            rp: self.rp,
+            iterators: self.iterators.clone(),
+            binding_stack: self.binding_stack.clone(),
+            loop_iteration_count: self.loop_iteration_count,
+            active_runnable: self.active_runnable.clone(),
+            environments: self.environments.close().clone().into(),
+            realm: self.realm.clone(),
+            flags: self.flags,
         }
     }
 
