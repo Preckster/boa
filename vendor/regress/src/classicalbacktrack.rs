@@ -21,8 +21,8 @@ use alloc::vec::Vec;
 use core::ops::Range;
 use core::sync::atomic::{AtomicBool, Ordering};
 
-/// How many steps a search takes between two looks at its stop flag. A step is a backtrack, an
-/// iteration of a loop or a new start position, and may itself scan the whole text.
+/// How many steps a search takes between two looks at its stop flag. A step is a backtrack (a
+/// failed start position ends in one) or an iteration of a loop, and may itself scan the whole text.
 const STEPS_BETWEEN_LOOKS: u32 = 256;
 
 #[derive(Clone, Debug)]
@@ -119,8 +119,6 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 
     pub(crate) fn set_stop(&mut self, stop: &'a AtomicBool) {
         self.stop = Some(stop);
-        // Read the flag at the first step.
-        self.ticks = STEPS_BETWEEN_LOOKS - 1;
     }
 
     /// Counts a step, and every so often looks at the flag. Returns whether to give up.
@@ -1112,10 +1110,6 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
     ) -> Option<Match> {
         let inp = self.input;
         loop {
-            if self.matcher.step() {
-                return None;
-            }
-
             // Find the next start location, or None if none.
             // Don't try this unless CODE_UNITS_ARE_BYTES - i.e. don't do byte searches
             // on UTF-16 or UCS2.
