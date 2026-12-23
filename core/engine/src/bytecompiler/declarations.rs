@@ -708,7 +708,7 @@ impl ByteCompiler<'_> {
                     use crate::vm::CallFrame;
                     let index = self.insert_binding(binding);
                     self.emit_binding_access(
-                        BindingAccessOpcode::DefInitVar,
+                        BindingAccessOpcode::DefEvalVar,
                         &index,
                         &CallFrame::undefined_register(),
                     );

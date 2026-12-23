@@ -210,6 +210,8 @@ pub(crate) struct Inner {
     open_to_eval: Cell<bool>,
     // Has the `this` been accessed/escaped outside the function environment boundary.
     this_escaped: Cell<bool>,
+    /// The number of bindings before the first direct `eval` added one to this scope.
+    before_eval: Cell<Option<u32>>,
 
     context: Rc<ScopeContext>,
 }
@@ -228,6 +230,7 @@ impl Scope {
                 parameter_var: false,
                 open_to_eval: Cell::new(false),
                 this_escaped: Cell::new(false),
+                before_eval: Cell::new(None),
                 context: Rc::default(),
             }),
         }
@@ -245,6 +248,7 @@ impl Scope {
                 parameter_var: false,
                 open_to_eval: Cell::new(false),
                 this_escaped: Cell::new(false),
+                before_eval: Cell::new(None),
                 context: parent.inner.context.clone(),
                 outer: Some(parent),
             }),
@@ -260,28 +264,6 @@ impl Scope {
             .expect("the scope is new")
             .parameter_var = true;
         scope
-    }
-
-    /// Gives a copy of this scope with bindings of its own. It stands in the same place: the same
-    /// outer scope, index and ID.
-    ///
-    /// A direct `eval` adds its `var`s to such a copy, so that only the call that ran it has them.
-    #[must_use]
-    pub fn copy_for_eval(&self) -> Self {
-        let inner = &self.inner;
-        Self {
-            inner: Rc::new(Inner {
-                unique_id: inner.unique_id,
-                outer: inner.outer.clone(),
-                index: inner.index.clone(),
-                bindings: inner.bindings.clone(),
-                function: inner.function,
-                parameter_var: inner.parameter_var,
-                open_to_eval: inner.open_to_eval.clone(),
-                this_escaped: inner.this_escaped.clone(),
-                context: inner.context.clone(),
-            }),
-        }
     }
 
     /// Checks if the `var`s of a function belong to this scope.
@@ -411,6 +393,29 @@ impl Scope {
     #[allow(clippy::cast_possible_truncation)]
     pub fn num_bindings(&self) -> u32 {
         self.inner.bindings.borrow().len() as u32
+    }
+
+    /// Has to be called before a direct `eval` declares its variables in this scope. The bindings
+    /// that are added from then on do not exist in an environment of the scope until the `eval`
+    /// has run there.
+    pub fn before_eval_declarations(&self) {
+        if self.inner.before_eval.get().is_none() {
+            self.inner.before_eval.set(Some(self.num_bindings()));
+        }
+    }
+
+    /// The index of the first binding that a direct `eval` added to this scope.
+    #[must_use]
+    pub fn first_eval_binding(&self) -> Option<u32> {
+        self.inner.before_eval.get()
+    }
+
+    /// Whether a direct `eval` added the binding `name` to this scope.
+    pub(crate) fn is_eval_binding(&self, name: &JsString) -> bool {
+        let first = self.first_eval_binding();
+        let bindings = self.inner.bindings.borrow();
+        let position = bindings.iter().position(|binding| &binding.name == name);
+        first.is_some_and(|first| position.is_some_and(|position| position >= first as usize))
     }
 
     /// Returns the number of bindings in this scope that are not local.
@@ -647,22 +652,15 @@ impl Scope {
     #[cfg(feature = "annex-b")]
     /// Return the binding locator for a set operation on an existing var binding.
     ///
-    /// `var_scope` stands for the scope with its ID on the way out: it can be a copy of it that has
-    /// the `var`s of a direct `eval`.
-    ///
     /// # Errors
     /// Returns an error if the binding is not mutable or does not exist.
     pub fn set_mutable_binding_var(
         &self,
         name: JsString,
-        var_scope: &Self,
     ) -> Result<IdentifierReference, BindingLocatorError> {
         let key = Key::new(&name);
         let mut current = Some(self);
-        while let Some(mut scope) = current {
-            if scope.unique_id() == var_scope.unique_id() {
-                scope = var_scope;
-            }
+        while let Some(scope) = current {
             // A `var` belongs to a function, so the scopes of blocks do not count.
             if scope.is_var_scope()
                 && let Some(binding) = scope.inner.bindings.borrow().find(key)

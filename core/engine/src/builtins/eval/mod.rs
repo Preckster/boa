@@ -264,19 +264,6 @@ impl Eval {
             }
         });
 
-        // The `var`s of sloppy code belong to this call of the function around it, not to the
-        // function: its next call must not know them.
-        if !strict
-            && let Some((env, _)) = context
-                .vm
-                .frame_mut()
-                .environments
-                .outer_function_environment()
-            && let Some(function_env) = env.kind().as_function()
-        {
-            function_env.make_scope_for_eval();
-        }
-
         let (var_environment, mut variable_scope) = if let Some(e) = context
             .vm
             .frame_mut()
@@ -295,6 +282,10 @@ impl Eval {
         let lexical_scope = Scope::new(lexical_scope, strict);
 
         let mut annex_b_function_names = Vec::new();
+
+        if !strict && !variable_scope.is_global() {
+            variable_scope.before_eval_declarations();
+        }
 
         prepare_eval_declaration_instantiation(
             &mut annex_b_function_names,

@@ -2427,10 +2427,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                     self.emit_binding_access(BindingAccessOpcode::GetName, &index, &value);
                     // From the block outwards: with parameter expressions the `var`s are in a
                     // scope inside the function scope.
-                    match self
-                        .lexical_scope
-                        .set_mutable_binding_var(name.clone(), &self.variable_scope)
-                    {
+                    match self.lexical_scope.set_mutable_binding_var(name.clone()) {
                         Ok(binding) => {
                             let index = self.get_binding(&binding);
                             self.emit_binding_access(BindingAccessOpcode::SetName, &index, &value);

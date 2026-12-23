@@ -687,7 +687,7 @@ impl VisitWith for ClassElement {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct ClassMethodDefinition {
-    name: ClassElementName,
+    pub(crate) name: ClassElementName,
     pub(crate) parameters: FormalParameterList,
     pub(crate) body: FunctionBody,
     pub(crate) contains_direct_eval: bool,
@@ -733,12 +733,6 @@ impl ClassMethodDefinition {
     #[must_use]
     pub const fn name(&self) -> &ClassElementName {
         &self.name
-    }
-
-    /// Returns the name of the class method definition, to change it.
-    #[inline]
-    pub(crate) const fn name_mut(&mut self) -> &mut ClassElementName {
-        &mut self.name
     }
 
     /// Returns the parameters of the class method definition.

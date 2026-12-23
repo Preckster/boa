@@ -1,6 +1,6 @@
 use boa_ast::scope::Scope;
 use boa_gc::{Finalize, GcRefCell, Trace, custom_trace};
-use std::cell::{OnceCell, RefCell};
+use std::cell::RefCell;
 
 use crate::{JsNativeError, JsObject, JsResult, JsValue, builtins::function::OrdinaryFunction};
 
@@ -11,31 +11,35 @@ pub(crate) struct FunctionEnvironment {
     #[unsafe_ignore_trace]
     own_bindings: u32,
     /// Which bindings are deleted. Shorter than `bindings`, and mostly empty.
-    /// A slice and not a `Vec`, to keep this the size it was before `eval_scope`.
     #[unsafe_ignore_trace]
-    deleted_bindings: RefCell<Box<[bool]>>,
+    deleted_bindings: RefCell<Vec<bool>>,
     slots: FunctionSlots,
 
     // Safety: Nothing in `Scope` needs tracing.
     #[unsafe_ignore_trace]
     scope: Scope,
-
-    /// The copy of `scope` for the `var`s that direct `eval`s add in this call.
-    // Safety: Nothing in `Scope` needs tracing.
-    #[unsafe_ignore_trace]
-    eval_scope: OnceCell<Scope>,
 }
 
 impl FunctionEnvironment {
     /// Creates a new `FunctionEnvironment`.
     pub(crate) fn new(bindings_count: u32, slots: FunctionSlots, scope: Scope) -> Self {
+        // The bindings that a direct `eval` added to the scope in an earlier call do not exist
+        // here until the `eval` runs again.
+        let count = bindings_count as usize;
+        let first_eval = scope
+            .first_eval_binding()
+            .map_or(count, |first| (first as usize).min(count));
+        let mut deleted = Vec::new();
+        if first_eval < count {
+            deleted.resize(first_eval, false);
+            deleted.resize(count, true);
+        }
         Self {
-            bindings: GcRefCell::new(vec![None; bindings_count as usize]),
-            own_bindings: bindings_count,
-            deleted_bindings: RefCell::default(),
+            bindings: GcRefCell::new(vec![None; count]),
+            own_bindings: first_eval as u32,
+            deleted_bindings: RefCell::new(deleted),
             slots,
             scope,
-            eval_scope: OnceCell::new(),
         }
     }
 
@@ -45,14 +49,8 @@ impl FunctionEnvironment {
     }
 
     /// Gets the compile time environment of this function environment.
-    pub(crate) fn compile(&self) -> &Scope {
-        self.eval_scope.get().unwrap_or(&self.scope)
-    }
-
-    /// Gives this environment a compile time environment of its own, which a direct `eval` can add
-    /// `var`s to. The one of the function is shared by all its calls.
-    pub(crate) fn make_scope_for_eval(&self) {
-        self.eval_scope.get_or_init(|| self.scope.copy_for_eval());
+    pub(crate) const fn compile(&self) -> &Scope {
+        &self.scope
     }
 
     /// Gets the binding value from the environment by it's index.
@@ -76,10 +74,16 @@ impl FunctionEnvironment {
     }
 
     pub(crate) fn extend_from_compile(&self) {
-        let compile_bindings_len = self.compile().num_bindings() as usize;
+        let compile_bindings_len = self.scope.num_bindings() as usize;
         let mut bindings = self.bindings.borrow_mut();
-        if bindings.len() < compile_bindings_len {
+        let bindings_len = bindings.len();
+        if bindings_len < compile_bindings_len {
             bindings.resize(compile_bindings_len, None);
+
+            // The new ones do not exist until the `eval` declares them.
+            let mut deleted = self.deleted_bindings.borrow_mut();
+            deleted.resize(bindings_len, false);
+            deleted.resize(compile_bindings_len, true);
         }
     }
 
@@ -115,9 +119,7 @@ impl FunctionEnvironment {
         bindings[index] = None;
         let mut deleted = self.deleted_bindings.borrow_mut();
         if deleted.len() <= index {
-            let mut longer = std::mem::take(&mut *deleted).into_vec();
-            longer.resize(index + 1, false);
-            *deleted = longer.into_boxed_slice();
+            deleted.resize(index + 1, false);
         }
         deleted[index] = true;
         true
