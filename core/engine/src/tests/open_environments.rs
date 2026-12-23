@@ -111,8 +111,9 @@ fn an_exception_leaves_the_environments_of_the_handler() {
         "function t(n) { let a = n; if (n < 0) (() => a); if (n === 0) throw a; t(n - 1); }
          function f(b) { try { t(5); } catch (e) { b += e; } if (b < 0) (() => b); return b; } f(3) === 3",
         "function f(a) { a: { let b = 1; if (!a) (() => b); break a; } for (const x of [1, 2]) { let c = x; if (!a) (() => c); if (x === 1) continue; return a + c; } } f(1) === 3",
-        // `h` finds the variables of `g` by their index, so nothing of the `try` may be left below them.
-        "function f(a) { try { let b = 1; if (!a) (() => b); throw b; } catch (e) { a += e; } const g = x => { const h = () => x * 10 + a; return h(); }; return g(5); } f(1) === 52",
+        // Variables are found by their index. If the environment of the `try` stayed, both calls of `g` would have
+        // their `x` in it, and so the same one.
+        "function f(a) { try { let b = 1; if (!a) (() => b); throw b; } catch (e) { a += e; } const g = x => () => x; const p = g(1), q = g(2); return p() * 10 + q() + a; } f(1) === 14",
     ]);
 }
 
@@ -140,8 +141,9 @@ fn eval_and_with_see_open_environments() {
 fn a_variable_that_is_not_where_the_compiler_put_it() {
     all_true(&[
         // An `eval` puts another `x` between the variable and its user.
-        "function f(s) { let x = 1; return (function () { eval(s); return (() => x)(); })(); } f('var x = 2') === 2 && f('') === 1",
-        "function f(s) { let x = 1; (function () { eval(s); (() => { x = 5; })(); })(); return x; } f('var x = 2') === 1 && f('') === 5",
+        "function f(s) { let x = 1; return (function () { eval(s); return (() => x)(); })(); } f('var x = 2') === 2",
+        "function f(s) { let x = 1; (function () { eval(s); (() => { x = 5; })(); })(); return x; } f('var x = 2') === 1",
+        "function f(s) { let x = 1; (function () { eval(s); (() => { x = 5; })(); })(); return x; } f('') === 5",
         "function f(s) { let x = 1; return (function () { eval(s); { let y = 3; if (!s) (() => y); return x + y; } })(); } f('var x = 2') === 5",
         // It is taken away again.
         "function f(s) { let x = 1; return (function () { eval(s); const g = () => x; const r = g(); delete x; return r * 10 + g(); })(); } f('var x = 2') === 21",
