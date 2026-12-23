@@ -4,7 +4,9 @@
 #![allow(unused_crate_dependencies, clippy::print_stdout)]
 
 use boa_ast::scope::Scope;
-use boa_engine::{Context, Source, error::EngineError, script::Script};
+use boa_engine::{
+    Context, Module, Source, builtins::promise::PromiseState, error::EngineError, script::Script,
+};
 use boa_interner::{Interner, ToInternedString};
 use boa_parser::Parser;
 use cow_utils::CowUtils;
@@ -252,11 +254,27 @@ const NAMES: &[&str] = &[
 ];
 
 /// Programs about names: which binding is found, set, shadowed, deleted or missing.
-fn block(r: &mut Rng, depth: usize, out: &mut String) {
+fn block(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
     for _ in 0..=r.below(4) {
-        statement(r, depth, out);
+        statement(r, depth, strict, out);
     }
 }
+
+/// Strict code in a script that is not strict: what stands before and after it, and whether
+/// `arguments` may be read at its end. The functions have the parameter `a`.
+const STRICT_PLACES: &[(&str, &str, bool)] = &[
+    ("(function (a) { 'use strict'; ", " })(1);", true),
+    ("new (class { m(a) { ", " } })().m(1);", true),
+    ("new (class { f = (function (a) { ", " })(1); })();", true),
+    ("(class { static { (function (a) { ", " })(1); } });", true),
+    (
+        "(function (a) { 'use strict'; (() => { ",
+        " })(); })(1);",
+        true,
+    ),
+    ("new (class { m(a) { (() => { ", " })(); } })().m(1);", true),
+    ("(class { static { ", " } });", false),
+];
 
 fn declared(r: &mut Rng) -> &'static str {
     loop {
@@ -267,21 +285,69 @@ fn declared(r: &mut Rng) -> &'static str {
     }
 }
 
-#[allow(clippy::many_single_char_names)]
-fn statement(r: &mut Rng, depth: usize, out: &mut String) {
+/// A statement with a `using` or `await using` declaration of `d`, in one of the places where one can
+/// be written.
+fn placed_using(r: &mut Rng, d: &str) -> String {
+    let decl = r.pick(&["using", "await using"]);
+    let a = if decl == "using" { "" } else { "async " };
+    let u = format!("{decl} {d} = null; F.push(() => {d});");
+    let place = r.below(12);
+    let code = match place {
+        0 => u,
+        1 => format!("{{ {u} }}"),
+        2 => format!("switch (0) {{ default: {u} }}"),
+        3 => format!("({a}function () {{ {{ {u} }} }})();"),
+        4 => format!("({a}function () {{ {u} }})();"),
+        5 => format!("({a}() => {{ {u} }})();"),
+        6 => format!("({{ {a}m() {{ {u} }} }}).m();"),
+        7 => format!("({a}function* () {{ {u} }})().next();"),
+        8 => format!("(class {{ static {{ {u} }} }});"),
+        9 => format!("new (class {{ constructor() {{ {u} }} }})();"),
+        10 => format!("({{ get g() {{ {u} }} }}).g;"),
+        _ => format!("new Function(`{u}`)();"),
+    };
+    // A block can stand in the script itself.
+    if matches!(place, 1..=3) && r.one_in(2) {
+        return code;
+    }
+    // Refused where it stands directly in a script or a body: in `eval`, so that the rest of the
+    // script still runs.
+    let code = code
+        .cow_replace("\\", "\\\\")
+        .cow_replace("'", "\\'")
+        .into_owned();
+    format!("try {{ eval('{code}'); }} catch (e) {{ L.push(e.name); }}")
+}
+
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
+fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
     let k = r.below(100);
-    let n = r.pick(NAMES);
-    let d = declared(r);
+    // Strict code cannot bind or set `arguments`: the script would not parse.
+    let allowed = |name| {
+        if strict && name == "arguments" {
+            "a"
+        } else {
+            name
+        }
+    };
+    let n = allowed(r.pick(NAMES));
+    let d = allowed(declared(r));
     // The name as it stands in the text of an `eval` in single quotes.
     let q = n.cow_replace("\\", "\\\\");
-    let inner = |r: &mut Rng| {
+    let code = |r: &mut Rng, strict: bool| {
         let mut s = String::new();
         if depth > 0 {
-            block(r, depth - 1, &mut s);
+            block(r, depth - 1, strict, &mut s);
         }
         s
     };
-    let s = match r.below(31) {
+    let inner = |r: &mut Rng| code(r, strict);
+    let kind = match r.below(34) {
+        // Neither `with` nor `delete` of a name parses in strict code.
+        18 | 24 if strict => 8,
+        kind => kind,
+    };
+    let s = match kind {
         0 | 1 => format!("var {d} = {k};"),
         2 => format!("{{ let {d} = {k}; {} }}", inner(r)),
         3 => format!(
@@ -306,7 +372,7 @@ fn statement(r: &mut Rng, depth: usize, out: &mut String) {
         ),
         17 => format!(
             "try {{ (function {d}() {{ 'use strict'; G(); {} try {{ {n} = 2 }} catch (e) {{ L.push(e.name); }} }})(); }} catch (e) {{ L.push(e.name); }}",
-            inner(r)
+            code(r, true)
         ),
         18 => format!("with ({{ '{d}': {k}, b: 5 }}) {{ {} }}", inner(r)),
         19 | 20 => {
@@ -351,7 +417,7 @@ fn statement(r: &mut Rng, depth: usize, out: &mut String) {
         ),
         27 => format!(
             "try {{ (class {{ static {{ {} F.push(eval('() => typeof {q}')); }} }}); }} catch (e) {{ L.push(e.name); }}",
-            inner(r)
+            code(r, true)
         ),
         28 => format!(
             "try {{ (function {d}() {{ {}; G(); F.push(eval('() => typeof {q}')); }})(); }} catch (e) {{ L.push(e.name); }}",
@@ -360,9 +426,28 @@ fn statement(r: &mut Rng, depth: usize, out: &mut String) {
         29 => format!(
             "try {{ ({{ [eval('typeof {q}')]() {{}} }}); L.push(Object.keys({{ set s(x) {{ eval('{q} = x'); }} }}).length); }} catch (e) {{ L.push(e.name); }}"
         ),
+        // A block function and `arguments` after its parameter has changed, in strict code.
+        30 => {
+            let (before, after, arguments) = STRICT_PLACES[r.below(STRICT_PLACES.len())];
+            let probe = if arguments {
+                format!("a = {k}; L.push(String(arguments[0]));")
+            } else {
+                String::new()
+            };
+            format!(
+                "try {{ {before}G(); {} {{ function g() {{}} }} L.push(typeof g); {probe}{after} }} catch (e) {{ L.push(e.name); }}",
+                code(r, true)
+            )
+        }
+        // The name of a function expression, written in strict code.
+        31 => format!(
+            "try {{ new (class {{ m() {{ (function {d}() {{ G(); {} try {{ {d} = {k}; }} catch (e) {{ L.push(e.name); }} }})(); }} }})().m(); }} catch (e) {{ L.push(e.name); }}",
+            code(r, true)
+        ),
+        32 => placed_using(r, d),
         _ => format!(
             "try {{ (class {d} {{ static x = {n}; static m() {{ {} }} }}).m(); }} catch (e) {{ L.push(e.name); }}",
-            inner(r)
+            code(r, true)
         ),
     };
     out.push_str(&s);
@@ -373,9 +458,28 @@ fn program_case(r: &mut Rng) -> String {
     let mut s = String::from(
         "var L = [], F = [], C = 0; function G() { if (++C > 150) throw new RangeError('G'); }\n",
     );
-    block(r, 3, &mut s);
-    block(r, 3, &mut s);
+    block(r, 3, false, &mut s);
+    block(r, 3, false, &mut s);
     s.push_str("for (var i = 0; i < F.length && i < 60; i++) { try { L.push(String(F[i]())); } catch (e) { L.push(e.name); } }\nL.join('|');");
+    s
+}
+
+/// A module with `using` declarations at its top, exported, and in blocks and functions.
+fn module_case(r: &mut Rng) -> String {
+    let mut s = String::from("const F = [], L = [];\n");
+    for i in 0..=r.below(3) {
+        let d = format!("m{i}");
+        // Now and then directly at the top of the module or exported, which refuses the whole module.
+        let code = if r.one_in(10) {
+            let export = r.pick(&["", "export "]);
+            let decl = r.pick(&["using", "await using"]);
+            format!("{export}{decl} {d} = null;")
+        } else {
+            placed_using(r, &d)
+        };
+        s.push_str(&code);
+        s.push('\n');
+    }
     s
 }
 
@@ -388,6 +492,8 @@ enum Kind {
     /// The same programs, each run twice with and twice without `Context::set_late_functions`: both
     /// give the same. The second time the functions are parsed already.
     Late,
+    /// A module with `using` declarations. It is run.
+    Module,
 }
 
 impl Kind {
@@ -396,6 +502,7 @@ impl Kind {
         match self {
             Self::Expression => expression_case(r),
             Self::Program | Self::Late => program_case(r),
+            Self::Module => module_case(r),
         }
     }
 
@@ -404,6 +511,7 @@ impl Kind {
             Self::Expression => "expressions",
             Self::Program => "programs",
             Self::Late => "late",
+            Self::Module => "modules",
         }
     }
 }
@@ -413,6 +521,24 @@ fn parse(source: &str) -> String {
     match Parser::new(Source::from_bytes(source)).parse_script(&Scope::new_global(), interner) {
         Ok(script) => format!("parsed {}", script.to_interned_string(interner)),
         Err(e) => format!("syntax {e}"),
+    }
+}
+
+fn run_module(source: &str) -> String {
+    let context = &mut Context::default();
+    context.runtime_limits_mut().set_loop_iteration_limit(5000);
+    context.runtime_limits_mut().set_recursion_limit(80);
+    let module = match Module::parse(Source::from_bytes(source), None, context) {
+        Ok(module) => module,
+        Err(e) => return format!("syntax {e}"),
+    };
+    let promise = module.load_link_evaluate(context);
+    if let Err(e) = context.run_jobs() {
+        return format!("threw {e}");
+    }
+    match promise.state() {
+        PromiseState::Rejected(e) => format!("threw {}", e.display()),
+        state => format!("ran {state:?}"),
     }
 }
 
@@ -456,6 +582,7 @@ fn outcome(kind: Kind, source: &str) -> String {
                 format!("PANIC not the same with late functions: {late}, without: {now}")
             }
         }
+        Kind::Module => run_module(source),
     }))
     .unwrap_or_else(|_| format!("PANIC {}", PANIC.take()))
     .cow_replace("\n", "\\n")
@@ -505,7 +632,7 @@ fn panics(kind: Kind, all: &[(u64, String)]) -> (usize, String) {
 
 #[test]
 fn random_scripts_do_not_panic() {
-    for kind in [Kind::Expression, Kind::Program, Kind::Late] {
+    for kind in [Kind::Expression, Kind::Program, Kind::Late, Kind::Module] {
         let all = outcomes(kind, 0, 3000, 4);
         let (count, text) = panics(kind, &all);
         assert_eq!(count, 0, "{text}");
@@ -532,7 +659,7 @@ fn random_scripts_long() {
     let out = std::env::var_os("RANDOM_OUT").map(std::path::PathBuf::from);
 
     let mut failed = 0;
-    for kind in [Kind::Expression, Kind::Program, Kind::Late] {
+    for kind in [Kind::Expression, Kind::Program, Kind::Late, Kind::Module] {
         if let Ok(seed) = std::env::var("RANDOM_SHOW") {
             let source = kind.script(seed.parse().expect("a number"));
             println!(
