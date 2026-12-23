@@ -3979,6 +3979,8 @@ mod tests {
         );
         // Read ahead once. Boa's parser would need a level of the stack for each, and so does the check.
         steps(&(many(&|n| format!("l{n}:")) + ";"), false);
+        let row = (0..100).map(|n| format!("l{n}:")).collect::<String>();
+        assert!(steps(&(row + ";"), true) < 1000);
         let uses = many(&|n| format!("this.#p{n};"));
         let declared = many(&|n| format!("#p{n};"));
         steps(
@@ -4003,6 +4005,11 @@ mod tests {
             checker.intern(7, 0, start + 1);
         }
         assert!(checker.steps > text.len() * 2 + 1000);
+        assert!(checker.script().is_err());
+        // The same where every name has an escape.
+        let text = "\\u0061;".repeat(2000);
+        let mut checker = Checker::new(text.as_bytes());
+        checker.steps = text.len() * 2 + 1001;
         assert!(checker.script().is_err());
     }
 
