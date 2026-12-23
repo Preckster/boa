@@ -1474,12 +1474,17 @@ impl<'ctx> ByteCompiler<'ctx> {
                     self.bytecode.emit_move(dst.variable(), cached_reg.into());
                     return;
                 }
-                // The read can throw (the name may not exist), and the error is placed here.
-                self.position_guard(ident).emit_binding_access(
-                    BindingAccessOpcode::GetName,
-                    &index,
-                    dst,
-                );
+                // A name with a register of its own is only moved, which cannot throw. Every
+                // other read can (the name may not exist), and the error is placed here.
+                if matches!(index, BindingKind::Local(Some(_))) {
+                    self.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
+                } else {
+                    self.position_guard(ident).emit_binding_access(
+                        BindingAccessOpcode::GetName,
+                        &index,
+                        dst,
+                    );
+                }
             }
             Access::Property { access } => match access {
                 PropertyAccess::Simple(access) => {

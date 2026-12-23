@@ -10,7 +10,7 @@
 use super::arguments::Arguments;
 use crate::{
     Error,
-    lexer::TokenKind,
+    lexer::{InputElement, TokenKind},
     parser::{
         AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
         expression::{Expression, left_hand_side::template::TaggedTemplateLiteral},
@@ -119,7 +119,12 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let mut lhs = self.call;
 
-        while let Some(token) = cursor.peek(0, interner)?.cloned() {
+        loop {
+            // After an operand a `/` is a division.
+            cursor.set_goal(InputElement::TemplateTail);
+            let Some(token) = cursor.peek(0, interner)?.cloned() else {
+                break;
+            };
             let lhs_span_start = lhs.span().start();
             match token.kind() {
                 TokenKind::Punctuator(Punctuator::OpenParen) => {
