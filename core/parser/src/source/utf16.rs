@@ -51,6 +51,24 @@ impl ReadChar for UTF16Input<'_> {
 
         Ok(Some(self.handle_surrogate_pair(u1)))
     }
+
+    fn take_units(&mut self, count: usize) -> Option<&[u16]> {
+        let rest = &self.input[self.index..];
+        let mut units = &rest[..count.min(rest.len())];
+        if let [before @ .., last] = units
+            && (*last == 0xD || is_high_surrogate(*last))
+        {
+            units = before;
+        }
+        self.index += units.len();
+        Some(units)
+    }
+
+    fn read_rest(&mut self, units: &mut Vec<u16>) -> io::Result<()> {
+        units.extend_from_slice(&self.input[self.index..]);
+        self.index = self.input.len();
+        Ok(())
+    }
 }
 
 const SURROGATE_HIGH_START: u16 = 0xD800;
@@ -58,11 +76,11 @@ const SURROGATE_HIGH_END: u16 = 0xDBFF;
 const SURROGATE_LOW_START: u16 = 0xDC00;
 const SURROGATE_LOW_END: u16 = 0xDFFF;
 
-fn is_high_surrogate(b: u16) -> bool {
+pub(crate) fn is_high_surrogate(b: u16) -> bool {
     (SURROGATE_HIGH_START..=SURROGATE_HIGH_END).contains(&b)
 }
 
-fn is_low_surrogate(b: u16) -> bool {
+pub(crate) fn is_low_surrogate(b: u16) -> bool {
     (SURROGATE_LOW_START..=SURROGATE_LOW_END).contains(&b)
 }
 

@@ -90,7 +90,7 @@ pub(crate) use declarations::{
 };
 pub(crate) use function::FunctionCompiler;
 pub(crate) use jump_control::JumpControlInfo;
-#[cfg(test)]
+#[cfg(all(test, feature = "annex-b"))]
 pub(crate) use late::COMPILED;
 pub(crate) use late::LateFunction;
 pub(crate) use register::*;

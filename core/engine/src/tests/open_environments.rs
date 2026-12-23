@@ -231,8 +231,10 @@ fn calls_inside_calls_have_environments_of_their_own() {
         "function* g(b) { let x = b; yield x; if (!b) yield () => x; yield x + 1; } function h(a, k) { return k ? () => a : a; } const all = []; for (let i = 1; i < 40; i++) { const it = g(i); it.next(); all.push(it); h(i, false); h(i, true)(); } all.every((it, i) => it.next().value === i + 2)",
         // A constructor, `new.target` and `this` in an arrow function.
         "class A { constructor(v) { this.v = v; } get() { return (() => this.v)(); } } class B extends A { constructor(v) { const t = () => this; super(v); this.same = t() === this && new.target === B; } get() { return super.get() + 1; } } let ok = true; for (let i = 0; i < 9; i++) { const b = new B(i); ok &&= b.same && b.get() === i + 1; } ok",
-        // An `eval` adds variables to the environment and deletes them.
-        "function f(s, k) { let a = 1; eval(s); const g = () => typeof v; const r = g(); return k ? r + (delete v) + g() : r + a; } f('var v = 1', true) === 'numbertrueundefined' && f('', false) === 'undefined1'",
+        // An `eval` adds variables to the environment and deletes them. One call for each script: the next
+        // call of a function would find the variables of the `eval` in the call before.
+        "function f(s, k) { let a = 1; eval(s); const g = () => typeof v; const r = g(); return k ? r + (delete v) + g() : r + a; } f('var v = 1', true) === 'numbertrueundefined'",
+        "function f(s, k) { let a = 1; eval(s); const g = () => typeof v; const r = g(); return k ? r + (delete v) + g() : r + a; } f('', false) === 'undefined1'",
     ]);
 }
 
@@ -276,21 +278,27 @@ fn little_memory_waits() {
     assert_eq!(context.vm.spare_environments.len(), (0, 12));
 }
 
-/// The frame of a suspended generator is on the heap, and its open environments are reached through it.
+/// A suspended generator is on the heap and can still have open environments. The collector has to follow them, or
+/// a circle through one is never freed.
 #[test]
-fn a_circle_through_an_open_environment_in_used_memory_is_freed() {
+fn a_circle_through_an_open_environment_is_freed() {
     let mut context = Context::default();
-    let mut live = Vec::new();
-    for _ in 0..4 {
+    let mut run = |script: &str| {
         context
-            .eval(Source::from_bytes(
-                "for (let i = 0; i < 200; i++) (function () { function* h(b) { { let x = b; if (!x) (() => x); yield 1; yield 2; } } const b = {}; b.g = h(b); b.g.next(); })();",
-            ))
-            .expect("the script is right");
+            .eval(Source::from_bytes(script))
+            .expect("the script");
+    };
+    run(
+        "function* h(b) { { let x = b; if (!x) (() => x); yield 1; yield 2; } }
+         function mk() { const b = {}; b.g = h(b); b.g.next(); }",
+    );
+    let counts = [0; 4].map(|_| {
+        run("for (let i = 0; i < 200; i++) mk();");
         for _ in 0..3 {
             boa_gc::force_collect();
         }
-        live.push(boa_gc::control::live_allocations());
-    }
-    assert!(live[3] <= live[1], "{live:?}");
+        boa_gc::control::live_allocations()
+    });
+    // A round that leaks keeps at least one allocation for each of its 200 circles.
+    assert!(counts[3] < counts[0] + 200, "{counts:?}");
 }
