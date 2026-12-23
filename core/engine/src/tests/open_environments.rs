@@ -52,10 +52,7 @@ fn only_environments_that_something_keeps_move_to_the_heap() {
             10,
         ),
         // Two function objects of one call keep the same environment.
-        (
-            "function f(a) { return [() => a, () => a]; } f(1);",
-            1,
-        ),
+        ("function f(a) { return [() => a, () => a]; } f(1);", 1),
         // The block is around the function that uses it, and the function `f` is around the block.
         (
             "function f(a) { { let b = a; return () => a + b; } } f(1);",
@@ -114,6 +111,8 @@ fn an_exception_leaves_the_environments_of_the_handler() {
         "function t(n) { let a = n; if (n < 0) (() => a); if (n === 0) throw a; t(n - 1); }
          function f(b) { try { t(5); } catch (e) { b += e; } if (b < 0) (() => b); return b; } f(3) === 3",
         "function f(a) { a: { let b = 1; if (!a) (() => b); break a; } for (const x of [1, 2]) { let c = x; if (!a) (() => c); if (x === 1) continue; return a + c; } } f(1) === 3",
+        // `h` finds the variables of `g` by their index, so nothing of the `try` may be left below them.
+        "function f(a) { try { let b = 1; if (!a) (() => b); throw b; } catch (e) { a += e; } const g = x => { const h = () => x * 10 + a; return h(); }; return g(5); } f(1) === 52",
     ]);
 }
 
@@ -124,11 +123,34 @@ fn eval_and_with_see_open_environments() {
         "function f(a) { eval('var b = a + 1; a = 5'); const g = () => a + b; b++; return g(); } f(1) === 8",
         "function f(a) { eval('var b = 1'); const r = delete b; return r && typeof b === 'undefined' && !delete a; } f(1)",
         "function f(a) { eval('var b = 1'); eval('var c = 2'); delete b; eval('var b = 3'); return b + c + (delete c) + typeof c; } f(1) === '6undefined'",
+        // A variable that is declared again after it was deleted has no value.
+        "function f(a) { eval('var b = 1'); delete b; eval('var b'); return b === undefined; } f(1)",
+        // Two open environments inside the one where the `eval` added its variable.
+        "var x = 'global'; function f(a) { eval('var x = 1'); { let b = 2; if (!a) (() => b); { let c = 3; if (!a) (() => c); return x + b + c; } } } f(1) === 6",
         "var x = 'global'; function f(x) { if (!x) (() => x); return (0, eval)('x') + x; } f('own') === 'globalown'",
         "function f(a, o) { if (!a) (() => a); with (o) { let c = a; if (!a) (() => c); return () => a + c; } } f(1, { a: 5 })() === 10",
         "function f(a, o) { let r; with (o) { r = a; } if (!a) (() => a); return r + a; } f(1, { a: 5 }) === 6",
         "function f(a) { if (!a) (() => a); return JSON.parse('[1, 2]').length + a; } f(1) === 3",
         "function f(a) { if (!a) (() => a); return new Function('return typeof a')() + a; } f(1) === 'undefined1'",
+    ]);
+}
+
+// The direct way to a variable is only for one that is where the compiler put it (topic `name-access`).
+#[test]
+fn a_variable_that_is_not_where_the_compiler_put_it() {
+    all_true(&[
+        // An `eval` puts another `x` between the variable and its user.
+        "function f(s) { let x = 1; return (function () { eval(s); return (() => x)(); })(); } f('var x = 2') === 2 && f('') === 1",
+        "function f(s) { let x = 1; (function () { eval(s); (() => { x = 5; })(); })(); return x; } f('var x = 2') === 1 && f('') === 5",
+        "function f(s) { let x = 1; return (function () { eval(s); { let y = 3; if (!s) (() => y); return x + y; } })(); } f('var x = 2') === 5",
+        // It is taken away again.
+        "function f(s) { let x = 1; return (function () { eval(s); const g = () => x; const r = g(); delete x; return r * 10 + g(); })(); } f('var x = 2') === 21",
+        "function f() { eval('var v = 1; var g = () => v'); const r = g(); delete v; let e; try { g(); } catch (x) { e = x; } return r === 1 && e instanceof ReferenceError; } f()",
+        // A variable without a value is not written and not read.
+        "function f() { const g = () => { x = 1; }; let e; try { g(); } catch (y) { e = y; } let x; const u = x; g(); return e instanceof ReferenceError && u === undefined && x === 1; } f()",
+        "function f() { const g = () => { x += 1; }; let e; try { g(); } catch (y) { e = y; } let x = 1; g(); return e instanceof ReferenceError && x === 2; } f()",
+        "function f() { const g = () => x; let e; try { g(); } catch (y) { e = y; } let x = 1; return e instanceof ReferenceError && g() === 1; } f()",
+        "function f() { const g = () => { [x] = [1]; }; try { g(); } catch (y) { return y instanceof ReferenceError; } let x; } f()",
     ]);
 }
 
