@@ -357,7 +357,7 @@ fn a_var_is_set_in_the_function_and_not_in_a_block() {
 
     let set = block.set_mutable_binding(name.clone()).unwrap();
     assert_eq!(set.locator().unique_scope_id(), block.unique_id());
-    let set = block.set_mutable_binding_var(name).unwrap();
+    let set = block.set_mutable_binding_var(name, &block).unwrap();
     assert_eq!(set.locator().unique_scope_id(), function.unique_id());
     assert_eq!(set.locator().binding_index(), 1);
 }

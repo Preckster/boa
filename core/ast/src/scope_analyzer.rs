@@ -2248,9 +2248,6 @@ fn function_declaration_instantiation(
     // 29. If strict is false, then
     #[cfg(feature = "annex-b")]
     if !strict {
-        // NOTE: `parameterNames` of the specification does not have the `arguments` of step 22.
-        let formal_names = bound_names(formals);
-
         // a. For each FunctionDeclaration f that is directly contained in the StatementList
         //    of a Block, CaseClause, or DefaultClause, do
         for f in annex_b_function_declarations_names(body) {
@@ -2258,13 +2255,14 @@ fn function_declaration_instantiation(
             // ii. If replacing the FunctionDeclaration f with a VariableStatement that has F
             //     as a BindingIdentifier would not produce any Early Errors
             //     for func and parameterNames does not contain F, then
-            if !lexical_names.contains(&f) && !formal_names.contains(&f) {
+            if !lexical_names.contains(&f) && !parameter_names.contains(&f) {
                 // 1. NOTE: A var binding for F is only instantiated here if it is neither a
                 //    VarDeclaredName, the name of a formal parameter, or another FunctionDeclaration.
 
                 // 2. If initializedBindings does not contain F, then
                 // NOTE: The specification also leaves out F = "arguments", and then creates the
                 //       binding when the function declaration is evaluated. It is created here.
+                //       With an arguments object, `parameterNames` has the name already.
                 if !instantiated_var_names.contains(&f) {
                     let f_string = f.to_js_string(interner);
 

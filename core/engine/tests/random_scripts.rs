@@ -335,6 +335,7 @@ const PARAMETER_EXPRESSIONS: &[&str] = &[
 
 /// A function with parameter expressions: a function in a block, a `var` of an `eval`, and a
 /// computed name of a class method that only an `eval` reads.
+#[allow(clippy::many_single_char_names)]
 fn with_parameter_expressions(
     r: &mut Rng,
     strict: bool,

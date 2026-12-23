@@ -992,8 +992,6 @@ impl ByteCompiler<'_> {
         drop(self.push_declarative_scope(scopes.parameters_eval_scope()));
 
         let scope = self.lexical_scope.clone();
-        #[cfg(feature = "annex-b")]
-        let parameters_scope = scope.clone();
 
         // 22. If argumentsObjectNeeded is true, then
         //
@@ -1094,6 +1092,25 @@ impl ByteCompiler<'_> {
                 //          visibility of declarations in the function body.
                 // b. Let varEnv be NewDeclarativeEnvironment(env).
                 // c. Set the VariableEnvironment of calleeContext to varEnv.
+                // NOTE: The values that `var`s of the names of parameters start with are read
+                //       before the new environment is there: after a direct `eval` in the parameters
+                //       a name is looked up at run time, and it would find the `var` itself.
+                let mut parameter_values = Vec::new();
+                for &n in &var_names {
+                    if parameter_bindings.contains(&n)
+                        && !function_names.contains(&n)
+                        && !parameter_values.iter().any(|(name, _)| *name == n)
+                    {
+                        let binding = scope
+                            .get_binding_reference(&n.to_js_string(self.interner()))
+                            .expect("must have binding");
+                        let index = self.get_binding(&binding);
+                        let value = self.register_allocator.alloc();
+                        self.emit_binding_access(BindingAccessOpcode::GetName, &index, &value);
+                        parameter_values.push((n, value));
+                    }
+                }
+
                 drop(self.push_declarative_scope(Some(var_env)));
 
                 let mut variable_scope = self.lexical_scope.clone();
@@ -1115,21 +1132,19 @@ impl ByteCompiler<'_> {
                             .get_binding_reference(&n_string)
                             .expect("must have binding");
 
-                        let value = self.register_allocator.alloc();
                         // 3. If parameterBindings does not contain n, or if functionNames contains n, then
-                        if !parameter_bindings.contains(&n) || function_names.contains(&n) {
-                            // a. Let initialValue be undefined.
-                            self.bytecode.emit_store_undefined(value.variable());
-                        }
+                        //     a. Let initialValue be undefined.
                         // 4. Else,
-                        else {
-                            // a. Let initialValue be ! env.GetBindingValue(n, false).
-                            let binding = scope
-                                .get_binding_reference(&n_string)
-                                .expect("must have binding");
-                            let index = self.get_binding(&binding);
-                            self.emit_binding_access(BindingAccessOpcode::GetName, &index, &value);
-                        }
+                        //     a. Let initialValue be ! env.GetBindingValue(n, false).
+                        let value = if let Some(at) =
+                            parameter_values.iter().position(|(name, _)| *name == n)
+                        {
+                            parameter_values.swap_remove(at).1
+                        } else {
+                            let value = self.register_allocator.alloc();
+                            self.bytecode.emit_store_undefined(value.variable());
+                            value
+                        };
 
                         // 5. Perform ! varEnv.InitializeBinding(n, initialValue).
                         let index = self.insert_binding(binding);
@@ -1176,9 +1191,6 @@ impl ByteCompiler<'_> {
         // 29. If strict is false, then
         #[cfg(feature = "annex-b")]
         if !strict {
-            // NOTE: `parameterNames` of the specification does not have the `arguments` of step 22.
-            let formal_names = bound_names(formals);
-
             // a. For each FunctionDeclaration f that is directly contained in the StatementList
             //    of a Block, CaseClause, or DefaultClause, do
             for f in annex_b_function_declarations_names(body) {
@@ -1186,27 +1198,16 @@ impl ByteCompiler<'_> {
                 // ii. If replacing the FunctionDeclaration f with a VariableStatement that has F
                 //     as a BindingIdentifier would not produce any Early Errors
                 //     for func and parameterNames does not contain F, then
-                if !lexical_names.contains(&f) && !formal_names.contains(&f) {
+                if !lexical_names.contains(&f) && !parameter_names.contains(&f) {
                     // 1. NOTE: A var binding for F is only instantiated here if it is neither a
                     //    VarDeclaredName, the name of a formal parameter, or another FunctionDeclaration.
 
                     // 2. If initializedBindings does not contain F, then
                     // NOTE: The specification also leaves out F = "arguments", and then creates the
-                    //       binding when the function declaration is evaluated. It is created here,
-                    //       and with parameter expressions it starts with the arguments object, as
-                    //       a `var arguments` does.
+                    //       binding when the function declaration is evaluated. It is created here.
+                    //       With an arguments object, `parameterNames` has the name already.
                     if !instantiated_var_names.contains(&f) {
                         let f_string = f.to_js_string(self.interner());
-                        let value = self.register_allocator.alloc();
-                        if f == arguments && arguments_object_needed {
-                            let outer = parameters_scope
-                                .get_binding_reference(&f_string)
-                                .expect("binding must exist");
-                            let outer = self.get_binding(&outer);
-                            self.emit_binding_access(BindingAccessOpcode::GetName, &outer, &value);
-                        } else {
-                            self.bytecode.emit_store_undefined(value.variable());
-                        }
 
                         // a. Perform ! varEnv.CreateMutableBinding(F, false).
                         // b. Perform ! varEnv.InitializeBinding(F, undefined).
@@ -1214,8 +1215,11 @@ impl ByteCompiler<'_> {
                             .get_binding_reference(&f_string)
                             .expect("binding must exist");
                         let index = self.insert_binding(binding);
-                        self.emit_binding_access(BindingAccessOpcode::DefInitVar, &index, &value);
-                        self.register_allocator.dealloc(value);
+                        self.emit_binding_access(
+                            BindingAccessOpcode::DefInitVar,
+                            &index,
+                            &CallFrame::undefined_register(),
+                        );
 
                         // c. Append F to instantiatedVarNames.
                         instantiated_var_names.push(f);

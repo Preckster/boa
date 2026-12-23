@@ -241,6 +241,15 @@ impl Eval {
             }
         });
 
+        // The `var`s of sloppy code belong to this call of the function around it, not to the
+        // function: its next call must not know them.
+        if !strict
+            && let Some((env, _)) = context.vm.frame().environments.outer_function_environment()
+            && let Some(function_env) = env.kind().as_function()
+        {
+            function_env.make_scope_for_eval();
+        }
+
         let (var_environment, mut variable_scope) =
             if let Some(e) = context.vm.frame().environments.outer_function_environment() {
                 (e.0, e.1)

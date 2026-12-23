@@ -387,6 +387,9 @@ fn a_var_named_like_a_parameter_starts_with_its_value() {
         "function (a, b = arguments) { var arguments; return arguments[0]; }",
         "function (a = 1) { var arguments; return a; }",
         "function (a, b = eval('1')) { var arguments; return a; }",
+        "function (a, b = eval('1')) { var a; return a; }",
+        "function (a, b = eval('1')) { var arguments; return arguments[0]; }",
+        "function (a, b = eval('1')) { var a; var a; return (() => a)(); }",
     ];
     run_test_actions(
         cases
@@ -648,21 +651,24 @@ fn a_function_in_a_block_with_parameter_expressions_stays_in_the_function() {
 fn a_function_called_arguments_in_a_block() {
     assert_each_gives(&[
         ("(function (a) { { function arguments() {} } return a })(1)", "1"),
+        // A function that uses its arguments object keeps it: the block leaves it as it is, which
+        // Test262 asks for (`annexB/language/function-code/block-decl-func-skip-arguments.js`).
         (
             "(function (a) { { function arguments() {} } return typeof arguments })(1)",
-            "function",
-        ),
-        (
-            "(function (a) { var t = typeof arguments; { function arguments() {} } return t + typeof arguments })(1)",
-            "objectfunction",
+            "object",
         ),
         (
             "(function (a = 1) { var t = typeof arguments; { function arguments() {} } return t + typeof arguments })(1)",
-            "objectfunction",
+            "objectobject",
         ),
         (
             "(function (x = () => typeof arguments) { { function arguments() {} } return x() + typeof arguments })()",
-            "objectfunction",
+            "objectobject",
+        ),
+        // A function that does not use it has the name in the block as any other.
+        (
+            "(function (a) { { function arguments() {} return typeof arguments } })(1)",
+            "function",
         ),
         ("(function (a = 1) { { function arguments() {} } return a })(2)", "2"),
         // Arrow function, generator and strict code.
@@ -719,4 +725,81 @@ fn a_computed_name_of_a_class_method_is_analysed() {
             "7",
         ),
     ]);
+}
+
+#[test]
+fn a_var_of_eval_belongs_to_one_call() {
+    // `f` runs `s` in a function between its `let x` and an arrow function that reads `x`.
+    const F: &str = "function f(s) { let x = 1; return (function () { eval(s); return (() => x)(); })(); }";
+    let after = |calls: &str| format!("{F} {calls}");
+    let cases = [
+        (after("[f('var x = 2'), f(''), f('var x = 3'), f('')].join()"), "2,1,3,1"),
+        (after("f('function x() {}'); f('')"), "1"),
+        (
+            "function f(s) { eval(s); return typeof y } [f('var y = 1'), f(''), typeof y].join()".into(),
+            "number,undefined,undefined",
+        ),
+        (
+            "function f(s) { eval(s); return (() => typeof y)() } [f('var y = 1'), f('')].join()".into(),
+            "number,undefined",
+        ),
+        // With parameter expressions.
+        (
+            "function f(s, a = 1) { eval(s); return (() => typeof y)() } [f('var y = 1'), f('')].join()".into(),
+            "number,undefined",
+        ),
+        // The second call deletes its own `var`, and the first one's closure keeps its.
+        (
+            "function f(s) { eval(s); return () => typeof y } var a = f('var y = 1'); var b = f('var y = 2; delete y'); [a(), b()].join()".into(),
+            "number,undefined",
+        ),
+        // Two `eval`s of one call share their `var`s.
+        (
+            "function f() { eval('var y = 1'); eval('var y; y += 1'); return eval('(() => y)')() } [f(), f()].join()".into(),
+            "2,2",
+        ),
+        // Arrow function and generator.
+        (
+            "var f = (s) => { eval(s); return typeof y }; [f('var y = 1'), f('')].join()".into(),
+            "number,undefined",
+        ),
+        (
+            "function* f(s) { eval(s); yield typeof y } [f('var y = 1').next().value, f('').next().value].join()".into(),
+            "number,undefined",
+        ),
+        // Strict code keeps the `var`s of `eval` to itself.
+        (
+            "function f(s) { 'use strict'; let x = 1; eval(s); return (() => x)() } [f('var x = 2'), f('')].join()".into(),
+            "1,1",
+        ),
+    ];
+    run_test_actions(
+        cases
+            .iter()
+            .map(|(script, expected)| TestAction::assert_eq(script.clone(), JsString::from(*expected))),
+    );
+}
+
+#[cfg(feature = "annex-b")]
+#[test]
+fn a_function_in_a_block_of_an_eval_is_a_var_of_one_call() {
+    let cases = [
+        (
+            "function f(s) { eval(s); return typeof w } [f('{ function w() {} }'), f(''), typeof w].join()",
+            "function,undefined,undefined",
+        ),
+        (
+            "function f(s, a = 1) { eval(s); return typeof w } [f('{ function w() {} }'), f(''), typeof w].join()",
+            "function,undefined,undefined",
+        ),
+        (
+            "function f() { eval('var w = 1; { function w() {} }'); return typeof w } [f(), f(), typeof w].join()",
+            "function,function,undefined",
+        ),
+    ];
+    run_test_actions(
+        cases
+            .iter()
+            .map(|&(script, expected)| TestAction::assert_eq(script, JsString::from(expected))),
+    );
 }

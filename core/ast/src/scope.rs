@@ -262,6 +262,28 @@ impl Scope {
         scope
     }
 
+    /// Gives a copy of this scope with bindings of its own. It stands in the same place: the same
+    /// outer scope, index and ID.
+    ///
+    /// A direct `eval` adds its `var`s to such a copy, so that only the call that ran it has them.
+    #[must_use]
+    pub fn copy_for_eval(&self) -> Self {
+        let inner = &self.inner;
+        Self {
+            inner: Rc::new(Inner {
+                unique_id: inner.unique_id,
+                outer: inner.outer.clone(),
+                index: inner.index.clone(),
+                bindings: inner.bindings.clone(),
+                function: inner.function,
+                parameter_var: inner.parameter_var,
+                open_to_eval: inner.open_to_eval.clone(),
+                this_escaped: inner.this_escaped.clone(),
+                context: inner.context.clone(),
+            }),
+        }
+    }
+
     /// Checks if the `var`s of a function belong to this scope.
     #[must_use]
     pub fn is_var_scope(&self) -> bool {
@@ -625,15 +647,22 @@ impl Scope {
     #[cfg(feature = "annex-b")]
     /// Return the binding locator for a set operation on an existing var binding.
     ///
+    /// `var_scope` stands for the scope with its ID on the way out: it can be a copy of it that has
+    /// the `var`s of a direct `eval`.
+    ///
     /// # Errors
     /// Returns an error if the binding is not mutable or does not exist.
     pub fn set_mutable_binding_var(
         &self,
         name: JsString,
+        var_scope: &Self,
     ) -> Result<IdentifierReference, BindingLocatorError> {
         let key = Key::new(&name);
         let mut current = Some(self);
-        while let Some(scope) = current {
+        while let Some(mut scope) = current {
+            if scope.unique_id() == var_scope.unique_id() {
+                scope = var_scope;
+            }
             // A `var` belongs to a function, so the scopes of blocks do not count.
             if scope.is_var_scope()
                 && let Some(binding) = scope.inner.bindings.borrow().find(key)
