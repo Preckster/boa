@@ -351,3 +351,90 @@ fn unicode_and_unicode_sets_flags_refuse_annex_b_patterns() {
         TestAction::assert(r"/\u212a/vi.test('k') && /\u212a/ui.test('k') && !/\u212a/i.test('k')"),
     ]);
 }
+
+#[test]
+fn unicode_sets_flag_replaces_and_splits_whole_code_points() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const pile = '\u{1f600}', two = '\u{1f600}\u{1f601}';
+        "#}),
+        TestAction::assert(
+            r"JSON.stringify(('a' + pile).split(/[^b]*a/v)) === JSON.stringify(['', pile])",
+        ),
+        TestAction::assert(r"pile.replace(/(?:)/gv, '-') === `-${pile}-`"),
+        TestAction::assert(r"two.replace(/(?:)/gvy, '-') === '-\u{1f600}-\u{1f601}-'"),
+        // An empty match at the end.
+        TestAction::assert(r"('a' + pile).replace(/$/gv, '-') === `a${pile}-`"),
+        TestAction::assert(
+            r"JSON.stringify(('a' + pile).split(/$/v)) === JSON.stringify(['a' + pile])",
+        ),
+        TestAction::assert(r"JSON.stringify(pile.match(/(?:)/gv)) === JSON.stringify(['', ''])"),
+        // A split with a limit.
+        TestAction::assert(r"JSON.stringify(two.split(/(?:)/v, 1)) === JSON.stringify([pile])"),
+        TestAction::assert(
+            r"JSON.stringify(('x' + two).split(/(x?)/v, 3)) === JSON.stringify(['', 'x', pile])",
+        ),
+    ]);
+}
+
+#[test]
+fn unicode_sets_flag_split_never_asks_inside_a_surrogate_pair() {
+    run_test_actions([
+        // `exec` steps back from the middle of a pair, so only an `exec` of the script sees how far
+        // `split` moved.
+        TestAction::assert(indoc! {r#"
+            const seen = [];
+            class Seen extends RegExp {
+                exec(s) {
+                    seen.push(this.lastIndex);
+                    return super.exec(s);
+                }
+            }
+            new Seen('(?!)', 'v')[Symbol.split]('\u{1f600}\u{1f601}');
+            JSON.stringify(seen) === '[0,2]'
+        "#}),
+    ]);
+}
+
+#[test]
+fn last_index_inside_a_surrogate_pair() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function at(pattern, flags, lastIndex) {
+                const re = new RegExp(pattern, flags);
+                re.lastIndex = lastIndex;
+                const m = re.exec('a\u{1f600}');
+                return JSON.stringify([m && [m.index, m[0]], re.lastIndex]);
+            }
+            const whole = JSON.stringify([[1, '\u{1f600}'], 3]);
+            const empty = JSON.stringify([[1, ''], 1]);
+            const none = JSON.stringify([null, 0]);
+        "#}),
+        // With `u` or `v` the match starts where the code point starts.
+        TestAction::assert(indoc! {r#"
+            ['ug', 'uy', 'vg', 'vy'].every((flags) =>
+                at('.', flags, 2) === whole
+                && at('(?<=a)', flags, 2) === empty
+                && at('\\udc00|\\ude00', flags, 2) === none
+                // This ended the process.
+                && at('[^b]*a', flags, 2) === none)
+        "#}),
+        // Half a pair is a character of its own, also with the flags.
+        TestAction::assert(indoc! {r#"
+            ['u', 'v'].every((flags) => ['a\udc00', '\ud800a'].every((text) => {
+                const re = new RegExp('.', flags + 'y');
+                re.lastIndex = 1;
+                return re.exec(text)[0] === text[1];
+            }))
+        "#}),
+        // Without them a surrogate is a character of its own.
+        TestAction::assert("at('.', 'y', 2) === JSON.stringify([[2, '\\ude00'], 3])"),
+        TestAction::assert(indoc! {r#"
+            ['u', 'v'].every((flags) => {
+                const re = new RegExp('.', flags + 'y');
+                re.lastIndex = 2;
+                return 'a\u{1f600}'.replace(re, '-') === 'a-' && re.lastIndex === 3;
+            })
+        "#}),
+    ]);
+}
