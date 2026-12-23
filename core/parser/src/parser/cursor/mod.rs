@@ -233,6 +233,9 @@ where
                     Ok(())
                 }
                 TokenKind::LineTerminator => {
+                    // Read the next token while the line break is still in the buffer: only then
+                    // is a `-->` at the start of a line a comment.
+                    self.peek(0, interner)?;
                     let _next = self.buffered_lexer.next(false, interner)?;
                     // A `;` on a later line still ends this statement: none is inserted before it,
                     // so it is not an empty statement of its own (`a \n ; else b`).

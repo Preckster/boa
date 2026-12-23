@@ -182,6 +182,98 @@ fn a_semicolon_on_a_later_line_ends_the_statement() {
 }
 
 #[test]
+fn a_slash_after_using_is_a_division() {
+    check_right(&[
+        // The text of an `eval` starts where a `/` would start a regular expression.
+        ("var using = 8; eval('using / 2 / 1')", "4"),
+        ("var using = 8; eval('{ using / 2 / 1 }')", "4"),
+        ("var using = 8; eval('using /= 2'); using", "4"),
+        ("var using = 8; eval('using/using')", "1"),
+        ("var using = 8; eval('{ using/using }')", "1"),
+        (
+            "var using = 8; async function f() { await using / 1 / 2\n r = 'ok' } f()",
+            "ok",
+        ),
+        (
+            "var using = 8; async function f() {\n await using/1/2\n r = 'ok' } f()",
+            "ok",
+        ),
+    ]);
+}
+
+#[test]
+fn a_comma_on_a_later_line_goes_on_with_the_declaration() {
+    check_right(&[
+        ("let a = 1\n, b = 2; a + b", "3"),
+        ("let a\n, b = 2; b", "2"),
+        ("const a = 1\r\n, b = 2; a + b", "3"),
+        ("let a = 1 // c\n /* d */ , b = 2\n, c = 3; a + b + c", "6"),
+        ("let a = () => {}\n, b = 4; b", "4"),
+        (
+            "var s = 0; for (let a = 1\n, b = 2; a < 3; a++) s += b; s",
+            "4",
+        ),
+        (
+            "var s = 0; for (const a = 1\n, b = 2; s < 3;) s += a + b; s",
+            "3",
+        ),
+        (
+            "{ using x = null\n, y = undefined; String(y) }",
+            "undefined",
+        ),
+        // Without a `,` the line break still ends the declaration.
+        ("let a = () => {}\n/b/.source", "b"),
+        ("const a = async x => {}\n/c/.source", "c"),
+        ("let a\n/d/.source", "d"),
+        ("let a = [0, 5]\n[1]; a", "5"),
+        ("var x = 4; let a = x++\n/ 2; a", "2"),
+        ("{ let a = () => { a }\n} 6", "6"),
+        ("`${(() => { let a = () => { a }\n })()}`", "undefined"),
+        ("{ let a = () => {}\n} /f/.source", "f"),
+        ("for (let a\n of ['e']) r = a", "e"),
+    ]);
+}
+
+#[test]
+fn comma_wrong_neighbours() {
+    check_refused(&[
+        "let a\n,",
+        "let a = 1\n,",
+        "let a = 1\n,, b",
+        "const a\n, b = 1",
+        "const a = 1\n, b",
+        "{ using x = null\n, y }",
+        "for (let a = 1\n,;;) ;",
+        "for (let a\n, b of []) ;",
+    ]);
+}
+
+/// `-->` at the start of a line is a comment (Annex B), also right after a statement that the line
+/// break ends.
+#[cfg(feature = "annex-b")]
+#[test]
+fn an_html_close_comment_after_a_line_break() {
+    check_right(&[
+        ("function f() { return\n-->\n} String(f())", "undefined"),
+        ("function f() { return\n--> x\n} String(f())", "undefined"),
+        ("function f() { return\n-->b\n} String(f())", "undefined"),
+        ("for (;;) { break\n-->\n} 1", "1"),
+        ("a: for (;;) { break a\n--> x\n} 2", "2"),
+        ("var i = 0; while (i < 3) { i++; continue\n-->\n} i", "3"),
+        (
+            "var i = 0; a: while (i < 3) { i++; continue a\n-->\n} i",
+            "3",
+        ),
+        ("debugger\n--> x\n3", "3"),
+        (
+            "function f() { if (0) return\n--> x\n; else return 4 } f()",
+            "4",
+        ),
+        ("let a = 5\n--> x\n, b = 6; a + b", "11"),
+    ]);
+}
+
+#[test]
 fn a_regular_expression_after_a_line_break_stays_one() {
     check_right(&[
         ("var a = 1\n;/b/.source", "b"),

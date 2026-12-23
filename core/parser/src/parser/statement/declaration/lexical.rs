@@ -9,7 +9,7 @@
 
 use crate::{
     Error,
-    lexer::{Error as LexError, Token, TokenKind, token::ContainsEscapeSequence},
+    lexer::{Error as LexError, InputElement, Token, TokenKind, token::ContainsEscapeSequence},
     parser::{
         AllowAwait, AllowIn, AllowYield, OrAbrupt, ParseResult, TokenParser,
         cursor::{Cursor, SemicolonResult},
@@ -204,6 +204,8 @@ pub(in crate::parser) fn using_declares<R: ReadChar>(
     {
         return Ok(false);
     }
+    // Where `using` is a name, a `/` after it is a division.
+    cursor.set_goal(InputElement::Div);
     Ok(cursor
         .peek_no_skip_line_term(at + 1, interner)?
         .is_some_and(|name| match name.kind() {
@@ -331,6 +333,12 @@ where
             }
 
             match cursor.peek_semicolon(interner)? {
+                // A line break ends the declaration only where no `,` follows it.
+                SemicolonResult::Found(Some(tk)) if tk.kind() == &TokenKind::LineTerminator => {
+                    if cursor.next_if(Punctuator::Comma, interner)?.is_none() {
+                        break;
+                    }
+                }
                 SemicolonResult::Found(_) => break,
                 SemicolonResult::NotFound(tk)
                     if tk.kind() == &TokenKind::Keyword((Keyword::Of, true))
