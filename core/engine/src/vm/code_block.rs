@@ -805,6 +805,7 @@ impl CodeBlock {
             }
             Instruction::SetAccumulator { src }
             | Instruction::PushFromRegister { src }
+            | Instruction::PushTemporary { src }
             | Instruction::Throw { src }
             | Instruction::SetNameByLocator { src }
             | Instruction::PushObjectEnvironment { src }

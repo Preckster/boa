@@ -171,6 +171,27 @@ impl Operation for PushFromRegister {
     const COST: u8 = 2;
 }
 
+/// `PushTemporary` implements the Opcode Operation for `Opcode::PushTemporary`.
+///
+/// Operation:
+///  - Move the value of a temporary register to the stack.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PushTemporary;
+
+impl PushTemporary {
+    #[inline(always)]
+    pub(crate) fn operation(src: RegisterOperand, context: &mut Context) {
+        let value = context.vm.take_register(src.into());
+        context.vm.stack.push(value);
+    }
+}
+
+impl Operation for PushTemporary {
+    const NAME: &'static str = "PushTemporary";
+    const INSTRUCTION: &'static str = "INST - PushTemporary";
+    const COST: u8 = 2;
+}
+
 /// `SetRegisterFromAccumulator` implements the Opcode Operation for `Opcode::SetRegisterFromAccumulator`
 ///
 /// Operation:

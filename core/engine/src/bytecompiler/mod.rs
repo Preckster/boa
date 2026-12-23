@@ -903,6 +903,13 @@ impl<'ctx> ByteCompiler<'ctx> {
         self.bytecode.emit_push_from_register(src.variable());
     }
 
+    /// Moves the value of a temporary to the stack. That needs no count of its references. The register is
+    /// given back here, so nothing can read it afterwards.
+    fn push_temporary(&mut self, src: Register) {
+        self.bytecode.emit_push_temporary(src.variable());
+        self.register_allocator.dealloc(src);
+    }
+
     pub(crate) fn emit_binding_access(
         &mut self,
         opcode: BindingAccessOpcode,
@@ -1802,11 +1809,32 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.compile_expr_to_stack(parenthesized.expression());
             }
             _ => {
-                self.compile_expr_operand(expr, |this, op| {
-                    this.bytecode.emit_push_from_register(op);
-                });
+                if let Some(register) = self.variable_register(expr) {
+                    self.bytecode.emit_push_from_register(register);
+                } else {
+                    let value = self.register_allocator.alloc();
+                    self.compile_expr(expr, &value);
+                    self.push_temporary(value);
+                }
             }
         }
+    }
+
+    /// The register that a variable lives in, if the expression is one that has a register.
+    fn variable_register(&mut self, expr: &Expression) -> Option<RegisterOperand> {
+        let Expression::Identifier(name) = expr else {
+            return None;
+        };
+        let name = self.resolve_identifier_expect(*name);
+        let binding = self.lexical_scope.get_identifier_reference(name);
+        if let BindingKind::Local(Some(register)) = self.get_binding(&binding) {
+            return Some(register.into());
+        }
+        if self.in_with {
+            return None;
+        }
+        let register = self.const_binding_cache.get(&binding.locator())?;
+        Some((*register).into())
     }
 
     /// Compile an expression and return the operand where the result lives.
@@ -1821,20 +1849,9 @@ impl<'ctx> ByteCompiler<'ctx> {
         expr: &Expression,
         inner_fn: impl FnOnce(&mut Self, RegisterOperand),
     ) {
-        if let Expression::Identifier(name) = expr {
-            let name = self.resolve_identifier_expect(*name);
-            let binding = self.lexical_scope.get_identifier_reference(name);
-            let index = self.get_binding(&binding);
-            if let BindingKind::Local(Some(local_reg)) = &index {
-                inner_fn(self, RegisterOperand::from(*local_reg));
-                return;
-            }
-            if !self.in_with
-                && let Some(&cached_reg) = self.const_binding_cache.get(&binding.locator())
-            {
-                inner_fn(self, cached_reg.into());
-                return;
-            }
+        if let Some(register) = self.variable_register(expr) {
+            inner_fn(self, register);
+            return;
         }
         let reg = self.register_allocator.alloc();
         self.compile_expr(expr, &reg);
@@ -2646,19 +2663,15 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let this = self.register_allocator.alloc();
                 let dst = self.register_allocator.alloc();
                 self.compile_access_preserve_this(access, &this, &dst);
-                self.push_from_register(&this);
-                self.push_from_register(&dst);
-                self.register_allocator.dealloc(this);
-                self.register_allocator.dealloc(dst);
+                self.push_temporary(this);
+                self.push_temporary(dst);
             }
             Expression::Optional(opt) if kind == CallKind::Call => {
                 let this = self.register_allocator.alloc();
                 let dst = self.register_allocator.alloc();
                 self.compile_optional_preserve_this(opt, &this, &dst);
-                self.push_from_register(&this);
-                self.push_from_register(&dst);
-                self.register_allocator.dealloc(this);
-                self.register_allocator.dealloc(dst);
+                self.push_temporary(this);
+                self.push_temporary(dst);
             }
             expr if kind == CallKind::Call => {
                 if let Expression::Identifier(ident) = expr {
@@ -2694,8 +2707,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let value = self.register_allocator.alloc();
                 self.compile_expr(expr, &value);
                 self.push_from_register(&CallFrame::undefined_register());
-                self.push_from_register(&value);
-                self.register_allocator.dealloc(value);
+                self.push_temporary(value);
             }
         }
 
