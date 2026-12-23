@@ -505,3 +505,23 @@ fn the_body_of_a_strict_function_is_strict() {
         ),
     ]);
 }
+
+#[test]
+fn a_constant_inside_a_with_is_looked_up() {
+    // Outside of the `with` the compiler reads `c` from a register. The object can have a `c` of its own.
+    run_test_actions([
+        TestAction::run("function id(v) { return v; }"),
+        TestAction::assert_eq(
+            "(function (o) { const c = 1; with (o) { return c + 1; } })({ c: 5 })",
+            6,
+        ),
+        TestAction::assert_eq(
+            "(function (o) { const c = 1; with (o) { return id(c); } })({ c: 5 })",
+            5,
+        ),
+        TestAction::assert_eq(
+            "(function (o) { const c = 1; with (o) { return id(c); } })({})",
+            1,
+        ),
+    ]);
+}
