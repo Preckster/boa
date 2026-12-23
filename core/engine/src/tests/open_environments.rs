@@ -111,6 +111,8 @@ fn an_exception_leaves_the_environments_of_the_handler() {
         "function t(n) { let a = n; if (n < 0) (() => a); if (n === 0) throw a; t(n - 1); }
          function f(b) { try { t(5); } catch (e) { b += e; } if (b < 0) (() => b); return b; } f(3) === 3",
         "function f(a) { a: { let b = 1; if (!a) (() => b); break a; } for (const x of [1, 2]) { let c = x; if (!a) (() => c); if (x === 1) continue; return a + c; } } f(1) === 3",
+        // `h` finds the variables of `g` by their index, so nothing of the `try` may be left below them.
+        "function f(a) { try { let b = 1; if (!a) (() => b); throw b; } catch (e) { a += e; } const g = x => { const h = () => x * 10 + a; return h(); }; return g(5); } f(1) === 52",
     ]);
 }
 
@@ -121,6 +123,10 @@ fn eval_and_with_see_open_environments() {
         "function f(a) { eval('var b = a + 1; a = 5'); const g = () => a + b; b++; return g(); } f(1) === 8",
         "function f(a) { eval('var b = 1'); const r = delete b; return r && typeof b === 'undefined' && !delete a; } f(1)",
         "function f(a) { eval('var b = 1'); eval('var c = 2'); delete b; eval('var b = 3'); return b + c + (delete c) + typeof c; } f(1) === '6undefined'",
+        // A variable that is declared again after it was deleted has no value.
+        "function f(a) { eval('var b = 1'); delete b; eval('var b'); return b === undefined; } f(1)",
+        // Two open environments inside the one where the `eval` added its variable.
+        "var x = 'global'; function f(a) { eval('var x = 1'); { let b = 2; if (!a) (() => b); { let c = 3; if (!a) (() => c); return x + b + c; } } } f(1) === 6",
         "var x = 'global'; function f(x) { if (!x) (() => x); return (0, eval)('x') + x; } f('own') === 'globalown'",
         "function f(a, o) { if (!a) (() => a); with (o) { let c = a; if (!a) (() => c); return () => a + c; } } f(1, { a: 5 })() === 10",
         "function f(a, o) { let r; with (o) { r = a; } if (!a) (() => a); return r + a; } f(1, { a: 5 }) === 6",
