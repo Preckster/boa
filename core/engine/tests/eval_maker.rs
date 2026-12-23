@@ -1,0 +1,146 @@
+//! `CallFrame::script_or_module`: the code of `eval` and `new Function` belongs to the script that made it.
+#![allow(unused_crate_dependencies)]
+
+use std::{cell::RefCell, path::Path, rc::Rc};
+
+use boa_engine::{Context, JsValue, NativeFunction, Script, Source, js_string, vm::ActiveRunnable};
+
+/// What `probe()` saw, one entry for each call: the path of the script of the innermost frame.
+type Seen = Rc<RefCell<Vec<Option<String>>>>;
+
+fn context_with_probe() -> (Context, Seen) {
+    let seen = Seen::default();
+    let log = Rc::clone(&seen);
+    let mut context = Context::default();
+    // SAFETY: the closure captures only an `Rc` of strings, which the collector need not trace.
+    let probe = unsafe {
+        NativeFunction::from_closure(move |_, _, context| {
+            let path = context
+                .stack_trace()
+                .next()
+                .and_then(|frame| frame.script_or_module())
+                .and_then(ActiveRunnable::path)
+                .map(|path| path.display().to_string());
+            log.borrow_mut().push(path);
+            Ok(JsValue::undefined())
+        })
+    };
+    context
+        .register_global_callable(js_string!("probe"), 0, probe)
+        .expect("`probe` is free");
+    (context, seen)
+}
+
+/// Runs `code` as the script of the file `path`, then the jobs.
+fn run(context: &mut Context, path: &str, code: &str) {
+    Script::parse(
+        Source::from_bytes(code).with_path(Path::new(path)),
+        None,
+        context,
+    )
+    .expect("the script parses")
+    .evaluate(context)
+    .expect("the script runs");
+    context.run_jobs().expect("the jobs run");
+}
+
+/// Runs `make` as `maker.js`, then `call` as `page.js`, and gives what `probe()` saw.
+fn seen(make: &str, call: &str) -> Vec<Option<String>> {
+    let (mut context, seen) = context_with_probe();
+    run(&mut context, "maker.js", make);
+    run(&mut context, "page.js", call);
+    seen.take()
+}
+
+fn all(path: &str, times: usize) -> Vec<Option<String>> {
+    vec![Some(path.to_owned()); times]
+}
+
+#[test]
+fn code_made_from_a_string_belongs_to_the_script_that_made_it() {
+    for make in [
+        "eval('probe()');",
+        "(0, eval)('probe()');",
+        "function f() { eval('probe()'); } f();",
+        r#"eval("eval('(0, eval)(\"probe()\")')");"#,
+        "new Function('probe()')();",
+        r#"eval("new Function('eval(\"probe()\")')")();"#,
+        "['probe()'].forEach(eval);",
+        "Reflect.apply(Function, null, ['probe()'])();",
+        "Reflect.construct(Function, ['probe()'])();",
+        "JSON.parse('1', eval.bind(null, 'probe()'));",
+    ] {
+        assert_eq!(seen(make, ""), all("maker.js", 1), "{make}");
+    }
+}
+
+#[test]
+fn a_function_keeps_its_maker_when_another_script_calls_it() {
+    for make in [
+        "eval('globalThis.f = function () { probe(); }');",
+        "eval('globalThis.f = () => eval(\"probe()\")');",
+        "globalThis.f = new Function('probe()');",
+        "globalThis.f = new Function('eval(\"probe()\")');",
+        "eval('globalThis.f = new Function(\"probe()\")');",
+        "eval('class C { static m() { probe(); } } globalThis.f = C.m');",
+        "eval('function g() { probe(); } globalThis.f = g.bind()');",
+        "const G = function* () {}.constructor; const g = new G('probe()')(); \
+         globalThis.f = () => g.next();",
+        "const A = async function () {}.constructor; globalThis.f = new A('await 0; probe()');",
+        "const G = async function* () {}.constructor; const g = new G('await 0; probe()')(); \
+         globalThis.f = () => g.next();",
+    ] {
+        assert_eq!(seen(make, "f();"), all("maker.js", 1), "{make}");
+    }
+}
+
+#[test]
+fn a_function_that_is_compiled_at_its_first_call_keeps_its_script() {
+    let (mut context, seen) = context_with_probe();
+    context.set_late_functions(true);
+    run(
+        &mut context,
+        "maker.js",
+        "function f() { probe(); eval('probe()'); new Function('probe()')(); }",
+    );
+    run(&mut context, "page.js", "f();");
+    assert_eq!(seen.take(), all("maker.js", 3));
+}
+
+#[test]
+fn a_function_that_is_the_job_keeps_its_maker() {
+    for make in [
+        "Promise.resolve().then(new Function('probe()'));",
+        "eval('Promise.resolve().then(() => probe())');",
+    ] {
+        assert_eq!(seen(make, ""), all("maker.js", 1), "{make}");
+    }
+}
+
+#[test]
+fn the_page_keeps_its_own_eval() {
+    assert_eq!(
+        seen(
+            "eval('globalThis.f = () => {}');",
+            "eval('probe()'); new Function('probe()')();"
+        ),
+        all("page.js", 2)
+    );
+    // Code that a function of the other script makes belongs to that script, not to the caller.
+    assert_eq!(
+        seen(
+            "function f() { eval('probe()'); new Function('probe()')(); }",
+            "f();"
+        ),
+        all("maker.js", 2)
+    );
+}
+
+#[test]
+fn code_that_no_script_made_has_none() {
+    // `eval` is the job, so no script is running when it makes the code.
+    assert_eq!(
+        seen("Promise.resolve('probe()').then(eval);", ""),
+        vec![None]
+    );
+}

@@ -100,6 +100,20 @@ fn a_strict_script_is_strict_in_late_functions() {
     ]);
 }
 
+/// The same for strict code around a late function in a script that is not strict.
+#[test]
+fn a_strict_function_or_class_is_strict_in_late_functions() {
+    all_true(&[
+        "const o = function () { 'use strict'; function f(a) { a = 2; return arguments[0]; } return f(1); };
+         o() === 1",
+        "const o = function () { 'use strict'; function f() { { function g() {} } return typeof g; } return f(); };
+         o() === 'undefined'",
+        "class C { m() { let ok = false;
+           const f = function g() { try { g = 1; } catch (e) { ok = e instanceof TypeError; } }; f(); return ok; } }
+         new C().m()",
+    ]);
+}
+
 /// Runs each script in a context of its own. Each has to end with `true`. Names all that do not.
 fn all_true(scripts: &[&str]) {
     let wrong: Vec<_> = scripts
