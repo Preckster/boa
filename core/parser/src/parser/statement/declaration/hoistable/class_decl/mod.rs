@@ -249,8 +249,12 @@ where
 
         let strict = cursor.strict();
         cursor.set_strict(true);
-        let lhs = LeftHandSideExpression::new(self.allow_yield, self.allow_await)
-            .parse(cursor, interner)?
+        // A heritage can be a class with a heritage of its own, and so on.
+        let lhs = cursor
+            .nested(|cursor| {
+                LeftHandSideExpression::new(self.allow_yield, self.allow_await)
+                    .parse(cursor, interner)
+            })?
             .try_into_expression()?;
         cursor.set_strict(strict);
 

@@ -71,9 +71,52 @@ pub fn budget() -> usize {
     BUDGET.get()
 }
 
+/// The bytes left of the stack or piece that is running, where the platform tells.
+///
+/// Where it does not, the checks of this module let everything through.
+#[must_use]
+pub fn remaining() -> Option<usize> {
+    stacker::remaining_stack()
+}
+
 fn is_below(needed: usize) -> bool {
     // Where the stack that is left is unknown, nothing is done.
-    stacker::remaining_stack().is_some_and(|left| left < needed)
+    remaining().is_some_and(|left| left < needed)
+}
+
+/// Whether [`guard_tree`] would run its closure where it is: the usual case, which a caller can take
+/// without passing its result through the `Option`.
+#[inline]
+#[must_use]
+pub fn has_tree_room() -> bool {
+    !is_below(TREE_ZONE)
+}
+
+/// A parsed tree that is kept: wherever it is dropped, which may be deep in a recursion or in a
+/// sweep of the collector, the drop has [`with_tree_room`].
+#[derive(Debug, Default)]
+pub struct DeepTree<T: Default>(T);
+
+impl<T: Default> DeepTree<T> {
+    /// Keeps `tree`.
+    pub const fn new(tree: T) -> Self {
+        Self(tree)
+    }
+}
+
+impl<T: Default> std::ops::Deref for DeepTree<T> {
+    type Target = T;
+
+    fn deref(&self) -> &T {
+        &self.0
+    }
+}
+
+impl<T: Default> Drop for DeepTree<T> {
+    fn drop(&mut self) {
+        let tree = std::mem::take(&mut self.0);
+        with_tree_room(|| drop(tree));
+    }
 }
 
 fn on_new_segment<T>(f: impl FnOnce() -> T) -> T {

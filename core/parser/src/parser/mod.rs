@@ -165,12 +165,15 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        let (mut ast, source) =
-            stack::with_tree_room(|| ScriptParser::new(false).parse(&mut self.cursor, interner))?;
-        if let Err(reason) = ast.analyze_scope(scope, interner) {
-            return Err(Error::scope_analysis(reason));
-        }
-        Ok((ast, source))
+        // A tree that the analysis refuses is dropped here too.
+        stack::with_tree_room(|| {
+            let (mut ast, source) =
+                ScriptParser::new(false).parse(&mut self.cursor, interner)?;
+            if let Err(reason) = ast.analyze_scope(scope, interner) {
+                return Err(Error::scope_analysis(reason));
+            }
+            Ok((ast, source))
+        })
     }
 
     /// Parse the full input as an [ECMAScript Module][spec] into the boa AST representation without source text.
@@ -209,12 +212,14 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         R: ReadChar,
     {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        let (mut module, source) =
-            stack::with_tree_room(|| ModuleParser.parse(&mut self.cursor, interner))?;
-        if let Err(reason) = module.analyze_scope(scope, interner) {
-            return Err(Error::scope_analysis(reason));
-        }
-        Ok((module, source))
+        // A tree that the analysis refuses is dropped here too.
+        stack::with_tree_room(|| {
+            let (mut module, source) = ModuleParser.parse(&mut self.cursor, interner)?;
+            if let Err(reason) = module.analyze_scope(scope, interner) {
+                return Err(Error::scope_analysis(reason));
+            }
+            Ok((module, source))
+        })
     }
 
     /// [`19.2.1.1 PerformEval ( x, strictCaller, direct )`][spec]

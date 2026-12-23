@@ -3,7 +3,12 @@
 //! Every test runs on a thread of 2 `MiB`: an overflow ends the whole test process.
 #![allow(unused_crate_dependencies)]
 
-use boa_engine::{Context, JsValue, Source, ast::stack, gc as boa_gc};
+use std::{cell::RefCell, rc::Rc};
+
+use boa_engine::{
+    Context, JsResult, JsValue, Module, NativeFunction, Script, Source, ast::stack,
+    builtins::promise::PromiseState, gc as boa_gc, js_string, module::MapModuleLoader,
+};
 
 const DEEP: usize = 100_000;
 
@@ -118,6 +123,15 @@ throws! {
     // With one the text is checked first, and that check stops at 128 levels.
     json_parse_with_reviver: "SyntaxError", format!("JSON.parse('['.repeat({DEEP}) + ']'.repeat({DEEP}), (k, v) => v)");
     news_of_proxies: "RangeError", format!("var f = function() {{}}; for (var i = 0; i < {DEEP}; i++) f = new Proxy(f, {{}}); new f()");
+    class_heritages: "SyntaxError", format!(
+        "eval('(' + 'class extends '.repeat({DEEP}) + 'Object' + ' {{}}'.repeat({DEEP}) + ')')");
+    class_declaration_heritages: "SyntaxError", format!(
+        "eval('class A extends ' + 'class extends '.repeat({DEEP}) + 'Object' + ' {{}}'.repeat({DEEP}) + ' {{}}')");
+    chain_of_typed_arrays: "RangeError", format!(
+        // Grown at the far end: the check for a cycle walks what is put under it.
+        "var o = new Uint8Array(1), last = o; for (var i = 0; i < {DEEP}; i++) {{ var next = new Uint8Array(1); Object.setPrototypeOf(last, next); last = next }} o.zz");
+    delegating_generators: "RangeError", format!(
+        "function* g(n) {{ if (n) yield* g(n - 1); else yield 1 }} g({DEEP}).next()");
     proxies_of_proxies: "RangeError", format!("var p = {{}}; for (var i = 0; i < {DEEP}; i++) p = new Proxy(p, {{}}); p.a");
 }
 
@@ -320,6 +334,269 @@ fn siblings_do_not_add_up() {
         let source = "eval('var a = 1; [' + '1+1+1+1+1+1+1+1+1+1,'.repeat(3000) + '];' + 'a+a+a+a+a+a+a+a+a+a;'.repeat(3000))";
         assert!(eval(&mut context, source).is_ok());
     });
+}
+
+/// What the script of `source` gives, where it must run.
+fn value_of(source: &str) -> String {
+    let mut context = Context::default();
+    eval(&mut context, source)
+        .unwrap_or_else(|error| panic!("{source}: {error}"))
+        .display()
+        .to_string()
+}
+
+/// Chains that are walked by loops: any length gives the right answer.
+#[test]
+fn long_chains_are_walked() {
+    on_a_small_thread(|| {
+        let chain = format!(
+            "var end = {{ here: 1 }}; var o = end; for (var i = 0; i < {DEEP}; i++) o = Object.create(o);"
+        );
+        for (then, expected) in [
+            ("[o.here, o.zz, 'here' in o, 'zz' in o].join()", "\"1,,true,false\""),
+            ("o.zz = 2; [o.zz, end.zz, Object.hasOwn(o, 'zz')].join()", "\"2,,true\""),
+            ("var r; with (o) { r = [here, typeof zz].join() } r", "\"1,undefined\""),
+            (
+                "Object.defineProperty(end, 'g', { get() { return this === o }, set(v) { this.s = v } }); o.g = 3; [o.g, o.s].join()",
+                "\"true,3\"",
+            ),
+            ("Object.defineProperty(end, 'ro', { value: 1 }); o.ro = 3; o.ro", "1"),
+        ] {
+            assert_eq!(value_of(&format!("{chain} {then}")), expected, "{then}");
+        }
+
+        let proxies = format!("var p = []; for (var i = 0; i < {DEEP}; i++) p = new Proxy(p, {{}});");
+        assert_eq!(value_of(&format!("{proxies} Array.isArray(p)")), "true");
+        // `toString` goes on to read `@@toStringTag` through the proxies, which has a limit.
+        assert_eq!(
+            caught(&format!("{proxies} Object.prototype.toString.call(p)")),
+            "RangeError"
+        );
+        assert_eq!(
+            caught(&format!(
+                "var r = Proxy.revocable([], {{}}); var p = r.proxy; for (var i = 0; i < {DEEP}; i++) p = new Proxy(p, {{}}); r.revoke(); Array.isArray(p)"
+            )),
+            "TypeError"
+        );
+
+        let bound = format!("var f = function () {{}}; for (var i = 0; i < {DEEP}; i++) {BIND}");
+        assert_eq!(
+            value_of(&format!("{bound} typeof Reflect.construct(Date, [], f)")),
+            "\"object\""
+        );
+        assert_eq!(
+            caught(&format!(
+                "var r = Proxy.revocable(function () {{}}, {{}}); var f = r.proxy; for (var i = 0; i < {DEEP}; i++) {BIND} r.revoke(); Reflect.construct(Date, [], f)"
+            )),
+            "TypeError"
+        );
+    });
+}
+
+fn without_limits_on_levels(context: &mut Context) {
+    context.runtime_limits_mut().set_recursion_limit(1_000_000);
+    context
+        .runtime_limits_mut()
+        .set_stack_size_limit(100_000_000);
+}
+
+/// Generators that delegate to each other, past what the stack holds: an error, and the engine goes
+/// on.
+#[test]
+fn delegation_past_a_high_limit_throws() {
+    on_a_small_thread(|| {
+        for code in [
+            "function* g(n) { if (n) yield* g(n - 1); else yield 1 } g(100000).next()",
+            "async function* g(n) { if (n) yield* g(n - 1); else yield 1 } g(100000).next().catch(e => { out = e.name })",
+        ] {
+            let mut context = Context::default();
+            without_limits_on_levels(&mut context);
+            let source =
+                format!("var out = 'none'; try {{ {code} }} catch (e) {{ out = e.name }}");
+            eval(&mut context, &source).expect("caught");
+            context.run_jobs().expect("jobs");
+            let out = eval(&mut context, "out").expect("out");
+            assert_eq!(out.display().to_string(), "\"RangeError\"", "{code}");
+        }
+    });
+}
+
+thread_local! {
+    static PARSED: RefCell<Option<Script>> = const { RefCell::new(None) };
+    static MODULE: RefCell<Option<Module>> = const { RefCell::new(None) };
+}
+
+/// A sum whose tree is nearly as deep as the parser accepts.
+fn long_sum() -> String {
+    "1+".repeat(9_899) + "1"
+}
+
+/// Runs `deepest` in the `catch` of a recursion that has used up the thread's stack, with no budget
+/// for more, so that only what takes room without asking the budget still runs.
+fn at_the_end_of_the_stack(context: &mut Context, deepest: &str) -> String {
+    without_limits_on_levels(context);
+    stack::set_budget(0);
+    let source = format!(
+        "var out, done = false;
+         var o = {{ get a() {{
+             try {{ return this.a }} catch (e) {{
+                 if (done) throw e;
+                 done = true;
+                 try {{ out = String({deepest}) }} catch (e) {{ out = e.name }}
+             }}
+         }} }};
+         o.a; out"
+    );
+    let out = eval(context, &source).expect("the script catches");
+    stack::set_budget(stack::DEFAULT_BUDGET);
+    out.as_string().expect("a string").to_std_string_escaped()
+}
+
+fn context_with(
+    context: &mut Context,
+    name: &str,
+    probe: fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>,
+) {
+    context
+        .register_global_callable(name.into(), 0, NativeFunction::from_fn_ptr(probe))
+        .expect("global");
+}
+
+/// A parsed script that never ran is dropped by the collector with room, wherever it runs.
+#[test]
+fn kept_scripts_are_dropped_at_the_end_of_the_stack() {
+    on_a_small_thread(|| {
+        let mut context = Context::default();
+        context_with(&mut context, "dropScript", |_, _, context| {
+            drop(Script::parse(Source::from_bytes(&long_sum()), None, context)?);
+            boa_gc::force_collect();
+            Ok(js_string!("dropped").into())
+        });
+        assert_eq!(at_the_end_of_the_stack(&mut context, "dropScript()"), "dropped");
+    });
+}
+
+/// Compiling a script gives its tree up, with room.
+#[test]
+fn scripts_are_run_at_the_end_of_the_stack() {
+    on_a_small_thread(|| {
+        let mut context = Context::default();
+        context_with(&mut context, "runScript", |_, _, context| {
+            Script::parse(Source::from_bytes(&long_sum()), None, context)?.evaluate(context)
+        });
+        assert_eq!(at_the_end_of_the_stack(&mut context, "runScript()"), "9900");
+    });
+}
+
+/// A module that failed to link keeps its tree, which the collector drops with room.
+#[test]
+fn kept_modules_are_dropped_at_the_end_of_the_stack() {
+    on_a_small_thread(|| {
+        let loader = Rc::new(MapModuleLoader::new());
+        let mut context = Context::builder()
+            .module_loader(loader.clone())
+            .build()
+            .expect("context");
+        let dependency = Module::parse(
+            Source::from_bytes("export const y = 1;"),
+            None,
+            &mut context,
+        )
+        .expect("dependency");
+        loader.insert("dependency", dependency);
+        let source = format!("import {{ x }} from 'dependency'; {};", long_sum());
+        let module =
+            Module::parse(Source::from_bytes(&source), None, &mut context).expect("module");
+        let linked = module.load_link_evaluate(&mut context);
+        context.run_jobs().expect("jobs");
+        assert!(matches!(linked.state(), PromiseState::Rejected(_)));
+        MODULE.set(Some(module));
+        context_with(&mut context, "dropModule", |_, _, _| {
+            drop(MODULE.take().expect("a module"));
+            boa_gc::force_collect();
+            Ok(js_string!("dropped").into())
+        });
+        assert_eq!(at_the_end_of_the_stack(&mut context, "dropModule()"), "dropped");
+    });
+}
+
+/// `eval` and `Function` take room for their tree whatever the budget says.
+#[test]
+fn eval_and_function_take_room_at_the_end_of_the_stack() {
+    on_a_small_thread(|| {
+        for deepest in ["(0, eval)(chain)", "Function('return ' + chain)()"] {
+            let mut context = Context::default();
+            let chain = format!("var chain = '{}';", long_sum());
+            eval(&mut context, &chain).expect("chain");
+            assert_eq!(
+                at_the_end_of_the_stack(&mut context, deepest),
+                "9900",
+                "{deepest}"
+            );
+        }
+    });
+}
+
+/// A tree parsed earlier is compiled where the stack is used up: the compiler and the visitors that
+/// it uses take room themselves.
+fn compiled_at_the_end_of_the_stack(source: String) {
+    on_a_small_thread(move || {
+        let mut context = Context::default();
+        // Parsing a pattern takes more than the default budget at these depths.
+        stack::set_budget(4 * stack::DEFAULT_BUDGET);
+        let script = Script::parse(Source::from_bytes(&source), None, &mut context)
+            .unwrap_or_else(|error| panic!("{}: {error}", &source[..20]));
+        PARSED.set(Some(script));
+        context_with(&mut context, "runParsed", |_, _, context| {
+            let script = PARSED.take().expect("a script");
+            script.evaluate(context)?;
+            Ok(js_string!("ran").into())
+        });
+        let out = at_the_end_of_the_stack(&mut context, "runParsed()");
+        assert!(
+            ["ran", "RangeError", "TypeError", "SyntaxError"].contains(&out.as_str()),
+            "{}: {out}",
+            &source[..20]
+        );
+    });
+}
+
+#[test]
+fn deep_array_patterns_are_compiled_at_the_end_of_the_stack() {
+    let half = stack::MAX_TREE_DEPTH / 3;
+    compiled_at_the_end_of_the_stack(format!(
+        "if (0) {{ let {}a{} = 0 }}",
+        "[".repeat(half),
+        "]".repeat(half)
+    ));
+}
+
+#[test]
+fn deep_object_patterns_are_compiled_at_the_end_of_the_stack() {
+    let half = stack::MAX_TREE_DEPTH / 3;
+    compiled_at_the_end_of_the_stack(format!(
+        "if (0) {{ let {}b{} = 0 }}",
+        "{a:".repeat(half),
+        "}".repeat(half)
+    ));
+}
+
+#[test]
+fn deep_statements_of_a_function_are_compiled_at_the_end_of_the_stack() {
+    compiled_at_the_end_of_the_stack(format!(
+        "function f() {{ {}var x; }} f()",
+        "if(1)".repeat(stack::MAX_TREE_DEPTH - 30)
+    ));
+}
+
+#[test]
+fn deep_blocks_of_a_function_are_compiled_at_the_end_of_the_stack() {
+    let half = stack::MAX_TREE_DEPTH / 3;
+    compiled_at_the_end_of_the_stack(format!(
+        "function f() {{ {}let x;{} }} f()",
+        "{".repeat(half),
+        "}".repeat(half)
+    ));
 }
 
 /// The budget is the embedder's: without any, only the thread's own stack is used.

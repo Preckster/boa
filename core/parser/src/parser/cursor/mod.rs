@@ -79,10 +79,25 @@ where
         let deepest = self.deepest;
         self.depth += 1;
         self.deepest = self.depth;
-        let result = stack::guard_tree(|| parse(self)).unwrap_or_else(|| Err(too_deep()));
+        // The usual case hands the result straight on; wrapping it costs time at every level.
+        let result = if stack::has_tree_room() {
+            parse(self)
+        } else {
+            self.on_new_stack(parse)
+        };
         self.depth -= 1;
         self.deepest = self.deepest.max(deepest);
         result
+    }
+
+    /// `nested` where the stack is low.
+    #[cold]
+    #[inline(never)]
+    fn on_new_stack<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> ParseResult<T>,
+    ) -> ParseResult<T> {
+        stack::guard_tree(|| parse(self)).unwrap_or_else(|| Err(too_deep()))
     }
 
     /// Counts a node that a loop puts above what it has parsed, as in `a+b+c`: such a chain makes a
