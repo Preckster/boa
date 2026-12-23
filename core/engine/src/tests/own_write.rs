@@ -80,6 +80,41 @@ fn another_receiver_gets_the_property() {
     ]);
 }
 
+/// `super.x = v` starts at the prototype of the home object. When `this` is a prototype of that object, the
+/// write ends at `this`, and the inline cache must not take the slot for one of the object where it started.
+#[test]
+fn a_write_from_an_object_below_is_not_cached_for_that_object() {
+    all_true(&[
+        "const parent = { x: 1 }, child = Object.create(parent); child.y = 'y'; const home = { __proto__: child, set(v) { super.x = v; } }; for (let i = 10; i < 14; i++) home.set.call(parent, i); parent.x === 13 && child.y === 'y' && !Object.hasOwn(child, 'x')",
+        // The object where it started has no property at all.
+        "const parent = { x: 1 }, child = Object.create(parent); const home = { __proto__: child, set(v) { super.x = v; } }; for (let i = 10; i < 14; i++) home.set.call(parent, i); parent.x === 13 && Object.keys(child).length === 0",
+        // Over two levels.
+        "const parent = { x: 1 }, mid = Object.create(parent), child = Object.create(mid); mid.z = 'z'; child.y = 'y'; const home = { __proto__: child, set(v) { super.x = v; } }; for (let i = 10; i < 14; i++) home.set.call(parent, i); parent.x === 13 && mid.z === 'z' && child.y === 'y'",
+    ]);
+}
+
+/// A program around the engine may look at an object while it sets a property that has a setter.
+#[test]
+fn a_setter_runs_while_the_object_is_borrowed() {
+    let context = &mut Context::default();
+    let object = context
+        .eval(Source::from_bytes(
+            "var n = 0; ({ set a(v) { n += v; } })",
+        ))
+        .expect("the script is right")
+        .as_object()
+        .expect("it ends with an object");
+    let borrowed = object.borrow();
+    object
+        .set(crate::js_string!("a"), 2, true, context)
+        .expect("the setter runs");
+    drop(borrowed);
+    let n = context
+        .eval(Source::from_bytes("n"))
+        .expect("the script is right");
+    assert_eq!(n.as_number(), Some(2.0));
+}
+
 #[test]
 fn objects_with_their_own_way_keep_it() {
     all_true(&[

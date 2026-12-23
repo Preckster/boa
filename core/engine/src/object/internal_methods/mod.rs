@@ -834,16 +834,24 @@ pub(crate) fn ordinary_set(
         && receiver
             .as_object()
             .is_some_and(|receiver| JsObject::equals(obj, &receiver))
-        && obj
-            .borrow_mut()
-            .properties
-            .write_data_property(&key, &value, context.slot())
     {
-        context
-            .slot()
-            .attributes
-            .remove(SlotAttributes::PROTOTYPE | SlotAttributes::NOT_CACHEABLE);
-        return Ok(true);
+        // Only looked up at first: before a setter runs, the object is borrowed no more than without this way.
+        let found = obj.borrow().properties.writable_data_slot(&key);
+        if let Some(found) = found {
+            obj.borrow_mut().properties.storage[found.index as usize] = value;
+
+            // The write can come from an object below this one: `super.x = v`, where `this` is a prototype of
+            // the object at which it started. The slot is not one of that object's shape then.
+            let slot = context.slot();
+            let from_below = slot.attributes.contains(SlotAttributes::PROTOTYPE);
+            slot.index = found.index;
+            slot.attributes = (slot.attributes & SlotAttributes::INLINE_CACHE_BITS)
+                | found.attributes
+                | SlotAttributes::FOUND;
+            slot.attributes
+                .set(SlotAttributes::NOT_CACHEABLE, from_below);
+            return Ok(true);
+        }
     }
 
     let mut has_own_desc = false;
