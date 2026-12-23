@@ -1472,8 +1472,11 @@ impl<'ctx> ByteCompiler<'ctx> {
                     return;
                 }
                 // The read can throw (the name may not exist), and the error is placed here.
-                self.position_guard(ident)
-                    .emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
+                self.position_guard(ident).emit_binding_access(
+                    BindingAccessOpcode::GetName,
+                    &index,
+                    dst,
+                );
             }
             Access::Property { access } => match access {
                 PropertyAccess::Simple(access) => {
