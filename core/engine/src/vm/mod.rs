@@ -602,10 +602,9 @@ impl Vm {
 
             let register_count = frame.code_block.register_count as usize;
             frame.rp = self.stack.stack.len() as u32;
-            self.stack.stack.resize_with(
-                self.stack.stack.len() + register_count,
-                JsValue::undefined,
-            );
+            self.stack
+                .stack
+                .resize_with(self.stack.stack.len() + register_count, JsValue::undefined);
         }
 
         // Keep carrying the last active runnable in case the current callframe
