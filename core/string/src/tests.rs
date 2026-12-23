@@ -585,3 +585,60 @@ fn index_of_from_a_position() {
         assert_eq!(text.index_of(search.as_str(), from), found);
     }
 }
+
+#[test]
+fn slice_of_a_slice_keeps_the_owner() {
+    let base = JsString::from("x".repeat(100));
+    let mut sliced = base.clone();
+    // Deep enough to overflow the stack if each slice kept the one before it.
+    for _ in 0..1_000_000 {
+        sliced = sliced.slice(0, sliced.len());
+    }
+    assert_eq!(sliced, base);
+    // The base and the last slice hold the text, nothing else does.
+    assert_eq!(base.refcount(), Some(2));
+    drop(base);
+    let inner = sliced.slice(10, 30).slice(5, 10);
+    drop(sliced);
+    assert_eq!(inner, JsString::from("xxxxx"));
+}
+
+#[test]
+fn a_small_slice_of_a_long_text_is_a_copy() {
+    for unit in ["a", "\u{4e2d}"] {
+        // A short text is always shared.
+        let short = JsString::from(unit.repeat(1024));
+        let one = short.slice(3, 4);
+        assert_eq!(one.kind(), JsStringKind::Slice);
+        assert_eq!(short.refcount(), Some(2));
+
+        // A longer one is shared by a slice of an eighth of it or more.
+        let long = JsString::from(unit.repeat(8000));
+        let shared = long.slice(1, 1001);
+        assert_eq!(shared.kind(), JsStringKind::Slice);
+        assert_eq!(long.refcount(), Some(2));
+        let copied = long.slice(1, 1000);
+        assert_ne!(copied.kind(), JsStringKind::Slice);
+        assert_eq!(long.refcount(), Some(2));
+        assert_eq!(copied, JsString::from(unit.repeat(999)));
+        assert_eq!(long.slice(1, 1000).len(), 999);
+
+        // The rule looks at the text that owns the characters, not at the slice
+        // that is cut.
+        let half = long.slice(0, 4000);
+        let small = half.slice(0, 999);
+        assert_ne!(small.kind(), JsStringKind::Slice);
+        assert_eq!(long.refcount(), Some(3));
+    }
+}
+
+#[test]
+fn a_text_cut_piece_by_piece_lets_the_long_text_go() {
+    let base = JsString::from("x".repeat(200_000));
+    let mut rest = base.clone();
+    for _ in 0..199_000 {
+        rest = rest.slice(1, rest.len());
+    }
+    assert_eq!(rest.len(), 1000);
+    assert_eq!(base.refcount(), Some(1));
+}

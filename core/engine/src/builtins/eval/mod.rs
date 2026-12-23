@@ -352,8 +352,6 @@ impl Eval {
             JsValue::null(),
         );
 
-        context.realm().resize_global_env();
-
         // Pushing the scope here ensures any function objects created
         // in `eval_declaration_instantiation` get their proper
         // environment stack.

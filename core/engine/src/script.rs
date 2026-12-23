@@ -96,7 +96,8 @@ impl Script {
         if context.is_strict() {
             parser.set_strict();
         }
-        let scope = context.realm().scope().clone();
+        let realm = realm.unwrap_or_else(|| context.realm().clone());
+        let scope = realm.scope().clone();
         let (mut code, source) = parser.parse_script_with_source(&scope, context.interner_mut())?;
         if !context.optimizer_options().is_empty() {
             context.optimize_statement_list(code.statements_mut());
@@ -106,7 +107,7 @@ impl Script {
 
         Ok(Self {
             inner: Gc::new(Inner {
-                realm: realm.unwrap_or_else(|| context.realm().clone()),
+                realm,
                 phase: GcRefCell::new(ScriptPhase::Ast(DeepTree::new(code))),
                 source_text,
                 loaded_modules: GcRefCell::default(),
@@ -232,8 +233,6 @@ impl Script {
             JsValue::undefined(),
             JsValue::null(),
         );
-
-        self.realm().resize_global_env();
 
         context
             .global_declaration_instantiation(&codeblock)

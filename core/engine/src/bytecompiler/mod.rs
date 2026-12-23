@@ -39,6 +39,7 @@ use std::{
     ops::{Deref, DerefMut},
 };
 
+use crate::environments::GlobalNameCache;
 use crate::{
     JsBigInt, JsStr, JsString, SourceText, SpannedSourceText,
     builtins::function::{ThisMode, arguments::MappedArguments},
@@ -821,8 +822,10 @@ impl<'ctx> ByteCompiler<'ctx> {
     fn emit_binding(&mut self, opcode: BindingOpcode, name: JsString, value: &Register) {
         match opcode {
             BindingOpcode::Var => {
+                // A `var` of the global scope is a property of the global object. The scope can have a `let`
+                // of the same name, of a script that has not run.
                 let binding = self.variable_scope.get_identifier_reference(name);
-                if !binding.locator().is_global() {
+                if !self.variable_scope.is_global() && !binding.locator().is_global() {
                     let index = self.insert_binding(binding);
                     self.emit_binding_access(BindingAccessOpcode::DefVar, &index, value);
                 }
@@ -2781,6 +2784,12 @@ impl<'ctx> ByteCompiler<'ctx> {
 
         let source_map_entries = self.source_map_builder.build(final_bytecode_len.as_u32());
 
+        let global_names = self
+            .bindings
+            .iter()
+            .rposition(BindingLocator::is_global)
+            .map_or(0, |last| last + 1);
+
         CodeBlock {
             length: self.length,
             register_count,
@@ -2790,6 +2799,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             bytecode: self.bytecode.into_bytecode(),
             constants: self.constants,
             bindings: self.bindings.into_boxed_slice(),
+            global_names: vec![GlobalNameCache::default(); global_names].into_boxed_slice(),
             handlers: self.handlers,
             flags: Cell::new(self.code_block_flags),
             ic: self.ic.into_boxed_slice(),
