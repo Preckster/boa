@@ -261,6 +261,19 @@ fn little_memory_waits() {
     );
     context.eval(Source::from_bytes(&script)).expect(&script);
     assert_eq!(context.vm.spare_environments.len(), (1, 0));
+
+    // Neither is a list with many environments. Those of the blocks have one variable each.
+    let mut context = Context::default();
+    let blocks: Vec<_> = (0..12).map(|i| format!("{{ let a{i} = {i}; ")).collect();
+    let names: Vec<_> = (0..12).map(|i| format!("a{i}")).collect();
+    let script = format!(
+        "function f(k) {{ {} if (k) return () => {}; {} }} f(false);",
+        blocks.concat(),
+        names.join(" + "),
+        "}".repeat(12)
+    );
+    context.eval(Source::from_bytes(&script)).expect(&script);
+    assert_eq!(context.vm.spare_environments.len(), (0, 12));
 }
 
 /// The frame of a suspended generator is on the heap, and its open environments are reached through it.
