@@ -140,6 +140,9 @@ pub struct Context {
 
     /// Whether a function of a script is parsed when it is first called.
     late_functions: bool,
+
+    /// The script or module of code that is made from a string while none is running.
+    fallback_script_or_module: Option<ActiveRunnable>,
     root_shape: RootShape,
 
     /// Unique identifier for each parser instance used during the context lifetime.
@@ -535,6 +538,26 @@ impl Context {
     #[inline]
     pub const fn set_late_functions(&mut self, late_functions: bool) {
         self.late_functions = late_functions;
+    }
+
+    /// Names the script or module that code belongs to when it is made from a string while none is running,
+    /// which happens when the host calls `eval` or `Function` itself, as a browser does for
+    /// `setTimeout(eval, 0, text)`. `None`, the default, leaves such code without one.
+    ///
+    /// A host that hides what some of its scripts do names one of those, so that nothing which it cannot
+    /// trace counts as another's. It changes nothing while a script or module is running.
+    /// See [`CallFrame::script_or_module`](crate::vm::CallFrame::script_or_module).
+    #[inline]
+    pub fn set_fallback_script_or_module(&mut self, script_or_module: Option<ActiveRunnable>) {
+        self.fallback_script_or_module = script_or_module;
+    }
+
+    /// The fallback of [`Context::set_fallback_script_or_module`], if no script or module is running.
+    pub(crate) fn fallback_for_a_string(&self) -> Option<ActiveRunnable> {
+        if self.get_active_script_or_module().is_some() {
+            return None;
+        }
+        self.fallback_script_or_module.clone()
     }
 
     /// Changes the strictness mode of the context.
@@ -1397,6 +1420,7 @@ impl ContextBuilder {
             module_loader,
             optimizer_options: OptimizerOptions::OPTIMIZE_ALL,
             late_functions: false,
+            fallback_script_or_module: None,
             root_shape,
             parser_identifier: 0,
             can_block: self.can_block,
