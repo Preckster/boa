@@ -8,7 +8,7 @@ use crate::{
     builtins::promise::ResolvingFunctions,
     bytecompiler::ByteCompiler,
     class::{Class, ClassBuilder},
-    environments::{DeclarativeEnvironment, EnvironmentStack},
+    environments::{ClosedEnvironments, DeclarativeEnvironment, EnvironmentStack},
     js_string,
     object::JsPromise,
     vm::{ActiveRunnable, CallFrame, CodeBlock, source_info::SourcePath},
@@ -148,7 +148,7 @@ enum ModuleStatus {
     Unlinked,
     Linked {
         environment: Gc<DeclarativeEnvironment>,
-        eval_context: (EnvironmentStack, Gc<CodeBlock>),
+        eval_context: (ClosedEnvironments, Gc<CodeBlock>),
     },
     Evaluated {
         environment: Gc<DeclarativeEnvironment>,
@@ -351,15 +351,14 @@ impl SyntheticModule {
         }
 
         let env = envs
-            .current_declarative_ref(&global_env)
-            .cloned()
+            .current_declarative(&global_env)
             .expect("should have the module environment");
 
         self.state
             .borrow_mut()
             .transition(|_| ModuleStatus::Linked {
                 environment: env,
-                eval_context: (envs, cb),
+                eval_context: (envs.close().clone(), cb),
             });
 
         // 5. Return unused.
@@ -402,7 +401,7 @@ impl SyntheticModule {
             Some(ActiveRunnable::Module(module_self.clone())),
             // 5. Set the VariableEnvironment of moduleContext to module.[[Environment]].
             // 6. Set the LexicalEnvironment of moduleContext to module.[[Environment]].
-            environments,
+            environments.into(),
             // 3. Set the Realm of moduleContext to module.[[Realm]].
             realm,
         )
