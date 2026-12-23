@@ -389,6 +389,7 @@ where
             self.directive_prologues,
             self.strict,
         )
+        .without_using()
         .parse(cursor, interner)?;
 
         if !self.direct_eval {

@@ -488,6 +488,7 @@ where
             true,
             false,
         )
+        .without_using()
         .parse(cursor, interner)?;
 
         if let Err(error) = check_labels(&body) {
