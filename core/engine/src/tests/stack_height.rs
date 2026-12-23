@@ -87,7 +87,8 @@ fn a_handler_of_a_generator_or_an_async_function_drops_them_too() {
             // The values are on the stack while the generator waits, and the error comes from outside.
             function* thrownInto() {
                 let kept = 'kept', n = 0;
-                for (;;) {
+                // Bounded, so that a stack that stays full fails the test instead of running for ever.
+                for (let round = 0; round <= 5000; round++) {
                     try { Math.max(1, 2, 3, 4, 5, 6, 7, yield n); }
                     catch { if (kept === 'kept') n++; }
                 }
@@ -144,7 +145,8 @@ fn a_pattern_inside_of_a_call_throws_on() {
             };
             function* waiting() {
                 let a;
-                for (;;) {
+                // Bounded, so that a stack that stays full fails the test instead of running for ever.
+                for (let round = 0; round <= 5000; round++) {
                     try { Math.max(1, 2, 3, 4, 5, 6, 7, [a = yield] = endless); }
                     finally { finished++; continue; }
                 }
