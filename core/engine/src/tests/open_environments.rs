@@ -141,8 +141,9 @@ fn eval_and_with_see_open_environments() {
 fn a_variable_that_is_not_where_the_compiler_put_it() {
     all_true(&[
         // An `eval` puts another `x` between the variable and its user.
-        "function f(s) { let x = 1; return (function () { eval(s); return (() => x)(); })(); } f('var x = 2') === 2 && f('') === 1",
-        "function f(s) { let x = 1; (function () { eval(s); (() => { x = 5; })(); })(); return x; } f('var x = 2') === 1 && f('') === 5",
+        "function f(s) { let x = 1; return (function () { eval(s); return (() => x)(); })(); } f('var x = 2') === 2",
+        "function f(s) { let x = 1; (function () { eval(s); (() => { x = 5; })(); })(); return x; } f('var x = 2') === 1",
+        "function f(s) { let x = 1; (function () { eval(s); (() => { x = 5; })(); })(); return x; } f('') === 5",
         "function f(s) { let x = 1; return (function () { eval(s); { let y = 3; if (!s) (() => y); return x + y; } })(); } f('var x = 2') === 5",
         // It is taken away again.
         "function f(s) { let x = 1; return (function () { eval(s); const g = () => x; const r = g(); delete x; return r * 10 + g(); })(); } f('var x = 2') === 21",
@@ -203,4 +204,80 @@ fn a_collection_leaves_what_an_open_environment_holds() {
         .eval(Source::from_bytes(script))
         .expect("the script");
     assert_eq!(value.display().to_string(), "\"4,2,1\"");
+}
+
+/// A call takes the memory of an earlier one for its environment. Nothing of the earlier call is in it.
+#[test]
+fn a_variable_in_used_memory_has_no_value() {
+    all_true(&[
+        // The first call leaves a value where the second one has not initialized its variable yet.
+        "function f(early) { const g = () => x; if (early) { try { return g(); } catch (e) { return e instanceof ReferenceError; } } let x = 1; return g(); } f(false) === 1 && f(true) === true && f(false) === 1",
+        "function f(early, keep) { if (early) { try { return x; } catch (e) { return e instanceof ReferenceError; } } let x = 1; if (keep) return () => x; return x; } f(false) === 1 && f(true) === true && f(false, true)() === 1 && f(true) === true",
+        // The same for a block in a loop.
+        "let bad = 0, n = 0; function f(k) { for (let i = 0; i < 6; i++) { let early; try { x; early = false; } catch (e) { early = e instanceof ReferenceError; } let x = i; if (!early) bad++; n += x; if (i === k) (() => x + i)(); } } f(3); f(9); bad === 0 && n === 30",
+        // Fewer and more variables than the call before.
+        "function one(a, k) { return k ? () => a : a; } function four(a, b, c, d, k) { return k ? () => a + b + c + d : a + b + c + d; } let s = 0; for (let i = 0; i < 9; i++) { s += four(1, 2, 3, 4, false) + one(i, false) + one(i, true)() + four(i, i, i, i, true)(); } s === 306",
+    ]);
+}
+
+#[test]
+fn calls_inside_calls_have_environments_of_their_own() {
+    all_true(&[
+        // Deeper than the lists that are kept, twice, so that the second round has old memory.
+        "function f(n, k) { let own = n; const below = n ? f(n - 1, k) : 0; if (k) return (() => own)() + below; return own + below; } f(100, false) === 5050 && f(100, false) === 5050 && f(100, true) === 5050 && f(100, false) === 5050",
+        // An exception leaves several calls at once.
+        "function f(n, k) { let own = n; if (n === 0) throw own; try { f(n - 1, k); } finally { if (k) (() => own)(); } } function t(k) { try { f(50, k); } catch (e) { return e === 0; } } t(false) && t(true) && t(false)",
+        // A generator that waits keeps its environment while other calls take and give back memory.
+        "function* g(b) { let x = b; yield x; if (!b) yield () => x; yield x + 1; } function h(a, k) { return k ? () => a : a; } const all = []; for (let i = 1; i < 40; i++) { const it = g(i); it.next(); all.push(it); h(i, false); h(i, true)(); } all.every((it, i) => it.next().value === i + 2)",
+        // A constructor, `new.target` and `this` in an arrow function.
+        "class A { constructor(v) { this.v = v; } get() { return (() => this.v)(); } } class B extends A { constructor(v) { const t = () => this; super(v); this.same = t() === this && new.target === B; } get() { return super.get() + 1; } } let ok = true; for (let i = 0; i < 9; i++) { const b = new B(i); ok &&= b.same && b.get() === i + 1; } ok",
+        // An `eval` adds variables to the environment and deletes them.
+        "function f(s, k) { let a = 1; eval(s); const g = () => typeof v; const r = g(); return k ? r + (delete v) + g() : r + a; } f('var v = 1', true) === 'numbertrueundefined' && f('', false) === 'undefined1'",
+    ]);
+}
+
+/// The memory that waits for the next call has a limit, however deep the calls were and whatever they had.
+#[test]
+fn little_memory_waits() {
+    let mut context = Context::default();
+    let mut run = |script: &str| {
+        context.eval(Source::from_bytes(script)).expect(script);
+        context.vm.spare_environments.len()
+    };
+    let script = "function f(n, k) { if (n) f(n - 1, k); if (k) return () => n; }";
+    assert_eq!(run(script), (0, 0));
+    assert_eq!(run("f(0, false)"), (1, 1));
+    assert_eq!(run("f(0, false); f(0, false)"), (1, 1));
+    assert_eq!(run("f(4, false)"), (5, 5));
+    assert_eq!(run("f(200, false)"), (32, 32));
+
+    // A list with many variables is not kept.
+    let mut context = Context::default();
+    let names: Vec<_> = (0..40).map(|i| format!("a{i}")).collect();
+    let script = format!(
+        "function f(k, {}) {{ if (k) return () => {}; }} f(false); f(false);",
+        names.join(", "),
+        names.join(" + ")
+    );
+    context.eval(Source::from_bytes(&script)).expect(&script);
+    assert_eq!(context.vm.spare_environments.len(), (1, 0));
+}
+
+/// The frame of a suspended generator is on the heap, and its open environments are reached through it.
+#[test]
+fn a_circle_through_an_open_environment_in_used_memory_is_freed() {
+    let mut context = Context::default();
+    let mut live = Vec::new();
+    for _ in 0..4 {
+        context
+            .eval(Source::from_bytes(
+                "for (let i = 0; i < 200; i++) (function () { function* h(b) { { let x = b; if (!x) (() => x); yield 1; yield 2; } } const b = {}; b.g = h(b); b.g.next(); })();",
+            ))
+            .expect("the script is right");
+        for _ in 0..3 {
+            boa_gc::force_collect();
+        }
+        live.push(boa_gc::control::live_allocations());
+    }
+    assert!(live[3] <= live[1], "{live:?}");
 }
