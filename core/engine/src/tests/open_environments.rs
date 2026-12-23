@@ -185,3 +185,28 @@ fn a_collection_leaves_what_an_open_environment_holds() {
         .expect("the script");
     assert_eq!(value.display().to_string(), "\"4,2,1\"");
 }
+
+/// A suspended generator is on the heap and can still have open environments. The collector has to follow them, or
+/// a circle through one is never freed.
+#[test]
+fn a_circle_through_an_open_environment_is_freed() {
+    let mut context = Context::default();
+    let mut run = |script: &str| {
+        context
+            .eval(Source::from_bytes(script))
+            .expect("the script");
+    };
+    run(
+        "function* h(b) { { let x = b; if (!x) (() => x); yield 1; yield 2; } }
+         function mk() { const b = {}; b.g = h(b); b.g.next(); }",
+    );
+    let counts = [0; 4].map(|_| {
+        run("for (let i = 0; i < 200; i++) mk();");
+        for _ in 0..3 {
+            boa_gc::force_collect();
+        }
+        boa_gc::control::live_allocations()
+    });
+    // A round that leaks keeps at least one allocation for each of its 200 circles.
+    assert!(counts[3] < counts[0] + 200, "{counts:?}");
+}
