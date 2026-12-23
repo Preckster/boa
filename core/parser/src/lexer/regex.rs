@@ -148,14 +148,20 @@ impl<R> Tokenizer<R> for RegexLiteral {
         }
 
         // Only try to parse and validate, do not optimize/compile.
-        drop(
-            regress::backends::try_parse(body.into_iter(), flags.into()).map_err(|error| {
-                Error::syntax(
-                    format!("Invalid regular expression literal: {error}"),
-                    start_pos,
-                )
-            })?,
-        );
+        let parse_flags = flags.into();
+        crate::lexer::regex_stack::with_stack_for(&body, || {
+            regress::backends::try_parse(body.iter().copied(), parse_flags)
+                .map(drop)
+                .map_err(|error| error.to_string())
+        })
+        .map_err(ToString::to_string)
+        .and_then(|parsed| parsed)
+        .map_err(|error| {
+            Error::syntax(
+                format!("Invalid regular expression literal: {error}"),
+                start_pos,
+            )
+        })?;
 
         let mut flags_buf = [0u8; MAXIMUM_REGEX_FLAGS];
         let flags_str = flags.write_to_buf(&mut flags_buf);

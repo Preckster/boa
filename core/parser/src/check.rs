@@ -1070,7 +1070,14 @@ impl<'a> Checker<'a> {
             .ok()?
             .parse()
             .ok()?;
-        regress::backends::try_parse(pattern_text.chars().map(u32::from), flags.into()).ok()?;
+        let pattern: Vec<u32> = pattern_text.chars().map(u32::from).collect();
+        let parse_flags = flags.into();
+        crate::lexer::regex_stack::with_stack_for(&pattern, || {
+            regress::backends::try_parse(pattern.iter().copied(), parse_flags)
+                .map(drop)
+                .ok()
+        })
+        .ok()??;
         self.next();
         Some(())
     }
@@ -3903,6 +3910,20 @@ mod tests {
         std::thread::Builder::new()
             .stack_size(1024 * 1024)
             .spawn(check)
+            .expect("a thread")
+            .join()
+            .expect("no error");
+    }
+
+    /// A long list of alternatives is as deep as it is long in `regress`.
+    #[test]
+    fn a_large_pattern_is_checked_on_a_stack_of_its_own() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(|| {
+                assert!(good(&format!("/{}/", "a|".repeat(100_000))));
+                assert!(!good(&format!("/{}/", "|".repeat(1 << 19))));
+            })
             .expect("a thread")
             .join()
             .expect("no error");

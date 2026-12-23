@@ -24,7 +24,7 @@ use crate::{
 };
 use boa_gc::{Finalize, Trace};
 use boa_macros::{js_str, utf16};
-use boa_parser::lexer::regex::RegExpFlags;
+use boa_parser::lexer::{regex::RegExpFlags, regex_stack::with_stack_for};
 use regress::{Flags, Range, Regex};
 use std::{rc::Rc, str::FromStr};
 
@@ -358,30 +358,33 @@ impl RegExp {
             flags.contains(RegExpFlags::UNICODE) || flags.contains(RegExpFlags::UNICODE_SETS);
 
         let compile = || {
-            if full_unicode {
+            let pattern: Vec<u32> = if full_unicode {
                 // Unicode mode (u/v flag) OR pattern has named groups:
                 // compile as full Unicode codepoints.
-                return Regex::from_unicode(
-                    p.code_points().map(CodePoint::as_u32),
-                    Flags::from(flags),
-                );
-            }
-
-            // Non-Unicode mode with no named groups:
-            // compile as raw UTF-16 code units so that surrogate pairs
-            // (e.g. 𠮷 = [0xD842, 0xDFB7]) are matched correctly by find_from_ucs2.
-            let utf16_units = p.code_points().flat_map(|cp| {
-                let mut buf = [0u16; 2];
-                match cp {
-                    CodePoint::Unicode(c) => c
-                        .encode_utf16(&mut buf)
-                        .iter()
-                        .map(|&u| u32::from(u))
-                        .collect::<Vec<_>>(),
-                    CodePoint::UnpairedSurrogate(s) => vec![u32::from(s)],
-                }
-            });
-            Regex::from_unicode(utf16_units, Flags::from(flags))
+                p.code_points().map(CodePoint::as_u32).collect()
+            } else {
+                // Non-Unicode mode with no named groups:
+                // compile as raw UTF-16 code units so that surrogate pairs
+                // (e.g. 𠮷 = [0xD842, 0xDFB7]) are matched correctly by find_from_ucs2.
+                p.code_points()
+                    .flat_map(|cp| {
+                        let mut buf = [0u16; 2];
+                        match cp {
+                            CodePoint::Unicode(c) => c
+                                .encode_utf16(&mut buf)
+                                .iter()
+                                .map(|&u| u32::from(u))
+                                .collect::<Vec<_>>(),
+                            CodePoint::UnpairedSurrogate(s) => vec![u32::from(s)],
+                        }
+                    })
+                    .collect()
+            };
+            let flags = Flags::from(flags);
+            with_stack_for(&pattern, || {
+                Regex::from_unicode(pattern.iter().copied(), flags)
+            })
+            .unwrap_or_else(|error| Err(regress::Error { text: error.into() }))
         };
         let matcher = context
             .regexp_cache
