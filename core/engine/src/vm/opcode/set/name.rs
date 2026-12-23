@@ -55,6 +55,13 @@ impl SetName {
         context: &mut Context,
     ) -> JsResult<()> {
         let value = context.vm.get_register(value.into()).clone();
+        if let Some((env, binding)) = context.unchanged_binding(index.into())
+            && env.get(binding).is_some()
+        {
+            env.set(binding, value);
+            return Ok(());
+        }
+
         let code_block = context.vm.frame().code_block();
         let mut binding_locator = code_block.bindings[usize::from(index)].clone();
         let strict = code_block.strict();
