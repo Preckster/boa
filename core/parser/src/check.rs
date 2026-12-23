@@ -49,6 +49,9 @@ pub fn functions(units: &[u16], strict: bool, least: u32) -> Option<FunctionTabl
 /// parser decides. In a release build this is enough for some hundred levels of the dearest kind.
 const STACK: usize = 512 * 1024;
 
+/// What the checker leaves free of the native stack, however little it has taken.
+const STACK_LEFT: usize = 128 * 1024;
+
 /// About where the native stack ends now.
 #[inline(always)]
 fn stack_address() -> usize {
@@ -1080,7 +1083,9 @@ impl<'a> Checker<'a> {
     /// Every part of the grammar that can hold itself comes through here.
     #[inline(always)]
     fn level(&self) -> R {
-        (self.stack_start.abs_diff(stack_address()) < STACK).then_some(())
+        // The caller may be deep in a recursion of its own, with less than `STACK` left.
+        let room = boa_ast::stack::remaining().is_none_or(|left| left >= STACK_LEFT);
+        (room && self.stack_start.abs_diff(stack_address()) < STACK).then_some(())
     }
 
     /// Goes back to read again what may be the parameters of an arrow function. Each level of such
@@ -3900,12 +3905,15 @@ mod tests {
                 assert!(!good(&text(20_000)), "{open}");
             }
         };
-        std::thread::Builder::new()
-            .stack_size(1024 * 1024)
-            .spawn(check)
-            .expect("a thread")
-            .join()
-            .expect("no error");
+        // The second thread has less than the check may take.
+        for size in [1024 * 1024, 384 * 1024] {
+            std::thread::Builder::new()
+                .stack_size(size)
+                .spawn(check)
+                .expect("a thread")
+                .join()
+                .expect("no error");
+        }
     }
 
     /// An arrow function in the parameters of an arrow function is read twice, and what is in it four times.

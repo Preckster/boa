@@ -319,6 +319,40 @@ fn native_recursion_past_a_high_limit_throws() {
     });
 }
 
+/// A function that is parsed when it is first called: that call, and the drop of what was kept for
+/// it, may be deep in a recursion.
+#[test]
+fn late_functions_are_compiled_and_dropped_deep_in_a_recursion() {
+    on_a_small_thread(|| {
+        let mut context = Context::default();
+        context.set_late_functions(true);
+        context.runtime_limits_mut().set_recursion_limit(10_000);
+        context
+            .register_global_callable(
+                js_string!("gc"),
+                0,
+                NativeFunction::from_copy_closure(|_, _, _| {
+                    boa_gc::force_collect();
+                    Ok(JsValue::undefined())
+                }),
+            )
+            .expect("a global");
+        let chain = "1+".repeat(stack::MAX_TREE_DEPTH - 20) + "1";
+        eval(
+            &mut context,
+            "var g; var o = { n: 0, get a() { if (this.n-- > 0) return this.a; g(); g = null; gc() } };",
+        )
+        .expect("the getter");
+        for depth in (0..600).step_by(3) {
+            let source =
+                format!("g = function (p = {chain}) {{ return {chain} }}; o.n = {depth}; o.a;");
+            if let Err(error) = eval(&mut context, &source) {
+                panic!("{depth}: {error}");
+            }
+        }
+    });
+}
+
 /// The same parts of the tree with deeply nested statements in them.
 #[test]
 fn deep_statements_are_copied() {

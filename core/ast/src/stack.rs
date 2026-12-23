@@ -94,7 +94,7 @@ pub fn has_tree_room() -> bool {
 
 /// A parsed tree that is kept: wherever it is dropped, which may be deep in a recursion or in a
 /// sweep of the collector, the drop has [`with_tree_room`].
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct DeepTree<T: Default>(T);
 
 impl<T: Default> DeepTree<T> {

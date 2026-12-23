@@ -1,3 +1,4 @@
+use super::LateFunction;
 use crate::{
     JsString, SpannedSourceText,
     builtins::function::ThisMode,
@@ -9,7 +10,8 @@ use boa_ast::{
     function::{FormalParameterList, FunctionBody},
     scope::{FunctionScopes, Scope},
 };
-use boa_gc::Gc;
+use boa_gc::{Gc, GcRefCell};
+use boa_ast::stack::DeepTree;
 use boa_interner::Interner;
 
 /// `FunctionCompiler` is used to compile AST functions to bytecode.
@@ -25,7 +27,7 @@ pub(crate) struct FunctionCompiler {
     in_with: bool,
     force_function_scope: bool,
     name_scope: Option<Scope>,
-    spanned_source_text: SpannedSourceText,
+    pub(super) spanned_source_text: SpannedSourceText,
     source_path: SourcePath,
 }
 
@@ -114,6 +116,31 @@ impl FunctionCompiler {
     /// Compile a function statement list and it's parameters into bytecode.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn compile(
+        self,
+        parameters: &FormalParameterList,
+        body: &FunctionBody,
+        variable_environment: Scope,
+        lexical_environment: Scope,
+        scopes: &FunctionScopes,
+        contains_direct_eval: bool,
+        interner: &mut Interner,
+    ) -> Gc<CodeBlock> {
+        // A function in a function comes back here.
+        boa_ast::stack::with_room(|| {
+            self.compile_unchecked(
+                parameters,
+                body,
+                variable_environment,
+                lexical_environment,
+                scopes,
+                contains_direct_eval,
+                interner,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_unchecked(
         mut self,
         parameters: &FormalParameterList,
         body: &FunctionBody,
@@ -123,112 +150,127 @@ impl FunctionCompiler {
         contains_direct_eval: bool,
         interner: &mut Interner,
     ) -> Gc<CodeBlock> {
-        boa_ast::stack::with_room(|| {
-            self.strict = self.strict || body.strict();
+        let late = body.late().map(|late| {
+            Box::new(LateFunction {
+                compiler: self.clone(),
+                parameters: DeepTree::new(parameters.clone()),
+                body: late.clone(),
+                variable_scope: variable_environment.clone(),
+                lexical_scope: lexical_environment.clone(),
+                compiled: GcRefCell::new(None),
+            })
+        });
 
-            let length = parameters.length();
+        self.strict = self.strict || body.strict();
 
-            let mut compiler = ByteCompiler::new(
-                self.name,
-                self.strict,
-                false,
-                variable_environment,
-                lexical_environment,
-                self.r#async,
-                self.generator,
-                interner,
-                self.in_with,
-                self.spanned_source_text,
-                self.source_path,
-            );
+        let length = parameters.length();
 
-            compiler.length = length;
+        let mut compiler = ByteCompiler::new(
+            self.name,
+            self.strict,
+            false,
+            variable_environment,
+            lexical_environment,
+            self.r#async,
+            self.generator,
+            interner,
+            self.in_with,
+            self.spanned_source_text,
+            self.source_path,
+        );
+
+        compiler.length = length;
+        compiler.code_block_flags.set(
+            CodeBlockFlags::HAS_PROTOTYPE_PROPERTY,
+            !self.arrow && !self.method && !self.r#async && !self.generator,
+        );
+
+        if self.arrow {
+            compiler.this_mode = ThisMode::Lexical;
+        }
+
+        if late.is_some() {
+            let mut code = compiler.finish();
+            code.late = late;
+            return Gc::new(code);
+        }
+
+        if let Some(scope) = self.name_scope
+            && !scope.all_bindings_local()
+        {
+            compiler.code_block_flags |= CodeBlockFlags::HAS_BINDING_IDENTIFIER;
+            let _ = compiler.push_scope(&scope);
+        }
+
+        if contains_direct_eval || !scopes.function_scope().all_bindings_local() {
+            compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
+        } else if !self.arrow {
             compiler.code_block_flags.set(
-                CodeBlockFlags::HAS_PROTOTYPE_PROPERTY,
-                !self.arrow && !self.method && !self.r#async && !self.generator,
+                CodeBlockFlags::HAS_FUNCTION_SCOPE,
+                self.force_function_scope || scopes.requires_function_scope(),
             );
+        }
 
-            if self.arrow {
-                compiler.this_mode = ThisMode::Lexical;
-            }
+        if compiler.code_block_flags.has_function_scope() {
+            let _ = compiler.push_scope(scopes.function_scope());
+        } else {
+            compiler.variable_scope = scopes.function_scope().clone();
+            compiler.lexical_scope = scopes.function_scope().clone();
+        }
 
-            if let Some(scope) = self.name_scope
-                && !scope.all_bindings_local()
-            {
-                compiler.code_block_flags |= CodeBlockFlags::HAS_BINDING_IDENTIFIER;
-                let _ = compiler.push_scope(&scope);
-            }
+        // Taken from:
+        //  - 15.9.3 Runtime Semantics: EvaluateAsyncConciseBody: <https://tc39.es/ecma262/#sec-runtime-semantics-evaluateasyncconcisebody>
+        //  - 15.8.4 Runtime Semantics: EvaluateAsyncFunctionBody: <https://tc39.es/ecma262/#sec-runtime-semantics-evaluateasyncfunctionbody>
+        //
+        // Note: In `EvaluateAsyncGeneratorBody` unlike the async non-generator functions we don't handle exceptions thrown by
+        // `FunctionDeclarationInstantiation` (so they are propagated).
+        //
+        // See: 15.6.2 Runtime Semantics: EvaluateAsyncGeneratorBody: https://tc39.es/ecma262/#sec-runtime-semantics-evaluateasyncgeneratorbody
+        if compiler.is_async() && !compiler.is_generator() {
+            // 1. Let promiseCapability be ! NewPromiseCapability(%Promise%).
+            compiler.bytecode.emit_create_promise_capability();
 
-            if contains_direct_eval || !scopes.function_scope().all_bindings_local() {
-                compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
-            } else if !self.arrow {
-                compiler.code_block_flags.set(
-                    CodeBlockFlags::HAS_FUNCTION_SCOPE,
-                    self.force_function_scope || scopes.requires_function_scope(),
-                );
-            }
-
-            if compiler.code_block_flags.has_function_scope() {
-                let _ = compiler.push_scope(scopes.function_scope());
-            } else {
-                compiler.variable_scope = scopes.function_scope().clone();
-                compiler.lexical_scope = scopes.function_scope().clone();
-            }
-
-            // Taken from:
-            //  - 15.9.3 Runtime Semantics: EvaluateAsyncConciseBody: <https://tc39.es/ecma262/#sec-runtime-semantics-evaluateasyncconcisebody>
-            //  - 15.8.4 Runtime Semantics: EvaluateAsyncFunctionBody: <https://tc39.es/ecma262/#sec-runtime-semantics-evaluateasyncfunctionbody>
+            // 2. Let declResult be Completion(FunctionDeclarationInstantiation(functionObject, argumentsList)).
             //
-            // Note: In `EvaluateAsyncGeneratorBody` unlike the async non-generator functions we don't handle exceptions thrown by
-            // `FunctionDeclarationInstantiation` (so they are propagated).
+            // Note: We push an exception handler so we catch exceptions that are thrown by the
+            // `FunctionDeclarationInstantiation` abstract function.
             //
-            // See: 15.6.2 Runtime Semantics: EvaluateAsyncGeneratorBody: https://tc39.es/ecma262/#sec-runtime-semantics-evaluateasyncgeneratorbody
-            if compiler.is_async() && !compiler.is_generator() {
-                // 1. Let promiseCapability be ! NewPromiseCapability(%Promise%).
-                compiler.bytecode.emit_create_promise_capability();
+            // Patched in `ByteCompiler::finish()`.
+            compiler.async_handler = Some(compiler.push_handler());
+        }
 
-                // 2. Let declResult be Completion(FunctionDeclarationInstantiation(functionObject, argumentsList)).
-                //
-                // Note: We push an exception handler so we catch exceptions that are thrown by the
-                // `FunctionDeclarationInstantiation` abstract function.
-                //
+        compiler.function_declaration_instantiation(
+            body,
+            parameters,
+            self.arrow,
+            self.strict,
+            self.generator,
+            scopes,
+        );
+
+        // Taken from:
+        // - 27.6.3.2 AsyncGeneratorStart ( generator, generatorBody ): <https://tc39.es/ecma262/#sec-asyncgeneratorstart>
+        //
+        // Note: We do handle exceptions thrown by generator body in `AsyncGeneratorStart`.
+        if compiler.is_generator() {
+            assert!(compiler.async_handler.is_none());
+
+            if compiler.is_async() {
                 // Patched in `ByteCompiler::finish()`.
                 compiler.async_handler = Some(compiler.push_handler());
             }
+        }
 
-            compiler.function_declaration_instantiation(
-                body,
-                parameters,
-                self.arrow,
-                self.strict,
-                self.generator,
-                scopes,
-            );
+        {
+            let mut compiler = compiler.position_guard(body);
+            compiler.compile_statement_list(body.statement_list(), false, false);
+        }
 
-            // Taken from:
-            // - 27.6.3.2 AsyncGeneratorStart ( generator, generatorBody ): <https://tc39.es/ecma262/#sec-asyncgeneratorstart>
-            //
-            // Note: We do handle exceptions thrown by generator body in `AsyncGeneratorStart`.
-            if compiler.is_generator() {
-                assert!(compiler.async_handler.is_none());
+        compiler.params = parameters.clone();
+        compiler.parameter_scope = scopes.parameter_scope();
 
-                if compiler.is_async() {
-                    // Patched in `ByteCompiler::finish()`.
-                    compiler.async_handler = Some(compiler.push_handler());
-                }
-            }
+        let code = compiler.finish();
 
-            {
-                let mut compiler = compiler.position_guard(body);
-                compiler.compile_statement_list(body.statement_list(), false, false);
-            }
-
-            compiler.params = parameters.clone();
-            compiler.parameter_scope = scopes.parameter_scope();
-
-            let code = compiler.finish();
-
-            Gc::new(code)
-        })
+        Gc::new(code)
     }
 }

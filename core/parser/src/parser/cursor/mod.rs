@@ -7,9 +7,14 @@ use crate::{
     parser::{OrAbrupt, ParseResult},
     source::ReadChar,
 };
-use boa_ast::{LinearPosition, Position, PositionGroup, Punctuator, Spanned, stack};
+use boa_ast::{
+    LinearPosition, Position, PositionGroup, Punctuator, Spanned,
+    function::{FunctionTable, LateBody},
+    stack,
+};
 use boa_interner::Interner;
 use buffered_lexer::BufferedLexer;
+use std::rc::Rc;
 
 /// The error for a script that is nested too deeply.
 fn too_deep() -> Error {
@@ -48,6 +53,12 @@ pub(super) struct Cursor<R> {
 
     /// The depth of the deepest node so far inside the innermost of them, an upper bound.
     deepest: usize,
+
+    /// The functions of the script, if they are to be parsed when they are called.
+    functions: Option<Rc<FunctionTable>>,
+
+    /// The function that is parsed now because it is called.
+    called: Option<LinearPosition>,
 }
 
 impl<R> Cursor<R>
@@ -64,6 +75,8 @@ where
             tagged_templates_count: 0,
             depth: 0,
             deepest: 0,
+            functions: None,
+            called: None,
         }
     }
 
@@ -108,6 +121,45 @@ where
             return Err(too_deep());
         }
         Ok(())
+    }
+
+    /// Leaves the functions in this table that can wait until they are called.
+    pub(super) fn set_functions(&mut self, functions: Rc<FunctionTable>) {
+        self.functions = Some(functions);
+    }
+
+    /// The text is the body of this function, which is called.
+    pub(super) fn set_called(&mut self, late: &LateBody) {
+        let function = late.function();
+        let open = LinearPosition::new(function.open as usize);
+        self.buffered_lexer.set_start(
+            PositionGroup::new(late.start, open),
+            (function.end - function.open) as usize,
+        );
+        self.functions = Some(late.table.clone());
+        self.called = Some(open);
+    }
+
+    /// If the function whose `{` is at this place can wait, goes on at its `}`.
+    pub(super) fn skip_function(
+        &mut self,
+        open: LinearPosition,
+    ) -> ParseResult<Option<(Rc<FunctionTable>, usize)>> {
+        let Some(functions) = &self.functions else {
+            return Ok(None);
+        };
+        if self.called == Some(open) {
+            return Ok(None);
+        }
+        let Some(index) = functions.find(open) else {
+            return Ok(None);
+        };
+        let functions = functions.clone();
+        let close = LinearPosition::new(functions.function(index).end as usize - 1);
+        Ok(self
+            .buffered_lexer
+            .skip_to(close)?
+            .then_some((functions, index)))
     }
 
     /// Sets the goal symbol of the cursor to `Module`.
