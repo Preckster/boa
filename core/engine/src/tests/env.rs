@@ -1,7 +1,7 @@
 use boa_macros::js_str;
 use indoc::indoc;
 
-use crate::{JsNativeErrorKind, TestAction, run_test_actions};
+use crate::{JsNativeErrorKind, JsString, TestAction, run_test_actions};
 
 #[test]
 // https://github.com/boa-dev/boa/issues/2317
@@ -393,4 +393,115 @@ fn a_var_named_like_a_parameter_starts_with_its_value() {
             .iter()
             .map(|case| TestAction::assert_eq(format!("({case})('v')"), js_str!("v"))),
     );
+}
+
+/// What to put around an expression so that it is in strict code, in a script that is not strict.
+const STRICT_PLACES: &[(&str, &str)] = &[
+    // A function with `'use strict'`, and arrow functions nested in one.
+    ("(function () { 'use strict'; return ", "; })()"),
+    (
+        "(function () { 'use strict'; return () => () => ",
+        "; })()()()",
+    ),
+    // All parts of a class, declared or an expression.
+    ("new (class { m() { return ", "; } })().m()"),
+    ("new (class { m() { return (() => ", ")(); } })().m()"),
+    ("new (class { constructor() { this.v = ", "; } })().v"),
+    ("new (class { f = ", "; })().f"),
+    ("(class { static f = ", "; }).f"),
+    ("new (class { #f = ", "; g() { return this.#f; } })().g()"),
+    (
+        "(() => { let r; class A { static { r = ",
+        "; } } return r; })()",
+    ),
+    (
+        "(() => { let r; (class { static { r = ",
+        "; } }); return r; })()",
+    ),
+    (
+        "(() => { let r; class A extends (r = ",
+        ", Object) {} return r; })()",
+    ),
+    ("(() => { let r; (class { [r = ", "] = 1 }); return r; })()"),
+];
+
+/// An expression, what it gives in strict code and what it gives in code that is not strict.
+const STRICTNESS_PROBES: &[(&str, &str, &str)] = &[
+    // A function in a block.
+    (
+        "(function () { { function g() {} } return typeof g; })()",
+        "undefined",
+        "function",
+    ),
+    // Writing to the name of a function expression.
+    (
+        "(function () { const f = function g() { try { g = 1; } catch (e) { return e.name; } return 'none'; }; return f(); })()",
+        "TypeError",
+        "none",
+    ),
+    // `arguments` after its parameter has changed.
+    (
+        "(function (a) { a = 2; return String(arguments[0]); })(1)",
+        "1",
+        "2",
+    ),
+];
+
+#[test]
+fn functions_in_strict_code_are_analysed_as_strict() {
+    let mut actions = Vec::new();
+    for (before, after) in STRICT_PLACES {
+        for (probe, strict, _) in STRICTNESS_PROBES {
+            actions.push(TestAction::assert_eq(
+                format!("{before}{probe}{after}"),
+                JsString::from(*strict),
+            ));
+        }
+    }
+    run_test_actions(actions);
+}
+
+#[test]
+fn a_function_next_to_strict_code_is_not_strict() {
+    // Each kind of strict code, then code that is not strict: beside it and in the same function.
+    let strict = [
+        "(function () { 'use strict'; });",
+        "(class { m() {} });",
+        "class D {}",
+    ];
+    let mut actions = Vec::new();
+    for before in strict {
+        for (probe, _, sloppy) in STRICTNESS_PROBES {
+            for script in [
+                format!("{{ {before} }} {probe}"),
+                format!("(function () {{ {before} return {probe}; }})()"),
+            ] {
+                actions.push(TestAction::assert_eq(script, JsString::from(*sloppy)));
+            }
+        }
+    }
+    run_test_actions(actions);
+}
+
+#[test]
+fn the_body_of_a_strict_function_is_strict() {
+    // As above, but the block and the parameter are those of the strict function itself.
+    run_test_actions([
+        TestAction::assert_eq(
+            "(function () { 'use strict'; { function g() {} } return typeof g; })()",
+            js_str!("undefined"),
+        ),
+        TestAction::assert_eq(
+            "new (class { m() { { function g() {} } return typeof g; } })().m()",
+            js_str!("undefined"),
+        ),
+        TestAction::assert_eq(
+            "(() => { let r; class A { static { { function g() {} } r = typeof g; } } return r; })()",
+            js_str!("undefined"),
+        ),
+        TestAction::assert_eq(
+            "new (class { m(a) { a = 2; return arguments[0]; } })().m(1)",
+            1,
+        ),
+    ]);
 }
