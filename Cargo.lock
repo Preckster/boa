@@ -564,6 +564,7 @@ dependencies = [
  "boa_ast",
  "boa_interner",
  "boa_macros",
+ "boa_string",
  "fast-float2",
  "icu_properties",
  "indoc",

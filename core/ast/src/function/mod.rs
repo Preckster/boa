@@ -29,6 +29,7 @@ mod async_function;
 mod async_generator;
 mod class;
 mod generator;
+mod late;
 mod ordinary_function;
 mod parameters;
 
@@ -44,6 +45,7 @@ pub use class::{
     ClassMethodDefinition, PrivateFieldDefinition, PrivateName, StaticBlockBody,
 };
 pub use generator::{GeneratorDeclaration, GeneratorExpression};
+pub use late::{CheckedFunction, FunctionTable, LateFlags};
 pub use ordinary_function::{FunctionDeclaration, FunctionExpression};
 pub use parameters::{FormalParameter, FormalParameterList, FormalParameterListFlags};
 

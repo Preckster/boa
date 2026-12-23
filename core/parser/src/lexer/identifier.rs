@@ -17,7 +17,7 @@ use icu_properties::{CodePointSetData, CodePointSetDataBorrowed};
 /// [spec]: https://tc39.es/ecma262/#prod-Identifier
 /// [mdn]: https://developer.mozilla.org/en-US/docs/Glossary/Identifier
 #[derive(Debug, Clone, Copy)]
-pub(super) struct Identifier {
+pub(crate) struct Identifier {
     init: char,
 }
 
@@ -33,7 +33,7 @@ impl Identifier {
     ///  - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-names-and-keywords
-    pub(super) fn is_identifier_start(ch: u32) -> bool {
+    pub(crate) fn is_identifier_start(ch: u32) -> bool {
         const ID_START: CodePointSetDataBorrowed<'static> = CodePointSetData::new::<IdStart>();
         match u8::try_from(ch) {
             // Nearly every character of a script: no search in the table of Unicode.
@@ -48,7 +48,7 @@ impl Identifier {
     ///  - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-names-and-keywords
-    fn is_identifier_part(ch: u32) -> bool {
+    pub(crate) fn is_identifier_part(ch: u32) -> bool {
         const ID_CONTINUE: CodePointSetDataBorrowed<'static> =
             CodePointSetData::new::<IdContinue>();
         match u8::try_from(ch) {

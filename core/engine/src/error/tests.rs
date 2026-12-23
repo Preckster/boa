@@ -153,6 +153,36 @@ fn explicit_throw_backtrace_preserved_through_promise_rejection() {
     assert_bytecode_frame(&entries[2], "foo", path, 2, 11);
 }
 
+/// The `ReferenceError` of a name that does not exist is placed at the name, however it is read.
+#[test]
+fn a_read_of_a_missing_name_is_placed_at_the_name() {
+    for (code, line, column) in [
+        ("1;\nmissing();", 2, 1),
+        ("1;\nlet x = missing.x;", 2, 9),
+        ("function f() {\n    return missing;\n}\nf();", 2, 12),
+        ("let a = 1;\n  [a, missing];", 2, 7),
+        ("1;\n({ missing });", 2, 4),
+    ] {
+        let mut context = Context::default();
+        let source = Source::from_bytes(code).with_path(Path::new("test.js"));
+        let error = context.eval(source).expect_err("the name does not exist");
+        let entry = error
+            .backtrace
+            .as_ref()
+            .and_then(|backtrace| backtrace.iter().last())
+            .expect("a backtrace");
+        let ShadowEntry::Bytecode { pc, source_info } = entry else {
+            panic!("expected a bytecode frame for {code:?}");
+        };
+        let position = source_info.map().find(*pc).expect("a position");
+        assert_eq!(
+            (position.line_number(), position.column_number()),
+            (line, column),
+            "{code:?}"
+        );
+    }
+}
+
 /// Sanity check: `context.eval()` errors include a backtrace (relates to
 /// <https://github.com/boa-dev/boa/discussions/4475>).
 #[test]

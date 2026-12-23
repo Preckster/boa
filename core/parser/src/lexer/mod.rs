@@ -18,7 +18,7 @@ pub mod token;
 
 mod comment;
 mod cursor;
-mod identifier;
+pub(crate) mod identifier;
 mod number;
 mod operator;
 mod private_identifier;
