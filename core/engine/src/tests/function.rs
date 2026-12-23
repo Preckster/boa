@@ -478,9 +478,7 @@ fn native_function_in_callers_realm_sees_the_realm_that_called_it() {
 
     // Whether the realm that is current inside the function is the one whose global has `marker`.
     let probe = NativeFunction::from_fn_ptr(|_, _, context| {
-        context
-            .global_object()
-            .get(js_string!("marker"), context)
+        context.global_object().get(js_string!("marker"), context)
     });
     let context = &mut Context::default();
     let own = context.realm().clone();
