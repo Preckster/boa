@@ -1,7 +1,7 @@
 use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 
 use crate::{
-    Context, JsError, JsExpect, JsNativeError, JsResult, JsString,
+    Context, JsError, JsExpect, JsNativeError, JsResult, JsString, JsValue,
     environments::EnvironmentRef,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
