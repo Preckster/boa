@@ -18,8 +18,21 @@ const MOST: usize = 1 << 18;
 const BASE: usize = 4 << 20;
 
 /// What each `|` and `(` adds to the stack. Only the pages that are used take memory.
+///
+/// Measured for a list of alternatives: between about 820 and 950 bytes with `opt-level = 0`, so the
+/// margin is thin there, and at most about 180 in a release build.
 #[cfg(not(target_family = "wasm"))]
 const EACH: usize = 1 << 10;
+
+/// An upper bound of the depth that `pattern` gives the tree of `regress`: its `|` and `(`, those
+/// that are escaped or in a class included.
+#[must_use]
+pub fn depth(pattern: &[u32]) -> usize {
+    pattern
+        .iter()
+        .filter(|&&c| c == u32::from('|') || c == u32::from('('))
+        .count()
+}
 
 /// Runs `compile`, which gives `pattern` to `regress`, where the stack is large enough for it.
 ///
@@ -32,11 +45,7 @@ pub fn with_stack_for<T: Send>(
     pattern: &[u32],
     compile: impl FnOnce() -> T + Send,
 ) -> Result<T, &'static str> {
-    // An upper bound of the depth: one that is escaped or in a class counts too.
-    let deep = pattern
-        .iter()
-        .filter(|&&c| c == u32::from('|') || c == u32::from('('))
-        .count();
+    let deep = depth(pattern);
     if deep <= DIRECT {
         return Ok(compile());
     }

@@ -24,7 +24,7 @@ use crate::{
 };
 use boa_gc::{Finalize, Trace};
 use boa_macros::{js_str, utf16};
-use boa_parser::lexer::{regex::RegExpFlags, regex_stack::with_stack_for};
+use boa_parser::lexer::{regex::RegExpFlags, regex_stack};
 use regress::{Flags, Range, Regex};
 use std::{rc::Rc, str::FromStr};
 
@@ -36,6 +36,18 @@ pub(crate) use cache::RegExpCache;
 pub(crate) use regexp_string_iterator::RegExpStringIterator;
 #[cfg(test)]
 mod tests;
+
+/// The optimiser of `regress` takes up to the number of `|` and `(` times the length of the pattern:
+/// minutes for the longest list that is taken. A pattern where that product is larger than this is
+/// compiled without it.
+const OPTIMISE_UP_TO: usize = 1 << 26;
+
+/// The flags that `regress` compiles `pattern` with.
+fn regress_flags(flags: RegExpFlags, pattern: &[u32]) -> Flags {
+    let mut flags = Flags::from(flags);
+    flags.no_opt = regex_stack::depth(pattern).saturating_mul(pattern.len()) > OPTIMISE_UP_TO;
+    flags
+}
 
 /// The internal representation of a `RegExp` object.
 #[derive(Debug, Clone, Trace, Finalize, JsData)]
@@ -380,8 +392,8 @@ impl RegExp {
                     })
                     .collect()
             };
-            let flags = Flags::from(flags);
-            with_stack_for(&pattern, || {
+            let flags = regress_flags(flags, &pattern);
+            regex_stack::with_stack_for(&pattern, || {
                 Regex::from_unicode(pattern.iter().copied(), flags)
             })
             .unwrap_or_else(|error| Err(regress::Error { text: error.into() }))

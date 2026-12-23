@@ -468,6 +468,8 @@ fn large_patterns_do_not_end_the_process() {
                 TestAction::assert("outcome('(a)'.repeat(100000)) !== undefined"),
                 TestAction::assert("outcome('a{2}'.repeat(100000)) !== undefined"),
                 // The most that is taken, and the stack that goes with it.
+                // `|` alone collapses early; `a|` stays a list as long as it is written.
+                TestAction::assert("outcome('a|'.repeat(1 << 18)) === true"),
                 TestAction::assert("outcome('|'.repeat(1 << 18)) === true"),
                 TestAction::assert("outcome('|'.repeat((1 << 18) + 1)) === 'SyntaxError'"),
             ]);
@@ -475,4 +477,19 @@ fn large_patterns_do_not_end_the_process() {
         .unwrap()
         .join()
         .unwrap();
+}
+
+/// The optimiser of `regress` takes minutes for the longest list that is taken.
+#[test]
+fn long_lists_are_not_optimised() {
+    let no_opt = |pattern: &str| {
+        let pattern: Vec<u32> = pattern.chars().map(u32::from).collect();
+        super::regress_flags(super::RegExpFlags::empty(), &pattern).no_opt
+    };
+    // 5,792 * 11,584 is just under the bound.
+    assert!(!no_opt(&"a|".repeat(5792)));
+    assert!(no_opt(&"a|".repeat(5793)));
+    // Few alternatives that are long, and a long pattern without any.
+    assert!(no_opt(&format!("{}|", "a".repeat(999)).repeat(300)));
+    assert!(!no_opt(&"a".repeat(1 << 20)));
 }
