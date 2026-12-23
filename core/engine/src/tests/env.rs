@@ -505,3 +505,218 @@ fn the_body_of_a_strict_function_is_strict() {
         ),
     ]);
 }
+
+/// Runs each script on its own and compares `String` of what it gives.
+fn assert_each_gives(cases: &[(&str, &str)]) {
+    for (script, expected) in cases {
+        run_test_actions([TestAction::assert(format!(
+            "String((0, eval)({script:?})) === {expected:?}"
+        ))]);
+    }
+}
+
+#[test]
+fn a_var_of_eval_in_a_function_with_parameter_expressions() {
+    assert_each_gives(&[
+        // The body has the name already.
+        ("(function (a = 1) { var c = 5; eval('var c'); return c })()", "5"),
+        ("(function (a = 1) { var c = 5; eval('var c = 6'); return c })()", "6"),
+        // A parameter has it: the `var` is a new one of the body.
+        ("(function (a = 1, c = 7) { eval('var c'); return c })()", "undefined"),
+        (
+            "(function (a = 1, c = 7, d = () => c) { eval('var c = 3'); return [c, d()] })()",
+            "3,7",
+        ),
+        // Code in the parameters does not see what the body declares.
+        (
+            "(function (a = 1, d = () => typeof z) { eval('var z = 3'); return [z, d()] })()",
+            "3,undefined",
+        ),
+        (
+            "(function (a = eval('var z = 3'), b = () => z) { var z; return [z, b()] })()",
+            ",3",
+        ),
+        (
+            "(function (a = eval('var z = 3'), b = () => z) { eval('var z = 4'); return [z, b()] })()",
+            "4,3",
+        ),
+        (
+            "try { (function (c, a = eval('var c = 3')) {})(9); 'ran' } catch (e) { e.name }",
+            "SyntaxError",
+        ),
+        // The new name: read, captured, deleted, and gone outside.
+        ("(function (a = 1) { eval('var c = 4'); return c })() + typeof c", "4undefined"),
+        ("(function (a = 1) { eval('var c = 2'); return () => c })()()", "2"),
+        ("(function (a = 1) { var f = () => c; eval('var c = 9'); return f() })()", "9"),
+        (
+            "(function (a = 1) { eval('var c = 2'); return [delete c, typeof c] })()",
+            "true,undefined",
+        ),
+        (
+            "(function (a = 1, f = 2) { eval('function f() {}'); return typeof f })()",
+            "function",
+        ),
+        (
+            "(function (a = 1) { eval(\"eval('var c = 2')\"); return c })() + typeof c",
+            "2undefined",
+        ),
+        // Arrow function, generator and strict code.
+        ("((a = 1) => { var c = 5; eval('var c = 6'); return c })()", "6"),
+        ("((a = 1, c = 7) => { eval('var c'); return c })()", "undefined"),
+        (
+            "[...(function* (a = 1) { var c = 5; eval('var c = 6'); yield c; eval('var c = 8'); yield c })()]",
+            "6,8",
+        ),
+        (
+            "new (class { m(a = 1, c = 2) { var d = 4; eval('var c = 3; var d = 5'); return [c, d] } })().m()",
+            "2,4",
+        ),
+        // `this`, `new.target`, `arguments` and `super` are still those of the function.
+        (
+            "new (class extends (class { n() { return 'n' } }) { m(a = 1) { eval('var c'); return [eval('super.n()'), eval('this instanceof Object'), eval('arguments.length'), super.n()] } })().m()",
+            "n,true,0,n",
+        ),
+        (
+            "new (function (a = 1) { eval('var c'); this.t = eval('typeof new.target') })().t",
+            "function",
+        ),
+        (
+            "new (class extends (class {}) { constructor(a = 1) { eval('var c'); super(); this.x = a } })().x",
+            "1",
+        ),
+        (
+            "new (class extends (class {}) { constructor(a = 1) { eval('var c'); eval('super()'); this.x = a } })().x",
+            "1",
+        ),
+    ]);
+}
+
+#[cfg(feature = "annex-b")]
+#[test]
+fn a_function_in_a_block_with_parameter_expressions_stays_in_the_function() {
+    assert_each_gives(&[
+        (
+            "(function (a = 1) { { function w() {} } return typeof w })() + typeof w",
+            "functionundefined",
+        ),
+        (
+            "(function (a = 1) { var w = 2; { function w() {} } return typeof w })() + typeof w",
+            "functionundefined",
+        ),
+        (
+            "(function (a = 1, b = () => typeof w) { { function w() {} } return b() + typeof w })()",
+            "undefinedfunction",
+        ),
+        (
+            "(function (a = 1) { var r = () => typeof w; { function w() {} } return r() })()",
+            "function",
+        ),
+        (
+            "(function (w = 1) { { function w() {} } return typeof w })() + typeof w",
+            "numberundefined",
+        ),
+        (
+            "(function (a = 1) { if (a) function w() {} return typeof w })() + typeof w",
+            "functionundefined",
+        ),
+        (
+            "(function (a = 1) { { function w() {} } return eval('typeof w') })() + typeof w",
+            "functionundefined",
+        ),
+        (
+            "(function (a = 1) { eval('{ function w() {} }'); return typeof w })() + typeof w",
+            "functionundefined",
+        ),
+        // Arrow function, generator and strict code.
+        (
+            "(({ a }) => { { function w() {} } return typeof w })({}) + typeof w",
+            "functionundefined",
+        ),
+        (
+            "(function* (a = 1) { { function w() {} } yield typeof w })().next().value + typeof w",
+            "functionundefined",
+        ),
+        (
+            "new (class { m(a = 1) { { function w() {} } return typeof w } })().m() + typeof w",
+            "undefinedundefined",
+        ),
+    ]);
+}
+
+#[cfg(feature = "annex-b")]
+#[test]
+fn a_function_called_arguments_in_a_block() {
+    assert_each_gives(&[
+        ("(function (a) { { function arguments() {} } return a })(1)", "1"),
+        (
+            "(function (a) { { function arguments() {} } return typeof arguments })(1)",
+            "function",
+        ),
+        (
+            "(function (a) { var t = typeof arguments; { function arguments() {} } return t + typeof arguments })(1)",
+            "objectfunction",
+        ),
+        (
+            "(function (a = 1) { var t = typeof arguments; { function arguments() {} } return t + typeof arguments })(1)",
+            "objectfunction",
+        ),
+        (
+            "(function (x = () => typeof arguments) { { function arguments() {} } return x() + typeof arguments })()",
+            "objectfunction",
+        ),
+        ("(function (a = 1) { { function arguments() {} } return a })(2)", "2"),
+        // Arrow function, generator and strict code.
+        (
+            "(() => { var t = typeof arguments; { function arguments() {} } return t + typeof arguments })()",
+            "undefinedfunction",
+        ),
+        ("((a = 1) => { { function arguments() {} } return a })()", "1"),
+        (
+            "(function () { (() => { { function arguments() {} } })(); return typeof arguments })()",
+            "object",
+        ),
+        (
+            "(function* (a) { { function arguments() {} } yield a })(1).next().value",
+            "1",
+        ),
+        (
+            "try { eval(\"'use strict'; { function arguments() {} }\") } catch (e) { e.name }",
+            "SyntaxError",
+        ),
+    ]);
+}
+
+#[test]
+fn a_computed_name_of_a_class_method_is_analysed() {
+    assert_each_gives(&[
+        (
+            "(function () { return (class { static [eval('arguments[0]')]() { return 1 } }).x() })('x')",
+            "1",
+        ),
+        (
+            "(function () { return new (class { [eval('arguments[0]')]() { return 2 } })().x() })('x')",
+            "2",
+        ),
+        (
+            "(function (a = 1) { return (class { static [eval('arguments[0]')]() { return 3 } }).x() })('x')",
+            "3",
+        ),
+        (
+            "(function () { var k = 'x'; return (class { static [(() => k)()]() { return 4 } }).x() })()",
+            "4",
+        ),
+        // Arrow function, generator and strict code.
+        (
+            "(function () { return (() => (class { static [eval('arguments[0]')]() { return 5 } }).x())() })('x')",
+            "5",
+        ),
+        (
+            "(function* () { class C { get [eval('arguments[0]')]() { return 6 } } yield new C().x })('x').next().value",
+            "6",
+        ),
+        (
+            "(function () { 'use strict'; return (class { static [eval('arguments[0]')]() { return 7 } }).x() })('x')",
+            "7",
+        ),
+    ]);
+}

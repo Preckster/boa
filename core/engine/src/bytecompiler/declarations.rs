@@ -992,6 +992,8 @@ impl ByteCompiler<'_> {
         drop(self.push_declarative_scope(scopes.parameters_eval_scope()));
 
         let scope = self.lexical_scope.clone();
+        #[cfg(feature = "annex-b")]
+        let parameters_scope = scope.clone();
 
         // 22. If argumentsObjectNeeded is true, then
         //
@@ -1174,6 +1176,9 @@ impl ByteCompiler<'_> {
         // 29. If strict is false, then
         #[cfg(feature = "annex-b")]
         if !strict {
+            // NOTE: `parameterNames` of the specification does not have the `arguments` of step 22.
+            let formal_names = bound_names(formals);
+
             // a. For each FunctionDeclaration f that is directly contained in the StatementList
             //    of a Block, CaseClause, or DefaultClause, do
             for f in annex_b_function_declarations_names(body) {
@@ -1181,13 +1186,27 @@ impl ByteCompiler<'_> {
                 // ii. If replacing the FunctionDeclaration f with a VariableStatement that has F
                 //     as a BindingIdentifier would not produce any Early Errors
                 //     for func and parameterNames does not contain F, then
-                if !lexical_names.contains(&f) && !parameter_names.contains(&f) {
+                if !lexical_names.contains(&f) && !formal_names.contains(&f) {
                     // 1. NOTE: A var binding for F is only instantiated here if it is neither a
                     //    VarDeclaredName, the name of a formal parameter, or another FunctionDeclaration.
 
-                    // 2. If initializedBindings does not contain F and F is not "arguments", then
-                    if !instantiated_var_names.contains(&f) && f != arguments {
+                    // 2. If initializedBindings does not contain F, then
+                    // NOTE: The specification also leaves out F = "arguments", and then creates the
+                    //       binding when the function declaration is evaluated. It is created here,
+                    //       and with parameter expressions it starts with the arguments object, as
+                    //       a `var arguments` does.
+                    if !instantiated_var_names.contains(&f) {
                         let f_string = f.to_js_string(self.interner());
+                        let value = self.register_allocator.alloc();
+                        if f == arguments && arguments_object_needed {
+                            let outer = parameters_scope
+                                .get_binding_reference(&f_string)
+                                .expect("binding must exist");
+                            let outer = self.get_binding(&outer);
+                            self.emit_binding_access(BindingAccessOpcode::GetName, &outer, &value);
+                        } else {
+                            self.bytecode.emit_store_undefined(value.variable());
+                        }
 
                         // a. Perform ! varEnv.CreateMutableBinding(F, false).
                         // b. Perform ! varEnv.InitializeBinding(F, undefined).
@@ -1195,11 +1214,8 @@ impl ByteCompiler<'_> {
                             .get_binding_reference(&f_string)
                             .expect("binding must exist");
                         let index = self.insert_binding(binding);
-                        self.emit_binding_access(
-                            BindingAccessOpcode::DefInitVar,
-                            &index,
-                            &CallFrame::undefined_register(),
-                        );
+                        self.emit_binding_access(BindingAccessOpcode::DefInitVar, &index, &value);
+                        self.register_allocator.dealloc(value);
 
                         // c. Append F to instantiatedVarNames.
                         instantiated_var_names.push(f);
