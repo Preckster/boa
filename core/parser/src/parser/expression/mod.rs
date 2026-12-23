@@ -473,6 +473,36 @@ where
     }
 }
 
+/// Whether the next expression is a name or a literal, followed by a punctuator for which `ends` is true.
+///
+/// Most expressions are. The grammar has a dozen levels between an expression and its first token, and
+/// each asks whether one of its operators comes next. If `ends` is false for all that these levels look
+/// for, the caller can go to [`PrimaryExpression`](primary::PrimaryExpression) at once.
+fn is_one_token<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+    ends: impl Fn(Punctuator) -> bool,
+) -> ParseResult<bool> {
+    let Some(token) = cursor.peek(0, interner)? else {
+        return Ok(false);
+    };
+    if !matches!(
+        token.kind(),
+        TokenKind::IdentifierName(_)
+            | TokenKind::NumericLiteral(_)
+            | TokenKind::StringLiteral(_)
+            | TokenKind::BooleanLiteral(_)
+            | TokenKind::NullLiteral(_)
+    ) {
+        return Ok(false);
+    }
+    // After an operand a `/` is a division. The levels that are left out set the same goal.
+    cursor.set_goal(InputElement::TemplateTail);
+    Ok(cursor.peek(1, interner)?.is_some_and(
+        |next| matches!(*next.kind(), TokenKind::Punctuator(punctuator) if ends(punctuator)),
+    ))
+}
+
 /// Returns an error if `arguments` or `eval` are used as identifier in strict mode.
 fn check_strict_arguments_or_eval(ident: Identifier, position: Position) -> ParseResult<()> {
     match ident.sym() {
