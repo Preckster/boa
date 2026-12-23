@@ -326,7 +326,6 @@ fn late_functions_are_compiled_and_dropped_deep_in_a_recursion() {
     on_a_small_thread(|| {
         let mut context = Context::default();
         context.set_late_functions(true);
-        context.runtime_limits_mut().set_recursion_limit(10_000);
         context
             .register_global_callable(
                 js_string!("gc"),
@@ -337,17 +336,36 @@ fn late_functions_are_compiled_and_dropped_deep_in_a_recursion() {
                 }),
             )
             .expect("a global");
+        context
+            .register_global_callable(
+                js_string!("deep"),
+                1,
+                NativeFunction::from_copy_closure(|_, args, context| {
+                    let f = args.first().and_then(JsValue::as_callable);
+                    let f = f.expect("a function");
+                    // More than the checks of a recursion keep free. In a release build, whose frames
+                    // for a drop are the larger ones, it is too little for a tree of the largest depth.
+                    let left = if cfg!(debug_assertions) {
+                        1152 * 1024
+                    } else {
+                        512 * 1024
+                    };
+                    with_little_left(left, &mut || f.call(&JsValue::undefined(), &[], context))
+                }),
+            )
+            .expect("a global");
         let chain = "1+".repeat(stack::MAX_TREE_DEPTH - 20) + "1";
-        eval(
-            &mut context,
-            "var g; var o = { n: 0, get a() { if (this.n-- > 0) return this.a; g(); g = null; gc() } };",
-        )
-        .expect("the getter");
-        for depth in (0..600).step_by(3) {
-            let source =
-                format!("g = function (p = {chain}) {{ return {chain} }}; o.n = {depth}; o.a;");
+        // Each in a script of its own: a script holds its functions, and `gc` is to free them.
+        for source in [
+            // Compiled when little is left.
+            format!("var g = function (p = {chain}) {{ return {chain} }}"),
+            "deep(g)".into(),
+            // Never called, so that the parameters are still kept when it is freed.
+            format!("g = function (p = {chain}) {{ return 1 }}"),
+            "g = null; deep(gc)".into(),
+        ] {
             if let Err(error) = eval(&mut context, &source) {
-                panic!("{depth}: {error}");
+                panic!("{error}");
             }
         }
     });

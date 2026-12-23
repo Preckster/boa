@@ -3910,11 +3910,22 @@ mod tests {
                 assert!(!good(&text(20_000)), "{open}");
             }
         };
-        // The second thread has less than the check may take.
-        for size in [1024 * 1024, 384 * 1024] {
+        // Calls `f` with no more than `most` bytes of the stack left. A thread of that size would not
+        // do: it may be given the larger stack of a thread that has ended.
+        fn with_left(most: usize, f: &dyn Fn()) {
+            let used = std::hint::black_box([0_u8; 4096]);
+            if boa_ast::stack::remaining().is_some_and(|left| left > most) {
+                with_left(most, f);
+            } else {
+                f();
+            }
+            std::hint::black_box(used);
+        }
+        // The second time less is left than the check may take.
+        for most in [usize::MAX, 384 * 1024] {
             std::thread::Builder::new()
-                .stack_size(size)
-                .spawn(check)
+                .stack_size(1024 * 1024)
+                .spawn(move || with_left(most, &check))
                 .expect("a thread")
                 .join()
                 .expect("no error");
