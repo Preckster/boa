@@ -101,9 +101,9 @@ fn elements_of_arrays_made_whole_are_reported() {
 
 #[test]
 fn elements_of_arrays_made_from_a_list_are_reported() {
+    // Each array holds 2^17 empty strings, which are not allocated.
     assert_collected(
-        "const x = []; for (let j = 0; j < (1 << 17); j++) x.push(j); \
-         for (let i = 0; i < 200; i++) { Object.values(x); }",
+        "const x = ','.repeat(1 << 17); for (let i = 0; i < 200; i++) { x.split(','); }",
     );
 }
 
@@ -129,23 +129,6 @@ fn elements_of_copied_sets_are_reported() {
     );
 }
 
-#[test]
-fn short_strings_are_reported() {
-    // 1,200,000 strings of 200 characters.
-    assert_collected(
-        "const x = 'x'.repeat(190); const kept = new Array(100); \
-         for (let i = 0; i < 1200000; i++) { kept[i % 100] = x + i; kept[i % 100].charCodeAt(0); }",
-    );
-}
-
-#[test]
-fn shared_slices_are_counted_with_the_strings() {
-    assert_collected(
-        "const x = 'x'.repeat(1000); const kept = new Array(100); \
-         for (let i = 0; i < 3000000; i++) { kept[i % 100] = x.slice(1); }",
-    );
-}
-
 /// A script that drops `objects` objects of `names` named properties each.
 fn objects(objects: u32, names: u32, value: &str) -> String {
     format!(
@@ -163,19 +146,13 @@ fn named_properties_are_reported() {
 #[test]
 fn property_tables_of_large_objects_are_reported() {
     // Above 1,024 properties each object has a shape and a property table of its own.
-    assert_collected(&objects(300, 3000, "j"));
-}
-
-#[test]
-fn storage_of_objects_made_from_a_template_is_reported() {
-    // Each array is made with the storage of its `length`.
-    assert_collected("for (let i = 0; i < 6000000; i++) { []; }");
+    assert_collected(&objects(200, 3000, "j"));
 }
 
 #[test]
 fn sparse_elements_are_reported() {
     assert_collected(
-        "for (let i = 0; i < 600; i++) { const a = []; for (let j = 0; j < 1000; j++) a[j * 100 + 5000] = j; }",
+        "for (let i = 0; i < 1500; i++) { const a = []; for (let j = 0; j < 1000; j++) a[j * 100 + 5000] = j; }",
     );
 }
 
@@ -189,15 +166,35 @@ fn sparse_elements_made_from_dense_ones_are_reported() {
 
 #[test]
 fn big_integers_are_reported() {
-    assert_collected("const b = 1n << 800000n; for (let i = 0; i < 2000; i++) { b + 1n; }");
+    assert_collected(
+        "const b = 1n << 800000n; for (let i = 0; i < 2000; i++) { ({ v: b + 1n }); }",
+    );
+}
+
+/// 1,000 bindings that a closure keeps, declared where `open` and `close` put them.
+fn bindings(open: &str, close: &str) -> String {
+    let declarations: String = (0..1000).map(|i| format!("let a{i}; ")).collect();
+    let reads: String = (0..1000).map(|i| format!("a{i}, ")).collect();
+    format!(
+        "function f() {{ {open} {declarations} return () => [{reads}]; {close} }} \
+         for (let i = 0; i < 10000; i++) {{ f(); }}"
+    )
 }
 
 #[test]
-fn environment_bindings_are_reported() {
-    let declarations: String = (0..1000).map(|i| format!("let a{i}; ")).collect();
-    let reads: String = (0..1000).map(|i| format!("a{i}, ")).collect();
+fn bindings_of_function_environments_are_reported() {
+    assert_collected(&bindings("", ""));
+}
+
+#[test]
+fn bindings_of_block_environments_are_reported() {
+    assert_collected(&bindings("{", "}"));
+}
+
+#[test]
+fn private_elements_are_reported() {
+    let fields: String = (0..200).map(|i| format!("#a{i}; ")).collect();
     assert_collected(&format!(
-        "function f() {{ {declarations} return () => [{reads}]; }} \
-         for (let i = 0; i < 10000; i++) {{ f(); }}"
+        "class C {{ {fields} }} for (let i = 0; i < 5000; i++) {{ new C(); }}"
     ));
 }

@@ -15,9 +15,7 @@ pub(crate) struct PropertyTableInner {
 impl PropertyTableInner {
     /// Tells the collector about the list of keys (topic `gc-growth`).
     fn report_keys(&self) {
-        boa_gc::external_memory::allocated(
-            self.keys.capacity() * size_of::<(PropertyKey, Slot)>(),
-        );
+        boa_gc::external_memory::allocated(self.keys.capacity() * size_of::<(PropertyKey, Slot)>());
     }
 
     /// Tells the collector about the table of the map.

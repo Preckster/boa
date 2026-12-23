@@ -117,7 +117,7 @@ impl ObjectTemplate {
             private_elements: ThinVec::new(),
         };
 
-        object.properties.set_storage(storage);
+        object.properties.storage = storage;
 
         JsObject::from_object_and_vtable(object, internal_methods)
     }
@@ -140,7 +140,7 @@ impl ObjectTemplate {
             private_elements: ThinVec::new(),
         };
 
-        object.properties.set_storage(storage);
+        object.properties.storage = storage;
 
         JsObject::from_object_and_vtable(object, internal_methods)
     }

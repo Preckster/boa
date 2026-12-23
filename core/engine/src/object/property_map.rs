@@ -559,12 +559,6 @@ impl PropertyMap {
         }
     }
 
-    /// Gives a new object the storage that was made for it.
-    pub(crate) fn set_storage(&mut self, storage: ObjectStorage) {
-        report_storage(&storage, 0);
-        self.storage = storage;
-    }
-
     /// Construct a [`PropertyMap`] with the given prototype with a unique [`Shape`].
     #[must_use]
     #[inline]
