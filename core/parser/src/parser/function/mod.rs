@@ -24,6 +24,7 @@ use ast::{
     Position,
     operations::{check_labels, contains_invalid_object_literal},
 };
+use boa_ast::function::LateBody;
 use boa_ast::{
     self as ast, Punctuator, Span, Spanned,
     declaration::Variable,
@@ -474,10 +475,25 @@ where
                 .peek(0, interner)?
                 .map_or_else(|| Position::new(1, 1), |token| token.span().start())
         } else {
-            cursor
-                .expect(Punctuator::OpenBlock, self.context, interner)?
-                .span()
-                .start()
+            let open = cursor.expect(Punctuator::OpenBlock, self.context, interner)?;
+            let start = open.span().start();
+            if let Some((functions, index)) = cursor.skip_function(open.linear_span().start())? {
+                let close = cursor.expect(Punctuator::CloseBlock, self.context, interner)?;
+                let late = LateBody::new(
+                    functions,
+                    index,
+                    start,
+                    cursor.strict(),
+                    self.allow_yield.0,
+                    self.allow_await.0,
+                );
+                return Ok(AstFunctionBody::new_late(
+                    late,
+                    close.linear_span().end(),
+                    Span::new(start, close.span().end()),
+                ));
+            }
+            start
         };
 
         let (body, end) = StatementList::new(
@@ -488,6 +504,7 @@ where
             true,
             false,
         )
+        .without_using()
         .parse(cursor, interner)?;
 
         if let Err(error) = check_labels(&body) {
