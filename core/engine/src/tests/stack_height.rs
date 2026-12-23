@@ -1,7 +1,8 @@
 //! A handler puts the value stack back to the height that it had when its `try` began.
 //!
-//! Every round of these loops leaves nine or more values on the stack if nothing drops them, so
-//! the limit of the stack (10,240 values) ends them with a `RangeError`.
+//! Every round of these loops leaves nine or more values on the stack if nothing drops them. The
+//! limit of the stack (10,240 values) is checked at a call, so the loops make one after the
+//! handler: without it a full stack goes unnoticed until the frame returns and drops the values.
 
 use crate::{Context, TestAction, js_string, run_test_actions};
 use indoc::indoc;
@@ -14,6 +15,7 @@ fn a_catch_drops_the_values_of_a_call_that_was_not_made() {
                 let kept = 'kept', n = 0;
                 for (let i = 0; i < 5000; i++) {
                     try { Math.max(1, 2, 3, 4, 5, 6, 7, missing); } catch { n++; }
+                    Math.abs(0);
                 }
                 return kept === 'kept' && n === 5000;
             }
@@ -22,6 +24,7 @@ fn a_catch_drops_the_values_of_a_call_that_was_not_made() {
                 let kept = 'kept', n = 0;
                 for (let i = 0; i < 5000; i++) {
                     try { Math.max(1, 2, 3, 4, 5, 6, 7, thrower()); } catch { n++; }
+                    Math.abs(0);
                 }
                 return kept === 'kept' && n === 5000;
             }
@@ -29,6 +32,7 @@ fn a_catch_drops_the_values_of_a_call_that_was_not_made() {
                 let a, n = 0;
                 for (let i = 0; i < 5000; i++) {
                     try { Math.max(1, 2, 3, 4, 5, 6, 7, [a = missing] = []); } catch { n++; }
+                    Math.abs(0);
                 }
                 return n === 5000;
             }
@@ -41,6 +45,7 @@ fn a_catch_drops_the_values_of_a_call_that_was_not_made() {
             let n = 0;
             for (let i = 0; i < 5000; i++) {
                 try { Math.max(1, 2, 3, 4, 5, 6, 7, missing); } catch { n++; }
+                Math.abs(0);
             }
             n === 5000
         "#}),
@@ -54,6 +59,7 @@ fn a_finally_drops_the_values_of_a_call_that_was_not_made() {
             function left() {
                 let n = 0;
                 for (let i = 0; i < 5000; i++) {
+                    Math.abs(0);
                     try { Math.max(1, 2, 3, 4, 5, 6, 7, missing); } finally { n++; continue; }
                 }
                 return n === 5000;
@@ -64,6 +70,7 @@ fn a_finally_drops_the_values_of_a_call_that_was_not_made() {
                     try {
                         try { Math.max(1, 2, 3, 4, 5, 6, 7, missing); } finally { n++; }
                     } catch {}
+                    Math.abs(0);
                 }
                 return n === 5000;
             }
@@ -81,6 +88,7 @@ fn a_handler_of_a_generator_or_an_async_function_drops_them_too() {
                 let n = 0;
                 for (let i = 0; i < 5000; i++) {
                     try { Math.max(1, 2, 3, 4, 5, 6, 7, missing); } catch { n++; }
+                    Math.abs(0);
                 }
                 yield n;
             }
@@ -103,12 +111,14 @@ fn a_handler_of_a_generator_or_an_async_function_drops_them_too() {
                 for (let i = 0; i < 5000; i++) {
                     try { Math.max(1, 2, 3, 4, 5, 6, 7, await Promise.reject(1)); }
                     catch { asyncCount++; }
+                    Math.abs(0);
                 }
             })();
             (async function* () {
                 for (let i = 0; i < 5000; i++) {
                     try { Math.max(1, 2, 3, 4, 5, 6, 7, missing); }
                     catch { asyncGeneratorCount++; }
+                    Math.abs(0);
                 }
             })().next();
         "#}),
