@@ -279,6 +279,26 @@ where
         Ok(res_token)
     }
 
+    pub(super) fn set_start(&mut self, start: PositionGroup, length: usize) {
+        self.lexer.set_start(start, length);
+    }
+
+    /// Forgets the tokens that were peeked and goes on at `target`. Gives `false`, and changes nothing,
+    /// if the lexer has read more than that.
+    pub(super) fn skip_to(&mut self, target: LinearPosition) -> ParseResult<bool> {
+        if !self
+            .lexer
+            .skip_to(target)
+            .map_err(|error| Error::from(crate::lexer::Error::from(error)))?
+        {
+            return Ok(false);
+        }
+        self.peeked.fill_with(|| None);
+        self.read_index = 0;
+        self.write_index = 0;
+        Ok(true)
+    }
+
     /// Gets current linear position in the source code.
     #[inline]
     pub(super) fn linear_pos(&self) -> LinearPosition {

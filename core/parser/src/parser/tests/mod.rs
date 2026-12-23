@@ -1,6 +1,8 @@
 //! Tests for the parser.
 
 mod format;
+#[cfg(feature = "annex-b")]
+mod late;
 
 use std::convert::TryInto;
 

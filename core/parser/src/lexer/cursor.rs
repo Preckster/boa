@@ -116,6 +116,18 @@ impl<R: ReadChar> Cursor<R> {
         }
     }
 
+    /// The text is the part of a script that starts here.
+    pub(super) fn set_start(&mut self, start: PositionGroup, length: usize) {
+        self.pos = start.position();
+        self.source_collector = SourceText::new_part(start.linear_position(), length);
+    }
+
+    /// Reads on until this place and makes no tokens of what is between.
+    pub(super) fn skip_to(&mut self, target: LinearPosition) -> io::Result<()> {
+        while self.linear_pos() < target && self.next_char()?.is_some() {}
+        Ok(())
+    }
+
     /// Peeks the next n bytes, the maximum number of peeked bytes is 4 (n <= 4).
     pub(super) fn peek_n(&mut self, n: u8) -> Result<&[Option<u32>; 4], Error> {
         let peeked = self.peeked.iter().filter(|c| c.is_some()).count();
