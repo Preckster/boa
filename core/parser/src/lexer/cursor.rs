@@ -1,6 +1,6 @@
 //! Boa's lexer cursor that manages the input byte stream.
 
-use crate::source::{ReadChar, UTF8Input};
+use crate::source::{ReadChar, UTF8Input, is_high_surrogate, is_low_surrogate};
 use boa_ast::{LinearPosition, Position, PositionGroup, SourceText};
 use std::io::{self, Error, ErrorKind};
 
@@ -124,6 +124,17 @@ impl<R: ReadChar> Cursor<R> {
 
     /// Reads on until this place and makes no tokens of what is between.
     pub(super) fn skip_to(&mut self, target: LinearPosition) -> io::Result<()> {
+        while self.peeked[0].is_some() && self.linear_pos() < target {
+            self.next_char()?;
+        }
+        let count = target.pos().saturating_sub(self.linear_pos().pos());
+        if count > 0
+            && let Some(units) = self.iter.take_units(count)
+        {
+            self.source_collector.collect_code_units(units);
+            self.pos = position_after(self.pos, units);
+        }
+        // What is left if the input does not give its units, or not all of them.
         while self.linear_pos() < target && self.next_char()?.is_some() {}
         Ok(())
     }
@@ -258,6 +269,37 @@ impl<R: ReadChar> Cursor<R> {
 
         Ok(ch)
     }
+}
+
+/// Where `units` end that start at `start`. They do not end within a `\r\n` or a surrogate pair.
+fn position_after(start: Position, units: &[u16]) -> Position {
+    fn count(units: &[u16], wanted: impl Fn(u16) -> bool) -> usize {
+        // Small sums in `u16` let the compiler look at eight units at once.
+        units
+            .chunks(1 << 12)
+            .map(|part| usize::from(part.iter().map(|&unit| u16::from(wanted(unit))).sum::<u16>()))
+            .sum()
+    }
+    fn pairs(units: &[u16], first: impl Fn(u16) -> bool, second: impl Fn(u16) -> bool) -> usize {
+        if count(units, &first) == 0 {
+            return 0;
+        }
+        units.windows(2).filter(|pair| first(pair[0]) && second(pair[1])).count()
+    }
+    let ends_line = |unit| matches!(unit, 0xA | 0xD | 0x2028 | 0x2029);
+    let to_u32 = |count| u32::try_from(count).expect("a script is shorter than 4 GiB");
+
+    let ends = count(units, ends_line);
+    let (line, column, rest) = if ends == 0 {
+        (start.line_number(), start.column_number(), units)
+    } else {
+        let lines = ends - pairs(units, |unit| unit == 0xD, |unit| unit == 0xA);
+        let last = units.iter().rposition(|&unit| ends_line(unit)).expect("there is one");
+        (start.line_number() + to_u32(lines), 1, &units[last + 1..])
+    };
+    // A surrogate pair is one column.
+    let columns = rest.len() - pairs(rest, is_high_surrogate, is_low_surrogate);
+    Position::new(line, column + to_u32(columns))
 }
 
 impl<'a> From<&'a [u8]> for Cursor<UTF8Input<&'a [u8]>> {

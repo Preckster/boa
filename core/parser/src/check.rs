@@ -28,6 +28,7 @@ use boa_ast::function::{CheckedFunction, FunctionTable, LateFlags};
 use boa_string::JsString;
 
 use crate::lexer::{identifier::Identifier, regex::RegExpFlags};
+use crate::source::is_high_surrogate;
 
 /// Checks a script. Gives its functions, or `None` if the parser has to decide.
 ///
@@ -38,11 +39,34 @@ pub fn functions(units: &[u16], strict: bool, least: u32) -> Option<FunctionTabl
     if !cfg!(feature = "annex-b") || units.len() > (u32::MAX / 4) as usize {
         return None;
     }
-    let text = String::from_utf16(units).ok()?;
+    let text = utf8(units)?;
     let mut checker = Checker::new(text.as_bytes());
     checker.context.strict = strict;
     checker.script().ok()?;
     Some(checker.table(&text, text.len() == units.len(), least))
+}
+
+/// The text in UTF-8, or `None` if half of a surrogate pair is in it.
+fn utf8(units: &[u16]) -> Option<String> {
+    // Scripts are nearly all ASCII, which is only narrowed, a block at once.
+    const BLOCK: usize = 64;
+    let mut bytes = Vec::with_capacity(units.len() + units.len() / 16);
+    let mut rest = units;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(BLOCK);
+        if rest[..end].iter().fold(0, |all, unit| all | unit) < 0x80 {
+            bytes.extend(rest[..end].iter().map(|&unit| unit as u8));
+        } else {
+            if end < rest.len() && is_high_surrogate(rest[end - 1]) {
+                end += 1;
+            }
+            for character in char::decode_utf16(rest[..end].iter().copied()) {
+                bytes.extend_from_slice(character.ok()?.encode_utf8(&mut [0; 4]).as_bytes());
+            }
+        }
+        rest = &rest[end..];
+    }
+    String::from_utf8(bytes).ok()
 }
 
 /// How much of the native stack the checker takes at most. A script that nests deeper is refused, and the
@@ -3688,6 +3712,32 @@ mod tests {
         Parser::new(Source::from_bytes(text))
             .parse_script(&Scope::new_global(), &mut Interner::default())
             .is_ok()
+    }
+
+    #[test]
+    fn utf8_is_what_the_standard_library_makes() {
+        let mut texts = vec![Vec::new()];
+        for before in 0..=130 {
+            for middle in [
+                &[][..],
+                &[0x7F],
+                &[0x80],
+                &[0xE9],
+                &[0x2028],
+                &[0xD83D, 0xDE00],
+                &[0xD83D],
+                &[0xDE00],
+                &[0xD83D, 0xD83D, 0xDE00],
+                &[0xD83D, 0xDE00, 0xDE00],
+            ] {
+                for after in [0, 1, 70] {
+                    texts.push([&vec![0x61; before][..], middle, &vec![0x62; after]].concat());
+                }
+            }
+        }
+        for text in &texts {
+            assert_eq!(super::utf8(text), String::from_utf16(text).ok(), "{text:x?}");
+        }
     }
 
     #[test]

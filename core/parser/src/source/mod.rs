@@ -8,6 +8,7 @@ use std::{
 
 pub use utf8::UTF8Input;
 pub use utf16::UTF16Input;
+pub(crate) use utf16::{is_high_surrogate, is_low_surrogate};
 
 mod utf16;
 mod utf8;
@@ -139,13 +140,7 @@ impl<'path, R> Source<'path, R> {
         R: ReadChar,
     {
         let mut units = Vec::new();
-        while let Some(point) = self.reader.next_char()? {
-            if let Ok(unit) = u16::try_from(point) {
-                units.push(unit);
-            } else if let Some(character) = char::from_u32(point) {
-                units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
-            }
-        }
+        self.reader.read_rest(&mut units)?;
         Ok(units)
     }
 
@@ -163,6 +158,31 @@ pub trait ReadChar {
     ///
     /// Returns an error if the next input in the input is not a valid unicode code point.
     fn next_char(&mut self) -> io::Result<Option<u32>>;
+
+    /// Takes the next `count` UTF-16 code units at once, or fewer. `None` if this input cannot: then
+    /// nothing is taken, and [`Self::next_char`] has to read them.
+    ///
+    /// What is taken does not end between the halves of a surrogate pair, nor after a `\r`, which may be
+    /// one line terminator together with what follows.
+    fn take_units(&mut self, _count: usize) -> Option<&[u16]> {
+        None
+    }
+
+    /// Appends all that is left, as UTF-16 code units.
+    ///
+    /// # Errors
+    ///
+    /// Any error of the reader.
+    fn read_rest(&mut self, units: &mut Vec<u16>) -> io::Result<()> {
+        while let Some(point) = self.next_char()? {
+            if let Ok(unit) = u16::try_from(point) {
+                units.push(unit);
+            } else if let Some(character) = char::from_u32(point) {
+                units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
+            }
+        }
+        Ok(())
+    }
 }
 
 #[cfg(test)]
@@ -227,5 +247,87 @@ mod tests {
         }
 
         assert_eq!(content, "'Hello' + 'World';");
+    }
+
+    /// Gives one byte in three reads, with an interruption before each.
+    struct Slow<'a>(&'a [u8], bool);
+
+    impl Read for Slow<'_> {
+        fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+            self.1 = !self.1;
+            if self.1 {
+                return Err(io::ErrorKind::Interrupted.into());
+            }
+            let count = buffer.len().min(1);
+            self.0.read(&mut buffer[..count])
+        }
+    }
+
+    fn step_by_step<R: ReadChar>(mut reader: R) -> Vec<u16> {
+        let mut units = Vec::new();
+        while let Some(point) = reader.next_char().unwrap() {
+            if let Ok(unit) = u16::try_from(point) {
+                units.push(unit);
+            } else if let Some(character) = char::from_u32(point) {
+                units.extend_from_slice(character.encode_utf16(&mut [0; 2]));
+            }
+        }
+        units
+    }
+
+    #[test]
+    fn code_units_at_once_are_those_of_single_steps() {
+        let mut texts = vec![Vec::new(), b"\xEF\xBB\xBFvar a".to_vec()];
+        // Characters of every width at every place around the ends of the blocks.
+        for before in 0..=130 {
+            for middle in ["", "\u{e9}", "\u{2028}", "\u{1F600}", "\u{1F600}\u{e9}"] {
+                for after in [0, 1, 70] {
+                    texts.push(format!("{}{middle}{}", "a".repeat(before), "b".repeat(after)).into());
+                }
+            }
+        }
+        for text in &texts {
+            let expected: Vec<u16> = str::from_utf8(text).unwrap().encode_utf16().collect();
+            assert_eq!(Source::from_bytes(text).into_code_units().unwrap(), expected);
+            assert_eq!(step_by_step(UTF8Input::new(&text[..])), expected);
+            let slow = Source::from_reader(Slow(text, false), None);
+            assert_eq!(slow.into_code_units().unwrap(), expected);
+            assert_eq!(step_by_step(UTF8Input::new(Slow(text, false))), expected);
+            let units = Source::from_utf16(&expected);
+            assert_eq!(units.into_code_units().unwrap(), expected);
+        }
+    }
+
+    #[test]
+    fn code_units_of_bytes_that_are_not_utf8() {
+        for wrong in [
+            &b"\x80"[..],
+            b"\xC3",
+            b"\xE2\x80",
+            b"\xF0\x9F\x98",
+            b"\xFF\xFF\xFF\xFF",
+            b"\xED\xA0\x80",
+            b"\xF7\xBF\xBF\xBF",
+        ] {
+            let text = [&[b'a'; 70][..], wrong, b"bc"].concat();
+            assert_eq!(
+                Source::from_bytes(&text).into_code_units().unwrap(),
+                step_by_step(UTF8Input::new(&text[..])),
+                "{wrong:x?}"
+            );
+        }
+    }
+
+    #[test]
+    fn code_units_after_a_character_was_read() {
+        let units: Vec<u16> = "\u{1F600}ab".encode_utf16().collect();
+        let mut input = UTF16Input::new(&units);
+        assert_eq!(input.next_char().unwrap(), Some(0x1F600));
+        assert_eq!(input.take_units(1), Some(&units[2..3]));
+        let mut rest = Vec::new();
+        input.read_rest(&mut rest).unwrap();
+        assert_eq!(rest, units[3..]);
+        assert_eq!(input.next_char().unwrap(), None);
+        assert_eq!(input.take_units(1), Some(&[][..]));
     }
 }
