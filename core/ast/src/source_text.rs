@@ -75,6 +75,11 @@ impl SourceText {
         self.push(cu2);
     }
 
+    /// Collect code units, as they are in the source.
+    pub fn collect_code_units(&mut self, units: &[u16]) {
+        self.source_text.extend_from_slice(units);
+    }
+
     #[inline]
     fn push(&mut self, cp: u16) {
         self.source_text.push(cp);
