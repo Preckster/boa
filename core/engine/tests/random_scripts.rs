@@ -252,11 +252,27 @@ const NAMES: &[&str] = &[
 ];
 
 /// Programs about names: which binding is found, set, shadowed, deleted or missing.
-fn block(r: &mut Rng, depth: usize, out: &mut String) {
+fn block(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
     for _ in 0..=r.below(4) {
-        statement(r, depth, out);
+        statement(r, depth, strict, out);
     }
 }
+
+/// Strict code in a script that is not strict: what stands before and after it, and whether
+/// `arguments` may be read at its end. The functions have the parameter `a`.
+const STRICT_PLACES: &[(&str, &str, bool)] = &[
+    ("(function (a) { 'use strict'; ", " })(1);", true),
+    ("new (class { m(a) { ", " } })().m(1);", true),
+    ("new (class { f = (function (a) { ", " })(1); })();", true),
+    ("(class { static { (function (a) { ", " })(1); } });", true),
+    (
+        "(function (a) { 'use strict'; (() => { ",
+        " })(); })(1);",
+        true,
+    ),
+    ("new (class { m(a) { (() => { ", " })(); } })().m(1);", true),
+    ("(class { static { ", " } });", false),
+];
 
 fn declared(r: &mut Rng) -> &'static str {
     loop {
@@ -267,21 +283,35 @@ fn declared(r: &mut Rng) -> &'static str {
     }
 }
 
-#[allow(clippy::many_single_char_names)]
-fn statement(r: &mut Rng, depth: usize, out: &mut String) {
+#[allow(clippy::many_single_char_names, clippy::too_many_lines)]
+fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
     let k = r.below(100);
-    let n = r.pick(NAMES);
-    let d = declared(r);
+    // Strict code cannot bind or set `arguments`: the script would not parse.
+    let allowed = |name| {
+        if strict && name == "arguments" {
+            "a"
+        } else {
+            name
+        }
+    };
+    let n = allowed(r.pick(NAMES));
+    let d = allowed(declared(r));
     // The name as it stands in the text of an `eval` in single quotes.
     let q = n.cow_replace("\\", "\\\\");
-    let inner = |r: &mut Rng| {
+    let code = |r: &mut Rng, strict: bool| {
         let mut s = String::new();
         if depth > 0 {
-            block(r, depth - 1, &mut s);
+            block(r, depth - 1, strict, &mut s);
         }
         s
     };
-    let s = match r.below(31) {
+    let inner = |r: &mut Rng| code(r, strict);
+    let kind = match r.below(33) {
+        // Neither `with` nor `delete` of a name parses in strict code.
+        18 | 24 if strict => 8,
+        kind => kind,
+    };
+    let s = match kind {
         0 | 1 => format!("var {d} = {k};"),
         2 => format!("{{ let {d} = {k}; {} }}", inner(r)),
         3 => format!(
@@ -306,7 +336,7 @@ fn statement(r: &mut Rng, depth: usize, out: &mut String) {
         ),
         17 => format!(
             "try {{ (function {d}() {{ 'use strict'; G(); {} try {{ {n} = 2 }} catch (e) {{ L.push(e.name); }} }})(); }} catch (e) {{ L.push(e.name); }}",
-            inner(r)
+            code(r, true)
         ),
         18 => format!("with ({{ '{d}': {k}, b: 5 }}) {{ {} }}", inner(r)),
         19 | 20 => {
@@ -351,7 +381,7 @@ fn statement(r: &mut Rng, depth: usize, out: &mut String) {
         ),
         27 => format!(
             "try {{ (class {{ static {{ {} F.push(eval('() => typeof {q}')); }} }}); }} catch (e) {{ L.push(e.name); }}",
-            inner(r)
+            code(r, true)
         ),
         28 => format!(
             "try {{ (function {d}() {{ {}; G(); F.push(eval('() => typeof {q}')); }})(); }} catch (e) {{ L.push(e.name); }}",
@@ -360,9 +390,27 @@ fn statement(r: &mut Rng, depth: usize, out: &mut String) {
         29 => format!(
             "try {{ ({{ [eval('typeof {q}')]() {{}} }}); L.push(Object.keys({{ set s(x) {{ eval('{q} = x'); }} }}).length); }} catch (e) {{ L.push(e.name); }}"
         ),
+        // A block function and `arguments` after its parameter has changed, in strict code.
+        30 => {
+            let (before, after, arguments) = STRICT_PLACES[r.below(STRICT_PLACES.len())];
+            let probe = if arguments {
+                format!("a = {k}; L.push(String(arguments[0]));")
+            } else {
+                String::new()
+            };
+            format!(
+                "try {{ {before}G(); {} {{ function g() {{}} }} L.push(typeof g); {probe}{after} }} catch (e) {{ L.push(e.name); }}",
+                code(r, true)
+            )
+        }
+        // The name of a function expression, written in strict code.
+        31 => format!(
+            "try {{ new (class {{ m() {{ (function {d}() {{ G(); {} try {{ {d} = {k}; }} catch (e) {{ L.push(e.name); }} }})(); }} }})().m(); }} catch (e) {{ L.push(e.name); }}",
+            code(r, true)
+        ),
         _ => format!(
             "try {{ (class {d} {{ static x = {n}; static m() {{ {} }} }}).m(); }} catch (e) {{ L.push(e.name); }}",
-            inner(r)
+            code(r, true)
         ),
     };
     out.push_str(&s);
@@ -373,8 +421,8 @@ fn program_case(r: &mut Rng) -> String {
     let mut s = String::from(
         "var L = [], F = [], C = 0; function G() { if (++C > 150) throw new RangeError('G'); }\n",
     );
-    block(r, 3, &mut s);
-    block(r, 3, &mut s);
+    block(r, 3, false, &mut s);
+    block(r, 3, false, &mut s);
     s.push_str("for (var i = 0; i < F.length && i < 60; i++) { try { L.push(String(F[i]())); } catch (e) { L.push(e.name); } }\nL.join('|');");
     s
 }

@@ -608,6 +608,7 @@ impl BindingEscapeAnalyzer<'_> {
 }
 
 struct BindingCollectorVisitor<'interner> {
+    /// Whether the code at this point is strict: the script, a function around it or a class.
     strict: bool,
     eval: bool,
     scope: Scope,
@@ -815,6 +816,8 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         &mut self,
         node: &'ast mut ClassDeclaration,
     ) -> ControlFlow<Self::BreakTy> {
+        // All parts of a class are strict mode code.
+        let old_strict = std::mem::replace(&mut self.strict, true);
         let mut name_scope = Scope::new(self.scope.clone(), false);
         let name = node.name().to_js_string(self.interner);
         name_scope.create_immutable_binding(name, true);
@@ -830,6 +833,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         }
         std::mem::swap(&mut self.scope, &mut name_scope);
         node.name_scope = name_scope;
+        self.strict = old_strict;
         ControlFlow::Continue(())
     }
 
@@ -837,6 +841,8 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         &mut self,
         node: &'ast mut ClassExpression,
     ) -> ControlFlow<Self::BreakTy> {
+        // All parts of a class are strict mode code.
+        let old_strict = std::mem::replace(&mut self.strict, true);
         let mut name_scope = None;
         if let Some(name) = node.name
             && node.name_scope.is_some()
@@ -861,6 +867,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
         if let Some(mut scope) = name_scope {
             std::mem::swap(&mut self.scope, &mut scope);
         }
+        self.strict = old_strict;
         ControlFlow::Continue(())
     }
 
@@ -1214,7 +1221,9 @@ impl BindingCollectorVisitor<'_> {
         strict: bool,
         arrow: bool,
     ) -> ControlFlow<&'static str> {
-        let strict = self.strict || strict;
+        let old_strict = self.strict;
+        let strict = old_strict || strict;
+        self.strict = strict;
         let old_arrow_depth = self.arrow_depth;
         self.arrow_depth = if arrow { old_arrow_depth + 1 } else { 0 };
 
@@ -1251,6 +1260,7 @@ impl BindingCollectorVisitor<'_> {
         *scopes = function_scopes;
 
         self.arrow_depth = old_arrow_depth;
+        self.strict = old_strict;
 
         ControlFlow::Continue(())
     }
