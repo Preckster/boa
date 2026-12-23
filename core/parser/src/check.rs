@@ -4034,7 +4034,11 @@ mod tests {
         }
         for size in 5..=40 {
             for place in 0..size {
-                names.push(format!("{}b{}", "a".repeat(place), "a".repeat(size - place - 1)));
+                names.push(format!(
+                    "{}b{}",
+                    "a".repeat(place),
+                    "a".repeat(size - place - 1)
+                ));
             }
             names.push("a".repeat(size));
         }
@@ -4071,7 +4075,11 @@ mod tests {
                         .iter()
                         .map(|digit| char::from(b'k' + *digit as u8))
                         .collect();
-                    text += &format!("{}{other}{} ", "a".repeat(place), "a".repeat(size - place - 3));
+                    text += &format!(
+                        "{}{other}{} ",
+                        "a".repeat(place),
+                        "a".repeat(size - place - 3)
+                    );
                 }
                 let mut checker = Checker::new(text.as_bytes());
                 while checker.at + 1 < text.len() {
@@ -4090,7 +4098,8 @@ mod tests {
     #[test]
     fn words_are_known_each_time() {
         use super::Word;
-        let mut checker = Checker::new(b"constructor let constructor constructo let lets #let instanceof");
+        let mut checker =
+            Checker::new(b"constructor let constructor constructo let lets #let instanceof");
         let words = [0; 8].map(|_| {
             checker.next();
             checker.t.word
