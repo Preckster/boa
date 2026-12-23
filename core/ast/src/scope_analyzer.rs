@@ -1972,9 +1972,11 @@ where
     // 3. For each element d of declarations, do
     for d in &declarations {
         // i. If IsConstantDeclaration of d is true, then
-        if let LexicallyScopedDeclaration::LexicalDeclaration(LexicalDeclaration::Const(d)) = d {
+        if let LexicallyScopedDeclaration::LexicalDeclaration(d) = d
+            && d.is_const()
+        {
             // a. For each element dn of the BoundNames of d, do
-            for dn in bound_names::<'_, VariableList>(d) {
+            for dn in bound_names::<'_, VariableList>(d.variable_list()) {
                 // 1. Perform ! env.CreateImmutableBinding(dn, true).
                 let dn = dn.to_js_string(interner);
                 scope.create_immutable_binding(dn, true);

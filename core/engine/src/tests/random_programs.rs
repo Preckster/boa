@@ -209,6 +209,42 @@ fn a_computed_method_name_sees_the_bindings_around_the_class() {
                 return new A().m;
             })() === 3
         "#}),
+        // A function inside of the name that has scopes of its own.
+        TestAction::assert(indoc! {r#"
+            (function () {
+                let k = 'm';
+                return (function () {
+                    let j = 'n';
+                    class A {
+                        [(function () { let z = k; return (() => z + j)(); })()]() { return 4; }
+                    }
+                    return new A().mn();
+                })();
+            })() === 4
+        "#}),
+    ]);
+}
+
+/// `using` and `await using` declare constants.
+#[test]
+fn a_name_of_using_cannot_be_written() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function refused(f) {
+                try { f(); return false; } catch (e) { return e instanceof TypeError; }
+            }
+            var done = false;
+        "#}),
+        TestAction::assert("refused(() => { { using x = null; x = 1; } })"),
+        TestAction::assert("refused(() => { { using x = null; (() => { x = 1; })(); } })"),
+        TestAction::assert("refused(() => { switch (0) { case 0: using x = null; x++; } })"),
+        TestAction::run(indoc! {r#"
+            (async () => {
+                { await using x = null; try { x = 1; } catch (e) { done = e instanceof TypeError; } }
+            })();
+        "#}),
+        TestAction::inspect_context(|context| context.run_jobs().unwrap()),
+        TestAction::assert("done"),
     ]);
 }
 
@@ -231,5 +267,37 @@ fn a_block_function_of_eval_that_is_not_reached() {
         TestAction::assert("alone() === 'undefined'"),
         TestAction::assert("after() === 'number'"),
         TestAction::assert("after() === 'number'"),
+    ]);
+}
+
+/// `continue` reaches a loop through every one of its labels.
+#[test]
+fn continue_reaches_a_loop_with_several_labels() {
+    // `n` ends a loop that starts again instead of going on.
+    run_test_actions([
+        TestAction::assert_eq(
+            "var n = 0; a: b: c: for (var i = 0; i < 3; i++) { if (++n > 9) break; continue a; } n",
+            3,
+        ),
+        TestAction::assert_eq(
+            "var n = 0; a: b: for (var i = 0; i < 3; i++) { for (;;) { if (++n > 9) break a; continue b; } } n",
+            3,
+        ),
+        TestAction::assert_eq(
+            "var n = 0; a: b: while (n < 3) { if (++n > 9) break; continue a; } n",
+            3,
+        ),
+        TestAction::assert_eq(
+            "var n = 0; a: b: do { if (++n > 9) break; continue a; } while (n < 3); n",
+            3,
+        ),
+        TestAction::assert_eq(
+            "var n = 0; a: b: for (var k in [1, 2, 3]) { if (++n > 9) break; continue a; } n",
+            3,
+        ),
+        TestAction::assert_eq(
+            "var n = 0; a: b: for (var v of [1, 2, 3]) { if (++n > 9) break; try { continue a; } finally {} } n",
+            3,
+        ),
     ]);
 }
