@@ -7,6 +7,7 @@ use boa_gc::{Finalize, Gc, Trace};
 use thin_vec::ThinVec;
 
 mod declarative;
+mod global_names;
 mod private;
 
 use self::declarative::ModuleEnvironment;
@@ -15,6 +16,7 @@ pub(crate) use self::{
         DeclarativeEnvironment, DeclarativeEnvironmentKind, FunctionEnvironment, FunctionSlots,
         LexicalEnvironment, ThisBindingStatus,
     },
+    global_names::{GlobalNameCache, GlobalNames},
     private::PrivateEnvironment,
 };
 
@@ -471,10 +473,10 @@ impl Context {
             return Ok(());
         }
 
-        let (global, min_index) = match locator.scope() {
-            BindingLocatorScope::GlobalObject | BindingLocatorScope::GlobalDeclarative => (true, 0),
-            BindingLocatorScope::Stack(_) if deleted_binding => (false, 0),
-            BindingLocatorScope::Stack(index) => (false, index),
+        let min_index = match locator.scope() {
+            BindingLocatorScope::GlobalObject | BindingLocatorScope::GlobalDeclarative => 0,
+            BindingLocatorScope::Stack(_) if deleted_binding => 0,
+            BindingLocatorScope::Stack(index) => index,
         };
         let max_index = self.vm.frame().environments.len() as u32;
 
@@ -532,15 +534,78 @@ impl Context {
             return Ok(());
         }
 
-        if global
-            && self.realm().environment().poisoned()
-            && let Some(b) = self.realm().scope().get_binding(locator.name())
-        {
-            locator.set_scope(b.scope());
-            locator.set_binding_index(b.binding_index());
+        Ok(())
+    }
+
+    /// Like [`Context::find_runtime_binding`], for the binding at `index` in the running code block. A
+    /// name that no scope had when the code was compiled is also looked up among the `let`, `const`
+    /// and `class` names that scripts have declared since.
+    #[inline]
+    pub(crate) fn find_runtime_name(
+        &mut self,
+        locator: &mut BindingLocator,
+        index: usize,
+    ) -> JsResult<()> {
+        self.find_runtime_binding(locator)?;
+        if locator.is_global() {
+            self.find_global_name(locator, index);
+        }
+        Ok(())
+    }
+
+    /// Points a locator of the global object to the global `let`, `const` or `class` of its name, if
+    /// one is declared by now. `index` is its place in the running code block, where the answer is kept.
+    #[inline]
+    fn find_global_name(&self, locator: &mut BindingLocator, index: usize) {
+        let frame = self.vm.frame();
+        let declared = frame.realm.global_names().declared();
+        if declared == 0 {
+            return;
         }
 
-        Ok(())
+        let find = || frame.realm.find_declared_name(locator.name());
+        let found = match frame.code_block.global_names.get(index) {
+            Some(cache) => cache.get_or_find(declared, find),
+            // A variable of an `eval` that was deleted: the compiler had found it.
+            None => find(),
+        };
+
+        if let Some(index) = found {
+            locator.set_scope(BindingLocatorScope::GlobalDeclarative);
+            locator.set_binding_index(index);
+        }
+    }
+
+    /// Points a locator of a global `let`, `const` or `class` whose script has been parsed but has not
+    /// run to the global object, and returns whether it was one.
+    pub(crate) fn skip_undeclared_name(&self, locator: &mut BindingLocator) -> bool {
+        let undeclared = locator.scope() == BindingLocatorScope::GlobalDeclarative
+            && !self
+                .vm
+                .frame()
+                .realm
+                .global_names()
+                .is_declared(locator.binding_index());
+        if undeclared {
+            locator.set_scope(BindingLocatorScope::GlobalObject);
+            locator.set_binding_index(0);
+        }
+        undeclared
+    }
+
+    /// Gets the value of a binding, or `None` if there is no such name or it is not initialized.
+    ///
+    /// The locator is corrected if it names a global binding that is not declared yet.
+    #[inline]
+    pub(crate) fn get_declared_binding(
+        &mut self,
+        locator: &mut BindingLocator,
+    ) -> JsResult<Option<JsValue>> {
+        let value = self.get_binding(locator)?;
+        if value.is_none() && self.skip_undeclared_name(locator) {
+            return self.get_binding(locator);
+        }
+        Ok(value)
     }
 
     /// Finds the object environment that contains the binding and returns the `this` value of the object environment.
