@@ -1,6 +1,9 @@
 //! Functions that are parsed when they are first called (topic `late-parse`, see `PRECK.md`).
 
-use crate::{Context, JsNativeErrorKind, Source, bytecompiler::COMPILED, js_string};
+use crate::{
+    Context, JsNativeErrorKind, JsValue, Script, Source, bytecompiler::COMPILED, js_string,
+    property::Attribute,
+};
 
 fn late_context() -> Context {
     let mut context = Context::default();
@@ -271,9 +274,11 @@ fn errors_come_when_the_script_is_parsed() {
 /// Boa's parser refuses some scripts that are right, and the check takes them. Without late functions the
 /// whole script fails; here the call does, each time, and the rest runs. When the parser takes this one,
 /// another one of `PARSER_REFUSES` in `boa_parser::check` has to stand here.
+const ONLY_THE_PARSER_REFUSES: &str = "switch (1) { case b => 1: let b; } return 2;";
+
 #[test]
 fn what_only_the_parser_refuses_fails_at_the_call() {
-    const BODY: &str = "let a = 1\n, b = 2; return b;";
+    const BODY: &str = ONLY_THE_PARSER_REFUSES;
     let script = format!("function f() {{ {BODY} }}");
     assert!(
         Context::default()
@@ -305,4 +310,98 @@ fn an_error_in_a_late_function_names_its_line() {
     let error = context.eval(Source::from_bytes(script)).unwrap_err();
     let text = error.to_string();
     assert!(text.contains(":6:"), "{text}");
+}
+
+/// The error of a late parse is one of the function's realm, like every other error of a call.
+#[test]
+fn the_error_at_the_call_belongs_to_the_realm_of_the_function() {
+    let mut context = late_context();
+    let other = context.create_realm().unwrap();
+    let old = context.enter_realm(other);
+    let script = format!(
+        "var bad = function () {{ {ONLY_THE_PARSER_REFUSES} }}; var S = SyntaxError; globalThis"
+    );
+    let global = context.eval(Source::from_bytes(&script)).unwrap();
+    context.enter_realm(old);
+    context
+        .register_global_property(js_string!("other"), global, Attribute::all())
+        .unwrap();
+    let script = "const seen = [];
+        for (const call of [() => other.bad(), () => new other.bad(), () => [1].map(other.bad)])
+            try { call(); seen.push('no error'); }
+            catch (e) { seen.push(e instanceof other.S, e instanceof SyntaxError); }
+        seen.join()";
+    let seen = context.eval(Source::from_bytes(script)).unwrap();
+    assert_eq!(
+        seen.to_string(&mut context).unwrap(),
+        js_string!("true,false,true,false,true,false")
+    );
+}
+
+/// A host parses a script long before it runs it (`defer`). Its names are in the scope then, and a function
+/// that is compiled in between must not see them. Once the script has run it does.
+#[test]
+fn a_late_function_and_a_script_that_is_parsed_and_has_not_run() {
+    const READ: &str = "try { return y.name || y; } catch (e) { return e.name; }";
+    let others = ["let y = 5", "const y = 5", "let a, b, c; class y {}; let d"];
+    let bodies = [
+        (
+            "return typeof y;",
+            "undefined",
+            ["number", "number", "function"],
+        ),
+        (
+            "return (() => { return typeof y; })();",
+            "undefined",
+            ["number", "number", "function"],
+        ),
+        (READ, "ReferenceError", ["5", "5", "y"]),
+        (
+            "'use strict'; try { y = 1; return y; } catch (e) { return e.name; }",
+            "ReferenceError",
+            ["1", "TypeError", "1"],
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (body, before, after) in bodies {
+        for (other, after) in others.iter().zip(after) {
+            // Called for the first time before the other script runs, or after it.
+            for early in [true, false] {
+                for late in [false, true] {
+                    let mut context = Context::default();
+                    context.set_late_functions(late);
+                    let first = format!("function g() {{ {body} }}");
+                    context.eval(Source::from_bytes(&first)).unwrap();
+                    let g = context
+                        .global_object()
+                        .get(js_string!("g"), &mut context)
+                        .unwrap();
+                    let g = g.as_callable().unwrap();
+                    let call = |context: &mut Context| {
+                        let value = g.call(&JsValue::undefined(), &[], context).unwrap();
+                        value.to_string(context).unwrap().to_std_string_escaped()
+                    };
+                    let script =
+                        Script::parse(Source::from_bytes(other), None, &mut context).unwrap();
+                    let mut seen = Vec::new();
+                    let mut wanted = Vec::new();
+                    if early {
+                        seen.push(call(&mut context));
+                        wanted.push(before);
+                    }
+                    script.evaluate(&mut context).unwrap();
+                    for _ in 0..2 {
+                        seen.push(call(&mut context));
+                        wanted.push(after);
+                    }
+                    if seen != wanted {
+                        wrong.push(format!(
+                            "{body} | {other} | late {late}: {seen:?}, not {wanted:?}"
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "WRONG:\n{}", wrong.join("\n"));
 }

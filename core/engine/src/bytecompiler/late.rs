@@ -4,7 +4,7 @@
 //! part of Boa 0.22.0.
 
 use super::FunctionCompiler;
-use crate::{Context, JsNativeError, JsResult, optimizer::Optimizer, vm::CodeBlock};
+use crate::{Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm, vm::CodeBlock};
 use boa_ast::{
     LinearPosition, LinearSpan,
     function::{FormalParameterList, LateBody},
@@ -40,14 +40,17 @@ thread_local! {
 
 impl LateFunction {
     /// The finished function. The first call makes it, for all function objects of this text. If that
-    /// fails nothing is kept, and the next call tries again.
-    pub(crate) fn compiled(&self, context: &mut Context) -> JsResult<Gc<CodeBlock>> {
+    /// fails nothing is kept, and the next call tries again. The error belongs to `realm`, the one of the
+    /// function and not of its caller.
+    pub(crate) fn compiled(&self, realm: &Realm, context: &mut Context) -> JsResult<Gc<CodeBlock>> {
         if let Some(code) = &*self.compiled.borrow() {
             return Ok(code.clone());
         }
-        let code = self
-            .compile(context)
-            .map_err(|reason| JsNativeError::syntax().with_message(reason))?;
+        let code = self.compile(context).map_err(|reason| {
+            JsNativeError::syntax()
+                .with_message(reason)
+                .with_realm(realm.clone())
+        })?;
         *self.compiled.borrow_mut() = Some(code.clone());
         #[cfg(test)]
         COMPILED.set(COMPILED.get() + 1);

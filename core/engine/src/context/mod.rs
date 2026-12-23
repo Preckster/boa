@@ -497,8 +497,19 @@ impl Context {
     }
 
     /// Sets whether the functions of the scripts that are parsed from now on are only checked, and
-    /// parsed and compiled when they are first called. It is off by default. What a script does is the
-    /// same with and without it; errors of the syntax come before the script runs in both cases.
+    /// parsed and compiled when they are first called. It is off by default.
+    ///
+    /// What a script does is the same with and without it, and errors of the syntax come before the
+    /// script runs in both cases, with two exceptions:
+    ///
+    /// - Boa's parser refuses some code that is right. Without this setting the whole script fails. With
+    ///   it, if the code is in a function that waits, each call of that function throws a `SyntaxError`,
+    ///   and the rest of the script runs.
+    /// - The compiler decides once whether a name is a `let`, `const` or `class` of the global scope or
+    ///   has to be looked up at each use, by the scripts that are parsed at that time. A function that
+    ///   waits is compiled later and can find a name that was not there when its script was compiled.
+    ///   Both ways give the value of the same variable, except where an assignment `x = f()` resolves
+    ///   `x` before `f` runs the script that declares it.
     #[inline]
     pub const fn set_late_functions(&mut self, late_functions: bool) {
         self.late_functions = late_functions;
