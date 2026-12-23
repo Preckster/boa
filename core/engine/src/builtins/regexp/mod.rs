@@ -1163,6 +1163,13 @@ impl RegExp {
         }
 
         // 13.b. Let inputIndex be the index into input of the character that was obtained from element lastIndex of S.
+        // NOTE: With fullUnicode, a lastIndex in the middle of a surrogate pair belongs to the
+        // character that starts one code unit before it. As in SpiderMonkey and V8, the match
+        // starts there. regress would start in the middle of the pair.
+        if full_unicode && is_inside_surrogate_pair(input, last_index) {
+            last_index -= 1;
+        }
+
         // 13.c. Let r be matcher(input, inputIndex).
         let r: Option<regress::Match> = match (full_unicode, input.as_str().variant()) {
             (true | false, JsStrVariant::Latin1(units)) => {
@@ -1638,8 +1645,8 @@ impl RegExp {
 
         // 9. If global is true, then
         let full_unicode = if global {
-            // a. If flags contains "u", let fullUnicode be true. Otherwise, let fullUnicode be false.
-            let full_unicode = flags.contains(b'u');
+            // a. If flags contains "u" or flags contains "v", let fullUnicode be true. Otherwise, let fullUnicode be false.
+            let full_unicode = flags.contains(b'u') || flags.contains(b'v');
 
             // b. Perform ? Set(rx, "lastIndex", +0𝔽, true).
             rx.set(js_string!("lastIndex"), 0, true, context)?;
@@ -1917,9 +1924,9 @@ impl RegExp {
         // 5. Let flags be ? ToString(? Get(rx, "flags")).
         let flags = rx.get(js_string!("flags"), context)?.to_string(context)?;
 
-        // 6. If flags contains "u", let unicodeMatching be true.
+        // 6. If flags contains "u" or flags contains "v", let unicodeMatching be true.
         // 7. Else, let unicodeMatching be false.
-        let unicode = flags.contains(b'u');
+        let unicode = flags.contains(b'u') || flags.contains(b'v');
 
         // 8. If flags contains "y", let newFlags be flags.
         // 9. Else, let newFlags be the string-concatenation of flags and "y".
@@ -2117,6 +2124,14 @@ impl RegExp {
 
         Ok(this.into())
     }
+}
+
+/// Whether the code units before `index` and at `index` are the two halves of one code point.
+fn is_inside_surrogate_pair(s: &JsString, index: u64) -> bool {
+    let index = index as usize;
+    index > 0
+        && matches!(s.code_unit_at(index - 1), Some(0xD800..=0xDBFF))
+        && matches!(s.code_unit_at(index), Some(0xDC00..=0xDFFF))
 }
 
 /// `22.2.5.2.3 AdvanceStringIndex ( S, index, unicode )`
