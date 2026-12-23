@@ -11,8 +11,9 @@ pub(crate) struct FunctionEnvironment {
     #[unsafe_ignore_trace]
     own_bindings: u32,
     /// Which bindings are deleted. Shorter than `bindings`, and mostly empty.
+    /// A slice and not a `Vec`, to keep this the size it was before `eval_scope`.
     #[unsafe_ignore_trace]
-    deleted_bindings: RefCell<Vec<bool>>,
+    deleted_bindings: RefCell<Box<[bool]>>,
     slots: FunctionSlots,
 
     // Safety: Nothing in `Scope` needs tracing.
@@ -114,7 +115,9 @@ impl FunctionEnvironment {
         bindings[index] = None;
         let mut deleted = self.deleted_bindings.borrow_mut();
         if deleted.len() <= index {
-            deleted.resize(index + 1, false);
+            let mut longer = std::mem::take(&mut *deleted).into_vec();
+            longer.resize(index + 1, false);
+            *deleted = longer.into_boxed_slice();
         }
         deleted[index] = true;
         true

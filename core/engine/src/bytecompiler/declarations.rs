@@ -984,6 +984,11 @@ impl ByteCompiler<'_> {
             }
         }
 
+        // The scope analysis counts `arguments` as a parameter name also where nothing reads the
+        // object, and the object is then not created.
+        #[cfg(feature = "annex-b")]
+        let arguments_is_a_parameter_name = arguments_object_needed;
+
         if arguments_object_needed {
             arguments_object_needed = scopes.arguments_object_accessed();
         }
@@ -1198,7 +1203,9 @@ impl ByteCompiler<'_> {
                 // ii. If replacing the FunctionDeclaration f with a VariableStatement that has F
                 //     as a BindingIdentifier would not produce any Early Errors
                 //     for func and parameterNames does not contain F, then
-                if !lexical_names.contains(&f) && !parameter_names.contains(&f) {
+                let is_parameter_name = parameter_names.contains(&f)
+                    || (f == arguments && arguments_is_a_parameter_name);
+                if !lexical_names.contains(&f) && !is_parameter_name {
                     // 1. NOTE: A var binding for F is only instantiated here if it is neither a
                     //    VarDeclaredName, the name of a formal parameter, or another FunctionDeclaration.
 

@@ -522,10 +522,19 @@ fn assert_each_gives(cases: &[(&str, &str)]) {
 fn a_var_of_eval_in_a_function_with_parameter_expressions() {
     assert_each_gives(&[
         // The body has the name already.
-        ("(function (a = 1) { var c = 5; eval('var c'); return c })()", "5"),
-        ("(function (a = 1) { var c = 5; eval('var c = 6'); return c })()", "6"),
+        (
+            "(function (a = 1) { var c = 5; eval('var c'); return c })()",
+            "5",
+        ),
+        (
+            "(function (a = 1) { var c = 5; eval('var c = 6'); return c })()",
+            "6",
+        ),
         // A parameter has it: the `var` is a new one of the body.
-        ("(function (a = 1, c = 7) { eval('var c'); return c })()", "undefined"),
+        (
+            "(function (a = 1, c = 7) { eval('var c'); return c })()",
+            "undefined",
+        ),
         (
             "(function (a = 1, c = 7, d = () => c) { eval('var c = 3'); return [c, d()] })()",
             "3,7",
@@ -548,9 +557,18 @@ fn a_var_of_eval_in_a_function_with_parameter_expressions() {
             "SyntaxError",
         ),
         // The new name: read, captured, deleted, and gone outside.
-        ("(function (a = 1) { eval('var c = 4'); return c })() + typeof c", "4undefined"),
-        ("(function (a = 1) { eval('var c = 2'); return () => c })()()", "2"),
-        ("(function (a = 1) { var f = () => c; eval('var c = 9'); return f() })()", "9"),
+        (
+            "(function (a = 1) { eval('var c = 4'); return c })() + typeof c",
+            "4undefined",
+        ),
+        (
+            "(function (a = 1) { eval('var c = 2'); return () => c })()()",
+            "2",
+        ),
+        (
+            "(function (a = 1) { var f = () => c; eval('var c = 9'); return f() })()",
+            "9",
+        ),
         (
             "(function (a = 1) { eval('var c = 2'); return [delete c, typeof c] })()",
             "true,undefined",
@@ -564,8 +582,14 @@ fn a_var_of_eval_in_a_function_with_parameter_expressions() {
             "2undefined",
         ),
         // Arrow function, generator and strict code.
-        ("((a = 1) => { var c = 5; eval('var c = 6'); return c })()", "6"),
-        ("((a = 1, c = 7) => { eval('var c'); return c })()", "undefined"),
+        (
+            "((a = 1) => { var c = 5; eval('var c = 6'); return c })()",
+            "6",
+        ),
+        (
+            "((a = 1, c = 7) => { eval('var c'); return c })()",
+            "undefined",
+        ),
         (
             "[...(function* (a = 1) { var c = 5; eval('var c = 6'); yield c; eval('var c = 8'); yield c })()]",
             "6,8",
@@ -650,7 +674,10 @@ fn a_function_in_a_block_with_parameter_expressions_stays_in_the_function() {
 #[test]
 fn a_function_called_arguments_in_a_block() {
     assert_each_gives(&[
-        ("(function (a) { { function arguments() {} } return a })(1)", "1"),
+        (
+            "(function (a) { { function arguments() {} } return a })(1)",
+            "1",
+        ),
         // A function that uses its arguments object keeps it: the block leaves it as it is, which
         // Test262 asks for (`annexB/language/function-code/block-decl-func-skip-arguments.js`).
         (
@@ -670,13 +697,27 @@ fn a_function_called_arguments_in_a_block() {
             "(function (a) { { function arguments() {} return typeof arguments } })(1)",
             "function",
         ),
-        ("(function (a = 1) { { function arguments() {} } return a })(2)", "2"),
+        (
+            "(function (a = 1) { { function arguments() {} } return a })(2)",
+            "2",
+        ),
+        (
+            "(function ({a}) { { function arguments() {} } return a })({a: 3})",
+            "3",
+        ),
+        (
+            "(function* (a = 1) { { function arguments() {} } yield a })().next().value",
+            "1",
+        ),
         // Arrow function, generator and strict code.
         (
             "(() => { var t = typeof arguments; { function arguments() {} } return t + typeof arguments })()",
             "undefinedfunction",
         ),
-        ("((a = 1) => { { function arguments() {} } return a })()", "1"),
+        (
+            "((a = 1) => { { function arguments() {} } return a })()",
+            "1",
+        ),
         (
             "(function () { (() => { { function arguments() {} } })(); return typeof arguments })()",
             "object",
@@ -730,11 +771,12 @@ fn a_computed_name_of_a_class_method_is_analysed() {
 #[test]
 fn a_var_of_eval_belongs_to_one_call() {
     // `f` runs `s` in a function between its `let x` and an arrow function that reads `x`.
-    const F: &str = "function f(s) { let x = 1; return (function () { eval(s); return (() => x)(); })(); }";
+    const F: &str =
+        "function f(s) { let x = 1; return (function () { eval(s); return (() => x)(); })(); }";
     let after = |calls: &str| format!("{F} {calls}");
     let cases = [
         (after("[f('var x = 2'), f(''), f('var x = 3'), f('')].join()"), "2,1,3,1"),
-        (after("f('function x() {}'); f('')"), "1"),
+        (after("f('function x() {}'); String(f(''))"), "1"),
         (
             "function f(s) { eval(s); return typeof y } [f('var y = 1'), f(''), typeof y].join()".into(),
             "number,undefined,undefined",
@@ -773,11 +815,9 @@ fn a_var_of_eval_belongs_to_one_call() {
             "1,1",
         ),
     ];
-    run_test_actions(
-        cases
-            .iter()
-            .map(|(script, expected)| TestAction::assert_eq(script.clone(), JsString::from(*expected))),
-    );
+    run_test_actions(cases.iter().map(|(script, expected)| {
+        TestAction::assert_eq(script.clone(), JsString::from(*expected))
+    }));
 }
 
 #[cfg(feature = "annex-b")]

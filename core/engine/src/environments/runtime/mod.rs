@@ -357,11 +357,7 @@ impl EnvironmentStack {
     /// # Panics
     ///
     /// Panics if there is no function environment around it.
-    pub(crate) fn push_parameter_var(
-        &mut self,
-        scope: Scope,
-        global: &Gc<DeclarativeEnvironment>,
-    ) {
+    pub(crate) fn push_parameter_var(&mut self, scope: Scope, global: &Gc<DeclarativeEnvironment>) {
         let (function, _) = self
             .outer_function_environment()
             .expect("parameter expressions belong to a function");
