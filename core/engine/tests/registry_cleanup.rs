@@ -3,11 +3,13 @@
 #![allow(unused_crate_dependencies)]
 
 use std::cell::RefCell;
+use std::path::Path;
 use std::rc::Rc;
 
 use boa_engine::context::ContextBuilder;
 use boa_engine::job::{FinalizationRegistryCleanupJob, Job, JobExecutor};
-use boa_engine::{Context, JsResult, Source};
+use boa_engine::vm::ActiveRunnable;
+use boa_engine::{Context, JsResult, JsValue, NativeFunction, Script, Source, js_string};
 
 /// Keeps the cleanup jobs, and runs nothing.
 #[derive(Default)]
@@ -92,6 +94,47 @@ fn a_job_is_ready_after_a_collection_and_comes_back_after_it_ran() {
     assert!(job.is_ready());
     job.run(context).expect("the callback does not throw");
     assert_eq!(eval(context, "log.join()"), "\"gone,kept\"");
+}
+
+#[test]
+fn what_the_callback_makes_belongs_to_the_script_that_made_the_registry() {
+    let (host, context) = &mut context();
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let log = Rc::clone(&seen);
+    // SAFETY: the closure captures only an `Rc` of strings, which the collector need not trace.
+    let probe = unsafe {
+        NativeFunction::from_closure(move |_, _, context| {
+            let path = context
+                .stack_trace()
+                .next()
+                .and_then(|frame| frame.script_or_module())
+                .and_then(ActiveRunnable::path)
+                .map(Path::to_path_buf);
+            log.borrow_mut().push(path);
+            Ok(JsValue::undefined())
+        })
+    };
+    context
+        .register_global_callable(js_string!("probe"), 0, probe)
+        .expect("`probe` is free");
+    Script::parse(
+        Source::from_bytes(
+            "var registry = new FinalizationRegistry(eval);
+             (() => registry.register({}, 'probe()'))();",
+        )
+        .with_path(Path::new("maker.js")),
+        None,
+        context,
+    )
+    .expect("the script parses")
+    .evaluate(context)
+    .expect("the script runs");
+
+    collect(context);
+    host.take()
+        .run(context)
+        .expect("the callback does not throw");
+    assert_eq!(*seen.borrow(), [Some("maker.js".into())]);
 }
 
 #[test]
