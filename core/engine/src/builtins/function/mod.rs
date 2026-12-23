@@ -1104,11 +1104,12 @@ pub(crate) fn function_call(
 
     let vm = &mut context.vm;
     let frame = vm.frames.last_mut().js_expect("frame must exist")?;
+    let spare = &mut vm.spare_environments;
     let global = frame.realm.environment();
     let mut last_env = 0;
 
     if has_binding_identifier {
-        let index = frame.environments.push_lexical(1, global);
+        let index = frame.environments.push_lexical(1, global, spare);
         frame.environments.put_lexical_value(
             BindingLocatorScope::Stack(index),
             0,
@@ -1129,6 +1130,7 @@ pub(crate) fn function_call(
             scope,
             FunctionSlots::new(this, function_object.clone(), None),
             global,
+            spare,
         );
     }
 
@@ -1242,9 +1244,9 @@ fn function_construct(
     let has_function_scope = context.vm.frame().code_block().has_function_scope();
 
     if has_binding_identifier {
-        let frame = context.vm.frame_mut();
+        let (frame, spare) = context.vm.frame_and_spare();
         let global = frame.realm.environment();
-        let index = frame.environments.push_lexical(1, global);
+        let index = frame.environments.push_lexical(1, global, spare);
         frame.environments.put_lexical_value(
             BindingLocatorScope::Stack(index),
             0,
@@ -1256,7 +1258,7 @@ fn function_construct(
 
     if has_function_scope {
         let scope = context.vm.frame().code_block().constant_scope(last_env);
-        let frame = context.vm.frame_mut();
+        let (frame, spare) = context.vm.frame_and_spare();
         let global = frame.realm.environment();
         frame.environments.push_function(
             scope,
@@ -1273,6 +1275,7 @@ fn function_construct(
                 ),
             ),
             global,
+            spare,
         );
     }
 

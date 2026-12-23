@@ -1,18 +1,19 @@
 use boa_ast::scope::Scope;
 use boa_gc::{Finalize, GcRefCell, Trace, custom_trace};
 use std::cell::RefCell;
+use thin_vec::ThinVec;
 
+use super::bindings::BindingList;
 use crate::{JsNativeError, JsObject, JsResult, JsValue, builtins::function::OrdinaryFunction};
 
 #[derive(Debug, Trace, Finalize)]
 pub(crate) struct FunctionEnvironment {
-    bindings: GcRefCell<Vec<Option<JsValue>>>,
     /// How many bindings the function itself has. Those after them came from an `eval` and can be deleted.
     #[unsafe_ignore_trace]
     own_bindings: u32,
-    /// Which bindings are deleted. Shorter than `bindings`, and mostly empty.
+    /// Which bindings are deleted. Shorter than the list of the values, and mostly empty.
     #[unsafe_ignore_trace]
-    deleted_bindings: RefCell<Vec<bool>>,
+    deleted_bindings: RefCell<ThinVec<bool>>,
     slots: FunctionSlots,
 
     // Safety: Nothing in `Scope` needs tracing.
@@ -24,8 +25,6 @@ impl FunctionEnvironment {
     /// Creates a new `FunctionEnvironment`.
     pub(crate) fn new(bindings_count: u32, slots: FunctionSlots, scope: Scope) -> Self {
         Self {
-            // Not `vec![None; n]`, which clones a value that it cannot know to be `None`.
-            bindings: GcRefCell::new((0..bindings_count).map(|_| None).collect()),
             own_bindings: bindings_count,
             deleted_bindings: RefCell::default(),
             slots,
@@ -41,34 +40,6 @@ impl FunctionEnvironment {
     /// Gets the compile time environment of this function environment.
     pub(crate) const fn compile(&self) -> &Scope {
         &self.scope
-    }
-
-    /// Gets the binding value from the environment by it's index.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the binding value is out of range or not initialized.
-    #[track_caller]
-    pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
-        self.bindings.borrow()[index as usize].clone()
-    }
-
-    /// Sets the binding value from the environment by index.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the binding value is out of range.
-    #[track_caller]
-    pub(crate) fn set(&self, index: u32, value: JsValue) {
-        self.bindings.borrow_mut()[index as usize] = Some(value);
-    }
-
-    pub(crate) fn extend_from_compile(&self) {
-        let compile_bindings_len = self.scope.num_bindings() as usize;
-        let mut bindings = self.bindings.borrow_mut();
-        if bindings.len() < compile_bindings_len {
-            bindings.resize(compile_bindings_len, None);
-        }
     }
 
     pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
@@ -87,20 +58,18 @@ impl FunctionEnvironment {
         }
     }
 
-    #[track_caller]
-    pub(crate) fn delete_binding(&self, index: u32) -> bool {
+    /// Deletes a binding that an `eval` added. `bindings` are the values of this environment.
+    pub(super) fn delete_binding(&self, index: u32, bindings: &BindingList) -> bool {
         if self.is_deleted_binding(index) {
             return true;
         }
 
-        let mut bindings = self.bindings.borrow_mut();
-        let own = index < self.own_bindings;
-        let index = index as usize;
-        if own || index >= bindings.len() {
+        if index < self.own_bindings || index as usize >= bindings.len() {
             return false;
         }
 
-        bindings[index] = None;
+        bindings.clear(index);
+        let index = index as usize;
         let mut deleted = self.deleted_bindings.borrow_mut();
         if deleted.len() <= index {
             deleted.resize(index + 1, false);
