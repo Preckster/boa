@@ -1265,7 +1265,7 @@ fn skipping_a_long_text_counts_all_of_it() {
     for target in [4095, 4096, 4097, 50_000, units.len() - 1, units.len()] {
         skip_like_steps(&units, 0, 0, target);
     }
-    skip_like_steps(&[0xA; 10_000], 0, 0, 9_999);
+    skip_like_steps(&vec![0xA; 10_000], 0, 0, 9_999);
     // More line ends than a `u16` can count.
-    skip_like_steps(&[0xA; 70_000], 0, 0, 69_999);
+    skip_like_steps(&vec![0xA; 70_000], 0, 0, 69_999);
 }
