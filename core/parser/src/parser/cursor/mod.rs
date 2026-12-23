@@ -150,7 +150,8 @@ where
     /// This function will panic if there is no further token in the cursor.
     #[track_caller]
     pub(super) fn advance(&mut self, interner: &mut Interner) {
-        self.next(interner)
+        self.buffered_lexer
+            .advance(interner)
             .expect("tried to advance cursor, but the buffer was empty");
     }
 
@@ -158,6 +159,8 @@ where
     /// This peeking **skips** line terminators.
     ///
     /// You can skip some tokens with the `skip_n` option.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(super) fn peek(
         &mut self,
         skip_n: usize,
@@ -170,6 +173,8 @@ where
     /// This peeking **does not skips** line terminators.
     ///
     /// You can skip some tokens with the `skip_n` option.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(super) fn peek_no_skip_line_term(
         &mut self,
         skip_n: usize,
@@ -338,7 +343,7 @@ where
     ) -> ParseResult<Option<bool>> {
         self.peek_no_skip_line_term(skip_n, interner)?
             .map_or(Ok(None), |t| {
-                Ok(Some(t.kind() == &TokenKind::LineTerminator))
+                Ok(Some(matches!(t.kind(), TokenKind::LineTerminator)))
             })
     }
 
