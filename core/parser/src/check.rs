@@ -3403,8 +3403,7 @@ mod tests {
 
     /// Right, and Boa's parser refuses them, but the check takes them. In a function that waits the error
     /// comes at the call. Without the check the whole script fails. No such script is known.
-    const PARSER_REFUSES: &[&str] = &[
-    ];
+    const PARSER_REFUSES: &[&str] = &[];
 
     /// Right, and Boa's parser refuses them. The check refuses them too.
     const NOT_TAKEN: &[&str] = &[

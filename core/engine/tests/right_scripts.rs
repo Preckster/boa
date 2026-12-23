@@ -337,6 +337,29 @@ fn a_slash_after_an_arrow_function_is_a_division() {
 }
 
 #[test]
+fn a_slash_after_yield_in_brackets_or_after_import_is_a_division() {
+    check_right(&[
+        (
+            "function* g() { r = (yield) / 2 } var i = g(); i.next(); i.next(8); r",
+            "4",
+        ),
+        (
+            "function* g() { var b; r = (b = yield) / 2 } var i = g(); i.next(); i.next(10); r",
+            "5",
+        ),
+        (
+            "var a = { k: 12 }, b = 2; function* g() { r = a[yield] / b } var i = g(); i.next(); i.next('k'); r",
+            "6",
+        ),
+        (
+            "function* g() { r = new (yield) / 2 } var i = g(); i.next(); i.next(function () {}); r",
+            "NaN",
+        ),
+        ("import(() => {}) / 1", "NaN"),
+    ]);
+}
+
+#[test]
 fn a_slash_that_starts_a_regular_expression_stays_one() {
     check_right(&[
         ("x = () => {}\n/a/.source", "a"),
@@ -408,6 +431,14 @@ fn a_call_of_a_function_named_async() {
         ("var f = async => 27; f()", "27"),
         ("var f = async=>()=>async; f(28)()", "28"),
         ("var f = async async => { r = async }; f(29)", "29"),
+        // A `/` after the name `async` where it does not start a statement.
+        ("var async = 8; var x = async / 2 / 1; x", "4"),
+        ("var async = 8; var x = 1 + async / 2 / 1; x", "5"),
+        // Written with an escape, `async` starts no arrow function.
+        (
+            "function async(a) { return a } var b = 31; \\u0061sync(b)",
+            "31",
+        ),
     ]);
 }
 
@@ -469,6 +500,14 @@ fn names_in_class_bodies_and_cases() {
         ),
         (
             "class A { 'arguments' = () => {} } new A().arguments.name",
+            "arguments",
+        ),
+        (
+            "class A { arguments = async () => {} } new A().arguments.name",
+            "arguments",
+        ),
+        (
+            "class A { arguments = class {} } new A().arguments.name",
             "arguments",
         ),
         (

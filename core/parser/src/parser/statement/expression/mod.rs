@@ -1,6 +1,6 @@
 use crate::{
     Error,
-    lexer::{InputElement, TokenKind},
+    lexer::TokenKind,
     parser::{
         AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser, expression::Expression,
     },
@@ -57,7 +57,6 @@ where
                 ));
             }
             TokenKind::Keyword((Keyword::Async, false)) => {
-                cursor.set_goal(InputElement::Div);
                 let skip_n = if cursor.peek_is_line_terminator(0, interner).or_abrupt()? {
                     2
                 } else {

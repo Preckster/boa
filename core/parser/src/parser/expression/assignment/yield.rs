@@ -9,7 +9,7 @@
 
 use super::AssignmentExpression;
 use crate::{
-    lexer::{InputElement, TokenKind},
+    lexer::TokenKind,
     parser::{AllowAwait, AllowIn, OrAbrupt, ParseResult, TokenParser, cursor::Cursor},
     source::ReadChar,
 };
@@ -59,8 +59,6 @@ where
             )?
             .span();
 
-        // A `/` after `yield` starts a regular expression.
-        cursor.set_goal(InputElement::RegExp);
         if matches!(
             cursor.peek_is_line_terminator(0, interner)?,
             Some(true) | None
