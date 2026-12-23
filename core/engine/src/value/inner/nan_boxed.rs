@@ -373,26 +373,17 @@ unsafe impl Trace for NanBoxedValue {
 }
 
 impl Clone for NanBoxedValue {
+    // Most values that are copied are objects, or numbers, booleans and `undefined`. The rest is a function of
+    // its own, so that this one is small in its callers.
     #[inline(always)]
     fn clone(&self) -> Self {
-        // This way of inlining ensures the compiler
-        // knows it can convert the match into a
-        // jump table.
-        match self.value() & bits::MASK_KIND {
-            bits::MASK_OBJECT => unsafe {
-                mem::forget((*self.as_object_unchecked()).clone());
-            },
-            bits::MASK_STRING => unsafe {
-                mem::forget((*self.as_string_unchecked()).clone());
-            },
-            bits::MASK_SYMBOL => unsafe {
-                mem::forget((*self.as_symbol_unchecked()).clone());
-            },
-            bits::MASK_BIGINT => unsafe {
-                mem::forget((*self.as_bigint_unchecked()).clone());
-            },
-            _ => {
-                // Rest of the variants don't need additional handling.
+        let value = self.value();
+        if bits::is_pointer(value) {
+            if value & bits::MASK_KIND == bits::MASK_OBJECT {
+                // SAFETY: The kind says that this is an object.
+                unsafe { mem::forget((*self.as_object_unchecked()).clone()) };
+            } else {
+                self.count_reference();
             }
         }
 
@@ -400,6 +391,22 @@ impl Clone for NanBoxedValue {
             #[cfg(target_pointer_width = "32")]
             half: self.half,
             ptr: self.ptr,
+        }
+    }
+}
+
+impl NanBoxedValue {
+    /// Counts one more reference to the string, symbol or bigint that the value points to.
+    #[inline(never)]
+    fn count_reference(&self) {
+        // SAFETY: The kind says what the pointer is.
+        unsafe {
+            match self.value() & bits::MASK_KIND {
+                bits::MASK_STRING => mem::forget((*self.as_string_unchecked()).clone()),
+                bits::MASK_SYMBOL => mem::forget((*self.as_symbol_unchecked()).clone()),
+                bits::MASK_BIGINT => mem::forget((*self.as_bigint_unchecked()).clone()),
+                _ => {}
+            }
         }
     }
 }
