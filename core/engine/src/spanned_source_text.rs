@@ -74,6 +74,14 @@ impl SpannedSourceText {
         }
     }
 
+    /// Another part of the same [`SourceText`].
+    pub(crate) fn with_span(&self, span: LinearSpan) -> Self {
+        Self {
+            source_text: self.source_text.clone(),
+            span: Some(span),
+        }
+    }
+
     /// Returns the [`SourceText`].
     #[must_use]
     pub(crate) fn source_text(&self) -> SourceText {

@@ -385,6 +385,9 @@ enum Kind {
     Expression,
     /// A program about names (bindings, `eval`, `with`, closures, classes). It is run.
     Program,
+    /// The same programs, each run twice with and twice without `Context::set_late_functions`: both
+    /// give the same. The second time the functions are parsed already.
+    Late,
 }
 
 impl Kind {
@@ -392,7 +395,7 @@ impl Kind {
         let r = &mut Rng::new(seed);
         match self {
             Self::Expression => expression_case(r),
-            Self::Program => program_case(r),
+            Self::Program | Self::Late => program_case(r),
         }
     }
 
@@ -400,6 +403,7 @@ impl Kind {
         match self {
             Self::Expression => "expressions",
             Self::Program => "programs",
+            Self::Late => "late",
         }
     }
 }
@@ -412,20 +416,27 @@ fn parse(source: &str) -> String {
     }
 }
 
-fn run(source: &str) -> String {
+fn run(source: &str, late: bool, times: usize) -> String {
     let context = &mut Context::default();
+    context.set_late_functions(late);
     context.runtime_limits_mut().set_loop_iteration_limit(5000);
     context.runtime_limits_mut().set_recursion_limit(80);
     let script = match Script::parse(Source::from_bytes(source), None, context) {
         Ok(script) => script,
         Err(e) => return format!("syntax {e}"),
     };
-    match script.evaluate(context) {
-        Ok(value) => format!("ran {}", value.display()),
-        // Some panics are caught inside the engine and come out as an error.
-        Err(e) if matches!(e.as_engine(), Some(EngineError::Panic(_))) => format!("PANIC {e}"),
-        Err(e) => format!("threw {e}"),
+    let mut all = Vec::new();
+    for _ in 0..times {
+        all.push(match script.evaluate(context) {
+            Ok(value) => format!("ran {}", value.display()),
+            // Some panics are caught inside the engine and come out as an error.
+            Err(e) if matches!(e.as_engine(), Some(EngineError::Panic(_))) => {
+                return format!("PANIC {e}");
+            }
+            Err(e) => format!("threw {e}"),
+        });
     }
+    all.join(" then ")
 }
 
 thread_local! {
@@ -436,7 +447,15 @@ thread_local! {
 fn outcome(kind: Kind, source: &str) -> String {
     catch_unwind(AssertUnwindSafe(|| match kind {
         Kind::Expression => parse(source),
-        Kind::Program => run(source),
+        Kind::Program => run(source, false, 1),
+        Kind::Late => {
+            let (now, late) = (run(source, false, 2), run(source, true, 2));
+            if now == late {
+                late
+            } else {
+                format!("PANIC not the same with late functions: {late}, without: {now}")
+            }
+        }
     }))
     .unwrap_or_else(|_| format!("PANIC {}", PANIC.take()))
     .cow_replace("\n", "\\n")
@@ -486,7 +505,7 @@ fn panics(kind: Kind, all: &[(u64, String)]) -> (usize, String) {
 
 #[test]
 fn random_scripts_do_not_panic() {
-    for kind in [Kind::Expression, Kind::Program] {
+    for kind in [Kind::Expression, Kind::Program, Kind::Late] {
         let all = outcomes(kind, 0, 3000, 4);
         let (count, text) = panics(kind, &all);
         assert_eq!(count, 0, "{text}");
@@ -513,7 +532,7 @@ fn random_scripts_long() {
     let out = std::env::var_os("RANDOM_OUT").map(std::path::PathBuf::from);
 
     let mut failed = 0;
-    for kind in [Kind::Expression, Kind::Program] {
+    for kind in [Kind::Expression, Kind::Program, Kind::Late] {
         if let Ok(seed) = std::env::var("RANDOM_SHOW") {
             let source = kind.script(seed.parse().expect("a number"));
             println!(

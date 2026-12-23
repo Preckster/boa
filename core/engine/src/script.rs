@@ -9,6 +9,7 @@
 //! [script]: https://tc39.es/ecma262/#sec-script-records
 
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
@@ -16,7 +17,7 @@ use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source, source::ReadChar};
 
 use crate::{
-    Context, HostDefined, JsResult, JsString, JsValue, Module, SpannedSourceText,
+    Context, HostDefined, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
     bytecompiler::{ByteCompiler, global_declaration_instantiation_context},
     environments::EnvironmentStack,
     js_string,
@@ -90,7 +91,26 @@ impl Script {
         context: &mut Context,
     ) -> JsResult<Self> {
         let path = src.path().map(Path::to_path_buf);
-        let mut parser = Parser::new(src);
+        if !context.late_functions() {
+            return Self::parse_with(Parser::new(src), path, realm, context);
+        }
+        let units = src
+            .into_code_units()
+            .map_err(|error| JsNativeError::syntax().with_message(error.to_string()))?;
+        let mut parser = Parser::new(Source::from_utf16(&units));
+        // Without a table the parser reads every function now.
+        if let Some(functions) = boa_parser::check::functions(&units, context.is_strict(), 0) {
+            parser.set_functions(Rc::new(functions));
+        }
+        Self::parse_with(parser, path, realm, context)
+    }
+
+    fn parse_with<R: ReadChar>(
+        mut parser: Parser<'_, R>,
+        path: Option<PathBuf>,
+        realm: Option<Realm>,
+        context: &mut Context,
+    ) -> JsResult<Self> {
         parser.set_identifier(context.next_parser_identifier());
         if context.is_strict() {
             parser.set_strict();

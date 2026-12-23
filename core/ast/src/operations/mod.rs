@@ -24,7 +24,8 @@ use crate::{
         ArrowFunction, AsyncArrowFunction, AsyncFunctionDeclaration, AsyncFunctionExpression,
         AsyncGeneratorDeclaration, AsyncGeneratorExpression, ClassDeclaration, ClassElement,
         ClassElementName, ClassExpression, FormalParameterList, FunctionBody, FunctionDeclaration,
-        FunctionExpression, GeneratorDeclaration, GeneratorExpression, PrivateFieldDefinition,
+        FunctionExpression, GeneratorDeclaration, GeneratorExpression, LateFlags,
+        PrivateFieldDefinition,
     },
     statement::{
         LabelledItem, With,
@@ -340,6 +341,26 @@ where
                 return ControlFlow::Break(());
             }
             ControlFlow::Continue(())
+        }
+
+        fn visit_function_body(&mut self, node: &'ast FunctionBody) -> ControlFlow<Self::BreakTy> {
+            let Some(late) = node.late() else {
+                return node.visit_with(self);
+            };
+            let wanted = match self.0 {
+                ContainsSymbol::This => LateFlags::THIS,
+                ContainsSymbol::NewTarget => LateFlags::NEW_TARGET,
+                ContainsSymbol::SuperProperty => LateFlags::SUPER_PROPERTY,
+                ContainsSymbol::SuperCall => LateFlags::SUPER_CALL,
+                ContainsSymbol::Super => LateFlags::SUPER_PROPERTY | LateFlags::SUPER_CALL,
+                ContainsSymbol::DirectEval => LateFlags::EVAL,
+                _ => LateFlags::empty(),
+            };
+            if late.function().flags.intersects(wanted) {
+                ControlFlow::Break(())
+            } else {
+                ControlFlow::Continue(())
+            }
         }
     }
 
