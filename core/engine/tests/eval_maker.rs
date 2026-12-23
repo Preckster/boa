@@ -97,6 +97,19 @@ fn a_function_keeps_its_maker_when_another_script_calls_it() {
 }
 
 #[test]
+fn a_function_that_is_compiled_at_its_first_call_keeps_its_script() {
+    let (mut context, seen) = context_with_probe();
+    context.set_late_functions(true);
+    run(
+        &mut context,
+        "maker.js",
+        "function f() { probe(); eval('probe()'); new Function('probe()')(); }",
+    );
+    run(&mut context, "page.js", "f();");
+    assert_eq!(seen.take(), all("maker.js", 3));
+}
+
+#[test]
 fn a_function_that_is_the_job_keeps_its_maker() {
     for make in [
         "Promise.resolve().then(new Function('probe()'));",
