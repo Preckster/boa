@@ -98,9 +98,7 @@ fn a_write_from_an_object_below_is_not_cached_for_that_object() {
 fn a_setter_runs_while_the_object_is_borrowed() {
     let context = &mut Context::default();
     let object = context
-        .eval(Source::from_bytes(
-            "var n = 0; ({ set a(v) { n += v; } })",
-        ))
+        .eval(Source::from_bytes("var n = 0; ({ set a(v) { n += v; } })"))
         .expect("the script is right")
         .as_object()
         .expect("it ends with an object");
