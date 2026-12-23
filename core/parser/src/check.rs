@@ -4131,6 +4131,10 @@ mod tests {
         }
         assert!(checker.steps > text.len() * 2 + 1000);
         assert!(checker.script().is_err());
+        // Names of one size with one key are still different names.
+        let mut checker = Checker::new(b"abcdefghijkl");
+        assert_ne!(checker.intern(7, 0, 9, false), checker.intern(7, 1, 9, false));
+        assert_eq!(checker.names.len(), 2);
         // The same where every name has an escape.
         let text = "\\u0061;".repeat(2000);
         let mut checker = Checker::new(text.as_bytes());
