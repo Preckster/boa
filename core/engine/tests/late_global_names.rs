@@ -404,21 +404,62 @@ fn a_write_to_a_const_before_its_declaration_is_a_reference_error() {
 /// Assignments that were begun before the declaration keep the place that the name had then.
 #[test]
 fn an_assignment_resolves_its_name_before_the_right_side() {
-    let context = &mut Context::default();
-    run("globalThis.g = value => { y = value() }; 0", context);
-    let other = parse("let y = 5", context);
-    context
-        .register_global_callable(
-            js_string!("declare"),
-            0,
-            boa_engine::NativeFunction::from_copy_closure_with_captures(
-                |_, _, other: &Script, context| other.evaluate(context),
-                other,
-            ),
-        )
-        .expect("the function is registered");
-    assert_eq!(run("g(() => { declare(); return 3 }); 0", context), "0");
-    assert_eq!(run("[y, globalThis.y].join()", context), r#""5,3""#);
+    let mut rows = Vec::new();
+    for (order, expected) in [
+        (Order::After, r#""5,3""#),
+        (Order::ParsedTogether, r#""5,3""#),
+        // A known limit: the compiler found the name, and then it is resolved after the right side. The
+        // specification says "5,3" here too. It takes a right side that runs a script which was parsed
+        // before `g` was compiled.
+        (Order::ParsedBefore, r#""3,""#),
+    ] {
+        // Whether another name is declared by then makes no difference.
+        for first in ["0", "let unrelated"] {
+            let context = &mut Context::default();
+            run(first, context);
+            let other = make_g("y = arguments[0]()", "let y = 5", order, context);
+            context
+                .register_global_callable(
+                    js_string!("declare"),
+                    0,
+                    boa_engine::NativeFunction::from_copy_closure_with_captures(
+                        |_, _, other: &Script, context| other.evaluate(context),
+                        other,
+                    ),
+                )
+                .expect("the function is registered");
+            run("g(() => { declare(); return 3 })", context);
+            rows.push((
+                format!("{order:?} after {first}"),
+                run("[y, globalThis.y].join()", context),
+                expected.to_string(),
+            ));
+        }
+    }
+    check(rows);
+}
+
+/// A name that is only parsed is not there either when other names are declared.
+#[test]
+fn a_parsed_name_is_not_there_while_another_one_is_declared() {
+    let mut rows = Vec::new();
+    for order in ORDERS {
+        let context = &mut Context::default();
+        let other = make_g("return y", "let y = 5", order, context);
+        for (text, expected) in [
+            ("let unrelated = 1; g()", "ReferenceError"),
+            ("globalThis.y = 1; g() + g()", "2"),
+        ] {
+            rows.push((
+                format!("{order:?} {text}"),
+                run(text, context),
+                expected.to_string(),
+            ));
+        }
+        other.evaluate(context).expect("the declaration");
+        rows.push((format!("{order:?} after"), run("g()", context), "5".into()));
+    }
+    check(rows);
 }
 
 /// The variable of a `for` loop that has no declaration of its own is written like in an assignment.
