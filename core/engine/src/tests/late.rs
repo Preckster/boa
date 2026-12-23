@@ -268,6 +268,36 @@ fn errors_come_when_the_script_is_parsed() {
     assert!(wrong.is_empty(), "WRONG:\n{}", wrong.join("\n"));
 }
 
+/// Boa's parser refuses some scripts that are right, and the check takes them. Without late functions the
+/// whole script fails; here the call does, each time, and the rest runs. When the parser takes this one,
+/// another one of `PARSER_REFUSES` in `boa_parser::check` has to stand here.
+#[test]
+fn what_only_the_parser_refuses_fails_at_the_call() {
+    const BODY: &str = "let a = 1\n, b = 2; return b;";
+    let script = format!("function f() {{ {BODY} }}");
+    assert!(
+        Context::default()
+            .eval(Source::from_bytes(&script))
+            .is_err(),
+        "the parser takes it now"
+    );
+    all_true(&[&format!(
+        "let seen = [];
+         function f() {{ {BODY} }}
+         const o = {{ m() {{ {BODY} }} }};
+         function* g() {{ {BODY} }}
+         function right() {{ return 'right'; }}
+         function around() {{ try {{ f(); }} finally {{ seen.push('finally'); }} }}
+         for (const call of [f, f, () => new f(), () => o.m(), g, around])
+             try {{ call(); seen.push('no error'); }}
+             catch (e) {{ seen.push(e instanceof SyntaxError); }}
+         const message = () => {{ try {{ f(); }} catch (e) {{ return e.message; }} }};
+         seen.push(right(), typeof f, f.length, message() === message());
+         seen.join() === 'true,true,true,true,true,finally,true,right,function,0,true'
+             || seen.join()"
+    )]);
+}
+
 #[test]
 fn an_error_in_a_late_function_names_its_line() {
     let mut context = late_context();

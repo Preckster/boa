@@ -45,11 +45,9 @@ impl LateFunction {
         if let Some(code) = &*self.compiled.borrow() {
             return Ok(code.clone());
         }
-        let code = self.compile(context).map_err(|reason| {
-            // The check of the script took this function for right.
-            debug_assert!(false, "a function that was checked is wrong: {reason}");
-            JsNativeError::syntax().with_message(reason)
-        })?;
+        let code = self
+            .compile(context)
+            .map_err(|reason| JsNativeError::syntax().with_message(reason))?;
         *self.compiled.borrow_mut() = Some(code.clone());
         #[cfg(test)]
         COMPILED.set(COMPILED.get() + 1);
@@ -67,13 +65,19 @@ impl LateFunction {
 
         let mut parser = Parser::new(Source::from_utf16(text));
         parser.set_identifier(context.next_parser_identifier());
+        // The check took the function for right, and it is. An error means that the parser refuses
+        // something that is right (the list `PARSER_REFUSES` in `boa_parser::check`).
         let mut body = parser
             .parse_late_body(&self.body, context.interner_mut())
             .map_err(|error| error.to_string())?;
         let mut parameters = self.parameters.clone();
-        let (scopes, name_scope) =
-            self.body
-                .analyze_scope(&mut parameters, &mut body, context.interner())?;
+        let (scopes, name_scope) = self
+            .body
+            .analyze_scope(&mut parameters, &mut body, context.interner())
+            .inspect_err(|reason| {
+                // Here it is the check that missed something.
+                debug_assert!(false, "a name of a function was not listed: {reason}");
+            })?;
         if !context.optimizer_options().is_empty() {
             Optimizer::new(context).apply(body.statement_list_mut());
         }
