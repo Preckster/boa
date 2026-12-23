@@ -7,11 +7,13 @@ use crate::{JsNativeError, JsObject, JsResult, JsValue, builtins::function::Ordi
 #[derive(Debug, Trace, Finalize)]
 pub(crate) struct FunctionEnvironment {
     bindings: GcRefCell<Vec<Option<JsValue>>>,
+    /// How many bindings the function itself has. Those after them came from an `eval` and can be deleted.
     #[unsafe_ignore_trace]
-    deletable_bindings: RefCell<Vec<bool>>,
+    own_bindings: u32,
+    /// Which bindings are deleted. Shorter than `bindings`, and mostly empty.
     #[unsafe_ignore_trace]
     deleted_bindings: RefCell<Vec<bool>>,
-    slots: Box<FunctionSlots>,
+    slots: FunctionSlots,
 
     // Safety: Nothing in `Scope` needs tracing.
     #[unsafe_ignore_trace]
@@ -23,9 +25,9 @@ impl FunctionEnvironment {
     pub(crate) fn new(bindings_count: u32, slots: FunctionSlots, scope: Scope) -> Self {
         Self {
             bindings: GcRefCell::new(vec![None; bindings_count as usize]),
-            deletable_bindings: RefCell::new(vec![false; bindings_count as usize]),
-            deleted_bindings: RefCell::new(vec![false; bindings_count as usize]),
-            slots: Box::new(slots),
+            own_bindings: bindings_count,
+            deleted_bindings: RefCell::default(),
+            slots,
             scope,
         }
     }
@@ -63,21 +65,9 @@ impl FunctionEnvironment {
     pub(crate) fn extend_from_compile(&self) {
         let compile_bindings_len = self.scope.num_bindings() as usize;
         let mut bindings = self.bindings.borrow_mut();
-        let bindings_len = bindings.len();
-
-        if compile_bindings_len <= bindings_len {
-            return;
+        if bindings.len() < compile_bindings_len {
+            bindings.resize(compile_bindings_len, None);
         }
-
-        bindings.resize(compile_bindings_len, None);
-
-        let mut deletable_bindings = self.deletable_bindings.borrow_mut();
-        deletable_bindings.resize(compile_bindings_len, false);
-        deletable_bindings[bindings_len..].fill(true);
-
-        self.deleted_bindings
-            .borrow_mut()
-            .resize(compile_bindings_len, false);
     }
 
     pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
@@ -98,30 +88,23 @@ impl FunctionEnvironment {
 
     #[track_caller]
     pub(crate) fn delete_binding(&self, index: u32) -> bool {
-        let index = index as usize;
-
-        if self
-            .deleted_bindings
-            .borrow()
-            .get(index)
-            .copied()
-            .unwrap_or_default()
-        {
+        if self.is_deleted_binding(index) {
             return true;
         }
 
-        if !self
-            .deletable_bindings
-            .borrow()
-            .get(index)
-            .copied()
-            .unwrap_or_default()
-        {
+        let mut bindings = self.bindings.borrow_mut();
+        let own = index < self.own_bindings;
+        let index = index as usize;
+        if own || index >= bindings.len() {
             return false;
         }
 
-        self.bindings.borrow_mut()[index] = None;
-        self.deleted_bindings.borrow_mut()[index] = true;
+        bindings[index] = None;
+        let mut deleted = self.deleted_bindings.borrow_mut();
+        if deleted.len() <= index {
+            deleted.resize(index + 1, false);
+        }
+        deleted[index] = true;
         true
     }
 
