@@ -1144,7 +1144,7 @@ impl<'a> Checker<'a> {
             .parse()
             .ok()?;
         let pattern: Vec<u32> = pattern_text.chars().map(u32::from).collect();
-        let parse_flags = flags.into();
+        let parse_flags = flags.for_check();
         crate::lexer::regex_stack::with_stack_for(&pattern, || {
             regress::backends::try_parse(pattern.iter().copied(), parse_flags)
                 .map(drop)
