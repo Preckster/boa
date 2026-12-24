@@ -919,6 +919,12 @@ pub(crate) fn ordinary_set(
         }
     }
     let obj = holder.as_ref().unwrap_or(obj);
+    // The write can come from an object below this one, through this loop or through another object's
+    // `[[Set]]`; the slot is not one of that object's shape then. Read before the mark is removed below.
+    let from_below = context
+        .slot()
+        .attributes
+        .contains(SlotAttributes::PROTOTYPE);
 
     // c. Else,
     let own_desc = if let Some(desc) = own_desc {
@@ -955,10 +961,10 @@ pub(crate) fn ordinary_set(
         let obj_is_receiver = JsObject::equals(obj, &receiver);
 
         // NOTE(HaledOdat): If the object and receiver are not the same then it's not inline cacheable for now.
-        context
-            .slot()
-            .attributes
-            .set(SlotAttributes::NOT_CACHEABLE, !obj_is_receiver);
+        context.slot().attributes.set(
+            SlotAttributes::NOT_CACHEABLE,
+            !obj_is_receiver || from_below,
+        );
 
         // The `length` of an array is a data property in the shape, but setting it truncates the
         // elements: a cached write of the slot would skip that, so it is never cached.
