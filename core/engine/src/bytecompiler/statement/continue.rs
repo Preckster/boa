@@ -58,7 +58,7 @@ impl ByteCompiler<'_> {
             || self.jump_info[..index]
                 .iter()
                 .rev()
-                .take_while(|info| info.is_labelled())
+                .take_while(|info| info.is_labelled() || info.disposal)
                 .any(|info| info.label() == Some(label))
     }
 }

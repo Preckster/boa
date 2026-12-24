@@ -358,11 +358,14 @@ fn a_setter_through_super_is_cached() -> JsResult<()> {
     let function = context.eval(Source::from_bytes(
         "({ __proto__: { set x(v) {} }, m(v) { super.x = v; } }).m",
     ))?;
-    let (function, code) = get_codeblock(&function).unwrap();
+    let method = function.as_object().unwrap();
     let this: JsValue = ObjectInitializer::new(context).build().into();
 
-    function.call(&this, &[1.into()], context)?;
-    function.call(&this, &[2.into()], context)?;
+    method.call(&this, &[1.into()], context)?;
+    method.call(&this, &[2.into()], context)?;
+
+    // The method is compiled at its first call, so its code is taken only now.
+    let (_, code) = get_codeblock(&function).unwrap();
 
     // The second call finds the setter of the first, and adds no entry of its own.
     assert_eq!(code.ic.len(), 1);

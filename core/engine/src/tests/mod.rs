@@ -30,6 +30,7 @@ mod stack_height;
 mod stacks_after_errors;
 mod super_write;
 mod to_string;
+mod using_in_for;
 
 use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};
 
