@@ -962,6 +962,57 @@ fn a_var_that_only_an_earlier_call_declared_does_not_hide_a_name() {
 }
 
 #[test]
+fn a_var_that_only_an_earlier_call_declared_does_not_hide_a_global_let_of_another_script() {
+    run_test_actions([
+        TestAction::run("let x = 'global'; let y = 'global'; const z = 'global'"),
+        // Read.
+        TestAction::assert_eq(
+            "var R = []; function f() { R.push(eval('x')); eval('var x') } f(); f(); R.join()",
+            js_str!("global,global"),
+        ),
+        // Written.
+        TestAction::assert_eq(
+            "function g(s) { eval(s); return eval('y = y + 1') } g('var y = 1'); g(''); y",
+            js_str!("global1"),
+        ),
+        // A `const` is not written.
+        TestAction::assert_eq(
+            "function h(s) { eval(s); try { eval('z = 1') } catch (e) { return e.name } return 'written' }
+            [h('var z = 0'), h(''), z].join()",
+            js_str!("written,TypeError,global"),
+        ),
+    ]);
+}
+
+#[test]
+fn what_else_was_made_before_an_eval_sees_its_var() {
+    each_gives(&[
+        // A constructor, and the initializer of a class field.
+        (
+            "var x = 1; var r = (function (s) {
+                var h; { let q = 0; (() => q); h = function () { this.v = q + x }; }
+                eval(s); return new h().v;
+            })('var x = 5'); [r, x].join()",
+            "5,1",
+        ),
+        (
+            "var x = 1; var r = (function (s) {
+                var C; { let q = 0; (() => q); C = class { v = q + x }; }
+                eval(s); return new C().v;
+            })('var x = 5'); [r, x].join()",
+            "5,1",
+        ),
+        // Inside a `with`.
+        (
+            "var R = [], o = {};
+            with (o) { { let a = 1; var g = function () { R.push(eval('a')); eval('var a') } } }
+            g(); g(); R.join()",
+            "1,1",
+        ),
+    ]);
+}
+
+#[test]
 fn a_call_after_an_eval_var_takes_the_with_object_as_this() {
     each_gives(&[(
         "var o = { c: function () { return this === o ? 'o' : 'other' } };

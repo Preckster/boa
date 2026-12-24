@@ -697,8 +697,15 @@ impl Context {
             let mut scope = function.compile().outer();
             loop {
                 let Some(current) = scope else {
-                    locator.set_scope(BindingLocatorScope::GlobalObject);
-                    locator.set_binding_index(0);
+                    // A `let`, `const` or `class` of another script is in none of these scopes.
+                    let realm = &self.vm.frame().realm;
+                    if let Some(index) = realm.find_declared_name(locator.name()) {
+                        locator.set_scope(BindingLocatorScope::GlobalDeclarative);
+                        locator.set_binding_index(index);
+                    } else {
+                        locator.set_scope(BindingLocatorScope::GlobalObject);
+                        locator.set_binding_index(0);
+                    }
                     return;
                 };
                 if let Some(binding) = current.get_binding(locator.name()) {
