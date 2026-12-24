@@ -918,10 +918,14 @@ fn many_declared_names_follow_the_rules_of_few() {
         } else {
             format!("let {};", filler("l"))
         };
-        let functions: String = (0..count)
+        let functions = (0..count)
             .map(|i| format!("function f{i}() {{ return {i} }}"))
-            .collect();
-        let parameters: String = (0..count).map(|i| format!("p{i}, ")).collect();
+            .collect::<Vec<_>>()
+            .concat();
+        let parameters = (0..count)
+            .map(|i| format!("p{i}, "))
+            .collect::<Vec<_>>()
+            .concat();
         let last = count.max(1) - 1;
         let body = format!(
             "{vars} {functions} {lets}
