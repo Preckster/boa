@@ -883,7 +883,10 @@ fn the_scopes_in_a_computed_name_of_a_class_method_have_their_places() {
 fn many_declared_names_follow_the_rules_of_few() {
     for count in [0, 1, 14, 15, 16, 17, 18, 40, 300] {
         let filler = |kind: &str| -> String {
-            (0..count).map(|i| format!("{kind}{i}")).collect::<Vec<_>>().join(", ")
+            (0..count)
+                .map(|i| format!("{kind}{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
         };
         let vars = if count == 0 {
             String::new()
@@ -895,7 +898,9 @@ fn many_declared_names_follow_the_rules_of_few() {
         } else {
             format!("let {};", filler("l"))
         };
-        let functions: String = (0..count).map(|i| format!("function f{i}() {{ return {i} }}")).collect();
+        let functions: String = (0..count)
+            .map(|i| format!("function f{i}() {{ return {i} }}"))
+            .collect();
         let parameters: String = (0..count).map(|i| format!("p{i}, ")).collect();
         let last = count.max(1) - 1;
         let body = format!(
