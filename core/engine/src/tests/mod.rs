@@ -19,6 +19,7 @@ mod open_environments;
 mod operators;
 mod own_write;
 mod promise;
+mod simple_opcodes;
 mod random_programs;
 mod spread;
 mod to_string;
