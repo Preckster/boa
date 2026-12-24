@@ -204,6 +204,21 @@ fn direct_eval_reaches_the_variables_around_a_function() {
     ]);
 }
 
+/// `new eval(x)` is no direct `eval`, but the analysis of the scopes takes it for one, so the check
+/// has to do the same.
+#[test]
+fn new_eval_counts_as_a_direct_eval() {
+    all_true(&[
+        "function f() { var y = 1; return (() => { try { new eval('') } catch (e) { return e.name } })(); } f() === 'TypeError'",
+        "function f() { var y = 1; return (() => { try { new eval } catch (e) { return e.name } })(); } f() === 'TypeError'",
+        "function f(eval) { var y = 1; return (() => { return new eval(y).v })(); } f(function (v) { this.v = v }) === 1",
+        "function f(eval) { var y = 1; return (() => { return new (eval)(y).v })(); } f(function (v) { this.v = v }) === 1",
+        "function f(eval) { var y = 1; return (() => { return (new eval).v + y })(); } f(function () { this.v = 1 }) === 2",
+        "function f(eval) { var y = 1; return (() => { return new eval.C(y).v })(); } f({ C: function (v) { this.v = v } }) === 1",
+        "function f(eval) { var y = 1; return (() => { return new new eval(y)().v })(); } f(function (v) { return function () { this.v = v } }) === 1",
+    ]);
+}
+
 /// What a name means may not depend on whether an `eval` ran before the function was first called.
 #[test]
 fn a_variable_that_an_eval_adds_belongs_to_one_call() {
