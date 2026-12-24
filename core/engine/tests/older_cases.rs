@@ -16,7 +16,12 @@ const PRELUDE: &str = "var log = []; \
 fn run(script: &str, late: bool) -> Result<String, String> {
     let context = &mut Context::default();
     context.set_late_functions(late);
-    let script = format!("{PRELUDE}\n{script}");
+    // A directive counts only at the start, so it goes before the prelude.
+    let (directive, rest) = match script.strip_prefix("'use strict'; ") {
+        Some(rest) => ("'use strict'; ", rest),
+        None => ("", script),
+    };
+    let script = format!("{directive}{PRELUDE}\n{rest}");
     context
         .eval(Source::from_bytes(&script))
         .map_err(|error| error.to_string())?;
