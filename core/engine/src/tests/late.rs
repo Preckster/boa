@@ -205,17 +205,17 @@ fn direct_eval_reaches_the_variables_around_a_function() {
 }
 
 /// `new eval(x)` is no direct `eval`, but the analysis of the scopes takes it for one, so the check
-/// has to do the same.
+/// has to do the same. The arrow functions here wait: one that is called on the spot would be parsed at once.
 #[test]
 fn new_eval_counts_as_a_direct_eval() {
     all_true(&[
-        "function f() { var y = 1; return (() => { try { new eval('') } catch (e) { return e.name } })(); } f() === 'TypeError'",
-        "function f() { var y = 1; return (() => { try { new eval } catch (e) { return e.name } })(); } f() === 'TypeError'",
-        "function f(eval) { var y = 1; return (() => { return new eval(y).v })(); } f(function (v) { this.v = v }) === 1",
-        "function f(eval) { var y = 1; return (() => { return new (eval)(y).v })(); } f(function (v) { this.v = v }) === 1",
-        "function f(eval) { var y = 1; return (() => { return (new eval).v + y })(); } f(function () { this.v = 1 }) === 2",
-        "function f(eval) { var y = 1; return (() => { return new eval.C(y).v })(); } f({ C: function (v) { this.v = v } }) === 1",
-        "function f(eval) { var y = 1; return (() => { return new new eval(y)().v })(); } f(function (v) { return function () { this.v = v } }) === 1",
+        "function f() { var y = 1; const g = () => { try { new eval('') } catch (e) { return e.name } }; return g(); } f() === 'TypeError'",
+        "function f() { var y = 1; const g = () => { try { new eval } catch (e) { return e.name } }; return g(); } f() === 'TypeError'",
+        "function f(eval) { var y = 1; const g = () => { return new eval(y).v }; return g(); } f(function (v) { this.v = v }) === 1",
+        "function f(eval) { var y = 1; const g = () => { return new (eval)(y).v }; return g(); } f(function (v) { this.v = v }) === 1",
+        "function f(eval) { var y = 1; const g = () => { return (new eval).v + y }; return g(); } f(function () { this.v = 1 }) === 2",
+        "function f(eval) { var y = 1; const g = () => { return new eval.C(y).v }; return g(); } f({ C: function (v) { this.v = v } }) === 1",
+        "function f(eval) { var y = 1; const g = () => { return new new eval(y)().v }; return g(); } f(function (v) { return function () { this.v = v } }) === 1",
     ]);
 }
 
