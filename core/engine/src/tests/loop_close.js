@@ -203,6 +203,44 @@ add('leave', 'for-await-continue-outer-rejects', 'close-in 1in close-in 2in', as
     }
 });
 
+add('leave', 'two-jumps-finally', 'returned after', () => {
+    function f(way) {
+        outer: for (let i = 0; i < 1; i++) {
+            try { for (const x of [1]) { if (way) return 'returned'; break outer; } } finally { }
+        }
+        return 'after';
+    }
+    log.push(f(true), f(false));
+});
+add('leave', 'two-jumps-finally-for-in', 'returned after', () => {
+    function f(way) {
+        outer: for (let i = 0; i < 1; i++) {
+            try { for (const x in { p: 1 }) { if (way) return 'returned'; break outer; } } finally { }
+        }
+        return 'after';
+    }
+    log.push(f(true), f(false));
+});
+add('leave', 'two-jumps-using-block', 'returned after', () => {
+    function f(way) {
+        outer: for (let i = 0; i < 1; i++) {
+            using r = null;
+            for (const x of [1]) { if (way) return 'returned'; break outer; }
+        }
+        return 'after';
+    }
+    log.push(f(true), f(false));
+});
+add('leave', 'two-jumps-nested-finally', 'returned after', () => {
+    function f(way) {
+        outer: for (let i = 0; i < 1; i++) {
+            try { try { if (way) return 'returned'; break outer; } finally { } } finally { }
+        }
+        return 'after';
+    }
+    log.push(f(true), f(false));
+});
+
 // ---- A generator that is returned from, or thrown into ----
 
 add('generator', 'return-closes', 'close-a {"value":9,"done":true}', () => {

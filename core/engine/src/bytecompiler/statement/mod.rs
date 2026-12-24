@@ -134,7 +134,6 @@ impl ByteCompiler<'_> {
                     actions.push(JumpRecordAction::StashReturnValue { register });
                 }
                 actions.push(JumpRecordAction::HandleFinally {
-                    index: info.jumps.len() as u32,
                     finally_throw_flag,
                     finally_throw_index,
                 });
