@@ -173,8 +173,8 @@ fn big_integers_are_reported() {
 
 /// 1,000 bindings that a closure keeps, declared where `open` and `close` put them.
 fn bindings(kind: &str, open: &str, close: &str) -> String {
-    let declarations: String = (0..1000).map(|i| format!("{kind} a{i}; ")).collect();
-    let reads: String = (0..1000).map(|i| format!("a{i}, ")).collect();
+    let declarations: String = (0..1000).map(|i| format!("{kind} a{i}; ")).collect::<Vec<_>>().concat();
+    let reads: String = (0..1000).map(|i| format!("a{i}, ")).collect::<Vec<_>>().concat();
     format!(
         "function f() {{ {open} {declarations} return () => [{reads}]; {close} }} \
          for (let i = 0; i < 10000; i++) {{ f(); }}"
@@ -194,7 +194,7 @@ fn bindings_of_block_environments_are_reported() {
 
 #[test]
 fn private_elements_are_reported() {
-    let fields: String = (0..200).map(|i| format!("#a{i}; ")).collect();
+    let fields: String = (0..200).map(|i| format!("#a{i}; ")).collect::<Vec<_>>().concat();
     assert_collected(&format!(
         "class C {{ {fields} }} for (let i = 0; i < 5000; i++) {{ new C(); }}"
     ));
