@@ -103,6 +103,18 @@ impl Shape {
         None
     }
 
+    /// See [`UniqueShape::set_inherited_cached`]. A shared shape needs no note: it never changes.
+    pub(crate) fn set_inherited_cached(&self) {
+        if let Inner::Unique(shape) = &self.inner {
+            shape.set_inherited_cached();
+        }
+    }
+
+    /// See [`UniqueShape::is_retired`]. A shared shape is never retired.
+    pub(crate) fn is_retired(&self) -> bool {
+        matches!(&self.inner, Inner::Unique(shape) if shape.is_retired())
+    }
+
     /// Create an insert property transitions returning the new transitioned [`Shape`].
     ///
     /// NOTE: This assumes that there is no property with the given key!

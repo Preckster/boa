@@ -1,4 +1,7 @@
-use std::{cell::RefCell, fmt::Debug};
+use std::{
+    cell::{Cell, RefCell},
+    fmt::Debug,
+};
 
 use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
 
@@ -20,6 +23,15 @@ struct Inner {
 
     /// The prototype of the shape.
     prototype: GcRefCell<JsPrototype>,
+
+    /// Whether an inline cache has an entry for a property of the prototype that starts at this
+    /// shape. See `vm/inline_cache/mod.rs`.
+    #[unsafe_ignore_trace]
+    inherited_cached: Cell<bool>,
+
+    /// Whether another shape has taken the place of this one. No object has it any more.
+    #[unsafe_ignore_trace]
+    retired: Cell<bool>,
 }
 
 /// Represents a [`Shape`] that is not shared with any other object.
@@ -40,6 +52,8 @@ impl UniqueShape {
             inner: Gc::new(Inner {
                 property_table: RefCell::new(property_table),
                 prototype: GcRefCell::new(prototype),
+                inherited_cached: Cell::new(false),
+                retired: Cell::new(false),
             }),
         }
     }
@@ -63,11 +77,37 @@ impl UniqueShape {
         &self.inner.property_table
     }
 
+    /// Notes that an inline cache has an entry for a property of the prototype that starts at
+    /// this shape: a property added from now on can hide that one.
+    pub(crate) fn set_inherited_cached(&self) {
+        self.inner.inherited_cached.set(true);
+    }
+
+    /// Whether another shape has taken the place of this one.
+    pub(crate) fn is_retired(&self) -> bool {
+        self.inner.retired.get()
+    }
+
+    /// The shape that takes the place of this one, so that no inline cache entry of this one
+    /// is found again.
+    fn replace(&self, property_table: PropertyTableInner, prototype: JsPrototype) -> Self {
+        self.inner.retired.set(true);
+        Self::new(prototype, property_table)
+    }
+
     /// Inserts a new property into the [`UniqueShape`].
+    ///
+    /// This returns the same shape, unless the new property can hide one that an inline cache
+    /// takes from the prototype.
     pub(crate) fn insert_property_transition(&self, key: TransitionKey) -> Self {
         let mut property_table = self.property_table().borrow_mut();
         property_table.insert(key.property_key, key.attributes);
-        self.clone()
+        if !self.inner.inherited_cached.get() {
+            return self.clone();
+        }
+        let property_table = std::mem::take(&mut *property_table);
+        let prototype = self.inner.prototype.borrow_mut().take();
+        self.replace(property_table, prototype)
     }
 
     /// Remove a property from the [`UniqueShape`].
@@ -113,7 +153,7 @@ impl UniqueShape {
         }
 
         let prototype = self.inner.prototype.borrow_mut().take();
-        Self::new(prototype, property_table)
+        self.replace(property_table, prototype)
     }
 
     /// Does a property lookup on the [`UniqueShape`] returning the [`Slot`] where it's
@@ -143,13 +183,16 @@ impl UniqueShape {
 
         let index = *index as usize;
 
-        // If property does not change type, there is no need to shift.
+        // If property does not change type, there is no need to shift. It is a new shape all the
+        // same: an inline cache keeps the attributes, and a write that it has cached must not
+        // reach a property that is not writable any more.
         if slot.attributes.width_match(key.attributes) {
             slot.attributes = key.attributes;
             property_table.keys[index].1.attributes = key.attributes;
-            // TODO: invalidate the pointer.
+            let property_table = std::mem::take(&mut *property_table);
+            let prototype = self.inner.prototype.borrow_mut().take();
             return ChangeTransition {
-                shape: self.clone().into(),
+                shape: self.replace(property_table, prototype).into(),
                 action: ChangeTransitionAction::Nothing,
             };
         }
@@ -208,7 +251,7 @@ impl UniqueShape {
         }
 
         let prototype = self.inner.prototype.borrow_mut().take();
-        let shape = Self::new(prototype, property_table);
+        let shape = self.replace(property_table, prototype);
 
         ChangeTransition {
             shape: shape.into(),
@@ -225,7 +268,7 @@ impl UniqueShape {
         // We need to create a new unique shape,
         // to invalidate any pointers to this shape i.e inline caches.
         let property_table = std::mem::take(&mut *property_table);
-        Self::new(prototype, property_table)
+        self.replace(property_table, prototype)
     }
 
     /// Gets all keys first strings then symbols in creation order.
