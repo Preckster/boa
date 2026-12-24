@@ -5,8 +5,8 @@
 //! `cargo test --release -p boa_engine --lib stacks_after_errors -- --ignored`.
 
 use crate::{
-    Context, JsResult, JsValue, Module, NativeFunction, Source, builtins::promise::PromiseState,
-    js_string,
+    Context, JsResult, JsValue, Module, NativeFunction, Source, builtins::eval::Eval,
+    builtins::promise::PromiseState, js_string,
 };
 
 /// The repeats of the ordinary tests: more than the value stack holds values (10,240), so that a
@@ -140,13 +140,13 @@ fn eval_declarations_fail(rounds: u32) {
         1,
     );
 
-    // Called by the host, no handler of a script cuts the stack afterwards.
-    let mut context = self::context();
-    let indirect = eval(&mut context, "Object.preventExtensions(globalThis); eval").unwrap();
-    let indirect = indirect.as_object().unwrap();
+    // `eval` itself, without a handler of a script or a `JsObject::call` around it: both cut the
+    // stack afterwards, and would hide what the failed `eval` leaves.
+    let mut context = context();
+    eval(&mut context, "Object.preventExtensions(globalThis);").unwrap();
     repeat_from_host(&mut context, rounds, |context| {
         let source = js_string!("var added;").into();
-        let result = indirect.call(&JsValue::undefined(), &[source], context);
+        let result = Eval::perform_eval(&source, false, None, false, context);
         assert!(result.is_err());
     });
 }
@@ -217,7 +217,7 @@ fn script_throws(rounds: u32) {
     }
 
     // These fail after the frame of the script is made.
-    let mut context = self::context();
+    let mut context = context();
     eval(&mut context, "Object.preventExtensions(globalThis);").unwrap();
     repeat_from_host(&mut context, rounds, |context| {
         assert!(eval(context, "var added;").is_err());
