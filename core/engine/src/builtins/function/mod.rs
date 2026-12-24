@@ -1055,6 +1055,7 @@ pub(crate) fn function_call(
     )]
     context: &mut InternalMethodCallContext<'_>,
 ) -> JsResult<CallValue> {
+    context.check_interrupt()?;
     context.check_runtime_limits()?;
 
     let function = function_object
@@ -1200,6 +1201,7 @@ fn function_construct(
     argument_count: usize,
     context: &mut InternalMethodCallContext<'_>,
 ) -> JsResult<CallValue> {
+    context.check_interrupt()?;
     context.check_runtime_limits()?;
 
     let function = this_function_object

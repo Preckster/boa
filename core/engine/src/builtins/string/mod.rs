@@ -391,6 +391,7 @@ impl String {
         let mut next_index = 0;
         // 8. Repeat,
         loop {
+            context.check_interrupt_every(next_index)?;
             // a. Let nextKey be ! ToString(𝔽(nextIndex)).
             let next_key = next_index;
 
@@ -1208,6 +1209,7 @@ impl String {
 
         // 14. For each element p of matchPositions, do
         for p in match_positions {
+            context.check_interrupt()?;
             // a. Let preserved be the substring of string from endOfLastMatch to p.
             let preserved = string.get_expect(end_of_last_match..p);
 

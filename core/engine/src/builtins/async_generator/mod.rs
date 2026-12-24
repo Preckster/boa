@@ -544,12 +544,26 @@ impl AsyncGenerator {
         generator.borrow_mut().data_mut().context = Some(generator_context);
 
         // 8. Assert: result is never an abrupt completion.
-        assert!(!result.is_throw_completion());
+        // The generator handles what a script can catch. What it cannot (the host stopped the
+        // script, or a limit was reached) goes to the caller.
+        if let CompletionRecord::Throw(err) = result {
+            Self::abandon(generator);
+            return Err(err);
+        }
 
         // 9. Assert: When we return here, genContext has already been removed from the execution context stack and
         //    callerContext is the currently running execution context.
         // 10. Return unused.
         Ok(())
+    }
+
+    /// Ends a generator whose run was broken off. Its waiting requests are dropped.
+    pub(crate) fn abandon(generator: &JsObject<AsyncGenerator>) {
+        let mut generator = generator.borrow_mut();
+        let data = generator.data_mut();
+        data.state = AsyncGeneratorState::Completed;
+        data.context = None;
+        data.queue.clear();
     }
 
     /// `AsyncGeneratorAwaitReturn ( generator )`
