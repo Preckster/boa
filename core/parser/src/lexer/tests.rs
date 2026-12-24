@@ -1379,4 +1379,12 @@ fn skipping_a_long_text_counts_all_of_it() {
     skip_like_steps(&vec![0xA; 10_000], 0, 0, 9_999);
     // More line ends than a `u16` can count.
     skip_like_steps(&vec![0xA; 70_000], 0, 0, 69_999);
+    // One that counts among many that do not, in each part.
+    for unit in [0x9, 0xA, 0xD, 0x7F, 0xE9, 0x2028, 0xD83D] {
+        for place in [0, 255, 256, 599] {
+            let mut units = vec![0x61; 600];
+            units[place] = unit;
+            skip_like_steps(&units, 0, 0, 600);
+        }
+    }
 }

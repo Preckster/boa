@@ -964,3 +964,83 @@ fn a_value_for_a_name_is_only_right_in_a_pattern() {
         module(source).expect_err(source);
     }
 }
+
+/// A function knows of a direct `eval` in it, however deep that is, and of none where there is none.
+#[test]
+fn a_direct_eval_is_found_at_any_depth() {
+    for (body, wanted) in [
+        ("{ { eval(''); } }", true),
+        ("for (a in eval('')) ;", true),
+        ("for (a in b) { eval(''); }", true),
+        ("for (a of eval('')) ;", true),
+        ("for (a of b) eval('');", true),
+        ("for (let [a = eval('')] of b) ;", true),
+        ("{ () => { eval(''); }; }", true),
+        ("(a = eval('')) => a;", true),
+        ("async () => eval('');", true),
+        ("async (a = eval('')) => a;", true),
+        ("{ () => { for (a of b) { { eval(''); } } }; }", true),
+        ("{ { a; } }", false),
+        ("for (a in b) { c; }", false),
+        ("for (a of b) { c; }", false),
+        ("{ () => { eval; }; }", false),
+        ("async () => { a.eval(''); };", false),
+        ("{ (0, eval)(''); }", false),
+    ] {
+        let source = format!("function f() {{ {body} }}");
+        let script = Parser::new(Source::from_bytes(&source))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .unwrap_or_else(|error| panic!("{body}: {error}"));
+        let [StatementListItem::Declaration(declaration)] = script.statements().statements() else {
+            panic!("{body}: not one declaration");
+        };
+        let Declaration::FunctionDeclaration(function) = &**declaration else {
+            panic!("{body}: not a function");
+        };
+        assert_eq!(function.contains_direct_eval(), wanted, "{body}");
+    }
+    // Everything else is still looked for in blocks, loops and arrow functions.
+    for source in [
+        "{ { new.target; } }",
+        "for (a in b) { new.target; }",
+        "for (a of new.target) ;",
+        "() => { new.target; };",
+        "async () => { super.a; };",
+    ] {
+        Parser::new(Source::from_bytes(source))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .expect_err(source);
+    }
+}
+
+/// A private name that no class around it declares is an error, also after one that is declared.
+#[test]
+fn a_private_name_needs_its_class() {
+    let parse = |source: &str| {
+        let script = Parser::new(Source::from_bytes(source))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .is_ok();
+        let module = Parser::new(Source::from_bytes(source))
+            .parse_module(&Scope::new_global(), &mut Interner::default())
+            .is_ok();
+        (script, module)
+    };
+    for source in [
+        "class C { #a; m() { return this.#a; } }",
+        "class C { #a() {} m(b) { return #a in b; } }",
+        r"class C { #\u0061; m(b) { return b?.#a; } }",
+    ] {
+        assert_eq!(parse(source), (true, true), "{source}");
+    }
+    for source in [
+        "a.#b;",
+        "a?.#b;",
+        "#b in a;",
+        r"a.#\u0062;",
+        "function f() { return a.#b; }",
+        "class C { #b; } a.#b;",
+        "class C { #b; m() { this.#c; } }",
+    ] {
+        assert_eq!(parse(source), (false, false), "{source}");
+    }
+}

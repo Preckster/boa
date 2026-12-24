@@ -31,6 +31,7 @@ impl<R> Tokenizer<R> for PrivateIdentifier {
     where
         R: ReadChar,
     {
+        cursor.set_private_name();
         let Some(next_ch) = cursor.next_char()? else {
             return Err(Error::syntax(
                 "Abrupt end: Expecting private identifier",

@@ -138,6 +138,12 @@ where
         self.cover_initialized
     }
 
+    /// Whether the tree can hold a private name, as in `a.#b`. Without one nobody has to look through the
+    /// tree for one that no class declares.
+    pub(super) const fn private_name(&self) -> bool {
+        self.buffered_lexer.private_name()
+    }
+
     /// Leaves the functions in this table that can wait until they are called.
     pub(super) fn set_functions(&mut self, functions: Rc<FunctionTable>) {
         self.functions = Some(functions);

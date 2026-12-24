@@ -28,8 +28,8 @@ use crate::{
         PrivateFieldDefinition,
     },
     statement::{
-        LabelledItem, With,
-        iteration::{ForLoopInitializer, IterableLoopInitializer},
+        Block, LabelledItem, With,
+        iteration::{ForInLoop, ForLoopInitializer, ForOfLoop, IterableLoopInitializer},
     },
     visitor::{NodeRef, VisitWith, Visitor},
 };
@@ -99,6 +99,33 @@ where
         fn visit_with(&mut self, node: &'ast With) -> ControlFlow<Self::BreakTy> {
             self.visit_expression(node.expression())?;
             node.statement().visit_with(self)
+        }
+
+        // Blocks, loops and arrow functions know whether a direct `eval` is in them. Without that, what is
+        // five blocks deep would be looked through six times while a script is parsed.
+        fn visit_block(&mut self, node: &'ast Block) -> ControlFlow<Self::BreakTy> {
+            if self.0 == ContainsSymbol::DirectEval {
+                return self.visit_contains_eval(node.contains_direct_eval);
+            }
+            node.visit_with(self)
+        }
+
+        fn visit_for_in_loop(&mut self, node: &'ast ForInLoop) -> ControlFlow<Self::BreakTy> {
+            if self.0 == ContainsSymbol::DirectEval {
+                return self.visit_contains_eval(
+                    node.contains_direct_eval || node.target_contains_direct_eval,
+                );
+            }
+            node.visit_with(self)
+        }
+
+        fn visit_for_of_loop(&mut self, node: &'ast ForOfLoop) -> ControlFlow<Self::BreakTy> {
+            if self.0 == ContainsSymbol::DirectEval {
+                return self.visit_contains_eval(
+                    node.contains_direct_eval || node.iterable_contains_direct_eval,
+                );
+            }
+            node.visit_with(self)
         }
 
         fn visit_call(&mut self, node: &'ast Call) -> ControlFlow<Self::BreakTy> {
@@ -260,13 +287,15 @@ where
             &mut self,
             node: &'ast ArrowFunction,
         ) -> ControlFlow<Self::BreakTy> {
+            if self.0 == ContainsSymbol::DirectEval {
+                return self.visit_contains_eval(node.contains_direct_eval);
+            }
             if ![
                 ContainsSymbol::NewTarget,
                 ContainsSymbol::SuperProperty,
                 ContainsSymbol::SuperCall,
                 ContainsSymbol::Super,
                 ContainsSymbol::This,
-                ContainsSymbol::DirectEval,
             ]
             .contains(&self.0)
             {
@@ -280,13 +309,15 @@ where
             &mut self,
             node: &'ast AsyncArrowFunction,
         ) -> ControlFlow<Self::BreakTy> {
+            if self.0 == ContainsSymbol::DirectEval {
+                return self.visit_contains_eval(node.contains_direct_eval);
+            }
             if ![
                 ContainsSymbol::NewTarget,
                 ContainsSymbol::SuperProperty,
                 ContainsSymbol::SuperCall,
                 ContainsSymbol::Super,
                 ContainsSymbol::This,
-                ContainsSymbol::DirectEval,
             ]
             .contains(&self.0)
             {

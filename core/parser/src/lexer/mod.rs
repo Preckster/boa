@@ -81,6 +81,11 @@ impl<R> Lexer<R> {
         self.goal_symbol
     }
 
+    /// Whether a private name was read so far.
+    pub(super) const fn private_name(&self) -> bool {
+        self.cursor.private_name()
+    }
+
     /// Returns if strict mode is currently active.
     pub(super) const fn strict(&self) -> bool {
         self.cursor.strict()

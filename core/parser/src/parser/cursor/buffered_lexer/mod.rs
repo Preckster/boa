@@ -89,6 +89,11 @@ impl<R> BufferedLexer<R>
 where
     R: ReadChar,
 {
+    /// Whether a private name was read so far.
+    pub(super) const fn private_name(&self) -> bool {
+        self.lexer.private_name()
+    }
+
     /// Sets the goal symbol for the lexer.
     pub(super) fn set_goal(&mut self, elm: InputElement) {
         self.lexer.set_goal(elm);

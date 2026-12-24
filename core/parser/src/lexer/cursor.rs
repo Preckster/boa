@@ -13,6 +13,8 @@ pub(super) struct Cursor<R> {
     strict: bool,
     peeked: [Option<u32>; 4],
     source_collector: SourceText,
+    /// Whether a private name was read, as in `#a`.
+    private_name: bool,
     /// The memory for the name of an identifier, used again for the next one.
     name_buffer: String,
     /// The memory for the characters of a string literal, used again for the next one.
@@ -79,6 +81,16 @@ impl<R> Cursor<R> {
         self.pos = Position::new(next_line, 1);
     }
 
+    /// Notes that a private name was read.
+    pub(super) fn set_private_name(&mut self) {
+        self.private_name = true;
+    }
+
+    /// Whether a private name was read so far.
+    pub(super) const fn private_name(&self) -> bool {
+        self.private_name
+    }
+
     /// Returns if strict mode is currently active.
     pub(super) const fn strict(&self) -> bool {
         self.strict
@@ -114,6 +126,7 @@ impl<R: ReadChar> Cursor<R> {
             module: false,
             peeked: [None; 4],
             source_collector,
+            private_name: false,
             name_buffer: String::new(),
             string_buffer: Vec::new(),
         }
@@ -316,6 +329,17 @@ fn position_after(start: Position, units: &[u16]) -> Position {
     }
     let ends_line = |unit| matches!(unit, 0xA | 0xD | 0x2028 | 0x2029);
     let to_u32 = |count| u32::try_from(count).expect("a script is shorter than 4 GiB");
+    // Most functions of a minified script are ASCII on one line: a single look with one comparison says so.
+    let plain = |part: &[u16]| {
+        part.iter()
+            .fold(true, |all, &unit| all & matches!(unit, 0xE..0x80))
+    };
+    if units.chunks(256).all(plain) {
+        return Position::new(
+            start.line_number(),
+            start.column_number() + to_u32(units.len()),
+        );
+    }
 
     let ends = count(units, ends_line);
     let (line, column, rest) = if ends == 0 {
