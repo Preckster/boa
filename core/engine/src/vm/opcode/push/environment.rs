@@ -17,15 +17,14 @@ pub(crate) struct PushScope;
 impl PushScope {
     #[inline(always)]
     pub(crate) fn operation(index: IndexOperand, context: &mut Context) {
-        let scope = context.vm.frame().code_block().constant_scope(index.into());
-        let frame = context.vm.frame_mut();
+        let (frame, spare) = context.vm.frame_and_spare();
+        let scope = frame.code_block.constant_scope(index.into());
         let global = frame.realm.environment();
         if scope.is_open_to_eval() {
-            frame.environments.push_parameter_var(scope, global);
+            frame.environments.push_parameter_var(scope, global, spare);
         } else {
-            frame
-                .environments
-                .push_lexical(scope.num_bindings_non_local(), global);
+            let count = scope.num_bindings_non_local();
+            frame.environments.push_lexical(count, global, spare);
         }
     }
 }
