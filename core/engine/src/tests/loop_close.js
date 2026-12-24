@@ -448,11 +448,11 @@ add('block', 'await-using', 'body -a /a after', async () => {
 add('block', 'await-using-return', '-a /a value', async () => {
     log.push(await (async function () { { await using a = ares('a'); return 'value'; } })());
 });
-add('block', 'await-using-null-owes-an-await', 'tick -s after', async () => {
+add('block', 'await-using-null-owes-an-await', 'tick -s after tock', async () => {
     {
         using s = res('s');
         await using n = null;
-        Promise.resolve().then(() => log.push('tick'));
+        Promise.resolve().then(() => log.push('tick')).then(() => log.push('tock'));
     }
     log.push('after');
 });
