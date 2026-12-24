@@ -61,8 +61,37 @@ pub(crate) const PIC_CAPACITY: usize = 4;
 // `preventExtensions` and a new prototype of the prototype change nothing that an entry says.
 //
 // An entry is made after the property was read or written, and a getter or setter may have
-// changed either object by then: `InlineCache::set` takes an entry only if the two shapes, as
-// they are now, still say what the slot says.
+// changed either object by then. So the shapes of the two objects are kept from before the call
+// (`InlineCache::before`), and `InlineCache::set` takes an entry of an accessor only if both
+// objects still have them. A data property runs no script, and a write that adds one changes the
+// shape itself, so its entry is always taken. One change keeps the shape: a new property of a
+// unique shape that has no note yet. It can only hide the property of the prototype, so `set`
+// also looks that the object still has none of this name.
+
+/// The shapes of an object and of its prototype before a property of it is read or written. The
+/// shapes themselves are kept, not only their addresses, which a new shape could get.
+pub(crate) struct Before {
+    shape: Shape,
+    prototype: Option<Shape>,
+}
+
+impl Before {
+    /// Whether the object, and for a property of the prototype also the prototype, have the
+    /// same shapes as before.
+    fn unchanged<T: ?Sized>(&self, object: &Object<T>, slot: Slot) -> bool {
+        if self.shape.to_addr_usize() != object.shape().to_addr_usize() {
+            return false;
+        }
+        !slot.attributes.contains(SlotAttributes::PROTOTYPE)
+            || self
+                .prototype
+                .as_ref()
+                .zip(object.shape().prototype())
+                .is_some_and(|(before, prototype)| {
+                    before.to_addr_usize() == prototype.borrow().shape().to_addr_usize()
+                })
+    }
+}
 
 /// A cached shape-to-slot mapping for a polymorphic inline cache.
 #[derive(Clone, Debug, Trace, Finalize)]
@@ -113,37 +142,49 @@ impl InlineCache {
         }
     }
 
+    /// What `set` needs from before a read or write at `object`, at which the lookup starts.
+    /// `None` if this cache takes no entry any more.
+    pub(crate) fn before<T: ?Sized>(&self, object: &Object<T>) -> Option<Before> {
+        if self.megamorphic.get() {
+            return None;
+        }
+        let shape = object.shape();
+        Some(Before {
+            shape: shape.clone(),
+            prototype: shape
+                .prototype()
+                .map(|prototype| prototype.borrow().shape().clone()),
+        })
+    }
+
     /// Caches where `object`, at which the lookup started, or its prototype has the property.
     ///
-    /// `slot` is what the lookup found. Nothing is cached if the two objects do not say the same
-    /// any more: a getter or setter that ran since may have changed them.
-    pub(crate) fn set<T: ?Sized>(&self, object: &Object<T>, slot: Slot) {
+    /// `slot` is what the lookup found, `before` what `before` gave before the lookup. A getter
+    /// or setter that ran since may have changed the objects: then nothing is cached.
+    pub(crate) fn set<T: ?Sized>(&self, object: &Object<T>, slot: Slot, before: Option<Before>) {
+        let Some(before) = before else {
+            return;
+        };
+        // A getter or setter may have come to this site often enough to fill it.
         if self.megamorphic.get() {
+            return;
+        }
+        if slot.attributes.is_accessor_descriptor() && !before.unchanged(object, slot) {
             return;
         }
 
         let shape = object.shape();
-        let key = PropertyKey::from(self.name.clone());
-        let found = Slot {
-            index: slot.index,
-            attributes: slot
-                .attributes
-                .difference(SlotAttributes::INLINE_CACHE_BITS),
-        };
         let holder = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
+            let key = PropertyKey::from(self.name.clone());
+            if shape.lookup(&key).is_some() {
+                return;
+            }
             let Some(prototype) = shape.prototype() else {
                 return;
             };
-            let prototype = prototype.borrow();
-            if shape.lookup(&key).is_some() || prototype.shape().lookup(&key) != Some(found) {
-                return;
-            }
             shape.set_inherited_cached();
-            Some(WeakShape::from(prototype.shape()))
+            Some(WeakShape::from(prototype.borrow().shape()))
         } else {
-            if shape.lookup(&key) != Some(found) {
-                return;
-            }
             None
         };
 

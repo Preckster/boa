@@ -59,6 +59,8 @@ fn get_by_name<const LENGTH: bool>(
         return Ok(());
     }
 
+    // A getter runs inside `__get__` and can change both objects: see `InlineCache::set`.
+    let before = ic.before(&object_borrowed);
     drop(object_borrowed);
 
     let key: PropertyKey = ic.name.clone().into();
@@ -71,7 +73,7 @@ fn get_by_name<const LENGTH: bool>(
     if slot.is_cacheable() {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
-        ic.set(&object_borrowed, slot);
+        ic.set(&object_borrowed, slot, before);
     }
 
     context.vm.set_register(dst.into(), result);

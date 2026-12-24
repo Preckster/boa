@@ -66,6 +66,26 @@ fn setters_on_the_way_get_the_receiver() {
 }
 
 #[test]
+fn a_setter_that_changes_the_object_of_the_lookup() {
+    all_true(&[
+        // It deletes a property before its own, so its slot moves.
+        r#"let n = 0; const c = { a: 0, set x(v) { n += v; delete c.a; } }; const h = { __proto__: c, set(v) { super.x = v; } }; for (let i = 0; i < 3; i++) h.set.call({}, 1); n === 3"#,
+        // And another function is at the old place.
+        r#"let n = 0, bad = 0; const c = { a: 0, set x(v) { n += v; delete c.a; }, y(v) { bad++; } }; const h = { __proto__: c, set(v) { super.x = v; } }; for (let i = 0; i < 3; i++) h.set.call({}, 1); n === 3 && bad === 0"#,
+        r#"let n = 0, bad = 0; class A { first() {} set x(v) { n += v; delete A.prototype.first; } last() { bad++; } } class B extends A { set(v) { super.x = v; } } const b = new B(); for (let i = 0; i < 3; i++) b.set(1); n === 3 && bad === 0"#,
+        // It turns itself into a data property.
+        r#"const c = { set x(v) { Object.defineProperty(c, 'x', { value: 0, writable: true, configurable: true, enumerable: true }); } }; const h = { __proto__: c, set(v) { super.x = v; } }; const o = {}; for (let i = 0; i < 3; i++) h.set.call(o, i); o.x === 2 && c.x === 0"#,
+        // The same without `super`.
+        r#"let n = 0; const o = { a: 0, set x(v) { n += v; delete this.a; } }; for (let i = 0; i < 3; i++) o.x = 1; n === 3"#,
+        r#"let n = 0, bad = 0; const o = { a: 0, set x(v) { n += v; delete this.a; }, y(v) { bad++; } }; for (let i = 0; i < 3; i++) o.x = 1; n === 3 && bad === 0"#,
+        // A setter of the prototype that changes the prototype of the object.
+        r#"let n = 0, m = 0, bad = 0; const b = { y: 0, z(v) { bad++; }, set x(v) { m += v; } }; const a = { set x(v) { n += v; Object.setPrototypeOf(o, b); } }; const o = { __proto__: a }; for (let i = 0; i < 3; i++) o.x = 1; n === 1 && m === 2 && bad === 0"#,
+        // A setter that adds to the object.
+        r#"let n = 0; const c = { a: 0, set x(v) { n += v; c['k' + n] = 1; } }; const h = { __proto__: c, set(v) { super.x = v; } }; for (let i = 0; i < 4; i++) h.set.call({}, 1); n === 4"#,
+    ]);
+}
+
+#[test]
 fn an_accessor_without_a_setter_and_a_property_that_is_not_writable_refuse() {
     all_true(&[
         // The setter goes away between two writes at the same place: the shape stays the same.

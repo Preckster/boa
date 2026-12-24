@@ -184,6 +184,48 @@ fn a_change_by_the_accessor_itself() {
     ]);
 }
 
+/// The same where the getter or setter moves or hides what was found before it ran.
+#[test]
+fn an_accessor_that_changes_what_was_found() {
+    all_hold(&[
+        // Of the object itself: read, call, `super` and a name of the global object.
+        "let n = 0; const o = { a: 0, get x() { n++; delete this.a; return 7; } }; let s = 0; \
+         for (let i = 0; i < 3; i++) s += o.x; n === 3 && s === 21",
+        "let n = 0; const o = { a: 0, get m() { n++; delete this.a; return () => 7; } }; \
+         let s = 0; for (let i = 0; i < 3; i++) s += o.m(); n === 3 && s === 21",
+        "let n = 0; const p = { a: 0, get x() { n++; delete p.a; return 7; } }; \
+         const h = { __proto__: p, get() { return super.x; } }; let s = 0; \
+         for (let i = 0; i < 3; i++) s += h.get(); n === 3 && s === 21",
+        "let n = 0; globalThis.a1 = 0; Object.defineProperty(globalThis, 'w', \
+         { get() { n++; delete globalThis.a1; return 7; }, configurable: true }); let s = 0; \
+         for (let i = 0; i < 3; i++) s += w; n === 3 && s === 21",
+        // Of the prototype, changed by its own accessor: read, write and call.
+        "let n = 0; const p = { a: 0, get x() { n++; delete p.a; return 7; }, y: 1 }, \
+         o = { __proto__: p }; let s = 0; for (let i = 0; i < 3; i++) s += o.x; \
+         n === 3 && s === 21",
+        "let n = 0; const p = { a: 0, set x(v) { n += v; delete p.a; }, y: 1 }, \
+         o = { __proto__: p }; const put = v => { o.x = v; }; put(1); put(2); put(3); \
+         n === 6 && o.y === 1",
+        "let n = 0; const p = { a: 0, get m() { n++; delete p.a; return () => 7; }, y: 1 }, \
+         o = { __proto__: p }; let s = 0; for (let i = 0; i < 3; i++) s += o.m(); \
+         n === 3 && s === 21",
+        "let n = 0; const p = { get x() { n++; \
+         Object.defineProperty(p, 'x', { value: 2 }); return 1; } }, o = { __proto__: p }; \
+         const get = () => o.x; get() === 1 && get() === 2 && get() === 2 && n === 1",
+    ]);
+}
+
+/// An object with its own list of properties keeps its shape when a getter adds one to it,
+/// and that one hides the getter of the prototype.
+#[test]
+fn an_accessor_that_hides_itself_on_a_very_large_object() {
+    run_test_actions([TestAction::assert(
+        "{ const p = { get x() { Object.defineProperty(this, 'x', { value: 2 }); return 1; } }; \
+         const o = { __proto__: p }; for (let i = 0; i < 1100; i++) o['k' + i] = i; \
+         const get = () => o.x; get() === 1 && get() === 2 }",
+    )]);
+}
+
 /// Shapes that were replaced do not make a site give up its cache: the global object gets a new
 /// one with every property while it has one of its prototype cached.
 #[test]

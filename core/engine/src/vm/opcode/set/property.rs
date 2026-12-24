@@ -66,6 +66,9 @@ fn set_by_name(
 
     let name: PropertyKey = ic.name.clone().into();
 
+    // A setter runs inside `__set__` and can change both objects: see `InlineCache::set`.
+    let before = ic.before(&object.borrow());
+
     let context = &mut InternalMethodPropertyContext::new(context);
     let succeeded = object.__set__(name.clone(), value.clone(), receiver.clone(), context)?;
     if !succeeded && context.vm.frame().code_block.strict() {
@@ -82,7 +85,7 @@ fn set_by_name(
     {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
-        ic.set(&object_borrowed, slot);
+        ic.set(&object_borrowed, slot, before);
     }
 
     Ok(())

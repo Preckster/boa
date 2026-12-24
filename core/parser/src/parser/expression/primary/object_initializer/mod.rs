@@ -931,7 +931,7 @@ where
         let params = UniqueFormalParameters::new(false, true).parse(cursor, interner)?;
 
         let body =
-            FunctionBody::new(true, true, "async method definition").parse(cursor, interner)?;
+            FunctionBody::new(false, true, "async method definition").parse(cursor, interner)?;
 
         let body_start = body.span().start();
 
