@@ -139,6 +139,16 @@ fn eval_declarations_fail(rounds: u32) {
          new Promise(() => (0, eval)('function added() {}'));",
         1,
     );
+
+    // Called by the host, no handler of a script cuts the stack afterwards.
+    let mut context = self::context();
+    let indirect = eval(&mut context, "Object.preventExtensions(globalThis); eval").unwrap();
+    let indirect = indirect.as_object().unwrap();
+    repeat_from_host(&mut context, rounds, |context| {
+        let source = js_string!("var added;").into();
+        let result = indirect.call(&JsValue::undefined(), &[source], context);
+        assert!(result.is_err());
+    });
 }
 
 fn new_function(rounds: u32) {
@@ -205,6 +215,14 @@ fn script_throws(rounds: u32) {
             assert!(eval(context, source).is_err(), "{source}");
         });
     }
+
+    // These fail after the frame of the script is made.
+    let mut context = self::context();
+    eval(&mut context, "Object.preventExtensions(globalThis);").unwrap();
+    repeat_from_host(&mut context, rounds, |context| {
+        assert!(eval(context, "var added;").is_err());
+        assert!(eval(context, "function added() {}").is_err());
+    });
 }
 
 /// The host runs a script that hits a limit, which no handler can catch.
@@ -220,7 +238,11 @@ fn limit(rounds: u32) {
 /// The host calls and constructs a function whose callee throws.
 fn host_call(rounds: u32) {
     let mut context = context();
-    let function = eval(&mut context, "(function () { (function () { throw 1; })(); })").unwrap();
+    let function = eval(
+        &mut context,
+        "(function () { (function () { throw 1; })(); })",
+    )
+    .unwrap();
     let function = function.as_object().unwrap();
     repeat_from_host(&mut context, rounds, |context| {
         assert!(function.call(&JsValue::undefined(), &[], context).is_err());
