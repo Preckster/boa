@@ -19,7 +19,9 @@ use crate::{
     parser::{
         AllowAwait, AllowIn, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
         expression::{AssignmentExpression, identifiers::IdentifierReference},
-        function::{FormalParameter, FormalParameters, FunctionBody, UniqueFormalParameters},
+        function::{
+            FormalParameters, FunctionBody, UniqueFormalParameters, property_set_parameters,
+        },
         name_in_lexically_declared_names,
     },
     source::ReadChar,
@@ -85,6 +87,7 @@ where
 
         let mut has_proto = false;
         let mut duplicate_proto_position = None;
+        let mut trailing_comma_spread = false;
 
         let end = loop {
             if let Some(token) = cursor.next_if(Punctuator::CloseBlock, interner)? {
@@ -106,6 +109,7 @@ where
                 }
             }
 
+            let spread = matches!(property, PropertyDefinitionNode::SpreadObject(_));
             elements.push(property);
 
             if let Some(token) = cursor.next_if(Punctuator::CloseBlock, interner)? {
@@ -120,6 +124,12 @@ where
                     next_token.span(),
                     "object literal",
                 ));
+            }
+
+            if spread {
+                trailing_comma_spread = cursor.peek(0, interner)?.is_some_and(|token| {
+                    token.kind() == &TokenKind::Punctuator(Punctuator::CloseBlock)
+                });
             }
         };
 
@@ -136,7 +146,8 @@ where
         }
 
         let start = open_block_token.span().start();
-        Ok(literal::ObjectLiteral::new(elements, Span::new(start, end)))
+        Ok(literal::ObjectLiteral::new(elements, Span::new(start, end))
+            .with_trailing_comma_spread(trailing_comma_spread))
     }
 }
 
@@ -398,22 +409,7 @@ where
                 property_name = PropertyName::new(self.allow_yield, self.allow_await)
                     .parse(cursor, interner)?;
 
-                let params_start_position = cursor
-                    .expect(
-                        TokenKind::Punctuator(Punctuator::OpenParen),
-                        "set method definition",
-                        interner,
-                    )?
-                    .span()
-                    .end();
-                let params: FormalParameterList = FormalParameter::new(false, false)
-                    .parse(cursor, interner)?
-                    .into();
-                cursor.expect(
-                    TokenKind::Punctuator(Punctuator::CloseParen),
-                    "set method definition",
-                    interner,
-                )?;
+                let (params, params_start_position) = property_set_parameters(cursor, interner)?;
 
                 let body = FunctionBody::new(false, false, "set method definition")
                     .parse(cursor, interner)?;

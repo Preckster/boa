@@ -148,7 +148,7 @@ impl<R> Tokenizer<R> for RegexLiteral {
         }
 
         // Only try to parse and validate, do not optimize/compile.
-        let parse_flags = flags.into();
+        let parse_flags = flags.for_check();
         crate::lexer::regex_stack::with_stack_for(&body, || {
             regress::backends::try_parse(body.iter().copied(), parse_flags)
                 .map(drop)
@@ -280,6 +280,14 @@ impl FromStr for RegExpFlags {
 }
 
 impl RegExpFlags {
+    /// The flags for a test whether a pattern is right, whose result is thrown away.
+    ///
+    /// `i` has no part in the grammar, but with it `regress` looks up the other cases of each letter,
+    /// 2,400 instructions for one letter.
+    pub(crate) fn for_check(self) -> Flags {
+        self.difference(Self::IGNORE_CASE).into()
+    }
+
     /// Writes the flags string to a buffer and returns it as `&str`.
     /// Avoids heap allocation when interning regex flags during lexing.
     /// The buffer must be at least 8 bytes (maximum number of flags).

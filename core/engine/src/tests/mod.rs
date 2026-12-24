@@ -21,6 +21,8 @@ mod operators;
 mod own_write;
 mod promise;
 mod random_programs;
+mod shadowed_const;
+mod simple_opcodes;
 mod spread;
 mod stack_height;
 mod stacks_after_errors;
