@@ -253,7 +253,7 @@ fn calls_of(code: &str, limit: usize) -> Vec<(String, Option<u32>)> {
             let line = match entry {
                 ShadowEntry::Native { .. } => None,
                 ShadowEntry::Bytecode { pc, source_info } => {
-                    source_info.map().find(*pc).map(|at| at.line_number())
+                    source_info.map().find(*pc).map(boa_ast::Position::line_number)
                 }
             };
             let shown = entry.display(true).to_string();

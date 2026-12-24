@@ -122,7 +122,7 @@ mod tests {
     use super::BindingList;
     use crate::JsValue;
 
-    /// So many variables take 20 MiB, more than what the collector waits for at first.
+    /// So many variables take 20 `MiB`, more than what the collector waits for at first.
     const MANY: u32 = ((20 << 20) / size_of::<Option<JsValue>>()) as u32;
 
     /// Whether the next allocation on the heap of the collector starts a collection.
