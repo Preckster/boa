@@ -280,8 +280,11 @@ fn async_functions_and_generators() {
             .expect_err(script);
         assert!(interrupted(&error), "{script}: {error}");
         context.interrupt_flag().store(false, Ordering::SeqCst);
-        run(&mut context, "if (typeof g === 'object') g.next().then(r => ran += r.done)")
-            .expect(script);
+        run(
+            &mut context,
+            "if (typeof g === 'object') g.next().then(r => ran += r.done)",
+        )
+        .expect(script);
         context.run_jobs().expect(script);
         let ran = run(&mut context, "typeof g === 'object' ? ran : 'true'").expect(script);
         assert_eq!(
@@ -392,7 +395,8 @@ fn locales_of_a_huge_length() {
 
 #[test]
 fn a_walk_along_endless_prototypes() {
-    let proxy = "var h = {}, p = new Proxy({}, h); h.getPrototypeOf = Object.prototype.valueOf.bind(p);";
+    let proxy =
+        "var h = {}, p = new Proxy({}, h); h.getPrototypeOf = Object.prototype.valueOf.bind(p);";
     stops(proxy, "p instanceof function () {}");
     stops(proxy, "({}).isPrototypeOf(p)");
 }
@@ -437,8 +441,18 @@ fn loops_with_a_native_callback() {
     let mut scripts = Vec::new();
     for on in ["a", "t"] {
         for method in [
-            "forEach", "filter", "map", "some", "reduce", "reduceRight", "find", "findIndex",
-            "findLast", "findLastIndex", "sort", "toSorted",
+            "forEach",
+            "filter",
+            "map",
+            "some",
+            "reduce",
+            "reduceRight",
+            "find",
+            "findIndex",
+            "findLast",
+            "findLastIndex",
+            "sort",
+            "toSorted",
         ] {
             scripts.push(format!("{on}.{method}(stop)"));
         }

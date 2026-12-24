@@ -583,7 +583,12 @@ impl Array {
             //     ...
             //     f. Set k to k + 1.
             for k in 0..len {
-                context.check_interrupt_every(k)?;
+                // A callback can take long, so every step of a mapping looks.
+                if mapping.is_some() {
+                    context.check_interrupt()?;
+                } else {
+                    context.check_interrupt_every(k)?;
+                }
                 // a. Let Pk be ! ToString(𝔽(k)).
                 // b. Let kValue be ? Get(arrayLike, Pk).
                 let k_value = array_like.get(k, context)?;
