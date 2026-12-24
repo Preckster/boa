@@ -55,11 +55,14 @@ impl FunctionEnvironment {
         &self.scope
     }
 
-    /// Gets the binding value from the environment by it's index, or `None` if it is not
-    /// initialized or the environment has no place for it (see [`Self::is_deleted_binding`]).
+    /// Gets the binding value from the environment by it's index.
+    ///
+    /// # Panics
+    ///
+    /// Panics if the binding value is out of range or not initialized.
     #[track_caller]
     pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
-        self.bindings.borrow().get(index as usize).cloned().flatten()
+        self.bindings.borrow()[index as usize].clone()
     }
 
     /// Sets the binding value from the environment by index.
