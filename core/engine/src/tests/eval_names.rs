@@ -104,6 +104,39 @@ fn a_const_is_not_written_where_a_variable_of_eval_is_missing() {
     ]);
 }
 
+/// Past a variable of `eval` that is not there, the name stands for a `const` or for the name of a
+/// function expression. An object of `with`, or a variable of an inner `eval`, that is further in
+/// than that has the name too, and is written.
+#[test]
+fn a_write_that_goes_further_in_than_a_const_is_done() {
+    assert_each_gives(&[
+        (
+            r"{const r = []; for (const c of [1]) { (() => c); var f = function (d, o) { if (d) eval('var c = 2'); with (o) { eval('c = 3') } return o.c }; f(1, {}); r.push(f(0, { c: 7 }), c) } r.join()}",
+            "3,1",
+        ),
+        (
+            r"{const r = []; for (const c of [1]) { (() => c); var f = function (d) { if (d) eval('var c = 2'); return eval('(function (s) { eval(s); c = 3; return c })') }; f(1)(''); r.push(f(0)('var c = 9'), c) } r.join()}",
+            "3,1",
+        ),
+        (
+            r"{const r = []; var g = function c(d, o) { if (d) eval('var c = 2'); with (o) { eval('c = 3') } return o.c }; g(1, {}); r.push(g(0, { c: 7 })); r.join()}",
+            "3",
+        ),
+        (
+            r"{const r = []; var g = function c(d) { if (d) eval('var c = 2'); return eval('(function (s) { eval(s); c = 3; return typeof c })') }; g(1)(''); r.push(g(0)('var c = 9')); r.join()}",
+            "number",
+        ),
+        (
+            r"{const r = []; for (const c of [1]) { (() => c); var f = function (d, o) { if (d) eval('var c = 2'); with (o) { eval('[c] = [3]') } return o.c }; f(1, {}); r.push(f(0, { c: 7 }), c) } r.join()}",
+            "3,1",
+        ),
+        (
+            r"{const r = []; for (const c of [1]) { (() => c); var f = function (d, o) { if (d) eval('var c = 2'); with (o) { eval('for (c of [3]);') } return o.c }; f(1, {}); r.push(f(0, { c: 7 }), c) } r.join()}",
+            "3,1",
+        ),
+    ]);
+}
+
 /// B.3.4: only where the parameter is a plain name. A function is declared in the function around
 /// the `catch`, not in the parameter.
 #[test]

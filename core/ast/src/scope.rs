@@ -929,7 +929,11 @@ impl BindingLocator {
     }
 
     /// Sets the scope of the binding.
+    ///
+    /// The locator then stands for another binding, so what [`BindingLocator::read_only`] said of
+    /// the one before is forgotten.
     pub fn set_scope(&mut self, scope: BindingLocatorScope) {
+        self.read_only = None;
         self.scope = match scope {
             BindingLocatorScope::GlobalObject => 0,
             BindingLocatorScope::GlobalDeclarative => 1,
