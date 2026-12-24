@@ -209,6 +209,10 @@ fn a_call_as_a_target_wrong_neighbours() {
         "a`` = 1",
         "import('x') = 1",
         "for (var a() of b);",
+        // What is in the call is looked at too.
+        "a(super.x) = 1",
+        "a(super.x)++",
+        "for (a(super.x) in b);",
     ]);
 }
 
