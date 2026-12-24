@@ -1027,3 +1027,35 @@ fn an_earlier_call_reads_its_parameter_past_a_later_evals_variable() {
         "7",
     )]);
 }
+
+#[test]
+fn a_made_function_is_not_strict_because_the_context_is() {
+    // The analysis of the scopes took the strictness of the context and the compiler did not, so
+    // the second binding of a function in a block was missing: a panic.
+    let mut actions = vec![TestAction::inspect_context(|context| context.strict(true))];
+    for body in [
+        "{ function g() {} } return typeof g;",
+        "if (true) function g() {} return typeof g;",
+        "function f() { { function g() {} } return typeof g; } return f();",
+        "return (() => { { function g() {} } return typeof g; })();",
+    ] {
+        actions.push(TestAction::assert_eq(
+            format!("Function('{body}')()"),
+            js_str!("function"),
+        ));
+    }
+    for kind in [
+        "function* () {}",
+        "async function () {}",
+        "async function* () {}",
+    ] {
+        actions.push(TestAction::run(format!(
+            "Object.getPrototypeOf({kind}).constructor('{{ function g() {{}} }}')();"
+        )));
+    }
+    actions.push(TestAction::assert_eq(
+        "Function('\"use strict\"; { function g() {} } return typeof g;')()",
+        js_str!("undefined"),
+    ));
+    run_test_actions(actions);
+}
