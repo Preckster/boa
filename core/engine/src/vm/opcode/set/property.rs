@@ -5,7 +5,7 @@ use crate::vm::opcode::{IndexOperand, RegisterOperand};
 use crate::{
     Context, JsNativeError, JsResult,
     builtins::function::set_function_name,
-    object::{internal_methods::InternalMethodPropertyContext, shape::slot::SlotAttributes},
+    object::internal_methods::InternalMethodPropertyContext,
     property::{PropertyDescriptor, PropertyKey},
     vm::opcode::Operation,
 };
@@ -29,14 +29,13 @@ fn set_by_name(
     // own (`super.x = v`), a data property of that lookup is not the one to write: the write goes to the
     // receiver. Only a setter, which the same lookup finds, can be called from the cache then.
     let object_borrowed = object.borrow();
-    if let Some((shape, slot)) = ic.get(object_borrowed.shape())
+    if let Some((prototype, slot)) = ic.get(object_borrowed.shape())
         && (!separate_receiver || slot.attributes.is_accessor_descriptor())
     {
         let slot_index = slot.index as usize;
 
         if slot.attributes.is_accessor_descriptor() {
-            let result = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-                let prototype = shape.prototype().expect("prototype should have value");
+            let result = if let Some(prototype) = prototype {
                 let prototype = prototype.borrow();
 
                 prototype.properties().storage[slot_index + 1].clone()
@@ -50,8 +49,7 @@ fn set_by_name(
                 setter.call(receiver, std::slice::from_ref(&value), context)?;
                 return Ok(());
             }
-        } else if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-            let prototype = shape.prototype().expect("prototype should have value");
+        } else if let Some(prototype) = prototype {
             let mut prototype = prototype.borrow_mut();
 
             prototype.properties_mut().storage[slot_index] = value.clone();
@@ -84,8 +82,7 @@ fn set_by_name(
     {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
-        let shape = object_borrowed.shape();
-        ic.set(shape, slot);
+        ic.set(&object_borrowed, slot);
     }
 
     Ok(())
