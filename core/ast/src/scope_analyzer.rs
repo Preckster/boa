@@ -2405,13 +2405,13 @@ fn module_instantiation(module: &Module, env: &Scope, interner: &NameCache<'_>) 
             LexicallyScopedDeclaration::LexicalDeclaration(LexicalDeclaration::Using(u)) => {
                 for name in bound_names(u) {
                     let name = name.to_js_string(interner);
-                    drop(env.create_mutable_binding(name, false));
+                    env.create_immutable_binding(name, true);
                 }
             }
             LexicallyScopedDeclaration::LexicalDeclaration(LexicalDeclaration::AwaitUsing(au)) => {
                 for name in bound_names(au) {
                     let name = name.to_js_string(interner);
-                    drop(env.create_mutable_binding(name, false));
+                    env.create_immutable_binding(name, true);
                 }
             }
             LexicallyScopedDeclaration::AssignmentExpression(expr) => {

@@ -6,11 +6,14 @@ use crate::{
     lexer::{Error as LexError, TokenKind, token::ContainsEscapeSequence},
     parser::{
         AllowAwait, AllowDefault, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
+        check_body_names,
         expression::{
             AssignmentExpression, AsyncGeneratorMethod, AsyncMethod, BindingIdentifier,
             GeneratorMethod, LeftHandSideExpression, PropertyName,
         },
-        function::{FUNCTION_BREAK_TOKENS, FunctionBody, UniqueFormalParameters},
+        function::{
+            FUNCTION_BREAK_TOKENS, FunctionBody, UniqueFormalParameters, property_set_parameters,
+        },
         statement::StatementList,
     },
     source::ReadChar,
@@ -18,9 +21,7 @@ use crate::{
 use ast::{
     function::FunctionBody as AstFunctionBody,
     function::PrivateName,
-    operations::{
-        check_labels, contains_invalid_object_literal, lexically_declared_names, var_declared_names,
-    },
+    operations::{check_labels, contains_invalid_object_literal},
     property::MethodDefinitionKind,
 };
 use boa_ast::{
@@ -35,7 +36,7 @@ use boa_ast::{
 };
 use boa_interner::{Interner, Sym};
 use boa_macros::utf16;
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
 /// Class declaration parsing.
 ///
@@ -605,7 +606,10 @@ where
 
         let position = token.span().start();
         let element = match token.kind() {
-            TokenKind::IdentifierName((Sym::CONSTRUCTOR, _)) if !r#static => {
+            TokenKind::IdentifierName((Sym::CONSTRUCTOR, _))
+            | TokenKind::StringLiteral((Sym::CONSTRUCTOR, _))
+                if !r#static =>
+            {
                 cursor.advance(interner);
                 let strict = cursor.strict();
                 cursor.set_strict(true);
@@ -665,30 +669,10 @@ where
                     // in it is a `var`, not a lexical name.
                     let body = AstFunctionBody::new(statement_list, Span::new(element_start, end));
 
-                    let mut lexical_names = FxHashSet::default();
-
                     // It is a Syntax Error if the LexicallyDeclaredNames of
-                    // ClassStaticBlockStatementList contains any duplicate entries.
-                    for name in &lexically_declared_names(&body) {
-                        if !lexical_names.insert(*name) {
-                            return Err(Error::general(
-                                "lexical name declared multiple times",
-                                position,
-                            ));
-                        }
-                    }
-
-                    // It is a Syntax Error if any element of the LexicallyDeclaredNames of
-                    // ClassStaticBlockStatementList also occurs in the VarDeclaredNames of
-                    // ClassStaticBlockStatementList.
-                    for name in var_declared_names(&body) {
-                        if lexical_names.contains(&name) {
-                            return Err(Error::general(
-                                "lexical name declared in var names",
-                                position,
-                            ));
-                        }
-                    }
+                    // ClassStaticBlockStatementList contains any duplicate entries, or one that
+                    // also occurs in its VarDeclaredNames.
+                    check_body_names(&body, position)?;
 
                     let statement_list = body.statement_list();
 
@@ -734,7 +718,12 @@ where
             TokenKind::Punctuator(Punctuator::Mul) => {
                 let token = cursor.peek(1, interner).or_abrupt()?;
                 let name_position = token.span().start();
-                if !r#static && let TokenKind::IdentifierName((Sym::CONSTRUCTOR, _)) = token.kind()
+                if !r#static
+                    && matches!(
+                        token.kind(),
+                        TokenKind::IdentifierName((Sym::CONSTRUCTOR, _))
+                            | TokenKind::StringLiteral((Sym::CONSTRUCTOR, _))
+                    )
                 {
                     return Err(Error::general(
                         "class constructor may not be a generator method",
@@ -797,7 +786,10 @@ where
                                     token.span().start(),
                                 ));
                             }
-                            TokenKind::IdentifierName((Sym::CONSTRUCTOR, _)) if !r#static => {
+                            TokenKind::IdentifierName((Sym::CONSTRUCTOR, _))
+                            | TokenKind::StringLiteral((Sym::CONSTRUCTOR, _))
+                                if !r#static =>
+                            {
                                 return Err(Error::general(
                                     "class constructor may not be a generator method",
                                     token.span().start(),
@@ -838,7 +830,10 @@ where
                             start_linear_pos,
                         ))
                     }
-                    TokenKind::IdentifierName((Sym::CONSTRUCTOR, _)) if !r#static => {
+                    TokenKind::IdentifierName((Sym::CONSTRUCTOR, _))
+                    | TokenKind::StringLiteral((Sym::CONSTRUCTOR, _))
+                        if !r#static =>
+                    {
                         return Err(Error::general(
                             "class constructor may not be an async method",
                             token.span().start(),
@@ -935,7 +930,10 @@ where
                             start_linear_pos,
                         ))
                     }
-                    TokenKind::IdentifierName((Sym::CONSTRUCTOR, _)) if !r#static => {
+                    TokenKind::IdentifierName((Sym::CONSTRUCTOR, _))
+                    | TokenKind::StringLiteral((Sym::CONSTRUCTOR, _))
+                        if !r#static =>
+                    {
                         return Err(Error::general(
                             "class constructor may not be a getter method",
                             token.span().start(),
@@ -949,8 +947,12 @@ where
                     | TokenKind::BooleanLiteral(_)
                     | TokenKind::Punctuator(Punctuator::OpenBracket) => {
                         let name_position = token.span().start();
-                        let name = PropertyName::new(self.allow_yield, self.allow_await)
-                            .parse(cursor, interner)?;
+                        let name = class_property_name(
+                            cursor,
+                            self.allow_yield,
+                            self.allow_await,
+                            interner,
+                        )?;
                         cursor.expect(
                             TokenKind::Punctuator(Punctuator::OpenParen),
                             "class getter",
@@ -1013,8 +1015,7 @@ where
                         cursor.advance(interner);
                         let strict = cursor.strict();
                         cursor.set_strict(true);
-                        let params =
-                            UniqueFormalParameters::new(false, false).parse(cursor, interner)?;
+                        let (params, _) = property_set_parameters(cursor, interner)?;
 
                         let body = FunctionBody::new(false, false, "method definition")
                             .parse(cursor, interner)?;
@@ -1038,7 +1039,10 @@ where
                             start_linear_pos,
                         ))
                     }
-                    TokenKind::IdentifierName((Sym::CONSTRUCTOR, _)) if !r#static => {
+                    TokenKind::IdentifierName((Sym::CONSTRUCTOR, _))
+                    | TokenKind::StringLiteral((Sym::CONSTRUCTOR, _))
+                        if !r#static =>
+                    {
                         return Err(Error::general(
                             "class constructor may not be a setter method",
                             start,
@@ -1051,12 +1055,15 @@ where
                     | TokenKind::NullLiteral(_)
                     | TokenKind::BooleanLiteral(_)
                     | TokenKind::Punctuator(Punctuator::OpenBracket) => {
-                        let name = PropertyName::new(self.allow_yield, self.allow_await)
-                            .parse(cursor, interner)?;
+                        let name = class_property_name(
+                            cursor,
+                            self.allow_yield,
+                            self.allow_await,
+                            interner,
+                        )?;
                         let strict = cursor.strict();
                         cursor.set_strict(true);
-                        let params =
-                            UniqueFormalParameters::new(false, false).parse(cursor, interner)?;
+                        let (params, _) = property_set_parameters(cursor, interner)?;
                         let body = FunctionBody::new(false, false, "method definition")
                             .parse(cursor, interner)?;
 
@@ -1184,8 +1191,8 @@ where
             | TokenKind::BooleanLiteral(_)
             | TokenKind::Punctuator(Punctuator::OpenBracket) => {
                 let start = token.span().start();
-                let name = PropertyName::new(self.allow_yield, self.allow_await)
-                    .parse(cursor, interner)?;
+                let name =
+                    class_property_name(cursor, self.allow_yield, self.allow_await, interner)?;
                 let token = cursor.peek(0, interner).or_abrupt()?;
                 match token.kind() {
                     TokenKind::Punctuator(Punctuator::Assign) => {
@@ -1321,4 +1328,23 @@ where
 
         Ok((None, Some(element)))
     }
+}
+
+/// The name of a class element. All of a class is strict code, so an expression in brackets is
+/// too; other names are read without strictness, as `static` and the like are ordinary there.
+fn class_property_name<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    allow_yield: AllowYield,
+    allow_await: AllowAwait,
+    interner: &mut Interner,
+) -> ParseResult<ast::property::PropertyName> {
+    let strict = cursor.strict();
+    if cursor.peek(0, interner).or_abrupt()?.kind()
+        == &TokenKind::Punctuator(Punctuator::OpenBracket)
+    {
+        cursor.set_strict(true);
+    }
+    let name = PropertyName::new(allow_yield, allow_await).parse(cursor, interner);
+    cursor.set_strict(strict);
+    name
 }

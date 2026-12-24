@@ -1006,3 +1006,24 @@ fn left_operand_is_read_before_the_right_operand_assigns() {
         "#}),
     ]);
 }
+
+/// A name that `using` or `await using` declares is a constant.
+#[test]
+fn assignment_to_a_using_name_throws() {
+    run_test_actions([
+        TestAction::assert_native_error(
+            "{ using x = null; x = 1 }",
+            JsNativeErrorKind::Type,
+            "cannot mutate an immutable binding 'x'",
+        ),
+        TestAction::assert_native_error(
+            "{ using y = null; (() => { y = 1 })() }",
+            JsNativeErrorKind::Type,
+            "cannot mutate an immutable binding 'y'",
+        ),
+        TestAction::run(
+            "var caught; (async () => { await using z = null; try { z = 1 } catch (e) { caught = e.name } })()",
+        ),
+        TestAction::assert("caught === 'TypeError'"),
+    ]);
+}
