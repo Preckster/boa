@@ -246,10 +246,12 @@ impl Json {
 
         // Without a reviver nobody asks where in the text a value was, and the value can be made in one
         // pass. What follows is for a reviver, and for the message of the error if the text is not JSON.
-        if !args.get_or_undefined(1).is_callable()
-            && let Some(value) = direct::parse(&text, context)
-        {
-            return Ok(value);
+        if !args.get_or_undefined(1).is_callable() {
+            if let Some(value) = direct::parse(&text, context) {
+                return Ok(value);
+            }
+            // The pass also ends when the host stops the script.
+            context.check_interrupt()?;
         }
 
         let json_string = text
@@ -376,6 +378,22 @@ impl Json {
         source_node: Option<&JsonNode>,
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        // The reviver can put a value of any depth, also a cycle, where the walk still comes.
+        crate::recursion::guard(|| {
+            Self::internalize_json_property_unchecked(holder, name, reviver, source_node, context)
+        })
+    }
+
+    /// `internalize_json_property`, without the check against the stack.
+    fn internalize_json_property_unchecked(
+        holder: &JsObject,
+        name: JsString,
+        reviver: &JsObject,
+        source_node: Option<&JsonNode>,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        context.check_interrupt()?;
+
         // 1. Let val be ? Get(holder, name).
         let val = holder.get(name.clone(), context)?;
 
@@ -661,6 +679,7 @@ impl Json {
 
                     // 4. Repeat, while k < len,
                     while k < len {
+                        context.check_interrupt_every(k)?;
                         // a. Let prop be ! ToString(𝔽(k)).
                         // b. Let v be ? Get(replacer, prop).
                         let v = replacer_obj.get(k, context)?;
@@ -777,6 +796,20 @@ impl Json {
         holder: &JsObject,
         context: &mut Context,
     ) -> JsResult<Option<JsString>> {
+        crate::recursion::guard(|| {
+            Self::serialize_json_property_unchecked(state, key, holder, context)
+        })
+    }
+
+    /// `serialize_json_property`, without the check against the stack.
+    fn serialize_json_property_unchecked(
+        state: &mut StateRecord,
+        key: JsString,
+        holder: &JsObject,
+        context: &mut Context,
+    ) -> JsResult<Option<JsString>> {
+        context.check_interrupt()?;
+
         // 1. Let value be ? Get(holder, key).
         let mut value = holder.get(key.clone(), context)?;
 
@@ -1151,13 +1184,15 @@ impl Json {
         };
 
         // 5. Let partial be a new empty List.
-        let mut partial = Vec::with_capacity(len as usize);
+        let mut partial =
+            Vec::with_capacity(len.min(crate::builtins::array::PREALLOCATED) as usize);
 
         // 7. Let index be 0.
         let mut index = 0;
 
         // 8. Repeat, while index < len,
         while index < len {
+            context.check_interrupt_every(index)?;
             // a. Let strP be ? SerializeJSONProperty(state, ! ToString(𝔽(index)), value).
             let str_p = Self::serialize_json_property(state, index.into(), value, context);
             let str_p = match str_p {

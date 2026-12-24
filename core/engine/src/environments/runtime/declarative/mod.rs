@@ -1,14 +1,13 @@
+mod bindings;
 mod function;
-mod global;
-mod lexical;
 mod module;
 
 pub(crate) use function::{FunctionEnvironment, FunctionSlots, ThisBindingStatus};
-pub(crate) use global::GlobalEnvironment;
-pub(crate) use lexical::LexicalEnvironment;
 pub(crate) use module::ModuleEnvironment;
 
+use self::bindings::BindingList;
 use crate::{JsResult, JsValue};
+use boa_ast::scope::Scope;
 use boa_gc::{Finalize, Trace};
 use std::cell::Cell;
 
@@ -35,6 +34,8 @@ use std::cell::Cell;
 /// Module Environments are never poisoned as they run in strict mode.
 #[derive(Debug, Trace, Finalize)]
 pub(crate) struct DeclarativeEnvironment {
+    /// The values of the variables. Empty in a module environment, which has a list of its own.
+    bindings: BindingList,
     kind: DeclarativeEnvironmentKind,
     #[unsafe_ignore_trace]
     poisoned: Cell<bool>,
@@ -45,15 +46,56 @@ impl DeclarativeEnvironment {
     /// Creates a new global `DeclarativeEnvironment`.
     pub(crate) fn global() -> Self {
         Self {
-            kind: DeclarativeEnvironmentKind::Global(GlobalEnvironment::new()),
+            bindings: BindingList::default(),
+            kind: DeclarativeEnvironmentKind::Global,
             poisoned: Cell::new(false),
             with: false,
         }
     }
 
-    /// Creates a new `DeclarativeEnvironment` from its kind and compile environment.
-    pub(crate) fn new(kind: DeclarativeEnvironmentKind, poisoned: bool, with: bool) -> Self {
+    /// Creates a new environment for a block with `count` variables, in the memory of an old list of values.
+    #[inline]
+    pub(crate) fn lexical(
+        memory: Vec<Option<JsValue>>,
+        count: u32,
+        poisoned: bool,
+        with: bool,
+    ) -> Self {
         Self {
+            bindings: BindingList::new(memory, count),
+            kind: DeclarativeEnvironmentKind::Lexical,
+            poisoned: Cell::new(poisoned),
+            with,
+        }
+    }
+
+    /// Creates a new environment for a call, in the memory of an old list of values.
+    #[inline]
+    pub(crate) fn function(
+        memory: Vec<Option<JsValue>>,
+        scope: Scope,
+        slots: FunctionSlots,
+        poisoned: bool,
+        with: bool,
+    ) -> Self {
+        let count = scope.num_bindings_non_local();
+        Self {
+            bindings: BindingList::new(memory, count),
+            kind: DeclarativeEnvironmentKind::Function(FunctionEnvironment::new(
+                count, slots, scope,
+            )),
+            poisoned: Cell::new(poisoned),
+            with,
+        }
+    }
+
+    /// Creates a new environment for a module.
+    pub(crate) fn module(scope: Scope) -> Self {
+        let count = scope.num_bindings_non_local();
+        let kind = DeclarativeEnvironmentKind::Module(ModuleEnvironment::new(count, scope));
+        let (poisoned, with) = (false, false);
+        Self {
+            bindings: BindingList::default(),
             kind,
             poisoned: Cell::new(poisoned),
             with,
@@ -70,34 +112,87 @@ impl DeclarativeEnvironment {
         matches!(self.kind(), DeclarativeEnvironmentKind::Function(_))
     }
 
-    /// Gets the binding value from the environment by index.
+    /// Drops the values and takes the memory of their list.
+    #[inline]
+    pub(super) fn take_memory(&mut self) -> Vec<Option<JsValue>> {
+        self.bindings.take_memory()
+    }
+
+    /// Gets the binding value from the environment by index. `None` if it is not initialized.
     ///
     /// # Panics
     ///
-    /// Panics if the binding value is out of range or not initialized.
+    /// Panics if the index is out of range. In the global environment it then belongs to a script that has
+    /// not run, and has no value.
     #[track_caller]
+    #[inline]
     pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
-        self.kind.get(index)
+        let value = self.bindings.get(index);
+        if value.is_some() {
+            return value;
+        }
+        self.get_other(index)
+    }
+
+    /// [`DeclarativeEnvironment::get`] for what is not simply a value in the list.
+    #[track_caller]
+    #[inline(never)]
+    fn get_other(&self, index: u32) -> Option<JsValue> {
+        match &self.kind {
+            DeclarativeEnvironmentKind::Module(module) => module.get(index),
+            DeclarativeEnvironmentKind::Global => None,
+            DeclarativeEnvironmentKind::Lexical | DeclarativeEnvironmentKind::Function(_) => {
+                assert!((index as usize) < self.bindings.len(), "no such variable");
+                None
+            }
+        }
+    }
+
+    /// Whether the binding at the index is initialized.
+    #[track_caller]
+    #[inline]
+    pub(crate) fn is_initialized(&self, index: u32) -> bool {
+        self.bindings.is_initialized(index) || self.get_other(index).is_some()
     }
 
     /// Sets the binding value from the environment by index.
     ///
     /// # Panics
     ///
-    /// Panics if the binding value is out of range.
+    /// Panics if the index is out of range.
     #[track_caller]
+    #[inline]
     pub(crate) fn set(&self, index: u32, value: JsValue) {
-        self.kind.set(index, value);
+        if let Err(value) = self.bindings.set(index, value) {
+            self.set_other(index, value);
+        }
     }
 
     #[track_caller]
+    #[inline(never)]
+    fn set_other(&self, index: u32, value: JsValue) {
+        let DeclarativeEnvironmentKind::Module(module) = &self.kind else {
+            panic!("no such variable");
+        };
+        module.set(index, value);
+    }
+
+    /// Adds variables to the global environment until there are `count`.
+    pub(crate) fn grow(&self, count: usize) {
+        self.bindings.grow(count);
+    }
+
     pub(crate) fn delete_binding(&self, index: u32) -> bool {
-        self.kind.delete_binding(index)
+        self.kind
+            .as_function()
+            .is_some_and(|function| function.delete_binding(index, &self.bindings))
     }
 
     #[track_caller]
     pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
-        self.kind.is_deleted_binding(index)
+        self.kind
+            .as_function()
+            .is_some_and(|function| function.is_deleted_binding(index, &self.bindings))
     }
 
     #[track_caller]
@@ -147,7 +242,11 @@ impl DeclarativeEnvironment {
     /// Extends the environment with the bindings from the compile time environment.
     pub(crate) fn extend_from_compile(&self) {
         if let Some(env) = self.kind().as_function() {
-            env.extend_from_compile();
+            let (before, count) = (self.bindings.len(), env.compile().num_bindings() as usize);
+            if before < count {
+                self.bindings.grow(count);
+                env.bindings_were_added(before, count);
+            }
         }
     }
 }
@@ -156,9 +255,9 @@ impl DeclarativeEnvironment {
 #[derive(Debug, Trace, Finalize)]
 pub(crate) enum DeclarativeEnvironmentKind {
     /// Only stores lexical bindings.
-    Lexical(LexicalEnvironment),
+    Lexical,
     /// Stores lexical bindings, global var bindings and the global this.
-    Global(GlobalEnvironment),
+    Global,
     /// Stores lexical bindings, var bindings and the `FunctionSlots` of the function environment.
     Function(FunctionEnvironment),
     /// Stores module bindings, which include references to bindings on other environments.
@@ -175,67 +274,12 @@ impl DeclarativeEnvironmentKind {
         }
     }
 
-    /// Unwraps the inner global environment if possible. Returns `None` otherwise.
-    pub(crate) const fn as_global(&self) -> Option<&GlobalEnvironment> {
-        if let Self::Global(fun) = &self {
-            Some(fun)
-        } else {
-            None
-        }
-    }
-
     /// Unwraps the inner module environment if possible. Returns `None` otherwise.
     pub(crate) const fn as_module(&self) -> Option<&ModuleEnvironment> {
         if let Self::Module(module) = &self {
             Some(module)
         } else {
             None
-        }
-    }
-
-    /// Get the binding value from the environment by it's index.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the binding value is out of range or not initialized.
-    #[track_caller]
-    pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
-        match self {
-            Self::Lexical(inner) => inner.get(index),
-            Self::Global(inner) => inner.get(index),
-            Self::Function(inner) => inner.get(index),
-            Self::Module(inner) => inner.get(index),
-        }
-    }
-
-    /// Sets the binding value from the environment by index.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the binding value is out of range.
-    #[track_caller]
-    pub(crate) fn set(&self, index: u32, value: JsValue) {
-        match self {
-            Self::Lexical(inner) => inner.set(index, value),
-            Self::Global(inner) => inner.set(index, value),
-            Self::Function(inner) => inner.set(index, value),
-            Self::Module(inner) => inner.set(index, value),
-        }
-    }
-
-    #[track_caller]
-    pub(crate) fn delete_binding(&self, index: u32) -> bool {
-        match self {
-            Self::Function(inner) => inner.delete_binding(index),
-            Self::Lexical(_) | Self::Global(_) | Self::Module(_) => false,
-        }
-    }
-
-    #[track_caller]
-    pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
-        match self {
-            Self::Function(inner) => inner.is_deleted_binding(index),
-            Self::Lexical(_) | Self::Global(_) | Self::Module(_) => false,
         }
     }
 
@@ -256,7 +300,7 @@ impl DeclarativeEnvironmentKind {
     /// [spec]: https://tc39.es/ecma262/#sec-function-environment-records-getthisbinding
     pub(crate) fn get_this_binding(&self) -> JsResult<Option<JsValue>> {
         match self {
-            Self::Lexical(_) | Self::Global(_) => Ok(None),
+            Self::Lexical | Self::Global => Ok(None),
             Self::Function(f) => f.get_this_binding(),
             Self::Module(_) => Ok(Some(JsValue::undefined())),
         }
@@ -272,9 +316,9 @@ impl DeclarativeEnvironmentKind {
     /// [spec]: https://tc39.es/ecma262/#sec-function-environment-records-hasthisbinding
     pub(crate) fn has_this_binding(&self) -> bool {
         match self {
-            Self::Lexical(_) => false,
+            Self::Lexical => false,
             Self::Function(f) => f.has_this_binding(),
-            Self::Global(_) | Self::Module(_) => true,
+            Self::Global | Self::Module(_) => true,
         }
     }
 }

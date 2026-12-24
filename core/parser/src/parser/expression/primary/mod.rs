@@ -45,7 +45,7 @@ use crate::{
 use ast::expression::RegExpLiteral as AstRegExp;
 use boa_ast::{
     self as ast, Keyword, Punctuator, Span, Spanned,
-    declaration::Variable,
+    declaration::{Binding, Variable},
     expression::{
         Identifier, Parenthesized, This,
         literal::{self, Literal, LiteralKind, TemplateElement},
@@ -53,7 +53,7 @@ use boa_ast::{
     },
     function::{FormalParameter, FormalParameterList},
     operations::{ContainsSymbol, contains},
-    pattern::{ArrayPattern, ObjectPattern, Pattern},
+    pattern::{ArrayPattern, ArrayPatternElement, ObjectPattern, ObjectPatternElement, Pattern},
 };
 use boa_interner::{Interner, Sym};
 
@@ -130,6 +130,8 @@ where
             }
             TokenKind::Keyword((Keyword::Async, contain_escaped_char)) => {
                 let contain_escaped_char = *contain_escaped_char;
+                // After the name `async`, a `/` is a division.
+                cursor.set_goal(InputElement::Div);
                 let skip_n = if cursor.peek_is_line_terminator(0, interner).or_abrupt()? {
                     2
                 } else {
@@ -483,6 +485,7 @@ where
                     "multiple expressions in parenthesized expression",
                 ));
             }
+            // Moved, not copied: a copy recurses on the depth of what is in the parentheses.
             if let Some(InnerExpression::Expression(expression)) = expressions.pop() {
                 return Ok(ast::Expression::Parenthesized(Parenthesized::new(
                     expression,
@@ -548,11 +551,57 @@ where
             ));
         }
 
+        // An object or array literal can be a pattern with a property as a target, which an
+        // assignment can have and a parameter cannot (`({a: b.c}) => 1`).
+        if parameters.as_ref().iter().any(|parameter| {
+            matches!(parameter.variable().binding(), Binding::Pattern(pattern) if has_property_target(pattern))
+        }) {
+            return Err(Error::general(
+                "invalid binding pattern in formal parameter list of arrow function",
+                span_start.start(),
+            ));
+        }
+
         Ok(FormalParameterListOrExpression::FormalParameterList {
             fpl: parameters,
             span_start: span.start(),
         })
     }
+}
+
+/// Whether a property is a target anywhere in this pattern.
+fn has_property_target(pattern: &Pattern) -> bool {
+    // A loop, as patterns can nest deeply.
+    let mut patterns = vec![pattern];
+    while let Some(pattern) = patterns.pop() {
+        match pattern {
+            Pattern::Object(object) => {
+                for element in object.bindings() {
+                    match element {
+                        ObjectPatternElement::AssignmentPropertyAccess { .. }
+                        | ObjectPatternElement::AssignmentRestPropertyAccess { .. } => return true,
+                        ObjectPatternElement::Pattern { pattern, .. } => patterns.push(pattern),
+                        ObjectPatternElement::SingleName { .. }
+                        | ObjectPatternElement::RestProperty { .. } => {}
+                    }
+                }
+            }
+            Pattern::Array(array) => {
+                for element in array.bindings() {
+                    match element {
+                        ArrayPatternElement::PropertyAccess { .. }
+                        | ArrayPatternElement::PropertyAccessRest { .. } => return true,
+                        ArrayPatternElement::Pattern { pattern, .. }
+                        | ArrayPatternElement::PatternRest { pattern } => patterns.push(pattern),
+                        ArrayPatternElement::Elision
+                        | ArrayPatternElement::SingleName { .. }
+                        | ArrayPatternElement::SingleNameRest { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Convert an expression to a formal parameter and append it to the given parameter list.
@@ -582,8 +631,19 @@ fn expression_to_formal_parameters(
             ));
         }
         ast::Expression::Binary(bin_op) if bin_op.op() == BinaryOp::Comma => {
-            expression_to_formal_parameters(bin_op.lhs(), parameters, strict, span)?;
-            expression_to_formal_parameters(bin_op.rhs(), parameters, strict, span)?;
+            // A list of many parameters is a deep chain of commas: a loop, not a recursion.
+            let mut items = vec![bin_op.rhs()];
+            let mut first = bin_op.lhs();
+            while let ast::Expression::Binary(comma) = first
+                && comma.op() == BinaryOp::Comma
+            {
+                items.push(comma.rhs());
+                first = comma.lhs();
+            }
+            items.push(first);
+            for item in items.into_iter().rev() {
+                expression_to_formal_parameters(item, parameters, strict, span)?;
+            }
         }
         ast::Expression::Assign(assign) => match assign.lhs() {
             AssignTarget::Identifier(ident) => {

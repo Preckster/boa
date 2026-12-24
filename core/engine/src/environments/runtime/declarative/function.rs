@@ -1,18 +1,19 @@
 use boa_ast::scope::Scope;
 use boa_gc::{Finalize, GcRefCell, Trace, custom_trace};
 use std::cell::RefCell;
+use thin_vec::ThinVec;
 
+use super::bindings::BindingList;
 use crate::{JsNativeError, JsObject, JsResult, JsValue, builtins::function::OrdinaryFunction};
 
 #[derive(Debug, Trace, Finalize)]
 pub(crate) struct FunctionEnvironment {
-    bindings: GcRefCell<Vec<Option<JsValue>>>,
     /// How many bindings the function itself has. Those after them came from an `eval` and can be deleted.
     #[unsafe_ignore_trace]
     own_bindings: u32,
-    /// Which bindings are deleted. Shorter than `bindings`, and mostly empty.
+    /// Which bindings are deleted. Shorter than the list of the values, and mostly empty.
     #[unsafe_ignore_trace]
-    deleted_bindings: RefCell<Vec<bool>>,
+    deleted_bindings: RefCell<ThinVec<bool>>,
     slots: FunctionSlots,
 
     // Safety: Nothing in `Scope` needs tracing.
@@ -26,18 +27,15 @@ impl FunctionEnvironment {
         // The bindings that a direct `eval` added to the scope in an earlier call do not exist
         // here until the `eval` runs again.
         let count = bindings_count as usize;
-        // Topic `gc-growth` of the Preckster fork: the bindings are outside the collector's heap.
-        boa_gc::external_memory::allocated(count * size_of::<Option<JsValue>>());
         let first_eval = scope
             .first_eval_binding()
             .map_or(count, |first| (first as usize).min(count));
-        let mut deleted = Vec::new();
+        let mut deleted = ThinVec::new();
         if first_eval < count {
             deleted.resize(first_eval, false);
             deleted.resize(count, true);
         }
         Self {
-            bindings: GcRefCell::new(vec![None; count]),
             own_bindings: first_eval as u32,
             deleted_bindings: RefCell::new(deleted),
             slots,
@@ -55,46 +53,27 @@ impl FunctionEnvironment {
         &self.scope
     }
 
-    /// Gets the binding value from the environment by it's index.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the binding value is out of range or not initialized.
-    #[track_caller]
-    pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
-        self.bindings.borrow()[index as usize].clone()
+    /// Says that an `eval` made the list of the values longer, from `before` to `count`.
+    pub(super) fn bindings_were_added(&self, before: usize, count: usize) {
+        // The new ones do not exist until the `eval` declares them.
+        let mut deleted = self.deleted_bindings.borrow_mut();
+        deleted.resize(before, false);
+        deleted.resize(count, true);
     }
 
-    /// Sets the binding value from the environment by index.
+    /// Whether the binding does not exist here: it was deleted, or a later call's `eval` added it
+    /// to the scope that all calls share, and this environment has no place for it.
     ///
-    /// # Panics
-    ///
-    /// Panics if the binding value is out of range.
-    #[track_caller]
-    pub(crate) fn set(&self, index: u32, value: JsValue) {
-        self.bindings.borrow_mut()[index as usize] = Some(value);
-    }
-
-    pub(crate) fn extend_from_compile(&self) {
-        let compile_bindings_len = self.scope.num_bindings() as usize;
-        let mut bindings = self.bindings.borrow_mut();
-        let bindings_len = bindings.len();
-        if bindings_len < compile_bindings_len {
-            bindings.resize(compile_bindings_len, None);
-
-            // The new ones do not exist until the `eval` declares them.
-            let mut deleted = self.deleted_bindings.borrow_mut();
-            deleted.resize(bindings_len, false);
-            deleted.resize(compile_bindings_len, true);
-        }
-    }
-
-    pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
-        self.deleted_bindings
-            .borrow()
-            .get(index as usize)
-            .copied()
-            .unwrap_or_default()
+    /// `bindings` are the values of this environment.
+    pub(super) fn is_deleted_binding(&self, index: u32, bindings: &BindingList) -> bool {
+        let index = index as usize;
+        index >= bindings.len()
+            || self
+                .deleted_bindings
+                .borrow()
+                .get(index)
+                .copied()
+                .unwrap_or_default()
     }
 
     #[track_caller]
@@ -105,20 +84,18 @@ impl FunctionEnvironment {
         }
     }
 
-    #[track_caller]
-    pub(crate) fn delete_binding(&self, index: u32) -> bool {
-        if self.is_deleted_binding(index) {
+    /// Deletes a binding that an `eval` added. `bindings` are the values of this environment.
+    pub(super) fn delete_binding(&self, index: u32, bindings: &BindingList) -> bool {
+        if self.is_deleted_binding(index, bindings) {
             return true;
         }
 
-        let mut bindings = self.bindings.borrow_mut();
-        let own = index < self.own_bindings;
-        let index = index as usize;
-        if own || index >= bindings.len() {
+        if index < self.own_bindings || index as usize >= bindings.len() {
             return false;
         }
 
-        bindings[index] = None;
+        bindings.clear(index);
+        let index = index as usize;
         let mut deleted = self.deleted_bindings.borrow_mut();
         if deleted.len() <= index {
             deleted.resize(index + 1, false);

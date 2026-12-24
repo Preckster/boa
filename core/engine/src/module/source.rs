@@ -17,6 +17,7 @@ use boa_ast::{
         lexically_scoped_declarations, var_scoped_declarations,
     },
     scope::BindingLocator,
+    stack::DeepTree,
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_interner::Interner;
@@ -58,12 +59,12 @@ use super::{
 enum ModuleStatus {
     Unlinked {
         #[unsafe_ignore_trace]
-        source: boa_ast::Module,
+        source: DeepTree<boa_ast::Module>,
         source_text: SourceText,
     },
     Linking {
         #[unsafe_ignore_trace]
-        source: boa_ast::Module,
+        source: DeepTree<boa_ast::Module>,
         source_text: SourceText,
         ancestor_index: usize,
     },
@@ -111,7 +112,7 @@ impl ModuleStatus {
         *self = f(std::mem::replace(
             self,
             ModuleStatus::Unlinked {
-                source: boa_ast::Module::default(),
+                source: DeepTree::default(),
                 source_text: SourceText::default(),
             },
         ));
@@ -469,7 +470,7 @@ impl SourceTextModule {
         // Most of this can be ignored, since `Status` takes care of the remaining state.
         Self {
             status: GcRefCell::new(ModuleStatus::Unlinked {
-                source,
+                source: DeepTree::new(source),
                 source_text,
             }),
             loaded_modules: GcRefCell::default(),
@@ -1364,7 +1365,7 @@ impl SourceTextModule {
 
             //     d. If module.[[PendingAsyncDependencies]] = 0, perform ExecuteAsyncModule(module).
             if pending_async_dependencies == 0 {
-                self.execute_async(module_self, context);
+                self.execute_async(module_self, context)?;
             }
         } else {
             // 13. Else,
@@ -1452,7 +1453,7 @@ impl SourceTextModule {
     /// Abstract operation [`ExecuteAsyncModule ( module )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-execute-async-module
-    fn execute_async(&self, module_self: &Module, context: &mut Context) {
+    fn execute_async(&self, module_self: &Module, context: &mut Context) -> JsResult<()> {
         // 1. Assert: module.[[Status]] is either evaluating or evaluating-async.
         debug_assert!(matches!(
             &*self.status.borrow(),
@@ -1517,8 +1518,8 @@ impl SourceTextModule {
 
         // 9. Perform ! module.ExecuteModule(capability).
         // 10. Return unused.
+        // It can throw only what no script can catch.
         self.execute(module_self, Some(capability), context)
-            .expect("async modules cannot directly throw");
     }
 
     /// Abstract operation [`GatherAvailableAncestors ( module, execList )`][spec].
@@ -1924,6 +1925,7 @@ impl SourceTextModule {
             .vm
             .pop_frame()
             .js_expect("There should be a call frame")?;
+        context.vm.stack.truncate_to_frame(&frame);
 
         let env = frame
             .environments
@@ -2134,7 +2136,7 @@ fn async_module_execution_fulfilled(module: &Module, context: &mut Context) -> J
         let has_tla = m_src.code.has_tla;
         if has_tla {
             // i. Perform ExecuteAsyncModule(m).
-            m_src.execute_async(&m, context);
+            m_src.execute_async(&m, context)?;
             continue;
         }
         // c. Else,

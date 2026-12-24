@@ -74,6 +74,19 @@ impl Eval {
         x: &JsValue,
         direct: bool,
         lexical_scope: Option<Scope>,
+        strict: bool,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        boa_ast::stack::with_tree_room(|| {
+            Self::perform_eval_unchecked(x, direct, lexical_scope, strict, context)
+        })
+    }
+
+    /// `perform_eval`, without the check against the stack.
+    fn perform_eval_unchecked(
+        x: &JsValue,
+        direct: bool,
+        lexical_scope: Option<Scope>,
         mut strict: bool,
         context: &mut Context,
     ) -> JsResult<JsValue> {
@@ -381,17 +394,16 @@ impl Eval {
         // in `eval_declaration_instantiation` get their proper
         // environment stack.
         {
-            let frame = context.vm.frame_mut();
+            let (frame, spare) = context.vm.frame_and_spare();
             let global = frame.realm.environment();
-            frame
-                .environments
-                .push_lexical(lexical_scope.num_bindings_non_local(), global);
+            let count = lexical_scope.num_bindings_non_local();
+            frame.environments.push_lexical(count, global, spare);
         }
 
         context
             .eval_declaration_instantiation(&code_block)
             .inspect_err(|_| {
-                context.vm.pop_frame();
+                context.vm.discard_frame();
             })?;
 
         let record = context.run();

@@ -237,3 +237,74 @@ fn eval_error_has_backtrace() {
         }
     }
 }
+
+/// The calls of the backtrace of the error that `code` ends with, the first one first: the name of the function,
+/// and the line in it or `None` for a function of the host.
+fn calls_of(code: &str, limit: usize) -> Vec<(String, Option<u32>)> {
+    let mut context = Context::default();
+    context.runtime_limits_mut().set_backtrace_limit(limit);
+    let source = Source::from_bytes(code).with_path(Path::new("test.js"));
+    let error = context.eval(source).expect_err("the code throws");
+    error
+        .backtrace
+        .expect("a backtrace")
+        .iter()
+        .map(|entry| {
+            let line = match entry {
+                ShadowEntry::Native { .. } => None,
+                ShadowEntry::Bytecode { pc, source_info } => source_info
+                    .map()
+                    .find(*pc)
+                    .map(boa_ast::Position::line_number),
+            };
+            let shown = entry.display(true).to_string();
+            let name = shown.split(" (").next().unwrap_or_default();
+            (name.to_owned(), line)
+        })
+        .collect()
+}
+
+/// Functions of the host have no frame, and stand in a backtrace where they were called. Calls that have
+/// returned, thrown or been left by an error before do not stand in it.
+#[test]
+fn a_backtrace_has_the_calls_of_scripts_and_of_the_host_in_their_order() {
+    let named = |calls: &[(&str, Option<u32>)]| {
+        calls
+            .iter()
+            .map(|(name, line)| ((*name).to_owned(), *line))
+            .collect::<Vec<_>>()
+    };
+    let nested = "function g() {
+    missing;
+}
+function f() {
+    [1].map(g);
+}
+function r() {} r(); r(); try { f() } catch (e) {}
+[1].some(() => { try { [1].map(g) } catch (e) {} });
+[1].forEach(f);";
+    let calls = [
+        ("<main>", Some(9)),
+        ("forEach", None),
+        ("f", Some(5)),
+        ("map", None),
+        ("g", Some(2)),
+    ];
+    assert_eq!(calls_of(nested, 50), named(&calls));
+    // The last ones, if there are more than the limit.
+    assert_eq!(calls_of(nested, 2), named(&calls[3..]));
+
+    // A generator goes on in a frame of its own.
+    let generator = "function* h() {
+    yield 1;
+    missing;
+}
+const it = h();
+it.next();
+
+it.next();";
+    assert_eq!(
+        calls_of(generator, 50),
+        named(&[("<main>", Some(8)), ("next", None), ("h", Some(3))])
+    );
+}

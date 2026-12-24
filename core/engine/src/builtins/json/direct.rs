@@ -77,6 +77,8 @@ struct Parser<'text, 'context, U> {
     known: FxHashMap<&'text [U], usize>,
     /// What an object with these names is made from. `None`: its properties are defined one by one.
     templates: FxHashMap<Box<[usize]>, Option<ObjectTemplate>>,
+    /// How many values were begun, to look for an interrupt now and then.
+    begun: u64,
 }
 
 impl<'text, 'context, U: Unit> Parser<'text, 'context, U> {
@@ -94,11 +96,16 @@ impl<'text, 'context, U: Unit> Parser<'text, 'context, U> {
             names: Vec::new(),
             known: FxHashMap::default(),
             templates: FxHashMap::default(),
+            begun: 0,
         }
     }
 
     fn parse(mut self) -> Option<JsValue> {
         loop {
+            self.begun += 1;
+            // Stopped is `None` here; the caller asks the context which it was.
+            self.context.check_interrupt_every(self.begun).ok()?;
+
             // A value starts here.
             let mut value = match self.next_after_space()? {
                 b'{' if self.eat(b'}') => self.object(self.values.len(), self.object_names.len()),

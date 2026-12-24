@@ -227,10 +227,13 @@ impl<R> Lexer<R> {
 
         // If the goal symbol is HashbangOrRegExp, then we need to check if the next token is a hashbang comment.
         // Since the goal symbol is only valid for the first token, we need to change it to RegExp after the first token.
-        if self.get_goal() == InputElement::HashbangOrRegExp {
+        let first = self.get_goal() == InputElement::HashbangOrRegExp;
+        if first {
             self.set_goal(InputElement::RegExp);
             if next_ch == 0x23 && self.cursor.peek_char()? == Some(0x21) {
                 let _token = HashbangComment.lex(&mut self.cursor, start, interner);
+                // The hashbang comment takes its line break with it, so a `-->` here starts a line.
+                self.skip_html_close(interner)?;
                 return self.next(interner);
             }
         }
@@ -247,6 +250,18 @@ impl<R> Lexer<R> {
                     break;
                 }
             }
+        }
+
+        // A `-->` at the very start of the text is a comment as at the start of any line.
+        if first
+            && cfg!(feature = "annex-b")
+            && !self.module()
+            && next_ch == 0x2D
+            && self.cursor.peek_n(2)?[..2] == [Some(0x2D), Some(0x3E)]
+        {
+            return SingleLineComment
+                .lex(&mut self.cursor, start, interner)
+                .map(Some);
         }
 
         if let Ok(c) = char::try_from(next_ch) {
@@ -377,7 +392,7 @@ impl<R> Lexer<R> {
                 return Ok(None);
             };
 
-            if next.kind() != &TokenKind::Comment {
+            if !matches!(next.kind(), TokenKind::Comment) {
                 return Ok(Some(next));
             }
         }

@@ -1,0 +1,227 @@
+//! The opcodes that only move, compare and count, run within the loop of the machine.
+//!
+//! About half of all opcodes that a page runs do so little that finding the frame, its code and its registers
+//! again for each of them, and calling a handler, is most of their cost. [`Context::run_simple`] finds these
+//! once and goes on until an opcode needs more. For that one, and for operands that are not of the usual kind,
+//! the handler decides: nothing has been changed then, and it starts from the same place.
+//!
+//! What an opcode may do here: read and write registers, the stack and the accumulator, and jump. It must not
+//! throw, run code of the script, allocate on the heap of the collector or change the frames.
+
+use super::{Opcode, PutLexicalValue, args::read};
+use crate::{Context, JsValue, vm::CallFrame};
+
+impl Context {
+    /// Runs the simple opcodes that come next. Returns the first other one and its place; `None` at the end of
+    /// the code.
+    ///
+    /// The frame's `pc` is not kept up to date: a handler gets the place and writes the next one before it does
+    /// anything.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn run_simple(&mut self) -> Option<(Opcode, usize)> {
+        let frame = self.vm.frame();
+        let mut pc = frame.pc as usize;
+        let rp = frame.rp as usize;
+        let code: *const [u8] = &raw const *frame.code_block.bytecode.bytes;
+        // SAFETY: The frame holds its code block, whose code does not change, and no opcode below changes the
+        // frames.
+        let code: &[u8] = unsafe { &*code };
+
+        macro_rules! register {
+            ($index:expr) => {{
+                let index = rp + $index as usize;
+                debug_assert!(index < self.vm.stack.stack.len());
+                // SAFETY: As in `Vm::get_register`: the compiler gives only registers of the frame.
+                unsafe { self.vm.stack.stack.get_unchecked_mut(index) }
+            }};
+        }
+        macro_rules! set {
+            ($index:expr, $value:expr) => {{
+                let value: JsValue = $value;
+                std::mem::replace(register!($index), value).drop_here();
+            }};
+        }
+        macro_rules! store {
+            ($value:expr) => {{
+                let ([dst], next) = read::<[u32; 1]>(code, pc + 1);
+                set!(dst, $value);
+                pc = next;
+            }};
+        }
+        macro_rules! store_number {
+            ($kind:ty) => {{
+                let ([dst], next) = read::<[u32; 1]>(code, pc + 1);
+                let (value, next) = read::<$kind>(code, next);
+                set!(dst, JsValue::new(i32::from(value)));
+                pc = next;
+            }};
+        }
+        // `$fast` gives `None` for operands that need the handler.
+        macro_rules! binary {
+            ($opcode:expr, $fast:ident) => {{
+                let ([dst, lhs, rhs], next) = read::<[u32; 3]>(code, pc + 1);
+                let lhs: *const JsValue = register!(lhs);
+                let rhs: *const JsValue = register!(rhs);
+                // SAFETY: Nothing changes the registers while these are read.
+                let Some(value) = (unsafe { JsValue::$fast(&*lhs, &*rhs) }) else {
+                    return Some(($opcode, pc));
+                };
+                set!(dst, value);
+                pc = next;
+            }};
+        }
+        macro_rules! strict {
+            ($equal:expr) => {{
+                let ([dst, lhs, rhs], next) = read::<[u32; 3]>(code, pc + 1);
+                let lhs: *const JsValue = register!(lhs);
+                let rhs: *const JsValue = register!(rhs);
+                // SAFETY: As in `binary`.
+                let equal = unsafe { (*lhs).strict_equals(&*rhs) };
+                set!(dst, JsValue::new(equal == $equal));
+                pc = next;
+            }};
+        }
+        macro_rules! jump_unless {
+            ($opcode:expr, $fast:ident) => {{
+                let ([address, lhs, rhs], next) = read::<[u32; 3]>(code, pc + 1);
+                let lhs: *const JsValue = register!(lhs);
+                let rhs: *const JsValue = register!(rhs);
+                // SAFETY: As in `binary`.
+                let Some(holds) = (unsafe { (*lhs).$fast(&*rhs) }) else {
+                    return Some(($opcode, pc));
+                };
+                pc = if holds { next } else { address as usize };
+            }};
+        }
+        macro_rules! jump_if {
+            (|$value:ident| $test:expr) => {{
+                let ([address, value], next) = read::<[u32; 2]>(code, pc + 1);
+                let $value: &JsValue = register!(value);
+                pc = if $test { address as usize } else { next };
+            }};
+        }
+
+        loop {
+            let opcode = Opcode::decode(*code.get(pc)?);
+            match opcode {
+                Opcode::Move => {
+                    let ([dst, src], next) = read::<[u32; 2]>(code, pc + 1);
+                    let value = register!(src).clone();
+                    set!(dst, value);
+                    pc = next;
+                }
+                Opcode::PushTemporary => {
+                    let ([src], next) = read::<[u32; 1]>(code, pc + 1);
+                    let value = std::mem::take(register!(src));
+                    self.vm.stack.stack.push(value);
+                    pc = next;
+                }
+                Opcode::PushFromRegister => {
+                    let ([src], next) = read::<[u32; 1]>(code, pc + 1);
+                    let value = register!(src).clone();
+                    self.vm.stack.stack.push(value);
+                    pc = next;
+                }
+                Opcode::PopIntoRegister => {
+                    let ([dst], next) = read::<[u32; 1]>(code, pc + 1);
+                    let value = self.vm.stack.pop();
+                    set!(dst, value);
+                    pc = next;
+                }
+                Opcode::SetAccumulator => {
+                    let ([src], next) = read::<[u32; 1]>(code, pc + 1);
+                    let value = register!(src).clone();
+                    std::mem::replace(&mut self.vm.return_value, value).drop_here();
+                    pc = next;
+                }
+                Opcode::GetArgument => {
+                    let ([index, dst], next) = read::<[u32; 2]>(code, pc + 1);
+                    let frame = self.vm.frame();
+                    let value = if index < frame.argument_count {
+                        self.vm.stack.stack
+                            [(frame.fp + CallFrame::FUNCTION_PROLOGUE + index) as usize]
+                            .clone()
+                    } else {
+                        JsValue::undefined()
+                    };
+                    set!(dst, value);
+                    pc = next;
+                }
+                Opcode::GetName => {
+                    let ([dst, index], next) = read::<[u32; 2]>(code, pc + 1);
+                    let found = self.unchanged_binding(index as usize);
+                    let Some(value) = found.and_then(|(env, binding)| env.get(binding)) else {
+                        return Some((opcode, pc));
+                    };
+                    set!(dst, value);
+                    pc = next;
+                }
+                Opcode::PutLexicalValue => {
+                    let ([value, index], next) = read::<[u32; 2]>(code, pc + 1);
+                    PutLexicalValue::operation((value.into(), index.into()), self);
+                    pc = next;
+                }
+                Opcode::CheckReturn => {
+                    if self.vm.frame().construct() {
+                        return Some((opcode, pc));
+                    }
+                    pc += 1;
+                }
+
+                Opcode::StoreUndefined => store!(JsValue::undefined()),
+                Opcode::StoreNull => store!(JsValue::null()),
+                Opcode::StoreTrue => store!(JsValue::new(true)),
+                Opcode::StoreFalse => store!(JsValue::new(false)),
+                Opcode::StoreZero => store!(JsValue::new(0)),
+                Opcode::StoreOne => store!(JsValue::new(1)),
+                Opcode::StoreInt8 => store_number!(i8),
+                Opcode::StoreInt16 => store_number!(i16),
+                Opcode::StoreInt32 => store_number!(i32),
+
+                Opcode::Jump => pc = read::<u32>(code, pc + 1).0 as usize,
+                Opcode::JumpIfTrue | Opcode::LogicalOr => jump_if!(|value| value.to_boolean()),
+                Opcode::JumpIfFalse | Opcode::LogicalAnd => jump_if!(|value| !value.to_boolean()),
+                Opcode::JumpIfNotUndefined => jump_if!(|value| !value.is_undefined()),
+                Opcode::JumpIfNullOrUndefined => jump_if!(|value| value.is_null_or_undefined()),
+                Opcode::JumpIfNotLessThan => jump_unless!(opcode, lt_fast),
+                Opcode::JumpIfNotLessThanOrEqual => jump_unless!(opcode, le_fast),
+
+                Opcode::Add => binary!(opcode, add_fast),
+                Opcode::Sub => binary!(opcode, sub_fast),
+                Opcode::Mul => binary!(opcode, mul_fast),
+                Opcode::BitAnd => binary!(opcode, bitand_fast),
+                Opcode::BitOr => binary!(opcode, bitor_fast),
+                Opcode::BitXor => binary!(opcode, bitxor_fast),
+                Opcode::ShiftLeft => binary!(opcode, shl_fast),
+                Opcode::ShiftRight => binary!(opcode, shr_fast),
+                Opcode::Eq => binary!(opcode, equals_fast),
+                Opcode::NotEq => binary!(opcode, not_equals_fast),
+                Opcode::StrictEq => strict!(true),
+                Opcode::StrictNotEq => strict!(false),
+                Opcode::Inc | Opcode::Dec => {
+                    let ([dst, src], next) = read::<[u32; 2]>(code, pc + 1);
+                    let one = JsValue::new(1);
+                    let value = if matches!(opcode, Opcode::Inc) {
+                        register!(src).add_fast(&one)
+                    } else {
+                        register!(src).sub_fast(&one)
+                    };
+                    let Some(value) = value else {
+                        return Some((opcode, pc));
+                    };
+                    set!(dst, value);
+                    pc = next;
+                }
+                Opcode::LogicalNot => {
+                    let ([value], next) = read::<[u32; 1]>(code, pc + 1);
+                    let not = !register!(value).to_boolean();
+                    set!(value, JsValue::new(not));
+                    pc = next;
+                }
+
+                _ => return Some((opcode, pc)),
+            }
+        }
+    }
+}

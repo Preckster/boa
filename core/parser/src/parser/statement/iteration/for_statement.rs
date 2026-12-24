@@ -15,8 +15,8 @@ use crate::{
         expression::{AssignmentExpression, Expression},
         statement::{
             Statement,
-            declaration::{LexicalDeclaration, allowed_token_after_let},
-            variable::VariableDeclarationList,
+            declaration::{LexicalDeclaration, allowed_token_after_let, using_declares},
+            variable::{VariableDeclarationList, patterns_have_values},
         },
     },
     source::ReadChar,
@@ -34,6 +34,27 @@ use boa_ast::{
 };
 use boa_interner::{Interner, Sym};
 use rustc_hash::FxHashSet;
+
+/// Whether the head of a `for (;;)` starts with `using name =`, or with `await using name =` if
+/// `await_tokens` is 1.
+///
+/// `for (using x of y)` is not parsed: there `using` stays an ordinary name.
+fn using_in_for_head<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    await_tokens: usize,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    // A line terminator before the first token takes a place in the buffer.
+    let line_break = usize::from(
+        cursor
+            .peek_is_line_terminator(0, interner)?
+            .unwrap_or(false),
+    );
+    Ok(using_declares(cursor, line_break + await_tokens, interner)?
+        && cursor
+            .peek(await_tokens + 2, interner)?
+            .is_some_and(|token| token.kind() == &TokenKind::Punctuator(Punctuator::Assign)))
+}
 
 /// For statement parsing
 ///
@@ -131,6 +152,24 @@ where
                     .parse(cursor, interner)?
                     .into(),
             ),
+            TokenKind::IdentifierName((Sym::USING, _))
+                if using_in_for_head(cursor, 0, interner)? =>
+            {
+                Some(
+                    LexicalDeclaration::new(false, self.allow_yield, self.allow_await, true)
+                        .parse(cursor, interner)?
+                        .into(),
+                )
+            }
+            TokenKind::Keyword((Keyword::Await, false))
+                if using_in_for_head(cursor, 1, interner)? =>
+            {
+                Some(
+                    LexicalDeclaration::new(false, self.allow_yield, self.allow_await, true)
+                        .parse(cursor, interner)?
+                        .into(),
+                )
+            }
             TokenKind::Keyword((Keyword::Async, false)) if !r#await => {
                 if matches!(
                     cursor.peek(1, interner).or_abrupt()?.kind(),
@@ -258,13 +297,34 @@ where
             (init, _) => init,
         };
 
+        // `for await` has only the form with `of`.
+        if r#await {
+            return Err(Error::general(
+                "`await` can only be used in a `for await .. of` loop",
+                position,
+            ));
+        }
+
+        // Only the heads of `for-in` and `for-of` can have a pattern without a value.
+        match &init {
+            Some(ForLoopInitializer::Var(declaration)) => {
+                patterns_have_values(declaration.0.as_ref(), position)?;
+            }
+            Some(ForLoopInitializer::Lexical(initializer)) => {
+                patterns_have_values(initializer.declaration().variable_list().as_ref(), position)?;
+            }
+            _ => {}
+        }
+
         if let Some(ForLoopInitializer::Lexical(initializer)) = &init
-            && let ast::declaration::LexicalDeclaration::Const(list) = initializer.declaration()
+            && let ast::declaration::LexicalDeclaration::Const(list)
+            | ast::declaration::LexicalDeclaration::Using(list)
+            | ast::declaration::LexicalDeclaration::AwaitUsing(list) = initializer.declaration()
         {
             for decl in list.as_ref() {
                 if decl.init().is_none() {
                     return Err(Error::general(
-                        "Expected initializer for const declaration",
+                        "Expected initializer for const or using declaration",
                         position,
                     ));
                 }
@@ -333,8 +393,8 @@ fn initializer_to_iterable_loop_initializer(
     let loop_type = if in_loop { "for-in" } else { "for-of" };
     match initializer {
         ForLoopInitializer::Expression(mut expr) => {
-            while let ast::Expression::Parenthesized(p) = expr {
-                expr = p.expression().clone();
+            if matches!(expr, ast::Expression::Parenthesized(_)) {
+                expr = expr.flatten().clone();
             }
             match expr {
                 ast::Expression::Identifier(ident)

@@ -17,7 +17,7 @@ use crate::{
     error::JsNativeError,
     js_string,
     native_function::NativeFunction,
-    object::{CONSTRUCTOR, FunctionObjectBuilder, JsObject},
+    object::{CONSTRUCTOR, FunctionObjectBuilder, JsFunction, JsObject},
     property::Attribute,
     realm::Realm,
     string::StaticJsStrings,
@@ -118,6 +118,17 @@ impl AsyncGenerator {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        // A resumption runs the VM inside this one, as `yield*` does for each generator it
+        // delegates to. Refused here, nothing is queued.
+        crate::recursion::guard(|| Self::next_unchecked(this, args, context))
+    }
+
+    /// `next`, without the check against the stack.
+    fn next_unchecked(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // 1. Let generator be the this value.
         let generator = this;
 
@@ -202,6 +213,16 @@ impl AsyncGenerator {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        // As in `next`.
+        crate::recursion::guard(|| Self::return_unchecked(this, args, context))
+    }
+
+    /// `return`, without the check against the stack.
+    fn return_unchecked(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // 1. Let generator be the this value.
         let generator = this;
 
@@ -277,6 +298,16 @@ impl AsyncGenerator {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-asyncgenerator-prototype-throw
     pub(crate) fn throw(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        // As in `next`.
+        crate::recursion::guard(|| Self::throw_unchecked(this, args, context))
+    }
+
+    /// `throw`, without the check against the stack.
+    fn throw_unchecked(
         this: &JsValue,
         args: &[JsValue],
         context: &mut Context,
@@ -425,11 +456,8 @@ impl AsyncGenerator {
             // 6. If completion is a throw completion, then
             Err(e) => {
                 // a. Perform ! Call(promiseCapability.[[Reject]], undefined, « value »).
-                promise_capability.reject().call(
-                    &JsValue::undefined(),
-                    &[e.into_opaque(context)?],
-                    context,
-                )?;
+                let reason = e.into_opaque(context)?;
+                settle(promise_capability.reject(), reason, context)?;
             }
 
             // 7. Else,
@@ -455,11 +483,7 @@ impl AsyncGenerator {
                 };
 
                 // d. Perform ! Call(promiseCapability.[[Resolve]], undefined, « iteratorResult »).
-                promise_capability.resolve().call(
-                    &JsValue::undefined(),
-                    &[iterator_result],
-                    context,
-                )?;
+                settle(promise_capability.resolve(), iterator_result, context)?;
             }
         }
         // 8. Return unused.
@@ -513,12 +537,26 @@ impl AsyncGenerator {
         generator.borrow_mut().data_mut().context = Some(generator_context);
 
         // 8. Assert: result is never an abrupt completion.
-        assert!(!result.is_throw_completion());
+        // The generator handles what a script can catch. What it cannot (the host stopped the
+        // script, or a limit was reached) goes to the caller.
+        if let CompletionRecord::Throw(err) = result {
+            Self::abandon(generator);
+            return Err(err);
+        }
 
         // 9. Assert: When we return here, genContext has already been removed from the execution context stack and
         //    callerContext is the currently running execution context.
         // 10. Return unused.
         Ok(())
+    }
+
+    /// Ends a generator whose run was broken off. Its waiting requests are dropped.
+    pub(crate) fn abandon(generator: &JsObject<AsyncGenerator>) {
+        let mut generator = generator.borrow_mut();
+        let data = generator.data_mut();
+        data.state = AsyncGeneratorState::Completed;
+        data.context = None;
+        data.queue.clear();
     }
 
     /// `AsyncGeneratorAwaitReturn ( generator )`
@@ -725,4 +763,15 @@ impl AsyncGenerator {
         // 6. Return unused.
         Ok(())
     }
+}
+
+/// `! Call(function, undefined, « value »)` for a resolving function of a request's promise.
+///
+/// The step cannot fail, and it is taken one call deeper than the `next` that made the request, so
+/// the limit of calls could refuse it. Only the resolving function itself is let past the limit:
+/// what it calls, such as a getter of `then`, is checked as always.
+fn settle(function: &JsFunction, value: JsValue, context: &mut Context) -> JsResult<()> {
+    context.vm.next_native_call_unchecked = true;
+    function.call(&JsValue::undefined(), &[value], context)?;
+    Ok(())
 }

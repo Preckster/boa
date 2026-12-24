@@ -1,6 +1,6 @@
 //! What a value keeps outside the collector's heap brings the next collection nearer (topic
-//! `gc-growth` of the Preckster fork of Boa). Each script drops far more than 64 MiB outside the
-//! heap and far less than 16 MiB inside it, so it collects only if those bytes are reported.
+//! `gc-growth` of the Preckster fork of Boa). Each script drops far more than 64 `MiB` outside the
+//! heap and far less than 16 `MiB` inside it, so it collects only if those bytes are reported.
 #![allow(unused_crate_dependencies)]
 
 use boa_engine::{
@@ -17,7 +17,7 @@ fn collections_during(script: &str) -> usize {
     boa_gc::control::collections() - before
 }
 
-/// More than 100 MiB outside the heap, at most 64 MiB of it between two collections.
+/// More than 100 `MiB` outside the heap, at most 64 `MiB` of it between two collections.
 fn assert_collected(script: &str) {
     let collections = collections_during(script);
     assert!(
@@ -171,10 +171,15 @@ fn big_integers_are_reported() {
     );
 }
 
+/// The texts that `text` makes of the numbers below `count`, one after the other.
+fn numbered(count: u32, text: impl Fn(u32) -> String) -> String {
+    (0..count).map(text).collect()
+}
+
 /// 1,000 bindings that a closure keeps, declared where `open` and `close` put them.
 fn bindings(kind: &str, open: &str, close: &str) -> String {
-    let declarations: String = (0..1000).map(|i| format!("{kind} a{i}; ")).collect();
-    let reads: String = (0..1000).map(|i| format!("a{i}, ")).collect();
+    let declarations = numbered(1000, |i| format!("{kind} a{i}; "));
+    let reads = numbered(1000, |i| format!("a{i}, "));
     format!(
         "function f() {{ {open} {declarations} return () => [{reads}]; {close} }} \
          for (let i = 0; i < 10000; i++) {{ f(); }}"
@@ -192,9 +197,23 @@ fn bindings_of_block_environments_are_reported() {
     assert_collected(&bindings("let", "{", "}"));
 }
 
+/// The memory of environments that nothing keeps is used again, and is not reported each time.
+#[test]
+fn bindings_in_memory_that_is_used_again_are_not_reported() {
+    let names = |letter: char| numbered(30, |i| format!("{letter}{i}, "));
+    let (a, b) = (names('a'), names('b'));
+    // The closures are never made, but the variables need environments for them. An object now and then
+    // lets the collector look at its count.
+    let collections = collections_during(&format!(
+        "function f(i) {{ var {a} x = i; {{ let {b} y = i; if (i < 0) return () => [{a} x, {b} y]; }} }} \
+         for (let i = 0; i < 100000; i++) {{ f(i); if (i % 1000 === 0) ({{}}); }}"
+    ));
+    assert!(collections <= 1, "{collections} collections");
+}
+
 #[test]
 fn private_elements_are_reported() {
-    let fields: String = (0..200).map(|i| format!("#a{i}; ")).collect();
+    let fields = numbered(200, |i| format!("#a{i}; "));
     assert_collected(&format!(
         "class C {{ {fields} }} for (let i = 0; i < 5000; i++) {{ new C(); }}"
     ));

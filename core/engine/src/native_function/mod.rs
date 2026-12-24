@@ -82,6 +82,10 @@ pub struct NativeFunctionObject {
 
     /// The [`Realm`] in which the function is defined, or `None` if the realm is uninitialized.
     pub(crate) realm: Option<Realm>,
+
+    /// Whether, as a getter or a setter that is reached through its realm's global object, the function is called
+    /// on that object itself (`FunctionObjectBuilder::takes_global_object`).
+    pub(crate) takes_global_object: bool,
 }
 
 // SAFETY: this traces all fields that need to be traced by the GC.
@@ -334,7 +338,9 @@ pub(crate) fn native_function_call(
 
     // We technically don't need this since native functions don't push any new frames to the
     // vm, but we'll eventually have to combine the native stack with the vm stack.
-    context.check_runtime_limits()?;
+    if !std::mem::take(&mut context.vm.next_native_call_unchecked) {
+        context.check_runtime_limits()?;
+    }
     let this_function_object = obj.clone();
 
     let NativeFunctionObject {
@@ -342,6 +348,7 @@ pub(crate) fn native_function_call(
         name,
         constructor,
         realm,
+        takes_global_object: _,
     } = obj
         .downcast_ref::<NativeFunctionObject>()
         .expect("the object should be a native function object")
@@ -397,6 +404,7 @@ fn native_function_construct(
         name,
         constructor,
         realm,
+        takes_global_object: _,
     } = obj
         .downcast_ref::<NativeFunctionObject>()
         .expect("the object should be a native function object")

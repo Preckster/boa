@@ -1,6 +1,6 @@
 use super::RegisterOperand;
 use crate::{
-    Context, JsArgs, JsExpect, JsResult, JsValue,
+    Context, JsArgs, JsExpect, JsObject, JsResult, JsValue,
     builtins::{
         Promise, async_generator::AsyncGenerator, generator::GeneratorContext,
         promise::PromiseCapability,
@@ -73,18 +73,13 @@ impl Await {
                     // NOTE: We need to get the object before resuming, since it could clear the stack.
                     let async_generator = r#gen.async_generator_object()?;
 
-                    r#gen.resume(
+                    let result = r#gen.resume(
                         Some(args.get_or_undefined(0).clone()),
                         GeneratorResumeKind::Normal,
                         context,
                     );
 
-                    if let Some(async_generator) = async_generator {
-                        async_generator
-                            .downcast_mut::<AsyncGenerator>()
-                            .js_expect("must be async generator")?
-                            .context = Some(r#gen);
-                    }
+                    finish_resume(result, r#gen, async_generator)?;
 
                     // e. Assert: When we reach this step, asyncContext has already been removed from the execution context stack and prevContext is the currently running execution context.
                     // f. Return undefined.
@@ -114,18 +109,13 @@ impl Await {
                     // NOTE: We need to get the object before resuming, since it could clear the stack.
                     let async_generator = r#gen.async_generator_object()?;
 
-                    r#gen.resume(
+                    let result = r#gen.resume(
                         Some(args.get_or_undefined(0).clone()),
                         GeneratorResumeKind::Throw,
                         context,
                     );
 
-                    if let Some(async_generator) = async_generator {
-                        async_generator
-                            .downcast_mut::<AsyncGenerator>()
-                            .js_expect("must be async generator")?
-                            .context = Some(r#gen);
-                    }
+                    finish_resume(result, r#gen, async_generator)?;
 
                     Ok(JsValue::undefined())
                 },
@@ -148,6 +138,37 @@ impl Await {
         context.vm.set_return_value(return_value);
         context.handle_yield()
     }
+}
+
+/// What is left to do after an async function or generator ran on from an `await`.
+fn finish_resume(
+    result: CompletionRecord,
+    r#gen: GeneratorContext,
+    async_generator: Option<JsObject>,
+) -> JsResult<()> {
+    let async_generator = async_generator
+        .map(|object| {
+            object
+                .downcast::<AsyncGenerator>()
+                .map_err(|_| PanicError::new("must be async generator"))
+        })
+        .transpose()?;
+
+    // The function rejects its promise with what a script can catch. What it cannot (the host
+    // stopped the script, or a limit was reached) goes to the caller.
+    if let CompletionRecord::Throw(err) = result
+        && !err.is_catchable()
+    {
+        if let Some(async_generator) = async_generator {
+            AsyncGenerator::abandon(&async_generator);
+        }
+        return Err(err);
+    }
+
+    if let Some(async_generator) = async_generator {
+        async_generator.borrow_mut().data_mut().context = Some(r#gen);
+    }
+    Ok(())
 }
 
 impl Operation for Await {

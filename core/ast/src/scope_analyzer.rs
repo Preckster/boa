@@ -594,6 +594,9 @@ impl BindingEscapeAnalyzer<'_> {
         if contains_direct_eval && let Some(var_scope) = &scopes.parameters_scope {
             var_scope.open_to_eval();
         }
+        if contains_direct_eval {
+            scopes.function_scope.set_contains_direct_eval();
+        }
         let mut scope = scopes.parameter_scope();
         std::mem::swap(&mut self.scope, &mut scope);
         self.visit_formal_parameter_list_mut(parameters)?;

@@ -26,6 +26,8 @@ use crate::{
                 conditional::ConditionalExpression,
                 r#yield::YieldExpression,
             },
+            is_one_token,
+            primary::PrimaryExpression,
         },
         name_in_lexically_declared_names,
     },
@@ -81,6 +83,47 @@ impl AssignmentExpression {
     }
 }
 
+/// Whether `async (` can be the head of an async arrow function. If it cannot, it is a call of a
+/// function named `async`, as in `async(() => {})`.
+///
+/// Only a few tokens can be looked at, so a call whose first argument could be a parameter
+/// (`async(a)`, `async({})`) is still taken for a head.
+fn may_be_arrow_head<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    cursor.set_goal(InputElement::RegExp);
+    let first = cursor.peek(2, interner)?.map(|token| token.kind().clone());
+    cursor.set_goal(InputElement::Div);
+    Ok(match first {
+        Some(TokenKind::Punctuator(Punctuator::CloseParen)) => cursor
+            .peek(3, interner)?
+            .is_some_and(|token| token.kind() == &TokenKind::Punctuator(Punctuator::Arrow)),
+        Some(TokenKind::IdentifierName(_)) => is_after_parameter_name(cursor, interner)?,
+        Some(TokenKind::Keyword((keyword, _))) if !keyword.to_sym().is_reserved_identifier() => {
+            is_after_parameter_name(cursor, interner)?
+        }
+        Some(TokenKind::Punctuator(
+            Punctuator::OpenBlock | Punctuator::OpenBracket | Punctuator::Spread,
+        ))
+        | None => true,
+        Some(_) => false,
+    })
+}
+
+/// Whether the token after `async (name` can follow the name of a parameter.
+fn is_after_parameter_name<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    Ok(cursor.peek(3, interner)?.is_none_or(|token| {
+        matches!(
+            token.kind(),
+            TokenKind::Punctuator(Punctuator::Comma | Punctuator::CloseParen | Punctuator::Assign)
+        )
+    }))
+}
+
 impl<R> TokenParser<R> for AssignmentExpression
 where
     R: ReadChar,
@@ -88,6 +131,16 @@ where
     type Output = Expression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Expression> {
+        cursor.nested(|cursor| self.parse_nested(cursor, interner))
+    }
+}
+
+impl AssignmentExpression {
+    fn parse_nested<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<Expression> {
         cursor.set_goal(InputElement::RegExp);
 
         match cursor.peek(0, interner).or_abrupt()?.kind() {
@@ -117,39 +170,74 @@ where
                 }
             }
             //  AsyncArrowFunction[?In, ?Yield, ?Await]
-            TokenKind::Keyword((Keyword::Async, false)) => {
+            TokenKind::Keyword((Keyword::Async, escaped)) => {
+                let escaped = *escaped;
+                // After the name `async`, a `/` is a division.
+                cursor.set_goal(InputElement::Div);
+
                 let skip_n = if cursor.peek_is_line_terminator(0, interner).or_abrupt()? {
                     2
                 } else {
                     1
                 };
-
-                let peek_1 = cursor.peek(1, interner).or_abrupt()?.kind().clone();
+                let next = cursor.peek(1, interner)?.map(|token| token.kind().clone());
                 if !cursor
-                    .peek_is_line_terminator(skip_n, interner)
-                    .or_abrupt()?
-                    && (matches!(peek_1, TokenKind::Punctuator(Punctuator::OpenParen))
-                        || (matches!(
-                            peek_1,
-                            TokenKind::IdentifierName(_)
-                                | TokenKind::Keyword((
-                                    Keyword::Yield | Keyword::Await | Keyword::Of,
-                                    _
-                                ))
-                        ) && matches!(
-                            cursor.peek(2, interner).or_abrupt()?.kind(),
-                            TokenKind::Punctuator(Punctuator::Arrow)
-                        )))
+                    .peek_is_line_terminator(skip_n, interner)?
+                    .unwrap_or(false)
                 {
-                    return Ok(AsyncArrowFunction::new(self.allow_in, self.allow_yield)
-                        .parse(cursor, interner)?
-                        .into());
+                    let is_async_arrow = match next {
+                        // `async => a` is an arrow function with the parameter `async`.
+                        Some(TokenKind::Punctuator(Punctuator::Arrow)) => {
+                            return ArrowFunction::new(
+                                self.allow_in,
+                                self.allow_yield,
+                                self.allow_await,
+                            )
+                            .parse(cursor, interner)
+                            .map(Expression::ArrowFunction);
+                        }
+                        Some(TokenKind::Punctuator(Punctuator::OpenParen)) if !escaped => {
+                            may_be_arrow_head(cursor, interner)?
+                        }
+                        Some(
+                            TokenKind::IdentifierName(_)
+                            | TokenKind::Keyword((
+                                Keyword::Yield | Keyword::Await | Keyword::Of | Keyword::Async,
+                                _,
+                            )),
+                        ) if !escaped => cursor.peek(2, interner)?.is_some_and(|token| {
+                            token.kind() == &TokenKind::Punctuator(Punctuator::Arrow)
+                        }),
+                        _ => false,
+                    };
+                    if is_async_arrow {
+                        return Ok(AsyncArrowFunction::new(self.allow_in, self.allow_yield)
+                            .parse(cursor, interner)?
+                            .into());
+                    }
                 }
             }
             _ => {}
         }
 
         cursor.set_goal(InputElement::Div);
+
+        // The punctuators that end an expression.
+        if is_one_token(cursor, interner, |next| {
+            matches!(
+                next,
+                Punctuator::Comma
+                    | Punctuator::CloseParen
+                    | Punctuator::CloseBracket
+                    | Punctuator::CloseBlock
+                    | Punctuator::Semicolon
+                    | Punctuator::Colon
+            )
+        })? {
+            return PrimaryExpression::new(self.allow_yield, self.allow_await)
+                .parse(cursor, interner)?
+                .try_into_expression();
+        }
 
         let peek_token = cursor.peek(0, interner).or_abrupt()?;
         let position = peek_token.span().start();
@@ -235,9 +323,12 @@ where
         };
 
         // Review if we are trying to assign to an invalid left hand side expression.
-        if let Some(tok) = cursor.peek(0, interner)?.cloned() {
-            match tok.kind() {
-                TokenKind::Punctuator(Punctuator::Assign) => {
+        if let Some(tok) = cursor.peek(0, interner)?
+            && let TokenKind::Punctuator(punctuator) = *tok.kind()
+        {
+            let operator_start = tok.span().start();
+            match punctuator {
+                Punctuator::Assign => {
                     cursor.advance(interner);
                     cursor.set_goal(InputElement::RegExp);
 
@@ -256,11 +347,11 @@ where
                     } else {
                         return Err(Error::lex(LexError::Syntax(
                             "Invalid left-hand side in assignment".into(),
-                            tok.span().start(),
+                            operator_start,
                         )));
                     }
                 }
-                TokenKind::Punctuator(p) if p.as_assign_op().is_some() => {
+                p if p.as_assign_op().is_some() => {
                     cursor.advance(interner);
                     if let Some(target) = AssignTarget::from_expression_simple(lhs, cursor.strict())
                     {
@@ -278,7 +369,7 @@ where
                     } else {
                         return Err(Error::lex(LexError::Syntax(
                             "Invalid left-hand side in assignment".into(),
-                            tok.span().start(),
+                            operator_start,
                         )));
                     }
                 }

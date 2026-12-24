@@ -22,7 +22,7 @@ mod tests;
 
 use crate::{
     Error,
-    lexer::{InputElement, TokenKind},
+    lexer::{InputElement, Token, TokenKind},
     parser::{
         AllowAwait, AllowIn, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
         expression::assignment::ExponentiationExpression,
@@ -108,6 +108,7 @@ where
                     }
 
                     cursor.advance(interner);
+                    cursor.chain_link()?;
 
                     lhs = Binary::new(
                         Punctuator::Comma
@@ -217,6 +218,7 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     previous = PreviousExpr::Logical;
                     let rhs =
                         BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
@@ -236,15 +238,19 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     previous = PreviousExpr::Logical;
-                    let rhs = Self::with_previous(
-                        self.allow_in,
-                        self.allow_yield,
-                        self.allow_await,
-                        PreviousExpr::Logical,
-                    )
-                    .parse(cursor, interner)?
-                    .try_into_expression()?;
+                    let rhs = cursor
+                        .nested(|cursor| {
+                            Self::with_previous(
+                                self.allow_in,
+                                self.allow_yield,
+                                self.allow_await,
+                                PreviousExpr::Logical,
+                            )
+                            .parse(cursor, interner)
+                        })?
+                        .try_into_expression()?;
                     current_node =
                         Binary::new(BinaryOp::Logical(LogicalOp::Or), current_node, rhs).into();
                 }
@@ -258,6 +264,7 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     previous = PreviousExpr::Coalesce;
                     let rhs =
                         BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
@@ -392,7 +399,9 @@ impl BinaryExpression {
             )),
             TokenKind::Keyword((Keyword::In, false)) => {
                 cursor.advance(interner);
+                cursor.chain_link()?;
                 cursor.advance(interner);
+                cursor.chain_link()?;
 
                 let rhs = self.right_side(Precedence::Relational, cursor, interner)?;
                 let name = PrivateName::new(identifier, identifier_span);
@@ -412,7 +421,8 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         // The strongest operator that may come next. After an operator of one level the grammar goes on
         // at that level or a weaker one. The right side has taken all that are stronger, but for one
-        // case: `#a in b` is a whole `RelationalExpression`, and `#a in b < c` is an error.
+        // case: `#a in b` is a whole `RelationalExpression`, after which no shift or stronger operator
+        // may come.
         let mut strongest = Precedence::Multiplicative;
 
         let private_in = if self.allow_in.0 && self.weakest <= Precedence::Relational {
@@ -421,7 +431,7 @@ where
             None
         };
         let mut lhs = if let Some(private_in) = private_in {
-            strongest = Precedence::Equality;
+            strongest = Precedence::Relational;
             private_in
         } else {
             cursor.set_goal(InputElement::Div);
@@ -463,6 +473,7 @@ where
             }
 
             cursor.advance(interner);
+            cursor.chain_link()?;
             let rhs = self.right_side(precedence, cursor, interner)?;
             let op = op.expect("Could not get binary operation.");
             lhs = Binary::new(op, lhs, rhs).into();
@@ -471,6 +482,40 @@ where
 
         Ok(lhs.into())
     }
+}
+
+/// Whether the next expression is a name or a literal, followed by a punctuator for which `ends` is true.
+///
+/// Most expressions are. The grammar has a dozen levels between an expression and its first token, and
+/// each asks whether one of its operators comes next. If `ends` is false for all that these levels look
+/// for, the caller can go to [`PrimaryExpression`](primary::PrimaryExpression) at once.
+fn is_one_token<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+    ends: impl Fn(Punctuator) -> bool,
+) -> ParseResult<bool> {
+    let strict = cursor.strict();
+    match cursor.peek(0, interner)?.map(Token::kind) {
+        // An error at this name comes before any error of the token after it.
+        Some(TokenKind::IdentifierName((name, _)))
+            if strict && name.is_strict_reserved_identifier() =>
+        {
+            return Ok(false);
+        }
+        Some(
+            TokenKind::IdentifierName(_)
+            | TokenKind::NumericLiteral(_)
+            | TokenKind::StringLiteral(_)
+            | TokenKind::BooleanLiteral(_)
+            | TokenKind::NullLiteral(_),
+        ) => {}
+        _ => return Ok(false),
+    }
+    // After an operand a `/` is a division. The levels that are left out set the same goal.
+    cursor.set_goal(InputElement::TemplateTail);
+    Ok(cursor.peek(1, interner)?.is_some_and(
+        |next| matches!(*next.kind(), TokenKind::Punctuator(punctuator) if ends(punctuator)),
+    ))
 }
 
 /// Returns an error if `arguments` or `eval` are used as identifier in strict mode.

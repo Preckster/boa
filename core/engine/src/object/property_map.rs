@@ -38,6 +38,10 @@ fn table_bytes<V>(capacity: usize) -> usize {
 }
 
 /// Boxes a new map of sparse elements, and tells the collector about it (topic `gc-growth`).
+#[allow(
+    clippy::unnecessary_box_returns,
+    reason = "every caller keeps the map in a box, and it is counted and boxed in one place"
+)]
 #[inline]
 fn counted_map<V>(map: FxHashMap<u32, V>) -> Box<FxHashMap<u32, V>> {
     boa_gc::external_memory::allocated(table_bytes::<V>(map.capacity()));
