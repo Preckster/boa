@@ -642,12 +642,6 @@ impl Context {
         let max_index = self.vm.frame().environments.len() as u32;
 
         for index in (min_index..max_index).rev() {
-            if outward
-                .as_ref()
-                .is_some_and(|b| b.scope() == BindingLocatorScope::Stack(index))
-            {
-                break;
-            }
             match self.environment_expect(index) {
                 EnvironmentRef::Declarative(env) => {
                     if env.poisoned() || deleted_binding {

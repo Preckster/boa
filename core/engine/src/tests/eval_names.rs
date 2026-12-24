@@ -65,6 +65,10 @@ fn a_deleted_variable_of_eval_hides_nothing_between_it_and_the_function() {
             r"var o = { a: 'with' }; var R = []; with (o) { { let b = 1; var g = function () { R.push(eval('a')); eval('var a') } } } g(); g(); R.join()",
             "with,with",
         ),
+        (
+            r"var o = { a: 'with' }; var R = []; with (o) { { let a = 1; var g = function () { R.push(eval('a')); eval('var a') } } } g(); g(); R.join()",
+            "1,1",
+        ),
     ]);
 }
 
