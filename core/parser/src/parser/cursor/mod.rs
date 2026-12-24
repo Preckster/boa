@@ -293,6 +293,15 @@ where
         self.spread_comma
     }
 
+    /// Parses a part that has its own rule for `await`, such as the body of a function: the names
+    /// read there do not count for the arguments around it.
+    pub(super) fn with_own_await<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.await_names;
+        let parsed = parse(self);
+        self.await_names = outer;
+        parsed
+    }
+
     pub(super) fn count_await_name(&mut self) {
         self.await_names += 1;
     }

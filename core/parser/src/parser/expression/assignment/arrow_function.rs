@@ -140,7 +140,11 @@ where
                 params_start_position,
             )));
         }
-        refuse_names_reserved_in_strict(&bound_names(&params), body.strict(), params_start_position)?;
+        refuse_names_reserved_in_strict(
+            &bound_names(&params),
+            body.strict(),
+            params_start_position,
+        )?;
 
         // It is a Syntax Error if any element of the BoundNames of ArrowParameters
         // also occurs in the LexicallyDeclaredNames of ConciseBody.
@@ -240,6 +244,9 @@ where
     type Output = Expression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        AssignmentExpression::new(self.allow_in, false, self.allow_await).parse(cursor, interner)
+        cursor.with_own_await(|cursor| {
+            AssignmentExpression::new(self.allow_in, false, self.allow_await)
+                .parse(cursor, interner)
+        })
     }
 }

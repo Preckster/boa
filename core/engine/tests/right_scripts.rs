@@ -774,13 +774,34 @@ fn an_html_close_comment_in_more_places() {
 #[test]
 fn proto_twice_in_a_pattern() {
     check_right(&[
-        ("var a, b; (({__proto__: a, __proto__: b}) => a === Object.prototype && a === b)({})", "true"),
-        ("var a, b; [{__proto__: a, __proto__: b}] = [{}]; a === b", "true"),
-        ("var a, b; ({x: {__proto__: a, __proto__: b}} = {x: {}}); a === b", "true"),
-        ("var a, b; for ({__proto__: a, __proto__: b} of [{}]); a === b", "true"),
-        ("var a, b; for ([{__proto__: a, __proto__: b}] of [[{}]]); a === b", "true"),
-        ("((q, {__proto__: a, __proto__: b}) => typeof b)(1, 2)", "object"),
-        ("var r; (async ({__proto__: a, __proto__: b}) => { r = typeof b })(1)", "object"),
+        (
+            "var a, b; (({__proto__: a, __proto__: b}) => a === Object.prototype && a === b)({})",
+            "true",
+        ),
+        (
+            "var a, b; [{__proto__: a, __proto__: b}] = [{}]; a === b",
+            "true",
+        ),
+        (
+            "var a, b; ({x: {__proto__: a, __proto__: b}} = {x: {}}); a === b",
+            "true",
+        ),
+        (
+            "var a, b; for ({__proto__: a, __proto__: b} of [{}]); a === b",
+            "true",
+        ),
+        (
+            "var a, b; for ([{__proto__: a, __proto__: b}] of [[{}]]); a === b",
+            "true",
+        ),
+        (
+            "((q, {__proto__: a, __proto__: b}) => typeof b)(1, 2)",
+            "object",
+        ),
+        (
+            "var r; (async ({__proto__: a, __proto__: b}) => { r = typeof b })(1)",
+            "object",
+        ),
     ]);
     check_refused(&[
         "({__proto__: 1, __proto__: 2})",
@@ -801,12 +822,24 @@ fn proto_twice_in_a_pattern() {
 #[test]
 fn a_call_of_async() {
     check_right(&[
-        ("var async = (...v) => v.join(); var a = 1, b = 2; async(a, b)", "1,2"),
+        (
+            "var async = (...v) => v.join(); var a = 1, b = 2; async(a, b)",
+            "1,2",
+        ),
         ("var async = (...v) => v.join(); var a = 1; async(a)", "1"),
-        ("var async = (...v) => v.length; var a = 1; async(a, a, a, a, a)", "5"),
+        (
+            "var async = (...v) => v.length; var a = 1; async(a, a, a, a, a)",
+            "5",
+        ),
         ("var async = (...v) => v.join(); var a; async(a = 7)", "7"),
-        ("var async = (...v) => v.length; async({x: 1}, [2], ...[3, 4])", "4"),
-        ("var async = v => w => v + w; var a = 1, b = 2; async(a)(b)", "3"),
+        (
+            "var async = (...v) => v.length; async({x: 1}, [2], ...[3, 4])",
+            "4",
+        ),
+        (
+            "var async = v => w => v + w; var a = 1, b = 2; async(a)(b)",
+            "3",
+        ),
         ("var async = v => v; var await = 3; async(await)", "3"),
     ]);
 }
@@ -814,13 +847,31 @@ fn a_call_of_async() {
 #[test]
 fn async_arrow_functions_read_from_a_call() {
     check_right(&[
-        ("var r; (async (a, b = 2, ...c) => { r = [a, b, c.length].join() })(1, undefined, 3, 4)", "1,2,2"),
-        ("var r; (async ({a, b = 2, ...c}, [d, , e = 5, ...f]) => { r = [a, b, c.z, d, e, f.length].join() })({a: 1, z: 9}, [4])", "1,2,9,4,5,0"),
-        ("var r; (async ({a: {b} = {b: 3}, ['c']: d, 'e': g, 2: h}) => { r = [b, d, g, h].join() })({c: 1, e: 2, 2: 4})", "3,1,2,4"),
+        (
+            "var r; (async (a, b = 2, ...c) => { r = [a, b, c.length].join() })(1, undefined, 3, 4)",
+            "1,2,2",
+        ),
+        (
+            "var r; (async ({a, b = 2, ...c}, [d, , e = 5, ...f]) => { r = [a, b, c.z, d, e, f.length].join() })({a: 1, z: 9}, [4])",
+            "1,2,9,4,5,0",
+        ),
+        (
+            "var r; (async ({a: {b} = {b: 3}, ['c']: d, 'e': g, 2: h}) => { r = [b, d, g, h].join() })({c: 1, e: 2, 2: 4})",
+            "3,1,2,4",
+        ),
         ("var r; (async (...[a, b]) => { r = a + b })(1, 2)", "3"),
-        ("var r; (async (a, ...{length}) => { r = length })(1, 2, 3)", "2"),
-        ("(async (a) => 1).length + (async (a, b = 1) => 1).length", "2"),
-        ("String(async (a, b) => { return a })", "async (a, b) => { return a }"),
+        (
+            "var r; (async (a, ...{length}) => { r = length })(1, 2, 3)",
+            "2",
+        ),
+        (
+            "(async (a) => 1).length + (async (a, b = 1) => 1).length",
+            "2",
+        ),
+        (
+            "String(async (a, b) => { return a })",
+            "async (a, b) => { return a }",
+        ),
     ]);
     check_refused(&[
         "async(a)\n=> 1",
@@ -892,13 +943,25 @@ fn other_names_and_slashes() {
         ("var await = 8; var x = await / 1; x", "8"),
         ("var await = 8; (await / 1)", "8"),
         ("var await = 8\nawait\n/ 1", "8"),
-        ("var r; (async () => { await /a/.source; r = await /b/.source })()", "b"),
-        ("var x = function let() { return typeof let }; x()", "function"),
+        (
+            "var r; (async () => { await /a/.source; r = await /b/.source })()",
+            "b",
+        ),
+        (
+            "var x = function let() { return typeof let }; x()",
+            "function",
+        ),
         ("var x = function* let() {}; typeof x", "function"),
         ("var x = async function let() {}; typeof x", "function"),
         ("var x = async function* let() {}; typeof x", "function"),
-        ("class B {} class A extends B { 'c\\u006fnstructor'() { super() } } typeof new A()", "object"),
-        ("class B {} class A extends B { c\\u006fnstructor() { super() } } typeof new A()", "object"),
+        (
+            "class B {} class A extends B { 'c\\u006fnstructor'() { super() } } typeof new A()",
+            "object",
+        ),
+        (
+            "class B {} class A extends B { c\\u006fnstructor() { super() } } typeof new A()",
+            "object",
+        ),
         ("var using = 1; using\n++using; using", "2"),
         ("var using = 1, x = 0; x\n++using; using", "2"),
         ("var using = 1; using\n++\nusing; using", "2"),
@@ -916,8 +979,67 @@ fn other_names_and_slashes() {
 
 #[test]
 fn export_default_async_before_a_slash() {
-    for module in ["var async = 8; export default async/2", "var async = 8; export default async / 2;"] {
+    for module in [
+        "var async = 8; export default async/2",
+        "var async = 8; export default async / 2;",
+    ] {
         let parsed = Module::parse(Source::from_bytes(module), None, &mut Context::default());
         assert!(parsed.is_ok(), "{module:?}: {parsed:?}");
     }
+}
+
+/// `await` is a name in a function or a name of its own inside the arguments of `async`, and not
+/// in the parameters themselves. `+=` makes no parameter.
+#[test]
+fn await_and_compound_assignment_in_the_arguments_of_async() {
+    check_right(&[
+        (
+            "var r; (async (x = () => await) => { var y = x; r = typeof y })(); r",
+            "function",
+        ),
+        (
+            "var r; (async (x = function await() {}) => { r = x.name })(); r",
+            "await",
+        ),
+    ]);
+    for script in [
+        "async(x=function await(){})=>1",
+        "async(x=function*await(){})=>1",
+        "async(x=function(await){return await})=>1",
+        "async(x=function*(await){})=>1",
+        "async(x=function(){var await=1;return await})=>1",
+        "async(x=()=>await)=>1",
+        "async(x=a=>await)=>1",
+        "async(x=()=>{return await})=>1",
+        "async(x={m(await){return await}})=>1",
+        "async(x={*m(await){}})=>1",
+        "async(x={set a(await){}})=>1",
+        "async(x={get a(){return await}})=>1",
+        "async(x=class{m(await){await}})=>1",
+        "async(x={await(){}})=>1",
+        "async(x=()=>await,y={await:1})=>1",
+    ] {
+        let parsed = Script::parse(Source::from_bytes(script), None, &mut Context::default());
+        assert!(parsed.is_ok(), "{script:?}: {parsed:?}");
+    }
+    check_refused(&[
+        "async(w+=1)=>1",
+        "async(w&&=1)=>1",
+        "async([w+=1])=>1",
+        "async({a:w+=1})=>1",
+        "(w+=1)=>1",
+        "(w??=1)=>1",
+        "async(await)=>1",
+        "async(x=await)=>1",
+        "async(x=(await)=>1)=>1",
+        "async(x=await=>1)=>1",
+        "async(x=class await{})=>1",
+        "async(x=class extends await{})=>1",
+        "async(x={[await](){}})=>1",
+        "async(x=class{[await](){}})=>1",
+        "async(x={await})=>1",
+        "async(x=function(){},await)=>1",
+        "async(x=()=>1,y=await)=>1",
+        "async(x=function(){}+await)=>1",
+    ]);
 }

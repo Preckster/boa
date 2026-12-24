@@ -49,7 +49,10 @@ use boa_ast::{
     expression::{
         Identifier, Parenthesized, This,
         literal::{self, Literal, LiteralKind, TemplateElement},
-        operator::{assign::AssignTarget, binary::BinaryOp},
+        operator::{
+            assign::{AssignOp, AssignTarget},
+            binary::BinaryOp,
+        },
     },
     function::{FormalParameter, FormalParameterList},
     operations::{ContainsSymbol, contains},
@@ -645,9 +648,11 @@ pub(in crate::parser::expression) fn expression_to_formal_parameters(
                 expression_to_formal_parameters(item, parameters, strict, span)?;
             }
         }
-        ast::Expression::Assign(assign) if assign.has_parenthesized_target() => {
+        ast::Expression::Assign(assign)
+            if assign.has_parenthesized_target() || assign.op() != AssignOp::Assign =>
+        {
             return Err(Error::general(
-                "invalid parenthesized target in formal parameter list",
+                "invalid assignment in formal parameter list",
                 span.start(),
             ));
         }

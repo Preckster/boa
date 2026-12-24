@@ -66,7 +66,9 @@ where
                 _,
             )) => {
                 let span = token.span();
-                let name = BindingIdentifier::new(false, false).parse(cursor, interner)?;
+                let name = cursor.with_own_await(|cursor| {
+                    BindingIdentifier::new(false, false).parse(cursor, interner)
+                })?;
 
                 (Some(name), span)
             }

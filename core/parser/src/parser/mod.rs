@@ -24,11 +24,12 @@ use boa_ast::{
     function::{FormalParameterList, FunctionBody},
     operations::{
         ContainsSymbol, all_private_identifiers_valid, check_labels, contains,
-        contains_invalid_object_literal, duplicate_proto_in_literal, lexically_declared_names, var_declared_names,
+        contains_invalid_object_literal, duplicate_proto_in_literal, lexically_declared_names,
+        var_declared_names,
     },
     scope::Scope,
-    visitor::VisitWith,
     stack,
+    visitor::VisitWith,
 };
 use boa_interner::{Interner, Sym};
 use rustc_hash::FxHashSet;

@@ -3590,6 +3590,8 @@ mod tests {
         "async(a)\n=>1",
         "async(...a,)=>1",
         "async(await)=>1",
+        "async(w+=1)=>1",
+        "(w+=1)=>1",
         "({__proto__:1,__proto__:2})",
         "x=function let(){'use strict'}",
         "let=>{'use strict'}",

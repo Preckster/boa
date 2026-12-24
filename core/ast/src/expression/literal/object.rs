@@ -136,108 +136,112 @@ impl ObjectLiteral {
                             default_init: None,
                         });
                     }
-                    PropertyDefinition::Property(name, expr) => match (name, expr.in_pattern(strict, assignment)) {
-                        (PropertyName::Literal(name), Expression::Identifier(ident))
-                            if name.sym() == ident.sym() =>
-                        {
-                            if strict && *name == Sym::EVAL {
-                                return None;
-                            }
-                            if strict && RESERVED_IDENTIFIERS_STRICT.contains(&name.sym()) {
-                                return None;
-                            }
-
-                            bindings.push(ObjectPatternElement::SingleName {
-                                ident: *ident,
-                                name: PropertyName::Literal(*name),
-                                default_init: None,
-                            });
-                        }
-                        (PropertyName::Literal(name), Expression::Identifier(ident)) => {
-                            bindings.push(ObjectPatternElement::SingleName {
-                                ident: *ident,
-                                name: PropertyName::Literal(*name),
-                                default_init: None,
-                            });
-                        }
-                        (name, Expression::ObjectLiteral(object)) => {
-                            let pattern = object.convert_to_pattern(strict, assignment)?.into();
-                            bindings.push(ObjectPatternElement::Pattern {
-                                name: name.clone(),
-                                pattern,
-                                default_init: None,
-                            });
-                        }
-                        (name, Expression::ArrayLiteral(array)) => {
-                            let pattern = array.convert_to_pattern(strict, assignment)?.into();
-                            bindings.push(ObjectPatternElement::Pattern {
-                                name: name.clone(),
-                                pattern,
-                                default_init: None,
-                            });
-                        }
-                        (_, Expression::Assign(assign)) => {
-                            if assign.op() != AssignOp::Assign
-                                || (!assignment && assign.has_parenthesized_target())
+                    PropertyDefinition::Property(name, expr) => {
+                        match (name, expr.in_pattern(strict, assignment)) {
+                            (PropertyName::Literal(name), Expression::Identifier(ident))
+                                if name.sym() == ident.sym() =>
                             {
-                                return None;
+                                if strict && *name == Sym::EVAL {
+                                    return None;
+                                }
+                                if strict && RESERVED_IDENTIFIERS_STRICT.contains(&name.sym()) {
+                                    return None;
+                                }
+
+                                bindings.push(ObjectPatternElement::SingleName {
+                                    ident: *ident,
+                                    name: PropertyName::Literal(*name),
+                                    default_init: None,
+                                });
                             }
-                            match assign.lhs() {
-                                AssignTarget::Identifier(ident) => {
-                                    if let Some(name) = name.literal()
-                                        && name.sym() == ident.sym()
-                                    {
-                                        if strict && name == Sym::EVAL {
-                                            return None;
-                                        }
-                                        if strict
-                                            && RESERVED_IDENTIFIERS_STRICT.contains(&name.sym())
+                            (PropertyName::Literal(name), Expression::Identifier(ident)) => {
+                                bindings.push(ObjectPatternElement::SingleName {
+                                    ident: *ident,
+                                    name: PropertyName::Literal(*name),
+                                    default_init: None,
+                                });
+                            }
+                            (name, Expression::ObjectLiteral(object)) => {
+                                let pattern = object.convert_to_pattern(strict, assignment)?.into();
+                                bindings.push(ObjectPatternElement::Pattern {
+                                    name: name.clone(),
+                                    pattern,
+                                    default_init: None,
+                                });
+                            }
+                            (name, Expression::ArrayLiteral(array)) => {
+                                let pattern = array.convert_to_pattern(strict, assignment)?.into();
+                                bindings.push(ObjectPatternElement::Pattern {
+                                    name: name.clone(),
+                                    pattern,
+                                    default_init: None,
+                                });
+                            }
+                            (_, Expression::Assign(assign)) => {
+                                if assign.op() != AssignOp::Assign
+                                    || (!assignment && assign.has_parenthesized_target())
+                                {
+                                    return None;
+                                }
+                                match assign.lhs() {
+                                    AssignTarget::Identifier(ident) => {
+                                        if let Some(name) = name.literal()
+                                            && name.sym() == ident.sym()
                                         {
-                                            return None;
+                                            if strict && name == Sym::EVAL {
+                                                return None;
+                                            }
+                                            if strict
+                                                && RESERVED_IDENTIFIERS_STRICT.contains(&name.sym())
+                                            {
+                                                return None;
+                                            }
                                         }
+                                        let mut init = assign.rhs().clone();
+                                        if !assign.has_parenthesized_target() {
+                                            init.set_anonymous_function_definition_name(ident);
+                                        }
+                                        bindings.push(ObjectPatternElement::SingleName {
+                                            ident: *ident,
+                                            name: name.clone(),
+                                            default_init: Some(init),
+                                        });
                                     }
-                                    let mut init = assign.rhs().clone();
-                                    if !assign.has_parenthesized_target() {
-                                        init.set_anonymous_function_definition_name(ident);
+                                    AssignTarget::Pattern(pattern) => {
+                                        bindings.push(ObjectPatternElement::Pattern {
+                                            name: name.clone(),
+                                            pattern: pattern.clone(),
+                                            default_init: Some(assign.rhs().clone()),
+                                        });
                                     }
-                                    bindings.push(ObjectPatternElement::SingleName {
-                                        ident: *ident,
-                                        name: name.clone(),
-                                        default_init: Some(init),
-                                    });
-                                }
-                                AssignTarget::Pattern(pattern) => {
-                                    bindings.push(ObjectPatternElement::Pattern {
-                                        name: name.clone(),
-                                        pattern: pattern.clone(),
-                                        default_init: Some(assign.rhs().clone()),
-                                    });
-                                }
-                                AssignTarget::Access(access) => {
-                                    bindings.push(ObjectPatternElement::AssignmentPropertyAccess {
-                                        name: name.clone(),
-                                        access: access.clone(),
-                                        default_init: Some(assign.rhs().clone()),
-                                    });
+                                    AssignTarget::Access(access) => {
+                                        bindings.push(
+                                            ObjectPatternElement::AssignmentPropertyAccess {
+                                                name: name.clone(),
+                                                access: access.clone(),
+                                                default_init: Some(assign.rhs().clone()),
+                                            },
+                                        );
+                                    }
                                 }
                             }
+                            (_, Expression::PropertyAccess(access)) => {
+                                bindings.push(ObjectPatternElement::AssignmentPropertyAccess {
+                                    name: name.clone(),
+                                    access: access.clone(),
+                                    default_init: None,
+                                });
+                            }
+                            (PropertyName::Computed(name), Expression::Identifier(ident)) => {
+                                bindings.push(ObjectPatternElement::SingleName {
+                                    ident: *ident,
+                                    name: PropertyName::Computed(name.clone()),
+                                    default_init: None,
+                                });
+                            }
+                            _ => return None,
                         }
-                        (_, Expression::PropertyAccess(access)) => {
-                            bindings.push(ObjectPatternElement::AssignmentPropertyAccess {
-                                name: name.clone(),
-                                access: access.clone(),
-                                default_init: None,
-                            });
-                        }
-                        (PropertyName::Computed(name), Expression::Identifier(ident)) => {
-                            bindings.push(ObjectPatternElement::SingleName {
-                                ident: *ident,
-                                name: PropertyName::Computed(name.clone()),
-                                default_init: None,
-                            });
-                        }
-                        _ => return None,
-                    },
+                    }
                     PropertyDefinition::SpreadObject(spread) => {
                         match spread.in_pattern(strict, assignment) {
                             Expression::Identifier(ident) => {
