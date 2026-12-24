@@ -21,6 +21,7 @@ use std::{
     ops::ControlFlow,
     path::Path,
     pin::Pin,
+    rc::Rc,
     sync::{Arc, atomic::AtomicBool},
     task,
 };
@@ -434,6 +435,14 @@ impl ActiveRunnable {
         match self {
             Self::Script(script) => script.path(),
             Self::Module(module) => module.path(),
+        }
+    }
+
+    /// [`ActiveRunnable::path`], shared instead of copied: it may be long (a `data:` URL).
+    pub(crate) fn shared_path(&self) -> Option<Rc<Path>> {
+        match self {
+            Self::Script(script) => script.shared_path(),
+            Self::Module(module) => module.shared_path(),
         }
     }
 }
