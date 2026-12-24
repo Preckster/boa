@@ -326,8 +326,8 @@ fn native_recursion_past_a_high_limit_throws() {
 /// it, may be deep in a recursion. The check that finds such functions knows only the grammar with
 /// annex B, so without the feature `annex-b` nothing is late.
 ///
-/// This shows that both work with little stack left. It does not fail when the room of the late
-/// compile is taken out: the trees that a late function can be tried with here drop in less.
+/// This shows that both work with little stack left. The room of the late compile has a test of
+/// its own, `probe_late_compile_with_little_left`.
 #[cfg(feature = "annex-b")]
 #[test]
 fn late_functions_are_compiled_and_dropped_deep_in_a_recursion() {
@@ -786,5 +786,56 @@ fn nested_declarations_are_copied_and_walked() {
             stack::with_tree_room(|| drop(copy));
         }
         stack::with_tree_room(|| drop(script));
+    });
+}
+
+/// A late function that is first called by a script which an embedder's
+/// native function runs with little stack left. Nothing between the last check and the late
+/// compile looks at the stack again.
+#[cfg(feature = "annex-b")]
+#[test]
+fn probe_late_compile_with_little_left() {
+    on_a_small_thread(|| {
+        let mut context = Context::default();
+        context.set_late_functions(true);
+        context
+            .register_global_callable(
+                js_string!("low"),
+                1,
+                NativeFunction::from_copy_closure(|_, args, context| {
+                    let text = args
+                        .first()
+                        .and_then(JsValue::as_string)
+                        .expect("a text")
+                        .to_std_string_escaped();
+                    let left = if cfg!(debug_assertions) {
+                        768 * 1024
+                    } else {
+                        160 * 1024
+                    };
+                    with_little_left(left, &mut || context.eval(Source::from_bytes(&text)))
+                }),
+            )
+            .expect("a global");
+        let n = stack::MAX_TREE_DEPTH - 20;
+        let sum = "1+".repeat(n) + "1";
+        let members = "o".to_string() + &".o".repeat(n);
+        let calls = "f".to_string() + &"()".repeat(n);
+        let source = format!(
+            "var o = {{}}; o.o = o; function f() {{ return f }}
+             var g1 = function () {{ return {sum} }};
+             var g2 = function () {{ return {members} === o }};
+             var g3 = function () {{ return {calls} === f }};"
+        );
+        eval(&mut context, &source).expect("defined");
+        for (call, expected) in [
+            ("g1()", format!("{}", n + 1)),
+            ("g2()", "true".into()),
+            ("g3()", "true".into()),
+        ] {
+            let out = eval(&mut context, &format!("low('{call}')"))
+                .unwrap_or_else(|error| panic!("{call}: {error}"));
+            assert_eq!(out.display().to_string(), expected, "{call}");
+        }
     });
 }
