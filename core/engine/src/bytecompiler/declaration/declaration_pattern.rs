@@ -15,6 +15,18 @@ impl ByteCompiler<'_> {
         def: BindingOpcode,
         object: &Register,
     ) {
+        boa_ast::stack::with_room(|| {
+            self.compile_declaration_pattern_impl_unchecked(pattern, def, object);
+        });
+    }
+
+    /// `compile_declaration_pattern_impl`, without the check against the stack.
+    fn compile_declaration_pattern_impl_unchecked(
+        &mut self,
+        pattern: &Pattern,
+        def: BindingOpcode,
+        object: &Register,
+    ) {
         match pattern {
             Pattern::Object(pattern) => {
                 self.bytecode

@@ -36,12 +36,22 @@ use core::{fmt::Write as _, ops::ControlFlow};
 /// See the [module level documentation][self] for more information.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Pattern {
     /// An object pattern (`let {a, b, c} = object`).
     Object(ObjectPattern),
     /// An array pattern (`[a, b, c] = array`).
     Array(ArrayPattern),
+}
+
+// Written out, not derived: nested patterns are copied by recursion on their depth.
+impl Clone for Pattern {
+    fn clone(&self) -> Self {
+        crate::stack::with_room(|| match self {
+            Self::Object(pattern) => Self::Object(pattern.clone()),
+            Self::Array(pattern) => Self::Array(pattern.clone()),
+        })
+    }
 }
 
 impl Spanned for Pattern {
@@ -80,20 +90,20 @@ impl VisitWith for Pattern {
     where
         V: Visitor<'a>,
     {
-        match self {
+        crate::stack::with_room(|| match self {
             Self::Object(op) => visitor.visit_object_pattern(op),
             Self::Array(ap) => visitor.visit_array_pattern(ap),
-        }
+        })
     }
 
     fn visit_with_mut<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
     where
         V: VisitorMut<'a>,
     {
-        match self {
+        crate::stack::with_room(|| match self {
             Self::Object(op) => visitor.visit_object_pattern_mut(op),
             Self::Array(ap) => visitor.visit_array_pattern_mut(ap),
-        }
+        })
     }
 }
 
