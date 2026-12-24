@@ -66,9 +66,10 @@ fn a_function_is_compiled_at_its_first_call_and_once() {
 
 #[test]
 fn nothing_is_late_without_the_setting() {
-    let before = COMPILED.get();
     let mut context = Context::default();
-    assert!(!context.late_functions());
+    assert!(context.late_functions(), "it is on by default");
+    context.set_late_functions(false);
+    let before = COMPILED.get();
     context
         .eval(Source::from_bytes("function f() {} f();"))
         .unwrap();
