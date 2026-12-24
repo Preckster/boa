@@ -405,17 +405,22 @@ fn a_write_to_a_const_before_its_declaration_is_a_reference_error() {
 #[test]
 fn an_assignment_resolves_its_name_before_the_right_side() {
     let mut rows = Vec::new();
-    for (order, expected) in [
-        (Order::After, r#""5,3""#),
+    for (late, order, expected) in [
+        (false, Order::After, r#""5,3""#),
         // A known limit: the compiler found the name, and then it is resolved after the right side. The
         // specification says "5,3" here too. It takes a right side that runs a script which was parsed
         // before `g` was compiled, and a script is compiled when it runs, not when it is parsed.
-        (Order::ParsedTogether, r#""3,""#),
-        (Order::ParsedBefore, r#""3,""#),
+        (false, Order::ParsedTogether, r#""3,""#),
+        (false, Order::ParsedBefore, r#""3,""#),
+        // A late `g` is compiled when it is called, and by then the other script is always parsed.
+        (true, Order::After, r#""3,""#),
+        (true, Order::ParsedTogether, r#""3,""#),
+        (true, Order::ParsedBefore, r#""3,""#),
     ] {
         // Whether another name is declared by then makes no difference.
         for first in ["0", "let unrelated"] {
             let context = &mut Context::default();
+            context.set_late_functions(late);
             run(first, context);
             let other = make_g("y = arguments[0]()", "let y = 5", order, context);
             context
@@ -430,7 +435,7 @@ fn an_assignment_resolves_its_name_before_the_right_side() {
                 .expect("the function is registered");
             run("g(() => { declare(); return 3 })", context);
             rows.push((
-                format!("{order:?} after {first}"),
+                format!("{order:?} after {first}, late: {late}"),
                 run("[y, globalThis.y].join()", context),
                 expected.to_string(),
             ));

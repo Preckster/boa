@@ -67,9 +67,10 @@ fn a_function_is_compiled_at_its_first_call_and_once() {
 
 #[test]
 fn nothing_is_late_without_the_setting() {
-    let before = COMPILED.get();
     let mut context = Context::default();
-    assert!(!context.late_functions());
+    assert!(context.late_functions(), "it is on by default");
+    context.set_late_functions(false);
+    let before = COMPILED.get();
     context
         .eval(Source::from_bytes("function f() {} f();"))
         .unwrap();
@@ -201,6 +202,21 @@ fn direct_eval_reaches_the_variables_around_a_function() {
         "function f() { eval('var x = 3'); function g() { return x; } return g(); } var x = 1; f() === 3",
         "var x = 1; function f() { var x = 2; return (0, eval)('x'); } f() === 1",
         "typeof (function f() { 'use strict'; return eval('() => f'); })()() === 'function'",
+    ]);
+}
+
+/// `new eval(x)` is no direct `eval`, but the analysis of the scopes takes it for one, so the check
+/// has to do the same. The arrow functions here wait: one that is called on the spot would be parsed at once.
+#[test]
+fn new_eval_counts_as_a_direct_eval() {
+    all_true(&[
+        "function f() { var y = 1; const g = () => { try { new eval('') } catch (e) { return e.name } }; return g(); } f() === 'TypeError'",
+        "function f() { var y = 1; const g = () => { try { new eval } catch (e) { return e.name } }; return g(); } f() === 'TypeError'",
+        "function f(eval) { var y = 1; const g = () => { return new eval(y).v }; return g(); } f(function (v) { this.v = v }) === 1",
+        "function f(eval) { var y = 1; const g = () => { return new (eval)(y).v }; return g(); } f(function (v) { this.v = v }) === 1",
+        "function f(eval) { var y = 1; const g = () => { return (new eval).v + y }; return g(); } f(function () { this.v = 1 }) === 2",
+        "function f(eval) { var y = 1; const g = () => { return new eval.C(y).v }; return g(); } f({ C: function (v) { this.v = v } }) === 1",
+        "function f(eval) { var y = 1; const g = () => { return new new eval(y)().v }; return g(); } f(function (v) { return function () { this.v = v } }) === 1",
     ]);
 }
 
