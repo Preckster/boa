@@ -9,6 +9,40 @@ pub use boa_string::*;
 
 use crate::{JsError, JsResult, error::JsNativeError};
 
+/// The longest string that a script can make: [`JsString::MAX_LEN`].
+#[cfg(not(test))]
+pub(crate) const fn max_len() -> usize {
+    JsString::MAX_LEN
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test lowers this, so that it needs no strings of gigabytes.
+    pub(crate) static TEST_MAX_LEN: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(JsString::MAX_LEN) };
+}
+
+/// The longest string that a script can make: [`JsString::MAX_LEN`], or what
+/// the test on this thread has set.
+#[cfg(test)]
+pub(crate) fn max_len() -> usize {
+    TEST_MAX_LEN.get()
+}
+
+/// The start of `text` that is not longer than [`max_len`] code units.
+pub(crate) fn cut(text: &str) -> &str {
+    // A string never has more code units than it has bytes.
+    if text.len() <= max_len() {
+        return text;
+    }
+    let mut units = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > max_len()
+    });
+    end.map_or(text, |(end, _)| &text[..end])
+}
+
 /// The `RangeError` for a string longer than [`JsString::MAX_LEN`].
 pub(crate) fn too_long() -> JsError {
     JsNativeError::range()
@@ -18,7 +52,7 @@ pub(crate) fn too_long() -> JsError {
 
 /// Throws if a string of `len` code units is longer than [`JsString::MAX_LEN`].
 pub(crate) fn check_len(len: usize) -> JsResult<()> {
-    if len > JsString::MAX_LEN {
+    if len > max_len() {
         return Err(too_long());
     }
     Ok(())
@@ -56,7 +90,15 @@ impl StringBuf {
     }
 
     pub(crate) fn with_capacity(capacity: usize) -> Self {
-        Self::Latin1(Vec::with_capacity(capacity.min(JsString::MAX_LEN)))
+        Self::Latin1(Vec::with_capacity(capacity.min(max_len())))
+    }
+
+    /// A buffer for a result of `len` code units, which throws if that is too
+    /// long, before any memory is taken for it.
+    pub(crate) fn of_len(len: u64) -> JsResult<Self> {
+        let len = usize::try_from(len).unwrap_or(usize::MAX);
+        check_len(len)?;
+        Ok(Self::with_capacity(len))
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -73,7 +115,7 @@ impl StringBuf {
     /// Turns the buffer into UTF-16.
     fn widen(&mut self, more: usize) -> &mut Vec<u16> {
         if let Self::Latin1(v) = self {
-            let mut wide = Vec::with_capacity(v.len() + more);
+            let mut wide = Vec::with_capacity(v.capacity().max(v.len() + more));
             wide.extend(v.iter().copied().map(u16::from));
             *self = Self::Utf16(wide);
         }
@@ -370,5 +412,27 @@ mod tests {
 
         assert!(string.is_some());
         assert!(string.unwrap().as_str().is_latin1());
+    }
+}
+
+#[cfg(test)]
+mod buffer_tests {
+    use super::{JsString, StringBuf};
+
+    #[test]
+    fn a_result_that_is_too_long_gets_no_buffer() {
+        assert!(StringBuf::of_len(JsString::MAX_LEN as u64 + 1).is_err());
+        assert!(StringBuf::of_len(u64::MAX).is_err());
+        assert!(StringBuf::of_len(3).is_ok());
+    }
+
+    #[test]
+    fn a_wide_character_keeps_the_room_that_was_reserved() {
+        let mut buffer = StringBuf::with_capacity(100);
+        buffer.push(0x100).expect("far below the limit");
+        let StringBuf::Utf16(units) = buffer else {
+            panic!("not widened");
+        };
+        assert!(units.capacity() >= 100);
     }
 }

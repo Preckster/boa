@@ -21,7 +21,7 @@ use crate::{
     object::{JsObject, internal_methods::get_prototype_from_constructor},
     property::Attribute,
     realm::Realm,
-    string::StaticJsStrings,
+    string::{CodePoint, StaticJsStrings},
     symbol::JsSymbol,
 };
 
@@ -50,6 +50,21 @@ impl Service for ListFormat {
     const ATTRIBUTES: &'static icu_provider::DataMarkerAttributes = ListFormatterPatterns::WIDE;
 
     type Preferences = EmptyPreferences;
+}
+
+/// Throws if the elements alone are longer than a string can be, before any
+/// memory is taken for them. They are all in the result, where an unpaired
+/// surrogate is written as six characters (`\uD800`).
+fn check_elements(strings: &[JsString]) -> JsResult<()> {
+    let mut len = 0_usize;
+    for code_point in strings.iter().flat_map(|s| s.code_points()) {
+        len = len.saturating_add(match code_point {
+            CodePoint::Unicode(c) => c.len_utf16(),
+            CodePoint::UnpairedSurrogate(_) => 6,
+        });
+        crate::string::check_len(len)?;
+    }
+    Ok(())
 }
 
 impl IntrinsicObject for ListFormat {
@@ -239,12 +254,7 @@ impl ListFormat {
         // TODO: support for UTF-16 unpaired surrogates formatting
         let strings = string_list_from_iterable(args.get_or_undefined(0), context)?;
 
-        // The elements are all in the result, so it is not shorter than they are.
-        crate::string::check_len(
-            strings
-                .iter()
-                .fold(0_usize, |sum, s| sum.saturating_add(s.len())),
-        )?;
+        check_elements(&strings)?;
 
         // Borrowed only now: the iteration runs the script's code, which may write to `this`.
         let lf = lf.borrow();
@@ -366,9 +376,9 @@ impl ListFormat {
 
         // 3. Let stringList be ? StringListFromIterable(list).
         // TODO: support for UTF-16 unpaired surrogates formatting
-        let strings = string_list_from_iterable(args.get_or_undefined(0), context)?
-            .into_iter()
-            .map(|s| s.to_std_string_escaped());
+        let strings = string_list_from_iterable(args.get_or_undefined(0), context)?;
+        check_elements(&strings)?;
+        let strings = strings.into_iter().map(|s| s.to_std_string_escaped());
 
         // 4. Return ! FormatListToParts(lf, stringList).
 

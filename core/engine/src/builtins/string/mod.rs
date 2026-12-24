@@ -227,8 +227,6 @@ impl BuiltInConstructor for String {
 impl String {
     /// JavaScript strings must be between `0` and less than positive `Infinity` and cannot be a negative number.
     /// The range of allowed values can be described like this: `[0, +∞)`.
-    ///
-    /// The resulting string can also not be longer than [`JsString::MAX_LEN`].
 
     /// Abstract function `StringCreate( value, prototype )`.
     ///
@@ -720,7 +718,7 @@ impl String {
         if u64::try_from(n)
             .ok()
             .and_then(|n| n.checked_mul(len as u64))
-            .is_none_or(|total_len| total_len > (JsString::MAX_LEN as u64))
+            .is_none_or(|total_len| total_len > (string::max_len() as u64))
         {
             return Err(string::too_long());
         }
@@ -1554,7 +1552,7 @@ impl String {
         // 10. If placement is start, return the string-concatenation of truncatedStringFiller and S.
         // 11. Else, return the string-concatenation of S and truncatedStringFiller.
         let fill_len = fill_len as usize;
-        let mut result = StringBuf::with_capacity(int_max_length as usize);
+        let mut result = StringBuf::of_len(int_max_length)?;
         if placement == Placement::Start {
             result.push_repeated(filler.as_str(), fill_len)?;
             result.push_str(string.as_str())?;
@@ -1712,7 +1710,7 @@ impl String {
 
         // Upper case can be up to three times as long as the text (`ß` is `SS`).
         // The length is counted before a longer text takes any memory.
-        if string.len() > JsString::MAX_LEN / 3 {
+        if string.len() > string::max_len() / 3 {
             let mut len = 0_usize;
             for code_point in string.code_points() {
                 let units: usize = match code_point {
@@ -2194,13 +2192,13 @@ impl String {
 
         // A normalized text can be up to 18 times as long (U+FDFA in NFKC). Its
         // length is counted before it takes any memory.
-        if s.len() > JsString::MAX_LEN / 18 {
+        if s.len() > string::max_len() / 18 {
             let chars = || char::decode_utf16(s.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}'));
             fn longer(normalized: impl Iterator<Item = char>) -> bool {
                 let mut len = 0;
                 normalized.map(char::len_utf16).any(|units| {
                     len += units;
-                    len > JsString::MAX_LEN
+                    len > string::max_len()
                 })
             }
             let too_long = match normalization {
