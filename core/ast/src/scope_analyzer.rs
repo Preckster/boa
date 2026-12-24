@@ -1010,7 +1010,11 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
     }
 
     fn visit_catch_mut(&mut self, node: &'ast mut Catch) -> ControlFlow<Self::BreakTy> {
-        let mut scope = Scope::new(self.scope.clone(), false);
+        let mut scope = if matches!(node.parameter(), Some(Binding::Identifier(_))) {
+            Scope::new_catch_identifier(self.scope.clone())
+        } else {
+            Scope::new(self.scope.clone(), false)
+        };
         if let Some(binding) = node.parameter() {
             match binding {
                 Binding::Identifier(ident) => {
@@ -2501,7 +2505,8 @@ pub(crate) fn eval_declaration_instantiation_scope(
                 let name = name.to_js_string(interner);
 
                 // a. If ! thisEnv.HasBinding(name) is true, then
-                if this_env.has_binding(&name) {
+                // B.3.4: the parameter of a `catch` that is a plain name does not count.
+                if this_env.has_binding(&name) && !this_env.is_catch_identifier() {
                     // i. Throw a SyntaxError exception.
                     // ii. NOTE: Annex B.3.4 defines alternate semantics for the above step.
                     return Err(format!(
