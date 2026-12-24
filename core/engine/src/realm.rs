@@ -203,15 +203,7 @@ impl Realm {
             .expect("parsing the script put its names into the global scope");
         let index = binding.binding_index();
 
-        let env = self
-            .environment()
-            .kind()
-            .as_global()
-            .expect("Realm should only store global environments");
-        let mut bindings = env.bindings().borrow_mut();
-        if bindings.len() <= index as usize {
-            bindings.resize(index as usize + 1, None);
-        }
+        self.environment().grow(index as usize + 1);
 
         let mutable = self.scope().is_binding_mutable(name) == Some(true);
         self.global_names().declare(index, mutable);
