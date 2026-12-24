@@ -612,3 +612,26 @@ fn a_call_skips_a_variable_that_is_not_there_on_the_way_to_with() {
         ),
     ]);
 }
+
+#[test]
+fn a_variable_that_only_a_later_call_has_is_not_found_by_an_earlier_one() {
+    // There is no variable of that name further out either. Without the change these panic.
+    run_each(&[
+        (
+            r#"var f = function (s) { eval(s); return () => c }; var a = f(''); f('var c = 2'); try { a() } catch (e) { e.name }"#,
+            "ReferenceError",
+        ),
+        (
+            r#"var f = function (s) { eval(s); return () => eval('typeof c') }; var a = f(''); f('var c = 2'); a()"#,
+            "undefined",
+        ),
+        (
+            r#"var f = function (s) { eval(s); return () => { c = 21; return c } }; var a = f(''); f('var c = 2'); [a(), globalThis.c].join()"#,
+            "21,21",
+        ),
+        (
+            r#"var f = function (s) { eval(s); return () => c }; var a = f(''); f('function c() {}'); try { a() } catch (e) { e.name }"#,
+            "ReferenceError",
+        ),
+    ]);
+}
