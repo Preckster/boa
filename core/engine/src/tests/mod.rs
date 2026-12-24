@@ -17,6 +17,7 @@ mod job;
 mod late;
 mod open_environments;
 mod operators;
+mod own_write;
 mod promise;
 mod random_programs;
 mod shadowed_const;
