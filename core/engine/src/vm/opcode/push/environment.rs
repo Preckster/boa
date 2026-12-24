@@ -20,9 +20,13 @@ impl PushScope {
         let scope = context.vm.frame().code_block().constant_scope(index.into());
         let frame = context.vm.frame_mut();
         let global = frame.realm.environment();
-        frame
-            .environments
-            .push_lexical(scope.num_bindings_non_local(), global);
+        if scope.is_open_to_eval() {
+            frame.environments.push_parameter_var(scope, global);
+        } else {
+            frame
+                .environments
+                .push_lexical(scope.num_bindings_non_local(), global);
+        }
     }
 }
 
