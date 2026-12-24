@@ -1860,6 +1860,32 @@ impl Array {
         this_arg: &JsValue,
         context: &mut Context,
     ) -> JsResult<u64> {
+        crate::recursion::guard(|| {
+            Self::flatten_into_array_unchecked(
+                target,
+                source,
+                source_len,
+                start,
+                depth,
+                mapper_function,
+                this_arg,
+                context,
+            )
+        })
+    }
+
+    /// `flatten_into_array`, without the check against the stack.
+    #[allow(clippy::too_many_arguments)]
+    fn flatten_into_array_unchecked(
+        target: &JsObject,
+        source: &JsObject,
+        source_len: u64,
+        start: u64,
+        depth: u64,
+        mapper_function: Option<&JsObject>,
+        this_arg: &JsValue,
+        context: &mut Context,
+    ) -> JsResult<u64> {
         // 1. Assert target is Object
         // 2. Assert source is Object
 
