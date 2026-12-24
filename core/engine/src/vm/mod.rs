@@ -1040,24 +1040,27 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
+    /// The next opcode that needs its handler, and its place. The simple ones before it have been run.
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn next_opcode(&mut self) -> Option<(Opcode, usize)> {
+        self.run_simple()
+    }
+
+    /// The next opcode and its place. `trace` and `fuzz` have to see every one.
+    #[cfg(any(feature = "trace", feature = "fuzz"))]
+    fn next_opcode(&mut self) -> Option<(Opcode, usize)> {
+        let frame = self.vm.frame();
+        let pc = frame.pc as usize;
+        let byte = frame.code_block.bytecode.bytes.get(pc)?;
+        Some((Opcode::decode(*byte), pc))
+    }
+
     pub(crate) fn run(&mut self) -> CompletionRecord {
-        while let Some(byte) = self
-            .vm
-            .frame()
-            .code_block
-            .bytecode
-            .bytes
-            .get(self.vm.frame().pc as usize)
-        {
-            let opcode = Opcode::decode(*byte);
-
+        while let Some((opcode, pc)) = self.next_opcode() {
             match self.execute_one(
-                |context, opcode| {
-                    let frame = context.vm.frame();
-                    let pc = frame.pc as usize;
-
-                    OPCODE_HANDLERS[opcode as usize](context, pc)
-                },
+                |context, opcode| OPCODE_HANDLERS[opcode as usize](context, pc),
                 opcode,
             ) {
                 ControlFlow::Continue(()) => {}

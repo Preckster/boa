@@ -43,6 +43,8 @@ mod pop;
 mod push;
 mod rest_parameter;
 mod set;
+#[cfg(not(any(feature = "trace", feature = "fuzz")))]
+mod simple;
 mod switch;
 mod templates;
 mod to;
