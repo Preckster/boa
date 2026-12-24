@@ -23,6 +23,16 @@ const MAX_PEEK_SKIP: usize = 3;
 /// ```
 const PEEK_BUF_SIZE: usize = (MAX_PEEK_SKIP + 1) * 2 + 1;
 
+/// The place in the buffer after this one.
+#[inline]
+const fn after(index: usize) -> usize {
+    if index + 1 == PEEK_BUF_SIZE {
+        0
+    } else {
+        index + 1
+    }
+}
+
 #[derive(Debug)]
 pub(super) struct BufferedLexer<R> {
     lexer: Lexer<R>,
@@ -163,8 +173,8 @@ where
 
         self.after_line_terminator = self.peeked[self.write_index]
             .as_ref()
-            .is_some_and(|token| token.kind() == &TokenKind::LineTerminator);
-        self.write_index = (self.write_index + 1) % PEEK_BUF_SIZE;
+            .is_some_and(|token| matches!(token.kind(), TokenKind::LineTerminator));
+        self.write_index = after(self.write_index);
         debug_assert_ne!(
             self.read_index, self.write_index,
             "we reached the read index with the write index"
@@ -194,16 +204,16 @@ where
         }
 
         if let Some(ref token) = self.peeked[self.read_index] {
-            if skip_line_terminators && token.kind() == &TokenKind::LineTerminator {
+            if skip_line_terminators && matches!(token.kind(), TokenKind::LineTerminator) {
                 // We only store 1 contiguous line terminator, so if the one at `self.read_index`
                 // was a line terminator, we know that the next won't be one.
-                self.read_index = (self.read_index + 1) % PEEK_BUF_SIZE;
+                self.read_index = after(self.read_index);
                 if self.read_index == self.write_index {
                     self.fill(interner)?;
                 }
             }
             let tok = self.peeked[self.read_index].take();
-            self.read_index = (self.read_index + 1) % PEEK_BUF_SIZE;
+            self.read_index = after(self.read_index);
 
             if let Some(tok) = &tok {
                 self.last_linear_pos = tok.linear_span().end();
@@ -214,6 +224,20 @@ where
             // We do not update the read index, since we should always return `None` from now on.
             Ok(None)
         }
+    }
+
+    /// Moves the cursor past the next token, which is not needed any more. Skips a line terminator before it.
+    pub(super) fn advance(&mut self, interner: &mut Interner) -> ParseResult<()> {
+        if self.read_index != self.write_index
+            && let Some(token) = &self.peeked[self.read_index]
+            && !matches!(token.kind(), TokenKind::LineTerminator)
+        {
+            self.last_linear_pos = token.linear_span().end();
+            self.peeked[self.read_index] = None;
+            self.read_index = after(self.read_index);
+            return Ok(());
+        }
+        self.next(true, interner).map(drop)
     }
 
     /// Peeks the `n`th token after the next token.
@@ -233,7 +257,41 @@ where
     ///  - `peek(1, false) == \n`
     ///  - `peek(2, true) == None` (End of stream)
     ///  - `peek(2, false) == B`
+    // The parser asks for the next token once at each level of the grammar, and it is nearly always here.
+    // Within the caller that is a few instructions; as a call it was a sixth of all parsing.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(super) fn peek(
+        &mut self,
+        skip_n: usize,
+        skip_line_terminators: bool,
+        interner: &mut Interner,
+    ) -> ParseResult<Option<&Token>> {
+        if skip_n == 0
+            && self.read_index != self.write_index
+            && let Some(token) = &self.peeked[self.read_index]
+            && !(skip_line_terminators && matches!(token.kind(), TokenKind::LineTerminator))
+        {
+            return Ok(self.peeked[self.read_index].as_ref());
+        }
+        // The token after it, if both are here and no line terminator is among them.
+        if skip_n == 1 && self.read_index != self.write_index {
+            let second = after(self.read_index);
+            if second != self.write_index
+                && let (Some(one), Some(two)) =
+                    (&self.peeked[self.read_index], &self.peeked[second])
+                && !matches!(one.kind(), TokenKind::LineTerminator)
+                && !matches!(two.kind(), TokenKind::LineTerminator)
+            {
+                return Ok(self.peeked[second].as_ref());
+            }
+        }
+        self.look_ahead(skip_n, skip_line_terminators, interner)
+    }
+
+    /// [`Self::peek`] for a token that is not simply the next one in the buffer.
+    #[inline(never)]
+    fn look_ahead(
         &mut self,
         skip_n: usize,
         skip_line_terminators: bool,
@@ -244,15 +302,6 @@ where
             "you cannot skip more than {MAX_PEEK_SKIP} elements",
         );
 
-        // The next token is already here: the parser asks for it once at each level of the grammar.
-        if skip_n == 0
-            && self.read_index != self.write_index
-            && let Some(token) = &self.peeked[self.read_index]
-            && !(skip_line_terminators && matches!(token.kind(), TokenKind::LineTerminator))
-        {
-            return Ok(self.peeked[self.read_index].as_ref());
-        }
-
         let mut read_index = self.read_index;
         let mut count = 0;
         let res_token = loop {
@@ -261,8 +310,8 @@ where
             }
 
             if let Some(ref token) = self.peeked[read_index] {
-                if skip_line_terminators && token.kind() == &TokenKind::LineTerminator {
-                    read_index = (read_index + 1) % PEEK_BUF_SIZE;
+                if skip_line_terminators && matches!(token.kind(), TokenKind::LineTerminator) {
+                    read_index = after(read_index);
                     // We only store 1 contiguous line terminator, so if the one at `self.read_index`
                     // was a line terminator, we know that the next won't be one.
                     if read_index == self.write_index {
@@ -275,7 +324,7 @@ where
             } else {
                 break None;
             }
-            read_index = (read_index + 1) % PEEK_BUF_SIZE;
+            read_index = after(read_index);
             count += 1;
         };
 
