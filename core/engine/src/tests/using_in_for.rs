@@ -343,3 +343,20 @@ fn suppressed_error_is_a_constructor() {
         TestAction::assert("!Object.hasOwn(new SuppressedError(), 'message')"),
     ]);
 }
+
+#[test]
+fn the_completion_value_of_the_loop_survives_the_disposal() {
+    run_test_actions([
+        TestAction::run(HARNESS),
+        TestAction::assert_eq("eval(\"for (using a = res('a'); ; ) { 5; break; }\")", 5),
+        TestAction::assert_eq("eval(\"for (using a of [res('a')]) 6;\")", 6),
+    ]);
+}
+
+#[cfg(feature = "annex-b")]
+#[test]
+fn a_function_in_a_block_does_not_get_past_the_name_of_the_head() {
+    run_test_actions([TestAction::assert(
+        "(function () { for (using f of [null]) { { function f() {} } } return typeof f; })() === 'undefined'",
+    )]);
+}
