@@ -2,7 +2,7 @@ use boa_string::StaticJsStrings;
 
 use crate::{
     Context, JsResult, JsValue, js_string,
-    object::internal_methods::InternalMethodPropertyContext,
+    object::internal_methods::{InternalMethodPropertyContext, get_at_once},
     property::PropertyKey,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
@@ -80,7 +80,54 @@ fn get_by_name<const LENGTH: bool>(
     Ok(())
 }
 
+/// A read by name that the inline cache answers and that calls no getter. `None` for all others.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn get_cached(object: &JsValue, index: IndexOperand, context: &Context) -> Option<JsValue> {
+    let ic = &context.vm.frame().code_block().ic[usize::from(index)];
+    object.with_object(|object| {
+        let object = object.borrow();
+        let (prototype, slot) = ic.get(object.shape())?;
+        if slot.attributes.is_accessor_descriptor() {
+            return None;
+        }
+        let place = slot.index as usize;
+        Some(match prototype {
+            Some(prototype) => prototype.borrow().properties().storage[place].clone(),
+            None => object.properties().storage[place].clone(),
+        })
+    })?
+}
+
+/// Most reads find a value without running a script: from the object and the key as they are in the registers.
+/// The others go to [`get_by_value_slow`], which starts from the beginning.
+#[allow(clippy::inline_always)]
+#[inline(always)]
 fn get_by_value<const PUSH_KEY: bool>(
+    (dst, key, receiver, object): (
+        RegisterOperand,
+        RegisterOperand,
+        RegisterOperand,
+        RegisterOperand,
+    ),
+    context: &mut Context,
+) -> JsResult<()> {
+    // The key stays in its register as it is, also with `PUSH_KEY`: to turn it into a key again changes nothing
+    // and runs no script.
+    let key_value = context.vm.get_register(key.into());
+    let value = context
+        .vm
+        .get_register(object.into())
+        .with_object(|object| key_value.with_property_key(|key| get_at_once(object, key)));
+    if let Some(Some(Some(value))) = value {
+        context.vm.set_register(dst.into(), value);
+        return Ok(());
+    }
+    get_by_value_slow::<PUSH_KEY>((dst, key, receiver, object), context)
+}
+
+#[inline(never)]
+fn get_by_value_slow<const PUSH_KEY: bool>(
     (dst, key, receiver, object): (
         RegisterOperand,
         RegisterOperand,
@@ -186,6 +233,18 @@ pub(crate) struct GetPropertyByName;
 impl GetPropertyByName {
     #[inline(always)]
     pub(crate) fn operation(
+        (dst, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        if let Some(value) = get_cached(context.vm.get_register(object.into()), index, context) {
+            context.vm.set_register(dst.into(), value);
+            return Ok(());
+        }
+        Self::not_cached((dst, object, index), context)
+    }
+
+    #[inline(never)]
+    fn not_cached(
         (dst, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {

@@ -744,6 +744,67 @@ fn read_own_property(
     Ok(desc.as_ref().map(PropertyRead::from))
 }
 
+/// The usual case of `O.[[Get]](P, O)`: `obj` and the objects of its chain of prototypes that are asked read their
+/// properties in the ordinary way, and what is found is no getter. No script runs then. `None` if it is another
+/// case; nothing was done.
+#[inline]
+pub(crate) fn get_at_once(obj: &JsObject, key: &PropertyKey) -> Option<JsValue> {
+    // `Err` is the next object to ask.
+    let ask = |obj: &JsObject| -> Option<Result<JsValue, JsPrototype>> {
+        let methods = obj.vtable();
+        if methods.__get__ as usize != ordinary_get as *const () as usize
+            || methods.__get_own_property__ as usize
+                != ordinary_get_own_property as *const () as usize
+            || methods.__get_prototype_of__ as usize
+                != ordinary_get_prototype_of as *const () as usize
+        {
+            return None;
+        }
+        let object = obj.borrow();
+        match object.properties.read_with_slot(key, &mut Slot::new()) {
+            Some(PropertyRead::Value(value)) => Some(Ok(value)),
+            Some(PropertyRead::Getter(_)) => None,
+            None => Some(Err(object.prototype())),
+        }
+    };
+
+    let mut next = ask(obj)?;
+    loop {
+        match next {
+            Ok(value) => return Some(value),
+            Err(None) => return Some(JsValue::undefined()),
+            Err(Some(proto)) => next = ask(&proto)?,
+        }
+    }
+}
+
+/// The usual case of `O.[[Set]](P, V, O)`: `obj` itself has the property, it is a writable data property, and all
+/// that is left is to change its value. `false` if it is another case; nothing was done.
+#[inline]
+pub(crate) fn set_at_once(obj: &JsObject, key: &PropertyKey, value: &JsValue) -> bool {
+    if obj.vtable().__set__ as usize != ordinary_set as *const () as usize {
+        return false;
+    }
+    if let PropertyKey::Index(index) = key {
+        // An element that is stored densely is writable, and writing it does not touch the `length` of an array.
+        return (obj.is_array() || has_ordinary_properties(obj))
+            && obj
+                .borrow_mut()
+                .properties
+                .set_dense_property(index.get(), value);
+    }
+    // Not for an array: a new `length` removes elements.
+    if !has_ordinary_properties(obj) {
+        return false;
+    }
+    let mut object = obj.borrow_mut();
+    let Some(slot) = object.properties.writable_data_slot(key) else {
+        return false;
+    };
+    object.properties.storage[slot.index as usize] = value.clone();
+    true
+}
+
 /// Abstract operation `OrdinaryGet`.
 ///
 /// More information:

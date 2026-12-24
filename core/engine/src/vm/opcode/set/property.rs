@@ -5,7 +5,10 @@ use crate::vm::opcode::{IndexOperand, RegisterOperand};
 use crate::{
     Context, JsNativeError, JsResult,
     builtins::function::set_function_name,
-    object::internal_methods::InternalMethodPropertyContext,
+    object::{
+        JsObject,
+        internal_methods::{InternalMethodPropertyContext, set_at_once},
+    },
     property::{PropertyDescriptor, PropertyKey},
     vm::opcode::Operation,
 };
@@ -157,6 +160,40 @@ pub(crate) struct SetPropertyByValue;
 impl SetPropertyByValue {
     #[inline(always)]
     pub(crate) fn operation(
+        (value, key, receiver, object): (
+            RegisterOperand,
+            RegisterOperand,
+            RegisterOperand,
+            RegisterOperand,
+        ),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        // Most writes change a property that the object has: from what is in the registers.
+        let done = context
+            .vm
+            .get_register(object.into())
+            .with_object(|object| {
+                let same = context
+                    .vm
+                    .get_register(receiver.into())
+                    .with_object(|receiver| JsObject::equals(object, receiver));
+                same == Some(true)
+                    && context
+                        .vm
+                        .get_register(key.into())
+                        .with_property_key(|key| {
+                            set_at_once(object, key, context.vm.get_register(value.into()))
+                        })
+                        == Some(true)
+            });
+        if done == Some(true) {
+            return Ok(());
+        }
+        Self::slow((value, key, receiver, object), context)
+    }
+
+    #[inline(never)]
+    fn slow(
         (value, key, receiver, object): (
             RegisterOperand,
             RegisterOperand,
