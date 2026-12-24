@@ -5,7 +5,7 @@ use crate::vm::opcode::{IndexOperand, RegisterOperand};
 use crate::{
     Context, JsNativeError, JsResult,
     builtins::function::set_function_name,
-    object::{internal_methods::InternalMethodPropertyContext, shape::slot::SlotAttributes},
+    object::internal_methods::InternalMethodPropertyContext,
     property::{PropertyDescriptor, PropertyKey},
     vm::opcode::Operation,
 };
@@ -29,14 +29,13 @@ fn set_by_name(
     // own (`super.x = v`), a data property of that lookup is not the one to write: the write goes to the
     // receiver. Only a setter, which the same lookup finds, can be called from the cache then.
     let object_borrowed = object.borrow();
-    if let Some((shape, slot)) = ic.get(object_borrowed.shape())
+    if let Some((prototype, slot)) = ic.get(object_borrowed.shape())
         && (!separate_receiver || slot.attributes.is_accessor_descriptor())
     {
         let slot_index = slot.index as usize;
 
         if slot.attributes.is_accessor_descriptor() {
-            let result = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-                let prototype = shape.prototype().expect("prototype should have value");
+            let result = if let Some(prototype) = prototype {
                 let prototype = prototype.borrow();
 
                 prototype.properties().storage[slot_index + 1].clone()
@@ -50,8 +49,7 @@ fn set_by_name(
                 setter.call(receiver, std::slice::from_ref(&value), context)?;
                 return Ok(());
             }
-        } else if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
-            let prototype = shape.prototype().expect("prototype should have value");
+        } else if let Some(prototype) = prototype {
             let mut prototype = prototype.borrow_mut();
 
             prototype.properties_mut().storage[slot_index] = value.clone();
@@ -68,10 +66,8 @@ fn set_by_name(
 
     let name: PropertyKey = ic.name.clone().into();
 
-    // A setter runs inside `__set__` and can move the properties of `object`, so a slot that was found before
-    // it need not fit the shape that the object has after it. The shape itself is kept, not only its address,
-    // which a new shape could get. A megamorphic cache takes no entry, so it needs none.
-    let shape_before = (!ic.megamorphic.get()).then(|| object.borrow().shape().clone());
+    // A setter runs inside `__set__` and can change both objects: see `InlineCache::set`.
+    let before = ic.before(&object.borrow());
 
     let context = &mut InternalMethodPropertyContext::new(context);
     let succeeded = object.__set__(name.clone(), value.clone(), receiver.clone(), context)?;
@@ -89,13 +85,7 @@ fn set_by_name(
     {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
-        let shape = object_borrowed.shape();
-        // Only a setter runs script here, so the slot of a data property fits in any case.
-        if !slot.attributes.is_accessor_descriptor()
-            || shape_before.is_some_and(|before| before.to_addr_usize() == shape.to_addr_usize())
-        {
-            ic.set(shape, slot);
-        }
+        ic.set(&object_borrowed, slot, before);
     }
 
     Ok(())
