@@ -5,7 +5,7 @@ use crate::{TestAction, run_test_actions};
 
 /// Runs each case as a script of its own, and compares its `var result` afterwards, so that its
 /// `let` and `const` are those of the global scope.
-fn assert_each_script_leaves(cases: &[(&str, &str)]) {
+fn assert_each_script_leaves(cases: &[(&'static str, &str)]) {
     for (script, expected) in cases {
         run_test_actions([
             TestAction::run(*script),
@@ -26,12 +26,10 @@ fn assert_each_gives(cases: &[(&str, &str)]) {
 /// A `const` of the global scope is not a property of the global object.
 #[test]
 fn a_const_of_a_script_is_not_written_through_a_global_name() {
-    assert_each_script_leaves(&[
-        (
-            r"const k = 1; var f = function (d) { if (d) eval('var k = 2'); eval('k = 3') }; f(1); var result; try { f(0); result = 'silent' } catch (e) { result = e.name + k } result",
-            "TypeError1",
-        ),
-    ]);
+    assert_each_script_leaves(&[(
+        r"const k = 1; var f = function (d) { if (d) eval('var k = 2'); eval('k = 3') }; f(1); var result; try { f(0); result = 'silent' } catch (e) { result = e.name + k } result",
+        "TypeError1",
+    )]);
 }
 
 /// Code that was compiled after an `eval` declared a `var` takes the name for that variable. In a
