@@ -9,6 +9,7 @@ use boa_ast::{
     LinearPosition, LinearSpan,
     function::{FormalParameterList, LateBody},
     scope::Scope,
+    stack::{self, DeepTree},
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source};
@@ -21,7 +22,7 @@ pub(crate) struct LateFunction {
     #[unsafe_ignore_trace]
     pub(super) compiler: FunctionCompiler,
     #[unsafe_ignore_trace]
-    pub(super) parameters: FormalParameterList,
+    pub(super) parameters: DeepTree<FormalParameterList>,
     #[unsafe_ignore_trace]
     pub(super) body: LateBody,
     #[unsafe_ignore_trace]
@@ -46,7 +47,9 @@ impl LateFunction {
         if let Some(code) = &*self.compiled.borrow() {
             return Ok(code.clone());
         }
-        let code = self.compile(context).map_err(|reason| {
+        // The body is parsed, compiled and dropped here, wherever the call is.
+        let compiled = stack::with_tree_room(|| self.compile(context));
+        let code = compiled.map_err(|reason| {
             JsNativeError::syntax()
                 .with_message(reason)
                 .with_realm(realm.clone())
@@ -73,7 +76,7 @@ impl LateFunction {
         let mut body = parser
             .parse_late_body(&self.body, context.interner_mut())
             .map_err(|error| error.to_string())?;
-        let mut parameters = self.parameters.clone();
+        let mut parameters = (*self.parameters).clone();
         let (scopes, name_scope) = self
             .body
             .analyze_scope(&mut parameters, &mut body, context.interner())

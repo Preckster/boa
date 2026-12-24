@@ -642,3 +642,36 @@ fn a_text_cut_piece_by_piece_lets_the_long_text_go() {
     assert_eq!(rest.len(), 1000);
     assert_eq!(base.refcount(), Some(1));
 }
+
+// Topic `gc-growth` of the Preckster fork of Boa: what `text_allocated` counts.
+#[test]
+fn texts_of_every_length_are_counted() {
+    let counted = |make: &dyn Fn() -> JsString| {
+        let before = crate::text_allocated();
+        let string = make();
+        let after = crate::text_allocated();
+        drop(string);
+        after - before
+    };
+    let built = |len: usize| {
+        let mut builder = Latin1JsStringBuilder::new();
+        builder.extend_from_slice(&vec![b'a'; len]);
+        builder.build().expect("Latin1 text")
+    };
+    let joined = |len: usize| {
+        let half = vec![b'a'; len / 2];
+        JsString::concat(JsStr::latin1(&half), JsStr::latin1(&half))
+    };
+
+    // The text and the header in front of it.
+    for len in [2, 190, 4096] {
+        for bytes in [counted(&|| built(len)), counted(&|| joined(len))] {
+            assert!(bytes > len && bytes < len + 100, "{bytes} for {len}");
+        }
+    }
+
+    // A slice that shares the text counts its own box.
+    let long = built(1000);
+    let bytes = counted(&|| long.slice(1, 900));
+    assert!(bytes > 0 && bytes < 200, "{bytes} for a slice");
+}

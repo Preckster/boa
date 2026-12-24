@@ -10,6 +10,8 @@ pub(crate) struct LexicalEnvironment {
 impl LexicalEnvironment {
     /// Creates a new `LexicalEnvironment`.
     pub(crate) fn new(bindings: u32) -> Self {
+        // Topic `gc-growth` of the Preckster fork: the bindings are outside the collector's heap.
+        boa_gc::external_memory::allocated(bindings as usize * size_of::<Option<JsValue>>());
         Self {
             bindings: GcRefCell::new(vec![None; bindings as usize]),
         }
