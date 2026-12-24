@@ -1,7 +1,7 @@
 //! Object Expression.
 
 use crate::{
-    LinearPosition, LinearSpan, LinearSpanIgnoreEq, Span, Spanned, block_to_string,
+    LinearPosition, LinearSpan, LinearSpanIgnoreEq, Position, Span, Spanned, block_to_string,
     expression::{
         Expression, Identifier, RESERVED_IDENTIFIERS_STRICT,
         operator::assign::{AssignOp, AssignTarget},
@@ -44,6 +44,8 @@ pub struct ObjectLiteral {
     span: Span,
     /// A comma follows a spread at the end (`{...a,}`), which a pattern cannot have.
     has_trailing_comma_spread: bool,
+    /// Where `__proto__` is written a second time, which only a pattern may do.
+    duplicate_proto: Option<Position>,
 }
 
 impl ObjectLiteral {
@@ -58,7 +60,23 @@ impl ObjectLiteral {
             properties: properties.into(),
             span,
             has_trailing_comma_spread: false,
+            duplicate_proto: None,
         }
+    }
+
+    /// Notes where `__proto__` is written a second time.
+    #[inline]
+    #[must_use]
+    pub const fn with_duplicate_proto(mut self, duplicate_proto: Option<Position>) -> Self {
+        self.duplicate_proto = duplicate_proto;
+        self
+    }
+
+    /// Where `__proto__` is written a second time, if it is.
+    #[inline]
+    #[must_use]
+    pub const fn duplicate_proto(&self) -> Option<Position> {
+        self.duplicate_proto
     }
 
     /// Notes that a comma follows a spread at the end of the literal.
@@ -79,6 +97,21 @@ impl ObjectLiteral {
     /// Converts the object literal into an [`ObjectPattern`].
     #[must_use]
     pub fn to_pattern(&self, strict: bool) -> Option<ObjectPattern> {
+        self.convert_to_pattern(strict, false)
+    }
+
+    /// [`Self::to_pattern`] for the target of an assignment, where a simple target may stand in
+    /// parentheses (`({a: (b)} = c)`). A binding has none.
+    #[must_use]
+    pub fn to_assignment_pattern(&self, strict: bool) -> Option<ObjectPattern> {
+        self.convert_to_pattern(strict, true)
+    }
+
+    pub(super) fn convert_to_pattern(
+        &self,
+        strict: bool,
+        assignment: bool,
+    ) -> Option<ObjectPattern> {
         crate::stack::with_room(|| {
             if self.has_trailing_comma_spread {
                 return None;
@@ -103,7 +136,7 @@ impl ObjectLiteral {
                             default_init: None,
                         });
                     }
-                    PropertyDefinition::Property(name, expr) => match (name, expr) {
+                    PropertyDefinition::Property(name, expr) => match (name, expr.in_pattern(strict, assignment)) {
                         (PropertyName::Literal(name), Expression::Identifier(ident))
                             if name.sym() == ident.sym() =>
                         {
@@ -128,7 +161,7 @@ impl ObjectLiteral {
                             });
                         }
                         (name, Expression::ObjectLiteral(object)) => {
-                            let pattern = object.to_pattern(strict)?.into();
+                            let pattern = object.convert_to_pattern(strict, assignment)?.into();
                             bindings.push(ObjectPatternElement::Pattern {
                                 name: name.clone(),
                                 pattern,
@@ -136,7 +169,7 @@ impl ObjectLiteral {
                             });
                         }
                         (name, Expression::ArrayLiteral(array)) => {
-                            let pattern = array.to_pattern(strict)?.into();
+                            let pattern = array.convert_to_pattern(strict, assignment)?.into();
                             bindings.push(ObjectPatternElement::Pattern {
                                 name: name.clone(),
                                 pattern,
@@ -144,7 +177,9 @@ impl ObjectLiteral {
                             });
                         }
                         (_, Expression::Assign(assign)) => {
-                            if assign.op() != AssignOp::Assign {
+                            if assign.op() != AssignOp::Assign
+                                || (!assignment && assign.has_parenthesized_target())
+                            {
                                 return None;
                             }
                             match assign.lhs() {
@@ -162,7 +197,9 @@ impl ObjectLiteral {
                                         }
                                     }
                                     let mut init = assign.rhs().clone();
-                                    init.set_anonymous_function_definition_name(ident);
+                                    if !assign.has_parenthesized_target() {
+                                        init.set_anonymous_function_definition_name(ident);
+                                    }
                                     bindings.push(ObjectPatternElement::SingleName {
                                         ident: *ident,
                                         name: name.clone(),
@@ -202,7 +239,7 @@ impl ObjectLiteral {
                         _ => return None,
                     },
                     PropertyDefinition::SpreadObject(spread) => {
-                        match spread {
+                        match spread.in_pattern(strict, assignment) {
                             Expression::Identifier(ident) => {
                                 bindings.push(ObjectPatternElement::RestProperty { ident: *ident });
                             }

@@ -24,9 +24,10 @@ use boa_ast::{
     function::{FormalParameterList, FunctionBody},
     operations::{
         ContainsSymbol, all_private_identifiers_valid, check_labels, contains,
-        contains_invalid_object_literal, lexically_declared_names, var_declared_names,
+        contains_invalid_object_literal, duplicate_proto_in_literal, lexically_declared_names, var_declared_names,
     },
     scope::Scope,
+    visitor::VisitWith,
     stack,
 };
 use boa_interner::{Interner, Sym};
@@ -168,6 +169,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         // A tree that the analysis refuses is dropped here too.
         stack::with_tree_room(|| {
             let (mut ast, source) = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
+            refuse_duplicate_proto(&self.cursor, &ast)?;
             if let Err(reason) = ast.analyze_scope(scope, interner) {
                 return Err(Error::scope_analysis(reason));
             }
@@ -214,6 +216,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         // A tree that the analysis refuses is dropped here too.
         stack::with_tree_room(|| {
             let (mut module, source) = ModuleParser.parse(&mut self.cursor, interner)?;
+            refuse_duplicate_proto(&self.cursor, &module)?;
             if let Err(reason) = module.analyze_scope(scope, interner) {
                 return Err(Error::scope_analysis(reason));
             }
@@ -236,7 +239,11 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        stack::with_tree_room(|| ScriptParser::new(direct).parse(&mut self.cursor, interner))
+        stack::with_tree_room(|| {
+            let output = ScriptParser::new(direct).parse(&mut self.cursor, interner)?;
+            refuse_duplicate_proto(&self.cursor, &output.0)?;
+            Ok(output)
+        })
     }
 
     /// Parses the full input as an [ECMAScript `FunctionBody`][spec] into the boa AST representation.
@@ -254,7 +261,9 @@ impl<'a, R: ReadChar> Parser<'a, R> {
     ) -> ParseResult<FunctionBody> {
         let mut parser = FunctionStatementList::new(allow_yield, allow_await, "function body");
         parser.parse_full_input(true);
-        parser.parse(&mut self.cursor, interner)
+        let body = parser.parse(&mut self.cursor, interner)?;
+        refuse_duplicate_proto(&self.cursor, &body)?;
+        Ok(body)
     }
 
     /// Leaves the functions of this script that can wait until they are called (see [`crate::check`]).
@@ -292,8 +301,27 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         allow_yield: bool,
         allow_await: bool,
     ) -> ParseResult<FormalParameterList> {
-        FormalParameters::new(allow_yield, allow_await).parse(&mut self.cursor, interner)
+        let parameters =
+            FormalParameters::new(allow_yield, allow_await).parse(&mut self.cursor, interner)?;
+        refuse_duplicate_proto(&self.cursor, &parameters)?;
+        Ok(parameters)
     }
+}
+
+/// Refuses an object literal with two `__proto__` fields that did not turn into a pattern.
+fn refuse_duplicate_proto<R: ReadChar, N: VisitWith>(
+    cursor: &Cursor<R>,
+    node: &N,
+) -> ParseResult<()> {
+    if cursor.duplicate_proto()
+        && let Some(position) = duplicate_proto_in_literal(node)
+    {
+        return Err(Error::general(
+            "Duplicate __proto__ fields are not allowed in object literals.",
+            position,
+        ));
+    }
+    Ok(())
 }
 
 impl<R> Parser<'_, R> {
@@ -582,6 +610,26 @@ where
         let source = cursor.take_source();
         Ok((module, source))
     }
+}
+
+/// Whether strict code cannot bind this name.
+fn is_reserved_in_strict(name: Sym) -> bool {
+    name == Sym::EVAL || name == Sym::ARGUMENTS || name.is_strict_reserved_identifier()
+}
+
+/// The parameters of an arrow function are strict code if its body says `'use strict'`.
+fn refuse_names_reserved_in_strict(
+    bound_names: &[Sym],
+    body_is_strict: bool,
+    position: Position,
+) -> ParseResult<()> {
+    if body_is_strict && bound_names.iter().copied().any(is_reserved_in_strict) {
+        return Err(Error::general(
+            "parameter name not allowed in strict mode",
+            position,
+        ));
+    }
+    Ok(())
 }
 
 /// Helper to check if any parameter names are declared in the given list.

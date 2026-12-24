@@ -15,7 +15,7 @@ use crate::{
         AllowAwait, AllowIn, AllowYield, Cursor, OrAbrupt, TokenParser,
         expression::BindingIdentifier,
         function::{FormalParameters, FunctionBody},
-        name_in_lexically_declared_names,
+        name_in_lexically_declared_names, refuse_names_reserved_in_strict,
     },
     source::ReadChar,
 };
@@ -140,6 +140,7 @@ where
                 params_start_position,
             )));
         }
+        refuse_names_reserved_in_strict(&bound_names(&params), body.strict(), params_start_position)?;
 
         // It is a Syntax Error if any element of the BoundNames of ArrowParameters
         // also occurs in the LexicallyDeclaredNames of ConciseBody.

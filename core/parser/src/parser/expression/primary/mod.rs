@@ -570,7 +570,7 @@ where
 }
 
 /// Whether a property is a target anywhere in this pattern.
-fn has_property_target(pattern: &Pattern) -> bool {
+pub(in crate::parser::expression) fn has_property_target(pattern: &Pattern) -> bool {
     // A loop, as patterns can nest deeply.
     let mut patterns = vec![pattern];
     while let Some(pattern) = patterns.pop() {
@@ -605,7 +605,7 @@ fn has_property_target(pattern: &Pattern) -> bool {
 }
 
 /// Convert an expression to a formal parameter and append it to the given parameter list.
-fn expression_to_formal_parameters(
+pub(in crate::parser::expression) fn expression_to_formal_parameters(
     node: &ast::Expression,
     parameters: &mut Vec<FormalParameter>,
     strict: bool,
@@ -644,6 +644,12 @@ fn expression_to_formal_parameters(
             for item in items.into_iter().rev() {
                 expression_to_formal_parameters(item, parameters, strict, span)?;
             }
+        }
+        ast::Expression::Assign(assign) if assign.has_parenthesized_target() => {
+            return Err(Error::general(
+                "invalid parenthesized target in formal parameter list",
+                span.start(),
+            ));
         }
         ast::Expression::Assign(assign) => match assign.lhs() {
             AssignTarget::Identifier(ident) => {

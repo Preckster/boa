@@ -11,7 +11,7 @@
 
 use self::{
     access::PropertyAccess,
-    literal::{ArrayLiteral, ObjectLiteral, TemplateLiteral},
+    literal::{ArrayLiteral, ObjectLiteral, PropertyDefinition, TemplateLiteral},
     operator::{Assign, Binary, BinaryInPrivate, Conditional, Unary, Update},
 };
 use super::{
@@ -22,7 +22,7 @@ use super::{
         FunctionExpression, GeneratorExpression,
     },
 };
-use boa_interner::{Interner, ToIndentedString, ToInternedString};
+use boa_interner::{Interner, Sym, ToIndentedString, ToInternedString};
 use core::ops::ControlFlow;
 use literal::Literal;
 
@@ -315,6 +315,44 @@ impl Expression {
             expression = p.expression();
         }
         expression
+    }
+
+    /// The expression as it is read in a pattern. In the target of an assignment a variable or a
+    /// property may stand in parentheses.
+    pub(crate) fn in_pattern(&self, strict: bool, assignment: bool) -> &Self {
+        if !assignment || !matches!(self, Self::Parenthesized(_)) {
+            return self;
+        }
+        match self.flatten() {
+            // Strict code cannot assign to these; leaving the parentheses refuses them.
+            Self::Identifier(name)
+                if strict && (name.sym() == Sym::EVAL || name.sym() == Sym::ARGUMENTS) =>
+            {
+                self
+            }
+            target @ (Self::Identifier(_) | Self::PropertyAccess(_)) => target,
+            _ => self,
+        }
+    }
+
+    /// Whether parentheses stand around a target of this assignment target or pattern, as written.
+    pub(crate) fn has_parentheses_in_target(&self) -> bool {
+        crate::stack::with_room(|| match self {
+            Self::Parenthesized(_) => true,
+            Self::ArrayLiteral(array) => array
+                .as_ref()
+                .iter()
+                .flatten()
+                .any(Self::has_parentheses_in_target),
+            Self::ObjectLiteral(object) => object.properties().iter().any(|p| match p {
+                PropertyDefinition::Property(_, value)
+                | PropertyDefinition::SpreadObject(value) => value.has_parentheses_in_target(),
+                _ => false,
+            }),
+            Self::Spread(spread) => spread.target().has_parentheses_in_target(),
+            Self::Assign(assign) => assign.has_parenthesized_target(),
+            _ => false,
+        })
     }
 }
 

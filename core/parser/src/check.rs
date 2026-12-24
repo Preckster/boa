@@ -7,8 +7,8 @@
 //! refuses some scripts that are right, for example those that nest very deeply. It must never accept a
 //! script that is wrong, because the error would come at a call and not before the script runs.
 //!
-//! Boa's parser refuses some scripts that are right. The check copies the commonest of these faults (the
-//! list `NOT_TAKEN` in the tests) and would list the others in `PARSER_REFUSES`, which is empty.
+//! A script that Boa's parser refuses although it is right would be listed in `NOT_TAKEN` or, if the check
+//! took it, in `PARSER_REFUSES` (lists of the tests). Both are empty.
 //!
 //! This file belongs to the topic `late-parse` of the Preckster fork of Boa (see `PRECK.md`). It is not
 //! part of Boa 0.22.0.
@@ -2793,7 +2793,7 @@ impl<'a> Checker<'a> {
                         self.parenthesis_of_arrow = usize::MAX;
                         return self.arrow(true, no_in);
                     }
-                    if good? & INIT != 0 || e & ASYNC != 0 {
+                    if good? & INIT != 0 {
                         return None;
                     }
                     // Boa's parser takes no `super().a`.
@@ -3284,6 +3284,9 @@ mod tests {
     }
 
     const RIGHT: &[&str] = &[
+        "async(a,b)",
+        "async\n(a)",
+        "async()",
         "({async a(){(a=yield)=>{}}})",
         "({async a(){yield/1}})",
         "({async a(){var yield}})",
@@ -3497,8 +3500,10 @@ mod tests {
     const PARSER_REFUSES: &[&str] = &[];
 
     /// Right, and Boa's parser refuses them. The check refuses them too.
-    const NOT_TAKEN: &[&str] = &[
-        "async(a,b)",
+    const NOT_TAKEN: &[&str] = &[];
+
+    /// Right, and the check refuses them although the parser takes them. Rare, and it costs only time.
+    const TOO_CAREFUL: &[&str] = &[
         "x=of=>1",
         "[(a)]=1",
         "[...(a)]=1",
@@ -3512,13 +3517,8 @@ mod tests {
         "({__proto__:a,__proto__:b})=>1",
         "[{__proto__:a,__proto__:b}]=1",
         "({a:{__proto__:a,__proto__:b}}=1)",
-    ];
-
-    /// Right, and the check refuses them although the parser takes them. Rare, and it costs only time.
-    const TOO_CAREFUL: &[&str] = &[
         "class a extends b{'c\\u006fnstructor'(){super()}}",
         "class a{'c\\u006fnstructor'(){}}",
-        "async\n(a)",
         "let=1;let.a",
         "x=let",
         "for(let in a);",
@@ -3540,7 +3540,6 @@ mod tests {
         "async function f(){for await(await using of of y);}",
         "async function f(){await using[a]}",
         "x=function using(){}",
-        "async()",
         "async",
         "async/1",
         "x=async=>1",
@@ -3584,6 +3583,16 @@ mod tests {
     ];
 
     const WRONG: &[&str] = &[
+        "([(a)])=>1",
+        "([(a)=1])=>1",
+        "({a:(b)=1})=>1",
+        "((a)=1)=>1",
+        "async(a)\n=>1",
+        "async(...a,)=>1",
+        "async(await)=>1",
+        "({__proto__:1,__proto__:2})",
+        "x=function let(){'use strict'}",
+        "let=>{'use strict'}",
         "({async a(){yield 1}})",
         "class A{async a(){yield}}",
         "for(using a=null,b;;)break",

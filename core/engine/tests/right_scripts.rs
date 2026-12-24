@@ -768,3 +768,156 @@ fn an_html_close_comment_in_more_places() {
     ]);
     check_refused(&["1 --> a", "  #!a\n1", "-- > a", ";--> a"]);
 }
+
+// The rest of what was refused (issue 1194 of the browser). The values are those of V8.
+
+#[test]
+fn proto_twice_in_a_pattern() {
+    check_right(&[
+        ("var a, b; (({__proto__: a, __proto__: b}) => a === Object.prototype && a === b)({})", "true"),
+        ("var a, b; [{__proto__: a, __proto__: b}] = [{}]; a === b", "true"),
+        ("var a, b; ({x: {__proto__: a, __proto__: b}} = {x: {}}); a === b", "true"),
+        ("var a, b; for ({__proto__: a, __proto__: b} of [{}]); a === b", "true"),
+        ("var a, b; for ([{__proto__: a, __proto__: b}] of [[{}]]); a === b", "true"),
+        ("((q, {__proto__: a, __proto__: b}) => typeof b)(1, 2)", "object"),
+        ("var r; (async ({__proto__: a, __proto__: b}) => { r = typeof b })(1)", "object"),
+    ]);
+    check_refused(&[
+        "({__proto__: 1, __proto__: 2})",
+        "x = {__proto__: 1, __proto__: 2}",
+        "f({__proto__: 1, __proto__: 2})",
+        "[{__proto__: 1, __proto__: 2}]",
+        "[a = {__proto__: 1, __proto__: 2}] = b",
+        "({[{__proto__: 1, __proto__: 2}]: a} = b)",
+        "(a = {__proto__: 1, __proto__: 2}) => 1",
+        "async (a = {__proto__: 1, __proto__: 2}) => 1",
+        "async({__proto__: 1, __proto__: 2})",
+        "function f() { return {__proto__: 1, __proto__: 2} }",
+        "function f(a = {__proto__: 1, __proto__: 2}) {}",
+        "class A { x = {__proto__: 1, __proto__: 2} }",
+    ]);
+}
+
+#[test]
+fn a_call_of_async() {
+    check_right(&[
+        ("var async = (...v) => v.join(); var a = 1, b = 2; async(a, b)", "1,2"),
+        ("var async = (...v) => v.join(); var a = 1; async(a)", "1"),
+        ("var async = (...v) => v.length; var a = 1; async(a, a, a, a, a)", "5"),
+        ("var async = (...v) => v.join(); var a; async(a = 7)", "7"),
+        ("var async = (...v) => v.length; async({x: 1}, [2], ...[3, 4])", "4"),
+        ("var async = v => w => v + w; var a = 1, b = 2; async(a)(b)", "3"),
+        ("var async = v => v; var await = 3; async(await)", "3"),
+    ]);
+}
+
+#[test]
+fn async_arrow_functions_read_from_a_call() {
+    check_right(&[
+        ("var r; (async (a, b = 2, ...c) => { r = [a, b, c.length].join() })(1, undefined, 3, 4)", "1,2,2"),
+        ("var r; (async ({a, b = 2, ...c}, [d, , e = 5, ...f]) => { r = [a, b, c.z, d, e, f.length].join() })({a: 1, z: 9}, [4])", "1,2,9,4,5,0"),
+        ("var r; (async ({a: {b} = {b: 3}, ['c']: d, 'e': g, 2: h}) => { r = [b, d, g, h].join() })({c: 1, e: 2, 2: 4})", "3,1,2,4"),
+        ("var r; (async (...[a, b]) => { r = a + b })(1, 2)", "3"),
+        ("var r; (async (a, ...{length}) => { r = length })(1, 2, 3)", "2"),
+        ("(async (a) => 1).length + (async (a, b = 1) => 1).length", "2"),
+        ("String(async (a, b) => { return a })", "async (a, b) => { return a }"),
+    ]);
+    check_refused(&[
+        "async(a)\n=> 1",
+        "async(...a,) => 1",
+        "async(...a, b) => 1",
+        "async(...a = 1) => 1",
+        "async(a, a) => 1",
+        "async((a)) => 1",
+        "async(a.b) => 1",
+        "async([a.b]) => 1",
+        "async(a + 1) => 1",
+        "async(a)(b) => 1",
+        "x + async(a) => 1",
+        "async(await) => 1",
+        "async(a = await) => 1",
+        "async({await}) => 1",
+        "async(a = await 1) => 1",
+        "async function f() { async(a = await 1) => 1 }",
+        "function* g() { async(a = yield) => 1 }",
+        "'use strict'; async(eval) => 1",
+        "'use strict'; async([arguments]) => 1",
+        "async(eval) => { 'use strict' }",
+        "async(a = 1) => { 'use strict' }",
+        "async(a) => { let a }",
+    ]);
+}
+
+#[test]
+fn a_target_in_parentheses() {
+    check_right(&[
+        ("var a; [(a)] = [1]; a", "1"),
+        ("var a; [...(a)] = [1, 2]; a.join()", "1,2"),
+        ("var a = {}; [(a.b)] = [1]; a.b", "1"),
+        ("var a; [(a) = 3] = []; a", "3"),
+        ("var b; ({a: (b)} = {a: 2}); b", "2"),
+        ("var a; ({...(a)} = {q: 1}); a.q", "1"),
+        ("var a; [[(a)] = [9]] = []; a", "9"),
+        ("var a; for ([(a)] of [[4]]); a", "4"),
+        ("var a; for ({x: (a)} of [{x: 5}]); a", "5"),
+        ("var a; [(a) = function () {}] = []; a.name", ""),
+    ]);
+    check_refused(&[
+        "([(a)]) => 1",
+        "([(a) = 1]) => 1",
+        "([[(a)] = 1]) => 1",
+        "({x: [(a)] = 1}) => 1",
+        "({a: (b) = 1}) => 1",
+        "((a) = 1) => 1",
+        "([(a)] = 1) => 1",
+        "async([(a)]) => 1",
+        "async((a) = 1) => 1",
+        "[({a})] = 1",
+        "[(a = 1)] = b",
+        "'use strict'; [(eval)] = 1",
+        "var [(a)] = 1",
+    ]);
+}
+
+#[test]
+fn other_names_and_slashes() {
+    check_right(&[
+        ("var of = 5; var x = of => of; x(1)", "1"),
+        ("var x = of => 1; x()", "1"),
+        ("var x = let => let; x(2)", "2"),
+        ("var x = async let => 1; typeof x", "function"),
+        ("var await = 8; await / 2", "4"),
+        ("var await = 8; await / 2 / 2", "2"),
+        ("var await = 8; await /= 2; await", "4"),
+        ("var await = 8; var x = await / 1; x", "8"),
+        ("var await = 8; (await / 1)", "8"),
+        ("var await = 8\nawait\n/ 1", "8"),
+        ("var r; (async () => { await /a/.source; r = await /b/.source })()", "b"),
+        ("var x = function let() { return typeof let }; x()", "function"),
+        ("var x = function* let() {}; typeof x", "function"),
+        ("var x = async function let() {}; typeof x", "function"),
+        ("var x = async function* let() {}; typeof x", "function"),
+        ("class B {} class A extends B { 'c\\u006fnstructor'() { super() } } typeof new A()", "object"),
+        ("class B {} class A extends B { c\\u006fnstructor() { super() } } typeof new A()", "object"),
+        ("var using = 1; using\n++using; using", "2"),
+        ("var using = 1, x = 0; x\n++using; using", "2"),
+        ("var using = 1; using\n++\nusing; using", "2"),
+        ("var using = 1; if (1) using\n++using; using", "2"),
+    ]);
+    check_refused(&[
+        "x = function let() { 'use strict' }",
+        "x = function static() { 'use strict' }",
+        "'use strict'; x = function let() {}",
+        "let => { 'use strict' }",
+        "async let => { 'use strict' }",
+        "'use strict'; let => 1",
+    ]);
+}
+
+#[test]
+fn export_default_async_before_a_slash() {
+    for module in ["var async = 8; export default async/2", "var async = 8; export default async / 2;"] {
+        let parsed = Module::parse(Source::from_bytes(module), None, &mut Context::default());
+        assert!(parsed.is_ok(), "{module:?}: {parsed:?}");
+    }
+}
