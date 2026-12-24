@@ -3,8 +3,7 @@
 //!
 //! Each test runs on a thread of its own, so that it has a heap of its own.
 //!
-//! That the collector is as in Boa 0.22.0 when none of this is called is tested in
-//! `src/control/baseline.rs`, which this topic leaves as it is.
+//! What the collector does when none of this is called is tested in `src/control/baseline.rs`.
 //!
 //! This file belongs to the topic `gc-external-memory` of the Preckster fork of Boa (see
 //! `PRECK.md`).
@@ -22,13 +21,14 @@ use std::sync::{Arc, Mutex};
 
 use boa_gc::{Finalize, Gc, GcBox, Trace, control, external_memory, force_collect};
 
-/// The first threshold of Boa 0.22.0.
-const BOA_THRESHOLD: usize = 1_048_576;
+/// The first threshold, and the lowest one that the growth rule sets.
+const FIRST_THRESHOLD: usize = 16 * 1_048_576;
 
 /// The bytes that the collector counts for a `Gc<u64>`.
 const SMALL: usize = size_of::<GcBox<u64>>();
 
-const TEN_MEBIBYTES: usize = 10 * 1_048_576;
+/// More than the first threshold.
+const TWENTY_MEBIBYTES: usize = 20 * 1_048_576;
 
 /// Runs `test` on a thread of its own, and gives back what it returns. A panic in `test` or at
 /// the end of its thread is a panic here.
@@ -84,7 +84,7 @@ impl Finalize for Finalized {
 }
 
 #[test]
-fn nothing_added_reads_as_boa() {
+fn with_nothing_added_only_the_heap_is_counted() {
     on_a_new_thread(|| {
         assert_eq!(external_memory::bytes(), 0);
         assert_eq!(control::bytes_allocated(), 0);
@@ -92,7 +92,7 @@ fn nothing_added_reads_as_boa() {
         let value = Gc::new(1_u64);
         assert_eq!(external_memory::bytes(), 0);
         assert_eq!(control::bytes_allocated(), SMALL);
-        assert_eq!(control::threshold(), BOA_THRESHOLD);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
         assert_eq!(control::collections(), 0);
         drop(value);
     });
@@ -123,8 +123,8 @@ fn collections_of_the_next_allocation(external: usize) -> usize {
 }
 
 #[test]
-fn ten_mebibytes_added_make_the_next_allocation_collect() {
-    assert_eq!(collections_of_the_next_allocation(TEN_MEBIBYTES), 1);
+fn twenty_mebibytes_added_make_the_next_allocation_collect() {
+    assert_eq!(collections_of_the_next_allocation(TWENTY_MEBIBYTES), 1);
 }
 
 #[test]
@@ -137,36 +137,35 @@ fn bytes_taken_back_before_the_next_allocation_do_not_collect() {
     on_a_new_thread(|| {
         let object = Gc::new(1_u64);
 
-        external_memory::add(TEN_MEBIBYTES);
-        external_memory::subtract(TEN_MEBIBYTES);
+        external_memory::add(TWENTY_MEBIBYTES);
+        external_memory::subtract(TWENTY_MEBIBYTES);
         assert_eq!(external_memory::bytes(), 0);
         assert_eq!(control::bytes_allocated(), SMALL);
 
         let next = Gc::new(2_u64);
         assert_eq!(control::collections(), 0);
-        assert_eq!(control::threshold(), BOA_THRESHOLD);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
         drop((object, next));
     });
 }
 
 /// What the growth rule does with external bytes that are still held after a collection: it
-/// raises the threshold, as for live values of that size. And Boa never lowers a threshold, so
-/// it stays raised when the bytes are taken back.
+/// raises the threshold, as for live values of that size. It stays raised when the bytes are
+/// taken back, until the next collection that the allocator starts.
 #[test]
 fn the_growth_rule_raises_the_threshold_for_external_bytes_that_are_still_held() {
     on_a_new_thread(|| {
         let object = Gc::new(1_u64);
-        external_memory::add(TEN_MEBIBYTES);
-        let counted = SMALL + TEN_MEBIBYTES;
+        external_memory::add(TWENTY_MEBIBYTES);
+        let counted = SMALL + TWENTY_MEBIBYTES;
         assert_eq!(control::bytes_allocated(), counted);
-        assert_eq!(control::threshold(), BOA_THRESHOLD);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
 
         // The collection of the next allocation frees nothing, and the bytes are still held:
-        // the rule sets the threshold from the count, the allocated bytes divided by 70 and
-        // multiplied by 100.
+        // the rule sets the threshold from the count, three times the allocated bytes.
         let mut kept = vec![object, Gc::new(2_u64)];
         assert_eq!(control::collections(), 1);
-        let raised = counted / 70 * 100;
+        let raised = counted * 3;
         assert_eq!(control::threshold(), raised);
         assert!(raised > counted);
 
@@ -175,11 +174,11 @@ fn the_growth_rule_raises_the_threshold_for_external_bytes_that_are_still_held()
             kept.push(Gc::new(i));
         }
         assert_eq!(control::collections(), 1);
-        assert_eq!(external_memory::bytes(), TEN_MEBIBYTES);
-        assert_eq!(control::bytes_allocated(), 1_002 * SMALL + TEN_MEBIBYTES);
+        assert_eq!(external_memory::bytes(), TWENTY_MEBIBYTES);
+        assert_eq!(control::bytes_allocated(), 1_002 * SMALL + TWENTY_MEBIBYTES);
 
         // Taking the bytes back lowers the count, and not the threshold.
-        external_memory::subtract(TEN_MEBIBYTES);
+        external_memory::subtract(TWENTY_MEBIBYTES);
         assert_eq!(control::bytes_allocated(), 1_002 * SMALL);
         assert_eq!(control::threshold(), raised);
         kept.push(Gc::new(1_000));
@@ -187,8 +186,8 @@ fn the_growth_rule_raises_the_threshold_for_external_bytes_that_are_still_held()
         assert_eq!(control::threshold(), raised);
 
         // The caller can set it again.
-        control::set_threshold(BOA_THRESHOLD);
-        assert_eq!(control::threshold(), BOA_THRESHOLD);
+        control::set_threshold(FIRST_THRESHOLD);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
     });
 }
 
@@ -199,15 +198,15 @@ fn without_the_growth_rule_held_external_bytes_collect_at_every_allocation() {
     on_a_new_thread(|| {
         control::set_growth(false);
         let mut kept = vec![Gc::new(0_u64)];
-        external_memory::add(TEN_MEBIBYTES);
+        external_memory::add(TWENTY_MEBIBYTES);
 
         for i in 1..=100_usize {
             kept.push(Gc::new(0_u64));
             assert_eq!(control::collections(), i);
         }
-        assert_eq!(control::threshold(), BOA_THRESHOLD);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
 
-        external_memory::subtract(TEN_MEBIBYTES);
+        external_memory::subtract(TWENTY_MEBIBYTES);
         kept.push(Gc::new(0_u64));
         assert_eq!(control::collections(), 100);
         assert_eq!(control::bytes_allocated(), 102 * SMALL);
@@ -288,7 +287,7 @@ fn addition_stops_at_the_limit() {
         );
         assert_eq!(
             control::threshold(),
-            (SMALL + external_memory::LIMIT) / 70 * 100
+            SMALL + external_memory::LIMIT + 64 * 1_048_576
         );
 
         external_memory::subtract(usize::MAX);
@@ -308,17 +307,17 @@ fn bytes_given_back_in_a_drop_are_counted_before_the_growth_rule() {
         let seen = Seen::default();
 
         let root = Gc::new(0_u64);
-        let buffer = Buffer::new(TEN_MEBIBYTES, &seen);
+        let buffer = Buffer::new(TWENTY_MEBIBYTES, &seen);
         assert_eq!(control::collections(), 0);
         assert_eq!(
             control::bytes_allocated(),
-            SMALL + size_of::<GcBox<Buffer>>() + TEN_MEBIBYTES
+            SMALL + size_of::<GcBox<Buffer>>() + TWENTY_MEBIBYTES
         );
 
         // Dropping the handle frees nothing, so nothing is given back yet.
         drop(buffer);
         assert!(seen.lock().unwrap().is_empty());
-        assert_eq!(external_memory::bytes(), TEN_MEBIBYTES);
+        assert_eq!(external_memory::bytes(), TWENTY_MEBIBYTES);
 
         // This allocation collects, because of the external bytes. The collection frees the
         // buffer's value, whose `Drop` takes the bytes back.
@@ -327,7 +326,7 @@ fn bytes_given_back_in_a_drop_are_counted_before_the_growth_rule() {
         assert_eq!(*seen.lock().unwrap(), [0]);
         assert_eq!(external_memory::bytes(), 0);
         assert_eq!(control::bytes_allocated(), 2 * SMALL);
-        assert_eq!(control::threshold(), BOA_THRESHOLD);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
 
         // And the next one does not collect.
         let last = Gc::new(2_u64);
@@ -344,8 +343,8 @@ fn bytes_given_back_in_a_drop_are_counted_after_a_forced_collection() {
         let root = Gc::new(0_u64);
         // Two buffers, one of which stays alive.
         let kept = Buffer::new(3_000, &seen);
-        drop(Buffer::new(TEN_MEBIBYTES, &seen));
-        assert_eq!(external_memory::bytes(), TEN_MEBIBYTES + 3_000);
+        drop(Buffer::new(TWENTY_MEBIBYTES, &seen));
+        assert_eq!(external_memory::bytes(), TWENTY_MEBIBYTES + 3_000);
 
         force_collect();
         assert_eq!(control::collections(), 1);
@@ -368,9 +367,9 @@ fn bytes_given_back_in_a_finalizer_are_counted() {
     on_a_new_thread(|| {
         let root = Gc::new(0_u64);
         let finalized = Gc::new(Finalized {
-            bytes: TEN_MEBIBYTES,
+            bytes: TWENTY_MEBIBYTES,
         });
-        external_memory::add(TEN_MEBIBYTES);
+        external_memory::add(TWENTY_MEBIBYTES);
         drop(finalized);
 
         // The collection of this allocation runs the finalizer, once.
@@ -378,7 +377,7 @@ fn bytes_given_back_in_a_finalizer_are_counted() {
         assert_eq!(control::collections(), 1);
         assert_eq!(external_memory::bytes(), 0);
         assert_eq!(control::bytes_allocated(), 2 * SMALL);
-        assert_eq!(control::threshold(), BOA_THRESHOLD);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
         drop((root, next));
     });
 }
@@ -392,10 +391,10 @@ fn shutdown_counts_what_is_given_back_and_keeps_what_is_still_held() {
         let seen = Seen::default();
 
         // A value that is alive when the heap is shut down: its handle is forgotten.
-        std::mem::forget(Buffer::new(TEN_MEBIBYTES, &seen));
+        std::mem::forget(Buffer::new(TWENTY_MEBIBYTES, &seen));
         // Bytes that belong to nothing in the heap, and are not given back.
         external_memory::add(500);
-        assert_eq!(external_memory::bytes(), TEN_MEBIBYTES + 500);
+        assert_eq!(external_memory::bytes(), TWENTY_MEBIBYTES + 500);
 
         // SAFETY: the only handle made above has been forgotten.
         unsafe { control::shutdown() };
@@ -415,7 +414,7 @@ fn shutdown_counts_what_is_given_back_and_keeps_what_is_still_held() {
         assert_eq!(control::bytes_allocated(), 0);
 
         // With nothing held, a shutdown leaves a count of 0, as before this topic.
-        drop(Buffer::new(TEN_MEBIBYTES, &seen));
+        drop(Buffer::new(TWENTY_MEBIBYTES, &seen));
         // SAFETY: no handle is alive.
         unsafe { control::shutdown() };
         assert_eq!(*seen.lock().unwrap(), [500, 0]);
@@ -443,7 +442,7 @@ fn bytes_are_given_back_when_a_thread_ends_with_values_in_its_heap() {
 
     let in_thread = seen.clone();
     on_a_new_thread(move || {
-        drop(Buffer::new(TEN_MEBIBYTES, &in_thread));
+        drop(Buffer::new(TWENTY_MEBIBYTES, &in_thread));
         external_memory::add(7);
 
         // No collection has run, so the value is still there.
@@ -453,4 +452,48 @@ fn bytes_are_given_back_when_a_thread_ends_with_values_in_its_heap() {
 
     // `join` has returned, so the destructors of the thread have run.
     assert_eq!(*seen.lock().unwrap(), [7]);
+}
+
+/// What `allocated` reports is added to the count for one decision: the next allocation collects,
+/// and the collection forgets it.
+#[test]
+fn reported_bytes_bring_one_collection_nearer() {
+    on_a_new_thread(|| {
+        let _first = Gc::new(0_u64);
+        external_memory::allocated(TWENTY_MEBIBYTES);
+        assert_eq!(control::bytes_allocated(), SMALL);
+        assert_eq!(control::collections(), 0);
+
+        let _second = Gc::new(1_u64);
+        assert_eq!(control::collections(), 1);
+        let _third = Gc::new(2_u64);
+        assert_eq!(control::collections(), 1);
+        assert_eq!(control::bytes_allocated(), 3 * SMALL);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
+    });
+}
+
+/// Two reports, each below the threshold, add up.
+#[test]
+fn reported_bytes_add_up_until_a_collection() {
+    on_a_new_thread(|| {
+        external_memory::allocated(FIRST_THRESHOLD / 2);
+        let _first = Gc::new(0_u64);
+        external_memory::allocated(FIRST_THRESHOLD / 2);
+        assert_eq!(control::collections(), 0);
+        let _second = Gc::new(1_u64);
+        assert_eq!(control::collections(), 1);
+    });
+}
+
+/// With the growth rule off, the threshold is compared with the count of the heap alone.
+#[test]
+fn reported_bytes_do_not_count_with_the_growth_rule_off() {
+    on_a_new_thread(|| {
+        control::set_growth(false);
+        external_memory::allocated(TWENTY_MEBIBYTES);
+        let _first = Gc::new(0_u64);
+        let _second = Gc::new(1_u64);
+        assert_eq!(control::collections(), 0);
+    });
 }
