@@ -864,8 +864,7 @@ fn can_add_at_once(obj: &JsObject, key: &PropertyKey) -> bool {
     let methods = obj.vtable();
     if !(has_ordinary_properties(obj) || obj.is_array())
         || methods.__is_extensible__ as usize != ordinary_is_extensible as *const () as usize
-        || methods.__get_prototype_of__ as usize
-            != ordinary_get_prototype_of as *const () as usize
+        || methods.__get_prototype_of__ as usize != ordinary_get_prototype_of as *const () as usize
     {
         return false;
     }
