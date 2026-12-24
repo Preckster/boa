@@ -142,6 +142,8 @@ const WRONG: &[&str] = &[
     "class a{get 'constructor'(){}}",
     "class a{*'constructor'(){}}",
     "class a{async 'constructor'(){}}",
+    "class a{async *'constructor'(){}}",
+    "class a{set 'constructor'(b){}}",
 ];
 
 const RIGHT: &[&str] = &[
