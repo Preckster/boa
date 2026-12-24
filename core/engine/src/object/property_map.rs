@@ -8,7 +8,10 @@ use super::{
     },
 };
 use crate::value::JsVariant;
-use crate::{JsValue, property::PropertyDescriptorBuilder};
+use crate::{
+    JsValue,
+    property::{DescriptorKind, PropertyDescriptorBuilder},
+};
 use boa_gc::{Finalize, Trace};
 use rustc_hash::FxHashMap;
 use std::{collections::hash_map, iter::FusedIterator};
@@ -103,6 +106,38 @@ pub enum IndexedProperties {
     SparseProperty(Box<FxHashMap<u32, PropertyDescriptor>>),
 }
 
+/// What a read needs of a property that is there. A read makes no [`PropertyDescriptor`] for it.
+#[derive(Debug)]
+pub(crate) enum PropertyRead {
+    /// The value of a data property, or `undefined` for an accessor without a getter.
+    Value(JsValue),
+
+    /// The getter of an accessor.
+    Getter(JsValue),
+}
+
+impl PropertyRead {
+    fn getter(getter: &JsValue) -> Self {
+        if getter.is_undefined() {
+            Self::Value(JsValue::undefined())
+        } else {
+            Self::Getter(getter.clone())
+        }
+    }
+}
+
+impl From<&PropertyDescriptor> for PropertyRead {
+    fn from(property: &PropertyDescriptor) -> Self {
+        match property.kind() {
+            DescriptorKind::Data {
+                value: Some(value), ..
+            } => Self::Value(value.clone()),
+            DescriptorKind::Accessor { get: Some(get), .. } => Self::getter(get),
+            _ => Self::Value(JsValue::undefined()),
+        }
+    }
+}
+
 impl Default for IndexedProperties {
     #[inline]
     fn default() -> Self {
@@ -148,6 +183,18 @@ impl IndexedProperties {
                 .value(value)
                 .build(),
         )
+    }
+
+    /// Reads the element without making a descriptor for it.
+    fn read(&self, key: u32) -> Option<PropertyRead> {
+        let value = match self {
+            Self::DenseI32(vec) => vec.get(key as usize).copied()?.into(),
+            Self::DenseF64(vec) => vec.get(key as usize).copied()?.into(),
+            Self::DenseElement(vec) => vec.get(key as usize)?.clone(),
+            Self::SparseElement(map) => map.get(&key)?.clone(),
+            Self::SparseProperty(map) => return map.get(&key).map(PropertyRead::from),
+        };
+        Some(PropertyRead::Value(value))
     }
 
     /// Helper function for converting from a dense storage type to sparse storage type.
@@ -619,6 +666,35 @@ impl PropertyMap {
         }
 
         None
+    }
+
+    /// Reads the property with the given key without making a descriptor for it. `out_slot` gets what
+    /// [`Self::get_with_slot`] gives it.
+    #[must_use]
+    pub(crate) fn read_with_slot(
+        &self,
+        key: &PropertyKey,
+        out_slot: &mut Slot,
+    ) -> Option<PropertyRead> {
+        if let PropertyKey::Index(index) = key {
+            return self.indexed_properties.read(index.get());
+        }
+        let slot = self.shape.lookup(key)?;
+        out_slot.index = slot.index;
+
+        // Remove all descriptor attributes, but keep inline caching bits.
+        out_slot.attributes = (out_slot.attributes & SlotAttributes::INLINE_CACHE_BITS)
+            | slot.attributes
+            | SlotAttributes::FOUND;
+
+        let index = slot.index as usize;
+        Some(if !slot.attributes.is_accessor_descriptor() {
+            PropertyRead::Value(self.storage[index].clone())
+        } else if slot.attributes.has_get() {
+            PropertyRead::getter(&self.storage[index])
+        } else {
+            PropertyRead::Value(JsValue::undefined())
+        })
     }
 
     /// Get the property with the given key from the [`PropertyMap`].

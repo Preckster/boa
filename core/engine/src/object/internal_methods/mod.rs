@@ -9,13 +9,14 @@ use std::ops::{Deref, DerefMut};
 
 use super::{
     JsPrototype, PROTOTYPE,
+    property_map::PropertyRead,
     shape::slot::{Slot, SlotAttributes},
 };
 use crate::{
     Context, JsNativeError, JsResult,
     context::intrinsics::{StandardConstructor, StandardConstructors},
     object::JsObject,
-    property::{DescriptorKind, PropertyDescriptor, PropertyKey},
+    property::{PropertyDescriptor, PropertyKey},
     value::JsValue,
     vm::source_info::NativeSourceInfo,
 };
@@ -727,6 +728,23 @@ pub(crate) fn ordinary_has_property(
     }
 }
 
+/// `O.[[GetOwnProperty]](P)` for a read, which needs only the value or the getter of the property.
+///
+/// OPTIMIZATION: Where the method is the ordinary one, no descriptor is made.
+fn read_own_property(
+    obj: &JsObject,
+    key: &PropertyKey,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<Option<PropertyRead>> {
+    if obj.vtable().__get_own_property__ as usize
+        == ordinary_get_own_property as *const () as usize
+    {
+        return Ok(obj.borrow().properties.read_with_slot(key, context.slot()));
+    }
+    let desc = obj.__get_own_property__(key, context)?;
+    Ok(desc.as_ref().map(PropertyRead::from))
+}
+
 /// Abstract operation `OrdinaryGet`.
 ///
 /// More information:
@@ -741,7 +759,7 @@ pub(crate) fn ordinary_get(
 ) -> JsResult<JsValue> {
     // 1. Assert: IsPropertyKey(P) is true.
     // 2. Let desc be ? O.[[GetOwnProperty]](P).
-    let mut desc = obj.__get_own_property__(key, context)?;
+    let mut desc = read_own_property(obj, key, context)?;
 
     // 3. If desc is undefined, then
     if desc.is_none() {
@@ -762,26 +780,25 @@ pub(crate) fn ordinary_get(
             if obj.vtable().__get__ as usize != ordinary_get as *const () as usize {
                 return crate::recursion::guard(|| obj.__get__(key, receiver, context));
             }
-            desc = obj.__get_own_property__(key, context)?;
+            desc = read_own_property(&obj, key, context)?;
             if desc.is_none() {
                 parent = obj.__get_prototype_of__(context)?;
             }
         }
     }
 
-    match desc.as_ref().map(PropertyDescriptor::kind) {
+    match desc {
         // 4. If IsDataDescriptor(desc) is true, return desc.[[Value]].
-        Some(DescriptorKind::Data {
-            value: Some(value), ..
-        }) => Ok(value.clone()),
+        // 7. If getter is undefined, return undefined.
+        Some(PropertyRead::Value(value)) => Ok(value),
         // 5. Assert: IsAccessorDescriptor(desc) is true.
         // 6. Let getter be desc.[[Get]].
-        Some(DescriptorKind::Accessor { get: Some(get), .. }) if !get.is_undefined() => {
+        Some(PropertyRead::Getter(get)) => {
             // 8. Return ? Call(getter, Receiver).
-            get.call(&context.accessor_receiver(get, receiver), &[], context)
+            get.call(&context.accessor_receiver(&get, receiver), &[], context)
         }
-        // 7. If getter is undefined, return undefined.
-        _ => Ok(JsValue::undefined()),
+        // The loop ends only with a property.
+        None => Ok(JsValue::undefined()),
     }
 }
 
@@ -803,7 +820,7 @@ pub(crate) fn ordinary_try_get(
 ) -> JsResult<Option<JsValue>> {
     // 1. Assert: IsPropertyKey(P) is true.
     // 2. Let desc be ? O.[[GetOwnProperty]](P).
-    let mut desc = obj.__get_own_property__(key, context)?;
+    let mut desc = read_own_property(obj, key, context)?;
 
     // 3. If desc is undefined, then
     if desc.is_none() {
@@ -824,27 +841,26 @@ pub(crate) fn ordinary_try_get(
             if obj.vtable().__try_get__ as usize != ordinary_try_get as *const () as usize {
                 return crate::recursion::guard(|| obj.__try_get__(key, receiver, context));
             }
-            desc = obj.__get_own_property__(key, context)?;
+            desc = read_own_property(&obj, key, context)?;
             if desc.is_none() {
                 parent = obj.__get_prototype_of__(context)?;
             }
         }
     }
 
-    match desc.as_ref().map(PropertyDescriptor::kind) {
+    match desc {
         // 4. If IsDataDescriptor(desc) is true, return desc.[[Value]].
-        Some(DescriptorKind::Data {
-            value: Some(value), ..
-        }) => Ok(Some(value.clone())),
+        // 7. If getter is undefined, return undefined.
+        Some(PropertyRead::Value(value)) => Ok(Some(value)),
         // 5. Assert: IsAccessorDescriptor(desc) is true.
         // 6. Let getter be desc.[[Get]].
-        Some(DescriptorKind::Accessor { get: Some(get), .. }) if !get.is_undefined() => {
+        Some(PropertyRead::Getter(get)) => {
             // 8. Return ? Call(getter, Receiver).
-            let receiver = context.accessor_receiver(get, receiver);
+            let receiver = context.accessor_receiver(&get, receiver);
             get.call(&receiver, &[], context).map(Some)
         }
-        // 7. If getter is undefined, return undefined.
-        _ => Ok(Some(JsValue::undefined())),
+        // The loop ends only with a property.
+        None => Ok(None),
     }
 }
 
