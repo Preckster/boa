@@ -279,7 +279,7 @@ fn a_backtrace_has_the_calls_of_scripts_and_of_the_host_in_their_order() {
 function f() {
     [1].map(g);
 }
-try { f() } catch (e) {}
+function r() {} r(); r(); try { f() } catch (e) {}
 [1].some(() => { try { [1].map(g) } catch (e) {} });
 [1].forEach(f);";
     let calls = [
