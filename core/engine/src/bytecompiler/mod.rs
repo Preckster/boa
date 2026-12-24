@@ -2405,19 +2405,21 @@ impl<'ctx> ByteCompiler<'ctx> {
         block: bool,
         resources: &mut std::slice::Iter<'_, DisposableResource>,
     ) {
-        match item {
-            StatementListItem::Declaration(decl)
-                if let Declaration::Lexical(
-                    LexicalDeclaration::Using(list) | LexicalDeclaration::AwaitUsing(list),
-                ) = decl.as_ref() =>
-            {
-                for variable in list.as_ref() {
-                    let resource = resources
-                        .next()
-                        .expect("the block counted the names of its `using` declarations");
-                    self.compile_using_variable(variable, resource);
-                }
+        if let StatementListItem::Declaration(decl) = item
+            && let Declaration::Lexical(
+                LexicalDeclaration::Using(list) | LexicalDeclaration::AwaitUsing(list),
+            ) = decl.as_ref()
+        {
+            for variable in list.as_ref() {
+                let resource = resources
+                    .next()
+                    .expect("the block counted the names of its `using` declarations");
+                self.compile_using_variable(variable, resource);
             }
+            return;
+        }
+
+        match item {
             StatementListItem::Statement(stmt) => {
                 self.compile_stmt(stmt, use_expr, false);
             }

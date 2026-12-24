@@ -541,7 +541,7 @@ impl ByteCompiler<'_> {
         let info = self
             .jump_info
             .last_mut()
-            .expect(\"there should be a loop\");
+            .expect("there should be a loop");
         let start_address = info.start_address;
         let (leaving, staying): (Vec<_>, Vec<_>) = std::mem::take(&mut info.jumps)
             .into_iter()
@@ -558,7 +558,7 @@ impl ByteCompiler<'_> {
     pub(crate) fn set_for_in_loop(&mut self) {
         self.jump_info
             .last_mut()
-            .expect(\"there should be a loop\")
+            .expect("there should be a loop")
             .for_in = true;
     }
 
