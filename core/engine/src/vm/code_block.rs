@@ -812,6 +812,7 @@ impl CodeBlock {
             }
             Instruction::SetAccumulator { src }
             | Instruction::PushFromRegister { src }
+            | Instruction::PushTemporary { src }
             | Instruction::Throw { src }
             | Instruction::SetNameByLocator { src }
             | Instruction::PushObjectEnvironment { src }
@@ -949,8 +950,7 @@ impl CodeBlock {
             | Instruction::Reserved55
             | Instruction::Reserved56
             | Instruction::Reserved57
-            | Instruction::Reserved58
-            | Instruction::Reserved59 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved58 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

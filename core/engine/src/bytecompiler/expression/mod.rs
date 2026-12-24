@@ -88,6 +88,11 @@ impl ByteCompiler<'_> {
     }
 
     pub(crate) fn compile_expr_impl(&mut self, expr: &Expression, dst: &Register) {
+        boa_ast::stack::with_room(|| self.compile_expr_impl_unchecked(expr, dst));
+    }
+
+    /// `compile_expr_impl`, without the check against the stack.
+    fn compile_expr_impl_unchecked(&mut self, expr: &Expression, dst: &Register) {
         match expr {
             Expression::Literal(lit) => self.compile_literal(lit, dst),
             Expression::RegExpLiteral(regexp) => {

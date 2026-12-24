@@ -90,6 +90,11 @@ fn a_write_from_an_object_below_is_not_cached_for_that_object() {
         "const parent = { x: 1 }, child = Object.create(parent); const home = { __proto__: child, set(v) { super.x = v; } }; for (let i = 10; i < 14; i++) home.set.call(parent, i); parent.x === 13 && Object.keys(child).length === 0",
         // Over two levels.
         "const parent = { x: 1 }, mid = Object.create(parent), child = Object.create(mid); mid.z = 'z'; child.y = 'y'; const home = { __proto__: child, set(v) { super.x = v; } }; for (let i = 10; i < 14; i++) home.set.call(parent, i); parent.x === 13 && mid.z === 'z' && child.y === 'y'",
+        // Over two levels with an empty object in between, to objects that are not ordinary.
+        "const parent = []; parent.x = 1; const mid = Object.create(parent), child = Object.create(mid); const home = { __proto__: child, set(v) { super.x = v; } }; for (let i = 10; i < 14; i++) home.set.call(parent, i); parent.x === 13 && Object.keys(mid).length === 0",
+        "const parent = (function (a) { return arguments; })(1); parent.x = 1; const mid = Object.create(parent), child = Object.create(mid); const home = { __proto__: child, set(v) { super.x = v; } }; for (let i = 10; i < 14; i++) home.set.call(parent, i); parent.x === 13 && Object.keys(mid).length === 0",
+        // A new property of an object without a prototype, reached through such a `[[Set]]`.
+        "const parent = (function (a) { return arguments; })(1); Object.setPrototypeOf(parent, null); const mid = Object.create(parent), child = Object.create(mid); const home = { __proto__: child, set(v) { super.x = v; } }; let ok = true; for (let i = 10; i < 14; i++) { delete parent.x; home.set.call(parent, i); ok = ok && parent.x === i; } ok && Object.keys(mid).length === 0",
     ]);
 }
 
