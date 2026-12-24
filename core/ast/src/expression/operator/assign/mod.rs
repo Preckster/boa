@@ -36,6 +36,9 @@ pub struct Assign {
     op: AssignOp,
     lhs: Box<AssignTarget>,
     rhs: Box<Expression>,
+    /// Parentheses stand around a target on the left, as in `(a) = 1` or `[(a)] = b`: as a
+    /// parameter this is not a binding with a default.
+    parenthesized_target: bool,
 }
 
 impl Assign {
@@ -47,7 +50,23 @@ impl Assign {
             op,
             lhs: Box::new(lhs),
             rhs: Box::new(rhs),
+            parenthesized_target: false,
         }
+    }
+
+    /// Notes that parentheses stand around a target on the left, as written.
+    #[inline]
+    #[must_use]
+    pub const fn with_parenthesized_target(mut self, parenthesized_target: bool) -> Self {
+        self.parenthesized_target = parenthesized_target;
+        self
+    }
+
+    /// Whether parentheses stand around a target on the left, as written.
+    #[inline]
+    #[must_use]
+    pub const fn has_parenthesized_target(&self) -> bool {
+        self.parenthesized_target
     }
 
     /// Gets the operator of the assignment operation.
@@ -133,17 +152,24 @@ pub enum AssignTarget {
 }
 
 impl AssignTarget {
+    /// Whether parentheses stand around a target of `expression`, which is the left side of an
+    /// assignment. Ask before [`Self::from_expression`], which leaves them out.
+    #[must_use]
+    pub fn is_parenthesized(expression: &Expression) -> bool {
+        expression.has_parentheses_in_target()
+    }
+
     /// Converts the left-hand-side Expression of an assignment expression into an [`AssignTarget`].
     /// Returns `None` if the given Expression is an invalid left-hand-side for a assignment expression.
     #[must_use]
     pub fn from_expression(expression: Expression, strict: bool) -> Option<Self> {
         match expression {
             Expression::ObjectLiteral(object) => {
-                let pattern = object.to_pattern(strict)?;
+                let pattern = object.to_assignment_pattern(strict)?;
                 Some(Self::Pattern(pattern.into()))
             }
             Expression::ArrayLiteral(array) => {
-                let pattern = array.to_pattern(strict)?;
+                let pattern = array.to_assignment_pattern(strict)?;
                 Some(Self::Pattern(pattern.into()))
             }
             e => Self::from_expression_simple(e, strict),

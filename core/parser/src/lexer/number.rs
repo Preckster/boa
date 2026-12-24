@@ -188,7 +188,9 @@ impl<R> Tokenizer<R> for NumberLiteral {
     where
         R: ReadChar,
     {
-        let mut buf = vec![self.init];
+        // Room for most numbers, so that the second digit does not ask for memory again.
+        let mut buf = Vec::with_capacity(16);
+        buf.push(self.init);
 
         // Default assume the number is a base 10 integer.
         let mut kind = NumericKind::Integer(10);
@@ -266,7 +268,7 @@ impl<R> Tokenizer<R> for NumberLiteral {
                         if let Some(ch) = char::from_u32(byte) {
                             if ch.is_digit(8) {
                                 // LegacyOctalIntegerLiteral, or a number with leading 0s.
-                                if cursor.strict() {
+                                if cursor.strict_literals() {
                                     // LegacyOctalIntegerLiteral is forbidden with strict mode true.
                                     return Err(Error::syntax(
                                         "implicit octal literals are not allowed in strict mode",
@@ -274,6 +276,7 @@ impl<R> Tokenizer<R> for NumberLiteral {
                                     ));
                                 }
 
+                                cursor.note_legacy_number(start_pos.position());
                                 // Remove the initial '0' from buffer.
                                 buf.pop();
 
@@ -292,12 +295,13 @@ impl<R> Tokenizer<R> for NumberLiteral {
                                 // Indicates a numerical digit comes after then 0 but it isn't an octal digit
                                 // so therefore this must be a number with an unneeded leading 0. This is
                                 // forbidden in strict mode.
-                                if cursor.strict() {
+                                if cursor.strict_literals() {
                                     return Err(Error::syntax(
                                         "leading 0's are not allowed in strict mode",
                                         start_pos,
                                     ));
                                 }
+                                cursor.note_legacy_number(start_pos.position());
                             }
                         } // Else indicates that the symbol is a non-number.
                     }

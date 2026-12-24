@@ -42,7 +42,7 @@ use std::{
 
 use crate::environments::GlobalNameCache;
 use crate::{
-    JsBigInt, JsStr, JsString, SourceText, SpannedSourceText,
+    JsBigInt, JsString, SourceText, SpannedSourceText,
     builtins::function::{ThisMode, arguments::MappedArguments},
     js_string,
     vm::{
@@ -101,15 +101,8 @@ pub(crate) trait ToJsString {
 }
 
 impl ToJsString for Sym {
-    #[allow(clippy::cast_possible_truncation)]
     fn to_js_string(&self, interner: &Interner) -> JsString {
-        let utf16 = interner.resolve_expect(*self).utf16();
-        if interner.is_latin1(*self) {
-            let bytes: Vec<u8> = utf16.iter().map(|&c| c as u8).collect();
-            js_string!(JsStr::latin1(&bytes))
-        } else {
-            js_string!(utf16)
-        }
+        interner.js_string(*self)
     }
 }
 
@@ -2798,6 +2791,10 @@ impl<'ctx> ByteCompiler<'ctx> {
         };
 
         let register_count = self.register_allocator.finish();
+        self.code_block_flags.set(
+            CodeBlockFlags::BELOW_DIRECT_EVAL,
+            self.lexical_scope.is_below_direct_eval(),
+        );
 
         let source_map_entries = self.source_map_builder.build(final_bytecode_len.as_u32());
 

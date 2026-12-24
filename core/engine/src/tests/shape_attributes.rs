@@ -49,6 +49,13 @@ fn a_delete_keeps_the_order_and_every_attribute() {
          Object.defineProperty(p, 'a', { enumerable: false }); \
          Object.defineProperty(p, 'c', { enumerable: false }); delete p.z; \
          keys() === 'a:1w-c,b:2wec,c:3--c'",
+        // Changed before the deleted one was there: no change of attributes lies on the way.
+        "const p = { a: 1 }; Object.defineProperty(p, 'a', { writable: false }); p.b = 2; \
+         p.c = 3; delete p.b; keys() === 'a:1-ec,c:3wec'",
+        // All go, one by one, the first first.
+        "const p = { a: 1, b: 2, c: 3 }; Object.defineProperty(p, 'c', { writable: false }); \
+         delete p.a; const two = keys(); delete p.b; const one = keys(); delete p.c; \
+         two === 'b:2wec,c:3-ec' && one === 'c:3-ec' && keys() === ''",
         // The changed one is deleted and comes again.
         "const p = { a: 1, b: 2 }; Object.defineProperty(p, 'a', { writable: false }); \
          delete p.a; p.a = 3; keys() === 'b:2wec,a:3wec'",

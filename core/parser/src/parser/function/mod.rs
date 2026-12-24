@@ -68,6 +68,16 @@ where
     type Output = FormalParameterList;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        cursor.with_own_await(|cursor| self.parse_own(cursor, interner))
+    }
+}
+
+impl FormalParameters {
+    fn parse_own<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<<Self as TokenParser<R>>::Output> {
         cursor.set_goal(InputElement::RegExp);
 
         let Some(start_position) = cursor
@@ -220,8 +230,8 @@ pub(in crate::parser) fn property_set_parameters<R: ReadChar>(
         .expect(Punctuator::OpenParen, "set method definition", interner)?
         .span()
         .end();
-    let params: FormalParameterList = FormalParameter::new(false, false)
-        .parse(cursor, interner)?
+    let params: FormalParameterList = cursor
+        .with_own_await(|cursor| FormalParameter::new(false, false).parse(cursor, interner))?
         .into();
     cursor.expect(Punctuator::CloseParen, "set method definition", interner)?;
 
@@ -500,6 +510,16 @@ where
     type Output = AstFunctionBody;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        cursor.with_own_await(|cursor| self.parse_own(cursor, interner))
+    }
+}
+
+impl FunctionStatementList {
+    fn parse_own<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<<Self as TokenParser<R>>::Output> {
         let start = if self.parse_full_input {
             cursor
                 .peek(0, interner)?
@@ -544,7 +564,7 @@ where
             )));
         }
 
-        if contains_invalid_object_literal(&body) {
+        if cursor.cover_initialized() && contains_invalid_object_literal(&body) {
             return Err(Error::lex(LexError::Syntax(
                 "invalid object literal in function statement list".into(),
                 Position::new(1, 1),

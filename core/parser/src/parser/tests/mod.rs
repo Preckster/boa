@@ -925,3 +925,42 @@ fn a_reserved_name_is_the_first_of_two_errors() {
         );
     }
 }
+
+/// `{a = 1}` is only a pattern, wherever it stands and whatever came before it.
+#[test]
+fn a_value_for_a_name_is_only_right_in_a_pattern() {
+    let script = |source: &str| {
+        Parser::new(Source::from_bytes(source))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .map_err(|error| error.to_string())
+    };
+    let module = |source: &str| {
+        Parser::new(Source::from_bytes(source))
+            .parse_module(&Scope::new_global(), &mut Interner::default())
+            .map_err(|error| error.to_string())
+    };
+    for source in [
+        "({a = 1} = {});",
+        "({a = 1} = {}); ({b: 2});",
+        "function f({a = 1}) { ({b = 2} = a); }",
+        "class C { static { ({a = 1} = {}); } }",
+        "for ({a = 1} of []);",
+        "({a = 1}) => a;",
+    ] {
+        script(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+        module(source).unwrap_or_else(|error| panic!("{source}: {error}"));
+    }
+    for source in [
+        "({a = 1});",
+        "({b = 2} = {}); ({a = 1});",
+        "[{a = 1}].b;",
+        "f({a = 1});",
+        "function f() { ({a = 1}); }",
+        "() => { ({a = 1}); };",
+        "class C { static { ({a = 1}); } }",
+        "class C { m() { ({a = 1}); } }",
+    ] {
+        script(source).expect_err(source);
+        module(source).expect_err(source);
+    }
+}

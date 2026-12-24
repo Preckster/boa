@@ -158,6 +158,19 @@ where
     );
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer = cursor.keep_strict_around();
+        let parsed = self.parse_in_class(cursor, interner);
+        cursor.set_strict_around(outer);
+        parsed
+    }
+}
+
+impl ClassTail {
+    fn parse_in_class<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<<Self as TokenParser<R>>::Output> {
         let token = cursor.peek(0, interner).or_abrupt()?;
         let super_ref = match token.kind() {
             TokenKind::Keyword((Keyword::Extends, true)) => {
@@ -724,7 +737,8 @@ where
                         return Err(Error::general("invalid await usage", position));
                     }
 
-                    if contains_invalid_object_literal(statement_list) {
+                    if cursor.cover_initialized() && contains_invalid_object_literal(statement_list)
+                    {
                         return Err(Error::lex(LexError::Syntax(
                             "invalid object literal in class static block statement list".into(),
                             position,
@@ -1142,8 +1156,7 @@ where
                         cursor.advance(interner);
                         let strict = cursor.strict();
                         cursor.set_strict(true);
-                        let mut rhs = AssignmentExpression::new(true, false, false)
-                            .parse(cursor, interner)?;
+                        let mut rhs = field_value(r#static, cursor, interner)?;
                         cursor.expect_semicolon("expected semicolon", interner)?;
                         cursor.set_strict(strict);
                         let function_name = interner.get_or_intern(
@@ -1234,8 +1247,7 @@ where
                         cursor.advance(interner);
                         let strict = cursor.strict();
                         cursor.set_strict(true);
-                        let mut rhs = AssignmentExpression::new(true, false, false)
-                            .parse(cursor, interner)?;
+                        let mut rhs = field_value(r#static, cursor, interner)?;
                         cursor.expect_semicolon("expected semicolon", interner)?;
                         cursor.set_strict(strict);
                         if let Some(name) = name.literal() {
@@ -1367,4 +1379,28 @@ fn class_property_name<R: ReadChar>(
     let name = PropertyName::new(allow_yield, allow_await).parse(cursor, interner);
     cursor.set_strict(strict);
     name
+}
+
+/// The value of a field. In a field of an instance, an `await` that is a name does not count for the
+/// arguments around the class: `async (x = class { y = await }) => 1` is right, but not with `static`.
+fn field_value<R: ReadChar>(
+    is_static: bool,
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<Expression> {
+    let value = AssignmentExpression::new(true, false, false);
+    if is_static {
+        let position = cursor.peek(0, interner).or_abrupt()?.span().start();
+        let await_names = cursor.await_names();
+        let parsed = value.parse(cursor, interner)?;
+        if cursor.await_names() != await_names {
+            return Err(Error::general(
+                "`await` cannot be a name in the initializer of a static field",
+                position,
+            ));
+        }
+        Ok(parsed)
+    } else {
+        cursor.with_own_await(|cursor| value.parse(cursor, interner))
+    }
 }

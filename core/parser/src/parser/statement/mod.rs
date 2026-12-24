@@ -339,6 +339,8 @@ where
         let mut directive_prologues = self.directive_prologues;
         let mut strict = self.strict;
         let mut directives_stack = Vec::new();
+        // The token after a `'use strict'` without a semicolon was read as sloppy code.
+        let mut read_before_strict = false;
         let mut linear_pos_end = cursor.linear_pos();
         let mut end_position = None;
 
@@ -349,6 +351,26 @@ where
                 linear_pos_end = peek_token.linear_span().end();
                 end_position = Some(peek_token.span().end());
             }
+
+            if std::mem::take(&mut read_before_strict)
+                && let Some(token) = peek_token
+            {
+                let (start, escape) = (token.span().start(), token.kind().clone());
+                let octal = match escape {
+                    TokenKind::NumericLiteral(_) => cursor.legacy_number() == Some(start),
+                    TokenKind::StringLiteral((_, escape)) => escape.intersects(
+                        EscapeSequence::LEGACY_OCTAL | EscapeSequence::NON_OCTAL_DECIMAL,
+                    ),
+                    _ => false,
+                };
+                if octal {
+                    return Err(Error::general(
+                        "legacy octal literals and escapes are not allowed in strict mode",
+                        start,
+                    ));
+                }
+            }
+            let peek_token = cursor.peek(0, interner)?;
 
             match peek_token {
                 Some(token) if self.break_nodes.contains(token.kind()) => break,
@@ -389,6 +411,7 @@ where
                             {
                                 cursor.set_strict(true);
                                 strict = true;
+                                read_before_strict = true;
 
                                 directives_stack.pop();
 
@@ -432,6 +455,16 @@ where
             end_position,
         ))
     }
+}
+
+/// Whether the `let` that comes starts a declaration. A `/` after it is a division, also on the
+/// next line.
+fn let_starts_declaration<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    cursor.set_goal(InputElement::Div);
+    Ok(allowed_token_after_let(cursor.peek(1, interner)?))
 }
 
 /// Statement list item parsing
@@ -506,7 +539,7 @@ impl StatementListItem {
                     .map(ast::StatementListItem::from)
             }
             TokenKind::Keyword((Keyword::Let, false))
-                if allowed_token_after_let(cursor.peek(1, interner)?) =>
+                if let_starts_declaration(cursor, interner)? =>
             {
                 Declaration::new(self.allow_yield, self.allow_await)
                     .parse(cursor, interner)
@@ -1073,7 +1106,7 @@ where
                 )));
             }
 
-            if contains_invalid_object_literal(&item) {
+            if cursor.cover_initialized() && contains_invalid_object_literal(&item) {
                 return Err(Error::lex(LexError::Syntax(
                     "invalid object literal in module item list".into(),
                     Position::new(1, 1),
