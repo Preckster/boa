@@ -743,3 +743,84 @@ fn recursion_in_setter_throws_range_error() {
         ),
     ]);
 }
+
+#[test]
+fn async_generators_that_delegate_past_the_recursion_limit_reject() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            var reason;
+            async function* g(n) { if (n) yield* g(n - 1); else yield 1; }
+            g(1500).next().catch(e => { reason = e; });
+        "#}),
+        TestAction::inspect_context(|context| {
+            context.run_jobs().expect("no job fails");
+        }),
+        TestAction::assert(indoc! {r#"
+            reason instanceof RangeError
+                && reason.message === "Maximum call stack size exceeded"
+        "#}),
+    ]);
+}
+
+#[test]
+fn an_async_generator_at_the_recursion_limit_settles_its_promise() {
+    // `next` is made at each depth up to the limit. Where it is accepted, the settling of its
+    // promise is one call deeper, and must not be refused.
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            context.runtime_limits_mut().set_recursion_limit(32);
+        }),
+        TestAction::run(indoc! {r#"
+            var expected = [], seen = [], refused = 0;
+            function deep(n, f) { return n ? deep(n - 1, f) : f(); }
+            const kinds = [
+                [async function* () { yield 1; }, "value 1"],
+                [async function* () { return 2; }, "value 2"],
+                [async function* () { throw 3; }, "thrown 3"],
+            ];
+            for (let depth = 0; depth < 40; depth++) {
+                for (const [make, outcome] of kinds) {
+                    const generator = make();
+                    try {
+                        deep(depth, () => generator.next()).then(
+                            r => seen.push("value " + r.value),
+                            e => seen.push("thrown " + e),
+                        );
+                        expected.push(outcome);
+                    } catch (e) {
+                        if (!(e instanceof RangeError)) throw e;
+                        refused++;
+                    }
+                }
+            }
+        "#}),
+        TestAction::inspect_context(|context| {
+            context.run_jobs().expect("no job fails");
+        }),
+        TestAction::assert("refused > 0 && expected.length > 0"),
+        TestAction::assert("seen.sort().join() === expected.sort().join()"),
+    ]);
+}
+
+#[test]
+fn the_loop_limit_in_an_async_generator_reaches_the_caller() {
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            context.runtime_limits_mut().set_loop_iteration_limit(10);
+        }),
+        TestAction::run("var done; async function* g() { for (;;) {} } var a = g();"),
+        TestAction::assert_runtime_limit_error("a.next()", RuntimeLimitError::LoopIteration),
+        // The generator has ended.
+        TestAction::run("a.next().then(r => { done = r.done; });"),
+        TestAction::inspect_context(|context| {
+            context.run_jobs().expect("no job fails");
+        }),
+        TestAction::assert("done === true"),
+        // The request that the limit cut off is gone: a later `return` gets its own answer.
+        TestAction::run("var returned; a.return(5).then(r => { returned = r.value; });"),
+        TestAction::inspect_context(|context| {
+            context.run_jobs().expect("no job fails");
+        }),
+        TestAction::assert("returned === 5"),
+    ]);
+}

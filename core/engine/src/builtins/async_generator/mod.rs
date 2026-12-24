@@ -17,7 +17,7 @@ use crate::{
     error::JsNativeError,
     js_string,
     native_function::NativeFunction,
-    object::{CONSTRUCTOR, FunctionObjectBuilder, JsObject},
+    object::{CONSTRUCTOR, FunctionObjectBuilder, JsFunction, JsObject},
     property::Attribute,
     realm::Realm,
     string::StaticJsStrings,
@@ -425,11 +425,8 @@ impl AsyncGenerator {
             // 6. If completion is a throw completion, then
             Err(e) => {
                 // a. Perform ! Call(promiseCapability.[[Reject]], undefined, « value »).
-                promise_capability.reject().call(
-                    &JsValue::undefined(),
-                    &[e.into_opaque(context)?],
-                    context,
-                )?;
+                let reason = e.into_opaque(context)?;
+                settle(promise_capability.reject(), reason, context)?;
             }
 
             // 7. Else,
@@ -455,11 +452,7 @@ impl AsyncGenerator {
                 };
 
                 // d. Perform ! Call(promiseCapability.[[Resolve]], undefined, « iteratorResult »).
-                promise_capability.resolve().call(
-                    &JsValue::undefined(),
-                    &[iterator_result],
-                    context,
-                )?;
+                settle(promise_capability.resolve(), iterator_result, context)?;
             }
         }
         // 8. Return unused.
@@ -513,7 +506,16 @@ impl AsyncGenerator {
         generator.borrow_mut().data_mut().context = Some(generator_context);
 
         // 8. Assert: result is never an abrupt completion.
-        assert!(!result.is_throw_completion());
+        // An error that no script sees, such as the limit of loop iterations, gets past every
+        // handler of the generator. It ends the generator and goes on to the caller.
+        if let CompletionRecord::Throw(err) = result {
+            let mut r#gen = generator.borrow_mut();
+            let data = r#gen.data_mut();
+            data.state = AsyncGeneratorState::Completed;
+            data.context = None;
+            data.queue.clear();
+            return Err(err);
+        }
 
         // 9. Assert: When we return here, genContext has already been removed from the execution context stack and
         //    callerContext is the currently running execution context.
@@ -725,4 +727,15 @@ impl AsyncGenerator {
         // 6. Return unused.
         Ok(())
     }
+}
+
+/// `! Call(function, undefined, « value »)` for a resolving function of a request's promise.
+///
+/// The step cannot fail, and it is taken one call deeper than the `next` that made the request, so
+/// the limit of calls could refuse it. Only the resolving function itself is let past the limit:
+/// what it calls, such as a getter of `then`, is checked as always.
+fn settle(function: &JsFunction, value: JsValue, context: &mut Context) -> JsResult<()> {
+    context.vm.next_native_call_unchecked = true;
+    function.call(&JsValue::undefined(), &[value], context)?;
+    Ok(())
 }

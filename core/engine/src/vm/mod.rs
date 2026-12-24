@@ -93,6 +93,10 @@ pub struct Vm {
     /// [`JsObject::construct`](crate::object::JsObject::construct).
     pub(crate) host_call_depth: usize,
 
+    /// Lets the next call of a native function past the runtime limits. Set only right before a
+    /// call that the specification says cannot fail; the call takes it back.
+    pub(crate) next_native_call_unchecked: bool,
+
     pub(crate) shadow_stack: ShadowStack,
 
     #[cfg(feature = "trace")]
@@ -419,6 +423,7 @@ impl Vm {
             runtime_limits: RuntimeLimits::default(),
             native_active_function: None,
             host_call_depth: 0,
+            next_native_call_unchecked: false,
             shadow_stack: ShadowStack::default(),
             #[cfg(feature = "trace")]
             trace: false,
