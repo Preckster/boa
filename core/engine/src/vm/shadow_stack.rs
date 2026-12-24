@@ -154,6 +154,12 @@ pub(crate) struct ShadowStack {
 }
 
 impl ShadowStack {
+    /// The calls of functions of the host that have not returned; those of scripts are the frames.
+    #[cfg(test)]
+    pub(crate) fn len(&self) -> usize {
+        self.natives.len()
+    }
+
     /// Enters a function of the host, called while there are `frames` frames.
     pub(crate) fn push_native(
         &mut self,

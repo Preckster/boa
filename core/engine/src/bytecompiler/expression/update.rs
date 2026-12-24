@@ -37,10 +37,10 @@ impl ByteCompiler<'_> {
                 //   Inc(dst, local); Move(local, dst) → 2 ops
                 //
                 // Post-increment (i++):
-                //   Move(dst, local); Inc(local, local) → 2 ops
+                //   Move(dst, local); Inc(local, dst) → 2 ops
                 //
-                // Inc(local, local) works because Inc writes new to dst AFTER old to src,
-                // so when dst==src the new value wins.
+                // A discarded result is Inc(local, local), 1 op. That works because Inc writes
+                // new to dst AFTER old to src, so when dst==src the new value wins.
                 //
                 // Skip for const bindings — they must fall through to emit ThrowMutateImmutable.
                 if is_lexical
@@ -83,14 +83,16 @@ impl ByteCompiler<'_> {
                     return;
                 }
 
-                if is_lexical {
-                    compiler.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
-                } else {
+                let shadowable = compiler.shadowable_immutable(&name);
+                let by_locator = !is_lexical || shadowable.is_some();
+                if by_locator {
                     compiler.emit_binding_access(
                         BindingAccessOpcode::GetNameAndLocator,
                         &index,
                         dst,
                     );
+                } else {
+                    compiler.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
                 }
 
                 let value = compiler.register_allocator.alloc();
@@ -100,7 +102,9 @@ impl ByteCompiler<'_> {
                     compiler.bytecode.emit_dec(value.variable(), dst.variable());
                 }
 
-                if is_lexical {
+                if let Some(throws) = shadowable {
+                    compiler.emit_set_unless_immutable(&index, &value, throws);
+                } else if is_lexical {
                     match compiler.lexical_scope.set_mutable_binding(name.clone()) {
                         Ok(binding) => {
                             let index = compiler.insert_binding(binding);

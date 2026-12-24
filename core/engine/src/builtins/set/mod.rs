@@ -447,6 +447,9 @@ impl Set {
 
         // 7. Repeat, while index < numEntries,
         while index < obj.borrow().data().full_len() {
+            // The callback may be a native function that adds entries without end.
+            context.check_interrupt()?;
+
             // a. Let e be entries[index].
             let e = obj.borrow().data().get_index(index).cloned();
 
@@ -612,6 +615,7 @@ impl Set {
             let mut index = 0;
             // c. Repeat, while index < thisSize,
             while index < this_size {
+                context.check_interrupt()?;
                 // i. Let e be O.[[SetData]][index].
                 let e = this.borrow().data().get_index(index).cloned();
 
@@ -699,6 +703,7 @@ impl Set {
 
         // 7. Repeat, while index < thisSize,
         while index < this_size {
+            context.check_interrupt()?;
             // a. Let e be O.[[SetData]][index].
             let e = this.borrow().data().get_index(index).cloned();
 
@@ -944,6 +949,7 @@ impl Set {
             let mut index = 0;
             // c. Repeat, while index < thisSize,
             while index < this_size {
+                context.check_interrupt()?;
                 // i. Let e be O.[[SetData]][index].
                 let e = this.borrow().data().get_index(index).cloned();
                 // ii. Set index to index + 1.
@@ -1046,6 +1052,7 @@ impl Set {
 
             //  c. Repeat, while index < thisSize,
             while index < this_size {
+                context.check_interrupt()?;
                 // i. Let e be resultSetData[index].
                 let e = result_set.get_index(index).cloned();
 

@@ -46,6 +46,7 @@ impl CodeBlock {
                 | Instruction::Move { .. }
                 | Instruction::PopIntoRegister { .. }
                 | Instruction::PushFromRegister { .. }
+                | Instruction::PushTemporary { .. }
                 | Instruction::Add { .. }
                 | Instruction::Sub { .. }
                 | Instruction::Div { .. }
@@ -360,8 +361,10 @@ impl CodeBlock {
                 | Instruction::GetPrototype { .. }
                 | Instruction::IsObject { .. }
                 | Instruction::SetNameByLocator { .. }
+                | Instruction::SetNameUnlessImmutable { .. }
                 | Instruction::PushObjectEnvironment { .. }
                 | Instruction::PopPrivateEnvironment
+                | Instruction::PopLocator
                 | Instruction::ImportCall { .. }
                 | Instruction::Exception { .. }
                 | Instruction::MaybeException { .. }
@@ -375,9 +378,7 @@ impl CodeBlock {
                 Instruction::Return => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Reserved1
-                | Instruction::Reserved2
-                | Instruction::Reserved3
+                Instruction::Reserved3
                 | Instruction::Reserved4
                 | Instruction::Reserved5
                 | Instruction::Reserved6
@@ -432,8 +433,7 @@ impl CodeBlock {
                 | Instruction::Reserved55
                 | Instruction::Reserved56
                 | Instruction::Reserved57
-                | Instruction::Reserved58
-                | Instruction::Reserved59 => unreachable!("Reserved opcodes are unreachable"),
+                | Instruction::Reserved58 => unreachable!("Reserved opcodes are unreachable"),
             }
         }
 

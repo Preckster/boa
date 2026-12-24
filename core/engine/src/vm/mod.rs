@@ -16,7 +16,14 @@ use crate::{
 };
 use boa_gc::{Finalize, Gc, Trace, custom_trace};
 use shadow_stack::ShadowStack;
-use std::{future::Future, ops::ControlFlow, path::Path, pin::Pin, task};
+use std::{
+    future::Future,
+    ops::ControlFlow,
+    path::Path,
+    pin::Pin,
+    sync::{Arc, atomic::AtomicBool},
+    task,
+};
 
 #[cfg(feature = "trace")]
 use crate::sys::time::Instant;
@@ -73,6 +80,10 @@ pub struct Vm {
 
     pub(crate) return_value: JsValue,
 
+    /// How the run ends, set by the handler that ends it. Not in the result of every handler: that would be a
+    /// place in memory which each of them has to write and the loop to read.
+    completion: Option<CompletionRecord>,
+
     /// When an error is thrown, the pending exception is set.
     ///
     /// If we throw an empty exception ([`None`]), this means that `return()` was called on a generator,
@@ -84,6 +95,9 @@ pub struct Vm {
     pub(crate) pending_exception: Option<JsError>,
     pub(crate) runtime_limits: RuntimeLimits,
 
+    /// Set, by any thread, to stop the script (see [`Context::interrupt_flag`]).
+    pub(crate) interrupt: Arc<AtomicBool>,
+
     /// This is used to assign a native (rust) function as the active function,
     /// because we don't push a frame for them.
     pub(crate) native_active_function: Option<JsObject>,
@@ -94,6 +108,10 @@ pub struct Vm {
     /// [`JsObject::call`](crate::object::JsObject::call) and
     /// [`JsObject::construct`](crate::object::JsObject::construct).
     pub(crate) host_call_depth: usize,
+
+    /// Lets the next call of a native function past the runtime limits. Set only right before a
+    /// call that the specification says cannot fail; the call takes it back.
+    pub(crate) next_native_call_unchecked: bool,
 
     pub(crate) shadow_stack: ShadowStack,
 
@@ -142,6 +160,16 @@ impl Stack {
     /// Set a register value by index, relative to the given frame's `rp`.
     pub(crate) fn set_register(&mut self, frame: &CallFrame, index: usize, value: JsValue) {
         self.stack[frame.rp as usize + index] = value;
+    }
+
+    /// The number of values on the stack.
+    pub(crate) fn height(&self) -> usize {
+        self.stack.len()
+    }
+
+    /// Drops the values above the given height.
+    pub(crate) fn truncate(&mut self, height: usize) {
+        self.stack.truncate(height);
     }
 
     /// Truncate the stack to the given frame.
@@ -423,10 +451,13 @@ impl Vm {
             stack: Stack::new(1024),
             spare_environments: SpareEnvironments::default(),
             return_value: JsValue::undefined(),
+            completion: None,
             pending_exception: None,
             runtime_limits: RuntimeLimits::default(),
+            interrupt: Arc::default(),
             native_active_function: None,
             host_call_depth: 0,
+            next_native_call_unchecked: false,
             shadow_stack: ShadowStack::default(),
             #[cfg(feature = "trace")]
             trace: false,
@@ -448,7 +479,7 @@ impl Vm {
         // guaranteed to be within the register bounds for well-formed bytecode. The
         // debug_assert above catches any compiler bugs during development.
         unsafe {
-            *self.stack.stack.get_unchecked_mut(rp + index) = value;
+            std::mem::replace(self.stack.stack.get_unchecked_mut(rp + index), value).drop_here();
         }
     }
 
@@ -656,6 +687,13 @@ impl Vm {
         self.frames.truncate(self.frames.len() - 1);
     }
 
+    /// Pops a frame that ends without a `return` or a `throw` of its code, and drops its values.
+    pub(crate) fn discard_frame(&mut self) {
+        if let Some(frame) = self.pop_frame() {
+            self.stack.truncate_to_frame(&frame);
+        }
+    }
+
     /// Handles an exception thrown at position `pc`.
     ///
     /// Returns `true` if the exception was handled, `false` otherwise.
@@ -668,6 +706,10 @@ impl Vm {
 
         let catch_address = handler.handler();
         let environment_sp = frame.env_fp + handler.environment_count;
+        // No handler returns into an expression, so nothing above the registers is used again: the
+        // values of a call that was not made are dropped. A `try` statement begins with none. The
+        // handler of an array pattern can begin inside of a call, but it always throws on.
+        let stack_height = frame.rp + frame.code_block().register_count;
 
         // Go to handler location.
         frame.pc = u32::from(catch_address);
@@ -675,6 +717,7 @@ impl Vm {
         self.frame_mut()
             .environments
             .truncate(environment_sp as usize);
+        self.stack.truncate(stack_height as usize);
 
         true
     }
@@ -737,13 +780,9 @@ impl Context {
         );
     }
 
-    fn trace_execute_instruction<F>(
-        &mut self,
-        f: F,
-        opcode: Opcode,
-    ) -> ControlFlow<CompletionRecord>
+    fn trace_execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         if self.vm.current_frame != Some(self.vm.frame()) {
             println!();
@@ -784,22 +823,37 @@ impl Context {
 }
 
 impl Context {
-    fn execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<CompletionRecord>
+    fn execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         f(self, opcode)
     }
 
-    fn execute_one<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<CompletionRecord>
+    /// Ends the run with this. The loop takes it out again at once.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn end_run(&mut self, completion: CompletionRecord) -> ControlFlow<()> {
+        self.vm.completion = Some(completion);
+        ControlFlow::Break(())
+    }
+
+    fn take_completion(&mut self) -> CompletionRecord {
+        self.vm
+            .completion
+            .take()
+            .expect("a handler that ends the run says how")
+    }
+
+    fn execute_one<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         #[cfg(feature = "fuzz")]
         {
             use crate::error::EngineError;
             if self.instructions_remaining == 0 {
-                return ControlFlow::Break(CompletionRecord::Throw(
+                return self.end_run(CompletionRecord::Throw(
                     EngineError::NoInstructionsRemain.into(),
                 ));
             }
@@ -833,6 +887,8 @@ impl Context {
             let mut env_fp = self.vm.frame().environments.len();
             loop {
                 if self.vm.frame().exit_early() {
+                    let current = self.vm.frames.last().expect("frame must exist");
+                    self.vm.stack.truncate_to_frame(current);
                     break;
                 }
 
@@ -934,13 +990,16 @@ impl Context {
             let pc = self.vm.frame().pc;
             let exit_early = self.vm.frame().exit_early();
 
+            // This also drops the values of the frames that the exception passed through.
             if self.vm.handle_exception_at(pc) {
-                // The frames that the exception passed through are gone, and so are their values.
-                self.vm.stack.truncate_to_frame(&frame);
                 return ControlFlow::Continue(());
             }
 
             if exit_early {
+                // The caller in Rust pops this frame, but does not drop its values: they go here,
+                // as in the branch above the loop.
+                let current = self.vm.frames.last().expect("frame must exist");
+                self.vm.stack.truncate_to_frame(current);
                 return ControlFlow::Break(CompletionRecord::Throw(
                     self.vm
                         .pending_exception
@@ -985,7 +1044,7 @@ impl Context {
                 opcode,
             ) {
                 ControlFlow::Continue(()) => {}
-                ControlFlow::Break(value) => return value,
+                ControlFlow::Break(()) => return self.take_completion(),
             }
 
             if runtime_budget == 0 {
@@ -997,28 +1056,31 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
+    /// The next opcode that needs its handler, and its place. The simple ones before it have been run.
+    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn next_opcode(&mut self) -> Option<(Opcode, usize)> {
+        self.run_simple()
+    }
+
+    /// The next opcode and its place. `trace` and `fuzz` have to see every one.
+    #[cfg(any(feature = "trace", feature = "fuzz"))]
+    fn next_opcode(&mut self) -> Option<(Opcode, usize)> {
+        let frame = self.vm.frame();
+        let pc = frame.pc as usize;
+        let byte = frame.code_block.bytecode.bytes.get(pc)?;
+        Some((Opcode::decode(*byte), pc))
+    }
+
     pub(crate) fn run(&mut self) -> CompletionRecord {
-        while let Some(byte) = self
-            .vm
-            .frame()
-            .code_block
-            .bytecode
-            .bytes
-            .get(self.vm.frame().pc as usize)
-        {
-            let opcode = Opcode::decode(*byte);
-
+        while let Some((opcode, pc)) = self.next_opcode() {
             match self.execute_one(
-                |context, opcode| {
-                    let frame = context.vm.frame();
-                    let pc = frame.pc as usize;
-
-                    OPCODE_HANDLERS[opcode as usize](context, pc)
-                },
+                |context, opcode| OPCODE_HANDLERS[opcode as usize](context, pc),
                 opcode,
             ) {
                 ControlFlow::Continue(()) => {}
-                ControlFlow::Break(value) => return value,
+                ControlFlow::Break(()) => return self.take_completion(),
             }
         }
 

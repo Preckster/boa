@@ -61,12 +61,19 @@ impl FunctionEnvironment {
         deleted.resize(count, true);
     }
 
-    pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
-        self.deleted_bindings
-            .borrow()
-            .get(index as usize)
-            .copied()
-            .unwrap_or_default()
+    /// Whether the binding does not exist here: it was deleted, or a later call's `eval` added it
+    /// to the scope that all calls share, and this environment has no place for it.
+    ///
+    /// `bindings` are the values of this environment.
+    pub(super) fn is_deleted_binding(&self, index: u32, bindings: &BindingList) -> bool {
+        let index = index as usize;
+        index >= bindings.len()
+            || self
+                .deleted_bindings
+                .borrow()
+                .get(index)
+                .copied()
+                .unwrap_or_default()
     }
 
     #[track_caller]
@@ -79,7 +86,7 @@ impl FunctionEnvironment {
 
     /// Deletes a binding that an `eval` added. `bindings` are the values of this environment.
     pub(super) fn delete_binding(&self, index: u32, bindings: &BindingList) -> bool {
-        if self.is_deleted_binding(index) {
+        if self.is_deleted_binding(index, bindings) {
             return true;
         }
 

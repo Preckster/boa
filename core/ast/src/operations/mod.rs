@@ -448,11 +448,45 @@ where
             ControlFlow::Continue(())
         }
 
+        // The names of functions and classes are not identifier references. Walking them would
+        // refuse `arguments = () => {}` and `{ arguments: () => {} }`, where the arrow function takes
+        // its name from the key.
+        fn visit_arrow_function(
+            &mut self,
+            node: &'ast ArrowFunction,
+        ) -> ControlFlow<Self::BreakTy> {
+            self.visit_formal_parameter_list(node.parameters())?;
+            self.visit_function_body(node.body())
+        }
+
+        fn visit_async_arrow_function(
+            &mut self,
+            node: &'ast AsyncArrowFunction,
+        ) -> ControlFlow<Self::BreakTy> {
+            self.visit_formal_parameter_list(node.parameters())?;
+            self.visit_function_body(node.body())
+        }
+
+        fn visit_class_expression(
+            &mut self,
+            node: &'ast ClassExpression,
+        ) -> ControlFlow<Self::BreakTy> {
+            if let Some(super_ref) = node.super_ref() {
+                self.visit_expression(super_ref)?;
+            }
+            for element in node.elements() {
+                self.visit_class_element(element)?;
+            }
+            ControlFlow::Continue(())
+        }
+
+        // A method, private or not, has its own `arguments`: only its computed name is looked at.
         fn visit_class_element(&mut self, node: &'ast ClassElement) -> ControlFlow<Self::BreakTy> {
-            if let ClassElement::MethodDefinition(m) = node
-                && let ClassElementName::PropertyName(name) = m.name()
-            {
-                return name.visit_with(self);
+            if let ClassElement::MethodDefinition(m) = node {
+                return match m.name() {
+                    ClassElementName::PropertyName(name) => name.visit_with(self),
+                    ClassElementName::PrivateName(_) => ControlFlow::Continue(()),
+                };
             }
 
             node.visit_with(self)
@@ -859,6 +893,12 @@ struct VarDeclaredNamesVisitor<'a>(&'a mut FxHashSet<Sym>);
 impl<'ast> Visitor<'ast> for VarDeclaredNamesVisitor<'_> {
     type BreakTy = Infallible;
 
+    // No `var` stands in an expression. The expression of a `case` must not be walked: a
+    // parameter of a function in it is a `Variable`, but not one of the block.
+    fn visit_expression(&mut self, _: &'ast Expression) -> ControlFlow<Self::BreakTy> {
+        ControlFlow::Continue(())
+    }
+
     fn visit_script(&mut self, node: &'ast Script) -> ControlFlow<Self::BreakTy> {
         top_level_vars(node.statements(), self.0);
         ControlFlow::Continue(())
@@ -893,7 +933,7 @@ impl<'ast> Visitor<'ast> for VarDeclaredNamesVisitor<'_> {
     }
 
     fn visit_statement(&mut self, node: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-        match node {
+        crate::stack::with_room(|| match node {
             Statement::Empty
             | Statement::Debugger
             | Statement::Expression(_)
@@ -913,7 +953,7 @@ impl<'ast> Visitor<'ast> for VarDeclaredNamesVisitor<'_> {
             Statement::Labelled(node) => self.visit(node),
             Statement::Try(node) => self.visit(node),
             Statement::With(node) => self.visit(node),
-        }
+        })
     }
 
     fn visit_statement_list_item(
@@ -1468,7 +1508,7 @@ where
         type BreakTy = CheckLabelsError;
 
         fn visit_statement(&mut self, node: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-            match node {
+            crate::stack::with_room(|| match node {
                 Statement::Block(node) => self.visit_block(node),
                 Statement::Var(_)
                 | Statement::Empty
@@ -1488,7 +1528,7 @@ where
                 Statement::Continue(node) => self.visit_continue(node),
                 Statement::Break(node) => self.visit_break(node),
                 Statement::With(with) => self.visit_with(with),
-            }
+            })
         }
 
         fn visit_block(
@@ -1661,25 +1701,32 @@ where
             ControlFlow::Continue(())
         }
 
+        // A label around a `with` is not one inside a function in its expression.
+        fn visit_with(&mut self, node: &'ast With) -> ControlFlow<Self::BreakTy> {
+            self.visit_statement(node.statement())
+        }
+
         fn visit_labelled(
             &mut self,
             node: &'ast crate::statement::Labelled,
         ) -> ControlFlow<Self::BreakTy> {
-            let continue_labels = self.continue_labels.clone();
-            if let Some(continue_labels) = &mut self.continue_labels {
-                continue_labels.insert(node.label());
-            } else {
-                let mut continue_labels = FxHashSet::default();
-                continue_labels.insert(node.label());
-                self.continue_labels = Some(continue_labels);
-            }
+            // The sets are changed and changed back, not copied: a copy for each label of a long
+            // row takes memory that grows with the square of its length.
+            let had_continue_labels = self.continue_labels.is_some();
+            self.continue_labels
+                .get_or_insert_default()
+                .insert(node.label());
 
             if !self.labels.insert(node.label()) {
                 return ControlFlow::Break(CheckLabelsError::DuplicateLabel(node.label()));
             }
             self.visit_labelled_item(node.item())?;
             self.labels.remove(&node.label());
-            self.continue_labels = continue_labels;
+            if !had_continue_labels {
+                self.continue_labels = None;
+            } else if let Some(continue_labels) = &mut self.continue_labels {
+                continue_labels.remove(&node.label());
+            }
             ControlFlow::Continue(())
         }
 
@@ -2102,7 +2149,7 @@ impl<'ast> Visitor<'ast> for VarScopedDeclarationsVisitor<'_, 'ast> {
     }
 
     fn visit_statement(&mut self, node: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-        match node {
+        crate::stack::with_room(|| match node {
             Statement::Block(s) => self.visit(s),
             Statement::Var(s) => self.visit(s),
             Statement::If(s) => self.visit(s),
@@ -2122,7 +2169,7 @@ impl<'ast> Visitor<'ast> for VarScopedDeclarationsVisitor<'_, 'ast> {
             | Statement::Break(_)
             | Statement::Return(_)
             | Statement::Throw(_) => ControlFlow::Continue(()),
-        }
+        })
     }
 
     fn visit_statement_list_item(
@@ -2354,7 +2401,7 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
     }
 
     fn visit_statement(&mut self, node: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-        match node {
+        crate::stack::with_room(|| match node {
             Statement::Block(node) => self.visit(node),
             Statement::If(node) => self.visit(node),
             Statement::DoWhileLoop(node) => self.visit(node),
@@ -2367,7 +2414,7 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
             Statement::Try(node) => self.visit(node),
             Statement::With(node) => self.visit(node),
             _ => ControlFlow::Continue(()),
-        }
+        })
     }
 
     fn visit_block(&mut self, node: &'ast crate::statement::Block) -> ControlFlow<Self::BreakTy> {
@@ -2551,13 +2598,15 @@ impl<'ast> Visitor<'ast> for ReturnsValueVisitor {
     }
 
     fn visit_statement(&mut self, node: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-        match node {
-            Statement::Empty | Statement::Var(_) => {}
-            Statement::Block(node) => self.visit(node)?,
-            Statement::Labelled(node) => self.visit(node)?,
-            _ => return ControlFlow::Break(()),
-        }
-        ControlFlow::Continue(())
+        crate::stack::with_room(|| {
+            match node {
+                Statement::Empty | Statement::Var(_) => {}
+                Statement::Block(node) => self.visit(node)?,
+                Statement::Labelled(node) => self.visit(node)?,
+                _ => return ControlFlow::Break(()),
+            }
+            ControlFlow::Continue(())
+        })
     }
 
     fn visit_case(&mut self, node: &'ast crate::statement::Case) -> ControlFlow<Self::BreakTy> {

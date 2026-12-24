@@ -314,6 +314,9 @@ pub enum RuntimeLimitError {
     /// Error for reaching the maximum stack size
     #[error("reached the maximum stack size on this execution")]
     StackSize,
+    /// The host asked the context to stop, with the flag of [`crate::Context::interrupt_flag`].
+    #[error("the host interrupted the script")]
+    Interrupted,
 }
 
 /// Internal panic error.

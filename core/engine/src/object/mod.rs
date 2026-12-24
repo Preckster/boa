@@ -327,7 +327,14 @@ impl<T: ?Sized> Object<T> {
             }
         }
 
+        let capacity = self.private_elements.capacity();
         self.private_elements.push((name, element));
+        // Topic `gc-growth` of the Preckster fork.
+        if self.private_elements.capacity() != capacity {
+            boa_gc::external_memory::allocated(
+                self.private_elements.capacity() * size_of::<(PrivateName, PrivateElement)>(),
+            );
+        }
     }
 }
 
@@ -392,6 +399,7 @@ pub struct FunctionObjectBuilder<'realm> {
     name: JsString,
     length: usize,
     in_callers_realm: bool,
+    takes_global_object: bool,
 }
 
 impl<'realm> FunctionObjectBuilder<'realm> {
@@ -406,6 +414,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
             name: js_string!(),
             length: 0,
             in_callers_realm: false,
+            takes_global_object: false,
         }
     }
 
@@ -467,6 +476,21 @@ impl<'realm> FunctionObjectBuilder<'realm> {
         self
     }
 
+    /// Makes the function, as a getter or a setter, take the global object itself as `this`.
+    ///
+    /// Where an accessor is reached through the global object (a name alone: `document`), it is otherwise called
+    /// on the `this` of the realm that is current (`HostHooks::create_global_this`), which can by then stand for
+    /// another global object. An embedder sets this for the members that belong to the global object.
+    ///
+    /// **Script can install the function on any realm's global object and call it by a name**, so it must not
+    /// hand its `this` to script.
+    #[inline]
+    #[must_use]
+    pub const fn takes_global_object(mut self) -> Self {
+        self.takes_global_object = true;
+        self
+    }
+
     /// Build the function object.
     #[must_use]
     pub fn build(self) -> JsFunction {
@@ -476,6 +500,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
                 name: self.name.clone(),
                 constructor: self.constructor,
                 realm: (!self.in_callers_realm).then(|| self.realm.clone()),
+                takes_global_object: self.takes_global_object,
             },
             vec![self.length.into(), self.name.into()],
         );
@@ -926,6 +951,7 @@ impl<'ctx> ConstructorBuilder<'ctx> {
                 name: self.name.clone(),
                 constructor: self.kind,
                 realm: Some(self.context.realm().clone()),
+                takes_global_object: false,
             };
             let internal_methods = data.internal_methods();
             let mut constructor = Object {

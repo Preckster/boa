@@ -119,6 +119,16 @@ where
     type Output = ast::Statement;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        cursor.nested(|cursor| self.parse_nested(cursor, interner))
+    }
+}
+
+impl Statement {
+    fn parse_nested<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::Statement> {
         // TODO: add BreakableStatement and divide Whiles, fors and so on to another place.
         let tok = cursor.peek(0, interner).or_abrupt()?;
 
@@ -201,7 +211,10 @@ where
                 Ok(ast::Statement::Empty)
             }
             TokenKind::IdentifierName(_)
-            | TokenKind::Keyword((Keyword::Await | Keyword::Yield, _)) => {
+            | TokenKind::Keyword((
+                Keyword::Await | Keyword::Yield | Keyword::Let | Keyword::Async | Keyword::Of,
+                _,
+            )) => {
                 // Labelled Statement check
                 cursor.set_goal(InputElement::Div);
                 let tok = cursor.peek(1, interner)?;
@@ -461,6 +474,16 @@ where
     type Output = ast::StatementListItem;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        cursor.nested(|cursor| self.parse_nested(cursor, interner))
+    }
+}
+
+impl StatementListItem {
+    fn parse_nested<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ast::StatementListItem> {
         // A line terminator before the first token takes a place in the peek buffer.
         let using_at = usize::from(
             cursor
@@ -502,6 +525,7 @@ where
                     .map(ast::StatementListItem::from)
             }
             TokenKind::Keyword((Keyword::Async, false)) => {
+                cursor.set_goal(InputElement::Div);
                 let skip_n = if cursor.peek_is_line_terminator(0, interner).or_abrupt()? {
                     2
                 } else {
@@ -562,6 +586,16 @@ where
     type Output = ObjectPattern;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        cursor.nested(|cursor| self.parse_nested(cursor, interner))
+    }
+}
+
+impl ObjectBindingPattern {
+    fn parse_nested<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ObjectPattern> {
         let start = cursor
             .expect(
                 TokenKind::Punctuator(Punctuator::OpenBlock),
@@ -764,14 +798,19 @@ where
                 }
             }
 
-            if let Some(peek_token) = cursor.peek(0, interner)?
-                && peek_token.kind() == &TokenKind::Punctuator(Punctuator::Comma)
-            {
-                cursor.expect(
-                    TokenKind::Punctuator(Punctuator::Comma),
-                    "object binding pattern",
-                    interner,
-                )?;
+            // Each property but the last has a comma after it.
+            let token = cursor.peek(0, interner).or_abrupt()?;
+            match token.kind() {
+                TokenKind::Punctuator(Punctuator::Comma) => cursor.advance(interner),
+                TokenKind::Punctuator(Punctuator::CloseBlock) => {}
+                _ => {
+                    return Err(Error::expected(
+                        [",".to_owned(), "}".to_owned()],
+                        token.to_string(interner),
+                        token.span(),
+                        "object binding pattern",
+                    ));
+                }
             }
         }
     }
@@ -810,6 +849,16 @@ where
     type Output = ArrayPattern;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        cursor.nested(|cursor| self.parse_nested(cursor, interner))
+    }
+}
+
+impl ArrayBindingPattern {
+    fn parse_nested<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<ArrayPattern> {
         let start = cursor
             .expect(
                 TokenKind::Punctuator(Punctuator::OpenBracket),
@@ -972,18 +1021,25 @@ where
                 }
             }
 
-            if let Some(peek_token) = cursor.peek(0, interner)?
-                && peek_token.kind() == &TokenKind::Punctuator(Punctuator::Comma)
-            {
-                cursor.expect(
-                    TokenKind::Punctuator(Punctuator::Comma),
-                    "array binding pattern",
-                    interner,
-                )?;
-                if last_elision_or_first {
-                    patterns.push(ArrayPatternElement::Elision);
-                } else {
-                    last_elision_or_first = true;
+            // Each element but the last has a comma after it.
+            let token = cursor.peek(0, interner).or_abrupt()?;
+            match token.kind() {
+                TokenKind::Punctuator(Punctuator::Comma) => {
+                    cursor.advance(interner);
+                    if last_elision_or_first {
+                        patterns.push(ArrayPatternElement::Elision);
+                    } else {
+                        last_elision_or_first = true;
+                    }
+                }
+                TokenKind::Punctuator(Punctuator::CloseBracket) => {}
+                _ => {
+                    return Err(Error::expected(
+                        [",".to_owned(), "]".to_owned()],
+                        token.to_string(interner),
+                        token.span(),
+                        "array binding pattern",
+                    ));
                 }
             }
         }

@@ -21,6 +21,7 @@ use crate::{
 use boa_ast::{
     Expression, Keyword, Punctuator, Span, Spanned,
     expression::{
+        OptionalOperation, OptionalOperationKind,
         access::PropertyAccess,
         operator::{Unary, unary::UnaryOp},
     },
@@ -62,6 +63,16 @@ where
     type Output = FormalParameterListOrExpression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        cursor.nested(|cursor| self.parse_nested(cursor, interner))
+    }
+}
+
+impl UnaryExpression {
+    fn parse_nested<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<FormalParameterListOrExpression> {
         let tok = cursor.peek(0, interner).or_abrupt()?;
         let token_start = tok.span().start();
         match tok.kind() {
@@ -81,6 +92,17 @@ where
                         )));
                     }
                     Expression::PropertyAccess(PropertyAccess::Private(_)) => {
+                        return Err(Error::lex(LexError::Syntax(
+                            "cannot delete private fields".into(),
+                            position,
+                        )));
+                    }
+                    Expression::Optional(optional)
+                        if matches!(
+                            optional.chain().last().map(OptionalOperation::kind),
+                            Some(OptionalOperationKind::PrivatePropertyAccess { .. })
+                        ) =>
+                    {
                         return Err(Error::lex(LexError::Syntax(
                             "cannot delete private fields".into(),
                             position,

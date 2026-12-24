@@ -13,10 +13,7 @@
 //! recoverable JavaScript exception.
 //!
 //! [spec]: https://tc39.es/ecma262/#sec-runtime-semantics-evaluation
-use crate::{
-    Context,
-    vm::{completion_record::CompletionRecord, completion_record::IntoCompletionRecord},
-};
+use crate::{Context, vm::completion_record::IntoCompletionRecord};
 use args::{Argument, read};
 use std::ops::ControlFlow;
 use thin_vec::ThinVec;
@@ -46,6 +43,8 @@ mod pop;
 mod push;
 mod rest_parameter;
 mod set;
+#[cfg(not(any(feature = "trace", feature = "fuzz")))]
+mod simple;
 mod switch;
 mod templates;
 mod to;
@@ -407,7 +406,7 @@ macro_rules! generate_opcodes {
             )*
         }
 
-        type OpcodeHandler = fn(&mut Context, usize) -> ControlFlow<CompletionRecord>;
+        type OpcodeHandler = fn(&mut Context, usize) -> ControlFlow<()>;
 
         pub(crate) const OPCODE_HANDLERS: [OpcodeHandler; 256] = {
             [
@@ -417,7 +416,7 @@ macro_rules! generate_opcodes {
             ]
         };
 
-        type OpcodeHandlerBudget = fn(&mut Context, usize, &mut u32) -> ControlFlow<CompletionRecord>;
+        type OpcodeHandlerBudget = fn(&mut Context, usize, &mut u32) -> ControlFlow<()>;
 
         pub(crate) const OPCODE_HANDLERS_BUDGET: [OpcodeHandlerBudget; 256] = {
             [
@@ -431,12 +430,15 @@ macro_rules! generate_opcodes {
             pastey::paste! {
                 #[inline(always)]
                 #[allow(unused_parens)]
-                fn [<handle_ $Variant:snake>](context: &mut Context, pc: usize) -> ControlFlow<CompletionRecord> {
+                fn [<handle_ $Variant:snake>](context: &mut Context, pc: usize) -> ControlFlow<()> {
                     let bytes = &context.vm.frame().code_block.bytecode.bytes;
                     let (args, next_pc) = <($($($FieldType),*)?)>::decode(bytes, pc + 1);
                     context.vm.frame_mut().pc = next_pc as u32;
                     let result = $Variant::operation(args, context);
-                    IntoCompletionRecord::into_completion_record(result, context)
+                    match IntoCompletionRecord::into_completion_record(result, context) {
+                        ControlFlow::Continue(()) => ControlFlow::Continue(()),
+                        ControlFlow::Break(completion) => context.end_run(completion),
+                    }
                 }
             }
         )*
@@ -445,13 +447,16 @@ macro_rules! generate_opcodes {
             pastey::paste! {
                 #[inline(always)]
                 #[allow(unused_parens)]
-                fn [<handle_ $Variant:snake _budget>](context: &mut Context, pc: usize, budget: &mut u32) -> ControlFlow<CompletionRecord> {
+                fn [<handle_ $Variant:snake _budget>](context: &mut Context, pc: usize, budget: &mut u32) -> ControlFlow<()> {
                     *budget = budget.saturating_sub(u32::from($Variant::COST));
                     let bytes = &context.vm.frame().code_block.bytecode.bytes;
                     let (args, next_pc) = <($($($FieldType),*)?)>::decode(bytes, pc + 1);
                     context.vm.frame_mut().pc = next_pc as u32;
                     let result = $Variant::operation(args, context);
-                    IntoCompletionRecord::into_completion_record(result, context)
+                    match IntoCompletionRecord::into_completion_record(result, context) {
+                        ControlFlow::Continue(()) => ControlFlow::Continue(()),
+                        ControlFlow::Break(completion) => context.end_run(completion),
+                    }
                 }
             }
         )*
@@ -1919,6 +1924,12 @@ generate_opcodes! {
     ///   - Input: src
     PushFromRegister { src: RegisterOperand },
 
+    /// Move the value of the temporary register `src` to the stack. The register is `undefined` afterwards.
+    ///
+    /// - Registers:
+    ///   - Input: src
+    PushTemporary { src: RegisterOperand },
+
     /// Push a declarative environment.
     ///
     /// - Operands:
@@ -2152,10 +2163,19 @@ generate_opcodes! {
     ///   - Output: dst
     CreateUnmappedArgumentsObject { dst: RegisterOperand },
 
-    /// Reserved [`Opcode`].
-    Reserved1 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved2 => Reserved,
+    /// Assigns a value to the binding pointed by the top of the `bindings_stack`, unless that is the
+    /// immutable binding at `binding_index`.
+    ///
+    /// - Operands:
+    ///   - binding_index: `IndexOperand`
+    ///   - throws: `IndexOperand`, not zero if a write to the immutable binding throws
+    /// - Registers:
+    ///   - Input: src
+    SetNameUnlessImmutable { src: RegisterOperand, binding_index: IndexOperand, throws: IndexOperand },
+
+    /// Drops the top of the `bindings_stack`.
+    PopLocator,
+
     /// Reserved [`Opcode`].
     Reserved3 => Reserved,
     /// Reserved [`Opcode`].
@@ -2268,8 +2288,6 @@ generate_opcodes! {
     Reserved57 => Reserved,
     /// Reserved [`Opcode`].
     Reserved58 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved59 => Reserved,
     /// Declare `var` type variable during eval declaration instantiation.
     ///
     /// - Operands:

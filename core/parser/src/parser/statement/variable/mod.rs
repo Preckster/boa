@@ -1,6 +1,7 @@
 //! Variable statement parsing.
 
 use crate::{
+    Error,
     lexer::TokenKind,
     parser::{
         AllowAwait, AllowIn, AllowYield, OrAbrupt, ParseResult, TokenParser,
@@ -11,8 +12,8 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{
-    Keyword, Punctuator,
-    declaration::{VarDeclaration, Variable},
+    Keyword, Position, Punctuator, Spanned,
+    declaration::{Binding, VarDeclaration, Variable},
 };
 use boa_interner::Interner;
 use std::convert::TryInto;
@@ -54,12 +55,16 @@ where
     type Output = VarDeclaration;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        cursor.expect((Keyword::Var, false), "variable statement", interner)?;
+        let position = cursor
+            .expect((Keyword::Var, false), "variable statement", interner)?
+            .span()
+            .start();
 
         let decl_list = VariableDeclarationList::new(true, self.allow_yield, self.allow_await)
             .parse(cursor, interner)?;
 
         cursor.expect_semicolon("variable statement", interner)?;
+        patterns_have_values(decl_list.0.as_ref(), position)?;
 
         Ok(decl_list)
     }
@@ -224,4 +229,20 @@ where
             }
         }
     }
+}
+
+/// A pattern needs a value everywhere but in the head of a `for-in` or `for-of` loop (`let [a]`).
+pub(in crate::parser::statement) fn patterns_have_values(
+    variables: &[Variable],
+    position: Position,
+) -> ParseResult<()> {
+    if variables.iter().any(|variable| {
+        variable.init().is_none() && matches!(variable.binding(), Binding::Pattern(_))
+    }) {
+        return Err(Error::general(
+            "Expected initializer for destructuring declaration",
+            position,
+        ));
+    }
+    Ok(())
 }

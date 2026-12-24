@@ -190,7 +190,9 @@ impl DeclarativeEnvironment {
 
     #[track_caller]
     pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
-        self.kind.is_deleted_binding(index)
+        self.kind
+            .as_function()
+            .is_some_and(|function| function.is_deleted_binding(index, &self.bindings))
     }
 
     #[track_caller]
@@ -278,14 +280,6 @@ impl DeclarativeEnvironmentKind {
             Some(module)
         } else {
             None
-        }
-    }
-
-    #[track_caller]
-    pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
-        match self {
-            Self::Function(inner) => inner.is_deleted_binding(index),
-            Self::Lexical | Self::Global | Self::Module(_) => false,
         }
     }
 

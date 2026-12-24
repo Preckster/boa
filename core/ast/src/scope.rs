@@ -222,6 +222,12 @@ pub(crate) struct Inner {
     index: Cell<u32>,
     bindings: RefCell<Bindings>,
     function: bool,
+    /// The scope of the `var`s of a function with parameter expressions.
+    parameter_var: bool,
+    /// The text of a direct `eval` can add `var`s to this scope, so it has to be there at run time.
+    open_to_eval: Cell<bool>,
+    /// A function scope whose function, or a function inside it, calls `eval` directly.
+    contains_direct_eval: Cell<bool>,
     // Has the `this` been accessed/escaped outside the function environment boundary.
     this_escaped: Cell<bool>,
     /// The number of bindings before the first direct `eval` added one to this scope.
@@ -241,6 +247,9 @@ impl Scope {
                 index: Cell::default(),
                 bindings: RefCell::default(),
                 function: true,
+                parameter_var: false,
+                open_to_eval: Cell::new(false),
+                contains_direct_eval: Cell::new(false),
                 this_escaped: Cell::new(false),
                 before_eval: Cell::new(None),
                 context: Rc::default(),
@@ -257,6 +266,9 @@ impl Scope {
                 index: Cell::new(parent.inner.index.get() + 1),
                 bindings: RefCell::default(),
                 function,
+                parameter_var: false,
+                open_to_eval: Cell::new(false),
+                contains_direct_eval: Cell::new(false),
                 this_escaped: Cell::new(false),
                 before_eval: Cell::new(None),
                 context: parent.inner.context.clone(),
@@ -265,15 +277,70 @@ impl Scope {
         }
     }
 
-    /// Checks if the scope has only local bindings.
+    /// Creates the scope of the `var`s of a function with parameter expressions. It is not a function
+    /// scope, but it is where the `var`s of the function body belong.
+    #[must_use]
+    pub(crate) fn new_parameter_var(parent: Self) -> Self {
+        let mut scope = Self::new(parent, false);
+        Rc::get_mut(&mut scope.inner)
+            .expect("the scope is new")
+            .parameter_var = true;
+        scope
+    }
+
+    /// Checks if the `var`s of a function belong to this scope.
+    #[must_use]
+    pub fn is_var_scope(&self) -> bool {
+        self.inner.function || self.inner.parameter_var
+    }
+
+    /// Checks if the text of a direct `eval` can add `var`s to this scope of the `var`s of a
+    /// function with parameter expressions.
+    #[must_use]
+    pub fn is_open_to_eval(&self) -> bool {
+        self.inner.open_to_eval.get()
+    }
+
+    /// Says that the function of this scope has a direct `eval`.
+    pub(crate) fn open_to_eval(&self) {
+        if self.inner.parameter_var {
+            self.inner.open_to_eval.set(true);
+        }
+    }
+
+    /// Says that the function of this scope, or a function inside it, has a direct `eval`.
+    pub(crate) fn set_contains_direct_eval(&self) {
+        self.inner.contains_direct_eval.set(true);
+    }
+
+    /// Whether a `var` that a direct `eval` declares can come to be nearer to this scope than the
+    /// binding `name` that the scopes have now.
+    #[must_use]
+    pub fn eval_may_shadow(&self, name: &JsString) -> bool {
+        let mut current = Some(self);
+        while let Some(scope) = current {
+            if scope.inner.bindings.borrow().find(Key::new(name)).is_some() {
+                return false;
+            }
+            if scope.inner.contains_direct_eval.get() {
+                return true;
+            }
+            current = scope.outer();
+        }
+        false
+    }
+
+    /// Checks if the scope has only local bindings, and so is not needed at run time.
     #[must_use]
     pub fn all_bindings_local(&self) -> bool {
         // if self.inner.function && self.inn
-        self.inner
-            .bindings
-            .borrow()
-            .iter()
-            .all(|binding| !binding.escapes())
+        !self.is_open_to_eval()
+            && self
+                .inner
+                .bindings
+                .borrow()
+                .iter()
+                .all(|binding| !binding.escapes())
     }
 
     /// Marks all bindings in this scope as escaping.
@@ -634,7 +701,7 @@ impl Scope {
         let mut current = Some(self);
         while let Some(scope) = current {
             // A `var` belongs to a function, so the scopes of blocks do not count.
-            if scope.is_function()
+            if scope.is_var_scope()
                 && let Some(binding) = scope.inner.bindings.borrow().find(key)
             {
                 return scope.mutable_reference(binding);
@@ -1054,6 +1121,22 @@ mod tests {
                 Err(BindingLocatorError::Silent)
             ));
         }
+    }
+
+    #[test]
+    fn eval_may_shadow_what_is_outside_a_function_with_an_eval() {
+        let global = Scope::new_global();
+        let outer = Scope::new(global.clone(), false);
+        let function = Scope::new(outer.clone(), true);
+        let block = Scope::new(function.clone(), false);
+        let (outside, inside) = (JsString::from("outside"), JsString::from("inside"));
+        outer.create_immutable_binding(outside.clone(), true);
+        block.create_immutable_binding(inside.clone(), true);
+        assert!(!block.eval_may_shadow(&outside));
+        function.set_contains_direct_eval();
+        assert!(block.eval_may_shadow(&outside));
+        assert!(!block.eval_may_shadow(&inside));
+        assert!(!outer.eval_may_shadow(&outside));
     }
 
     #[test]

@@ -8,7 +8,7 @@
 //! and the call panics, as [`force_collect`][crate::force_collect] does in the same place.
 //!
 //! As long as none of the functions that change something is called ([`set_threshold`],
-//! [`set_growth`], [`shutdown`]), the collector behaves as in Boa 0.22.0.
+//! [`set_growth`], [`shutdown`]), this module changes nothing in what the collector does.
 //!
 //! This file belongs to the topic `collector-control` of the Preckster fork of Boa (see
 //! `PRECK.md`). It is not part of Boa 0.22.0.
@@ -24,8 +24,8 @@ thread_local!(static GROWTH_OFF: Cell<bool> = const { Cell::new(false) });
 
 /// Returns the threshold of the calling thread's heap, in bytes.
 ///
-/// An allocation runs a collection first when more bytes than this are allocated. Boa starts
-/// with 1,048,576 bytes, and the growth rule (see [`set_growth`]) raises it.
+/// An allocation runs a collection first when more bytes than this are allocated. It starts at
+/// `16 MiB`, and the growth rule (see [`set_growth`]) moves it.
 #[must_use]
 pub fn threshold() -> usize {
     BOA_GC.with(|current| current.borrow().config.threshold)
@@ -36,8 +36,8 @@ pub fn threshold() -> usize {
 /// From the next allocation on, a collection runs first whenever more than `bytes` bytes are
 /// allocated. No collection runs in this call.
 ///
-/// While the growth rule is on (see [`set_growth`]), a collection that leaves more than 70% of
-/// the threshold allocated replaces the threshold that was set here.
+/// While the growth rule is on (see [`set_growth`]), every collection that the allocator starts
+/// replaces the threshold that was set here.
 ///
 /// With a threshold of 0 and the growth rule off, every allocation runs a collection first,
 /// except an allocation into an empty heap, where there is nothing to collect.
@@ -45,18 +45,27 @@ pub fn set_threshold(bytes: usize) {
     BOA_GC.with(|current| current.borrow_mut().config.threshold = bytes);
 }
 
-/// Returns `true` if the growth rule is on for the calling thread's heap, as it is in Boa.
+/// Returns `true` if the growth rule is on for the calling thread's heap, as it is at the start.
 #[must_use]
 pub fn growth() -> bool {
     GROWTH_OFF.with(|off| !off.get())
 }
 
-/// Switches the growth rule of the calling thread's heap on or off. Boa has it on.
+/// Switches the growth rule of the calling thread's heap on or off. It is on at the start.
 ///
-/// The growth rule is what the allocator does after a collection that it started itself: if
-/// more than 70% of the threshold is still allocated, the threshold becomes the allocated bytes
-/// divided by 70 and multiplied by 100, so that the next collection is some way off. With the
-/// rule off, the threshold stays what it is, whatever a collection frees.
+/// The growth rule is what the allocator does after a collection that it started itself: the
+/// threshold becomes three times the bytes that are still allocated, but at most `64 MiB` more
+/// than them, and at least `16 MiB`. So it can also come down. With the rule off, the threshold
+/// stays what it is, whatever a collection frees.
+///
+/// **The bound on garbage that follows:** the collector's count of a heap, together with what
+/// was allocated outside it since the last collection and reported
+/// ([`external_memory::allocated`][crate::external_memory::allocated], and the text of
+/// strings), never goes above `16 MiB`, or `64 MiB` more than what the last collection that the
+/// allocator started left alive, whichever is larger, plus what is allocated between two
+/// allocations of the heap. The sizes reported are about those asked from the system. Memory
+/// that is neither counted nor reported is not in the bound (the topic's row in `PRECK.md` says
+/// what that is).
 ///
 /// With the rule off and more than the threshold still alive, every allocation runs a collection
 /// of the whole heap. A test mode that collects at every allocation wants exactly that; a

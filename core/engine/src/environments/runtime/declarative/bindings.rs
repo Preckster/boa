@@ -24,14 +24,26 @@ unsafe impl Trace for BindingList {
     });
 }
 
+/// Tells the collector about the memory of a list whose capacity was `before`, if the list has got new memory.
+/// Memory that is used again is not reported again. (Topic `gc-growth` of the Preckster fork: the values are
+/// outside the collector's heap.)
+#[inline]
+fn report_new_memory(before: usize, capacity: usize) {
+    if capacity != before {
+        boa_gc::external_memory::allocated(capacity * size_of::<Option<JsValue>>());
+    }
+}
+
 impl BindingList {
     /// Creates a list of variables that are not initialized, in the memory of an old one. That may be new.
     #[inline]
     pub(crate) fn new(mut memory: Vec<Option<JsValue>>, count: u32) -> Self {
         debug_assert!(memory.is_empty());
+        let before = memory.capacity();
         memory.clear();
         // Not `resize`, which clones a value that it cannot know to be `None`.
         memory.extend((0..count).map(|_| None));
+        report_new_memory(before, memory.capacity());
         Self {
             values: UnsafeCell::new(memory),
         }
@@ -94,8 +106,55 @@ impl BindingList {
     pub(crate) fn grow(&self, count: usize) {
         // SAFETY: As in `set`. Adding `None` calls nothing that could reach this list.
         let values = unsafe { &mut *self.values.get() };
+        let before = values.capacity();
         while values.len() < count {
             values.push(None);
         }
+        // The reference to the list is not used any more after this line.
+        let capacity = values.capacity();
+        report_new_memory(before, capacity);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use boa_gc::{Gc, control};
+
+    use super::BindingList;
+    use crate::JsValue;
+
+    /// So many variables take 20 `MiB`, more than what the collector waits for at first.
+    const MANY: u32 = ((20 << 20) / size_of::<Option<JsValue>>()) as u32;
+
+    /// Whether the next allocation on the heap of the collector starts a collection.
+    fn next_allocation_collects() -> bool {
+        let before = control::collections();
+        drop(Gc::new(0_u64));
+        control::collections() != before
+    }
+
+    #[test]
+    fn new_memory_is_reported_once() {
+        assert!(!next_allocation_collects());
+        let mut list = BindingList::new(Vec::new(), MANY);
+        assert!(next_allocation_collects());
+
+        // The same memory again, with as many variables and with fewer.
+        for count in [MANY, 1, MANY] {
+            list = BindingList::new(list.take_memory(), count);
+            assert!(!next_allocation_collects());
+        }
+    }
+
+    #[test]
+    fn memory_of_a_list_that_grows_is_reported() {
+        let list = BindingList::default();
+        list.grow(1);
+        assert!(!next_allocation_collects());
+        list.grow(MANY as usize);
+        assert!(next_allocation_collects());
+        // Nothing is added.
+        list.grow(MANY as usize);
+        assert!(!next_allocation_collects());
     }
 }

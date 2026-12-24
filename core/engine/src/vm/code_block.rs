@@ -532,6 +532,13 @@ impl CodeBlock {
             | Instruction::SetName { src, binding_index } => {
                 format!("src:{src}, binding_index:{binding_index}")
             }
+            Instruction::SetNameUnlessImmutable {
+                src,
+                binding_index,
+                throws,
+            } => {
+                format!("src:{src}, binding_index:{binding_index}, throws:{throws}")
+            }
             Instruction::GetName { dst, binding_index }
             | Instruction::GetNameAndLocator { dst, binding_index }
             | Instruction::GetNameOrUndefined { dst, binding_index }
@@ -805,6 +812,7 @@ impl CodeBlock {
             }
             Instruction::SetAccumulator { src }
             | Instruction::PushFromRegister { src }
+            | Instruction::PushTemporary { src }
             | Instruction::Throw { src }
             | Instruction::SetNameByLocator { src }
             | Instruction::PushObjectEnvironment { src }
@@ -884,11 +892,10 @@ impl CodeBlock {
             | Instruction::NewSpread
             | Instruction::SuperCallSpread
             | Instruction::PopPrivateEnvironment
+            | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved1
-            | Instruction::Reserved2
-            | Instruction::Reserved3
+            Instruction::Reserved3
             | Instruction::Reserved4
             | Instruction::Reserved5
             | Instruction::Reserved6
@@ -943,8 +950,7 @@ impl CodeBlock {
             | Instruction::Reserved55
             | Instruction::Reserved56
             | Instruction::Reserved57
-            | Instruction::Reserved58
-            | Instruction::Reserved59 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved58 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }

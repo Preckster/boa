@@ -823,6 +823,37 @@ impl<'ctx> ByteCompiler<'ctx> {
         index
     }
 
+    /// Whether a `var` or a `with` object can come between here and the binding `name`.
+    fn may_be_shadowed(&self, name: &JsString) -> bool {
+        self.in_with || self.lexical_scope.eval_may_shadow(name)
+    }
+
+    /// For a `name` that may not be written where the compiler finds it, but that can stand for a
+    /// variable nearer at run time: whether writing the binding that the compiler found throws.
+    pub(crate) fn shadowable_immutable(&self, name: &JsString) -> Option<bool> {
+        let error = self.lexical_scope.set_mutable_binding(name.clone()).err()?;
+        let binding = self.lexical_scope.get_identifier_reference(name.clone());
+        (!binding.local() && self.may_be_shadowed(name))
+            .then_some(matches!(error, BindingLocatorError::MutateImmutable))
+    }
+
+    /// Writes `value` where the locator says that was taken for the immutable binding `index`.
+    pub(crate) fn emit_set_unless_immutable(
+        &mut self,
+        index: &BindingKind,
+        value: &Register,
+        throws: bool,
+    ) {
+        let (BindingKind::Stack(index) | BindingKind::Global(index)) = index else {
+            unreachable!("a shadowed binding is not a register")
+        };
+        self.bytecode.emit_set_name_unless_immutable(
+            value.variable(),
+            (*index).into(),
+            u32::from(throws).into(),
+        );
+    }
+
     fn emit_binding(&mut self, opcode: BindingOpcode, name: JsString, value: &Register) {
         match opcode {
             BindingOpcode::Var => {
@@ -849,6 +880,12 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let binding = self.lexical_scope.get_identifier_reference(name);
                 let index = self.insert_binding(binding);
                 self.emit_binding_access(BindingAccessOpcode::PutLexicalValue, &index, value);
+            }
+            BindingOpcode::SetName if let Some(throws) = self.shadowable_immutable(&name) => {
+                let binding = self.lexical_scope.get_identifier_reference(name);
+                let index = self.get_binding(&binding);
+                self.emit_binding_access(BindingAccessOpcode::GetLocator, &index, value);
+                self.emit_set_unless_immutable(&index, value, throws);
             }
             BindingOpcode::SetName => match self.lexical_scope.set_mutable_binding(name.clone()) {
                 Ok(binding) => {
@@ -901,6 +938,13 @@ impl<'ctx> ByteCompiler<'ctx> {
 
     pub(crate) fn push_from_register(&mut self, src: &Register) {
         self.bytecode.emit_push_from_register(src.variable());
+    }
+
+    /// Moves the value of a temporary to the stack. That needs no count of its references. The register is
+    /// given back here, so nothing can read it afterwards.
+    fn push_temporary(&mut self, src: Register) {
+        self.bytecode.emit_push_temporary(src.variable());
+        self.register_allocator.dealloc(src);
     }
 
     pub(crate) fn emit_binding_access(
@@ -1316,8 +1360,10 @@ impl<'ctx> ByteCompiler<'ctx> {
                     return false;
                 }
                 // Only hoist if the binding is immutable (const).
-                // Mutable bindings (let, var) can change between iterations.
-                matches!(self.lexical_scope.is_binding_mutable(&name), Some(false))
+                // Mutable bindings (let, var) can change between iterations, and so can what the
+                // name stands for if a `with` object or a `var` of `eval` can come to shadow it.
+                !self.may_be_shadowed(&name)
+                    && matches!(self.lexical_scope.is_binding_mutable(&name), Some(false))
             }
             _ => false,
         }
@@ -1576,16 +1622,21 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let binding = self.lexical_scope.get_identifier_reference(name.clone());
                 let is_lexical = binding.is_lexical();
                 let index = self.get_binding(&binding);
+                let shadowable = self.shadowable_immutable(&name);
+                // The variable is found before the value is evaluated.
+                let by_locator = !is_lexical || shadowable.is_some();
 
                 let value = self.register_allocator.alloc();
-                if !is_lexical {
+                if by_locator {
                     self.emit_binding_access(BindingAccessOpcode::GetLocator, &index, &value);
                 }
                 self.register_allocator.dealloc(value);
 
                 let value = expr_fn(self);
 
-                if is_lexical {
+                if let Some(throws) = shadowable {
+                    self.emit_set_unless_immutable(&index, value, throws);
+                } else if is_lexical {
                     match self.lexical_scope.set_mutable_binding(name.clone()) {
                         Ok(binding) => {
                             let index = self.insert_binding(binding);
@@ -1802,11 +1853,32 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.compile_expr_to_stack(parenthesized.expression());
             }
             _ => {
-                self.compile_expr_operand(expr, |this, op| {
-                    this.bytecode.emit_push_from_register(op);
-                });
+                if let Some(register) = self.variable_register(expr) {
+                    self.bytecode.emit_push_from_register(register);
+                } else {
+                    let value = self.register_allocator.alloc();
+                    self.compile_expr(expr, &value);
+                    self.push_temporary(value);
+                }
             }
         }
+    }
+
+    /// The register that a variable lives in, if the expression is one that has a register.
+    fn variable_register(&mut self, expr: &Expression) -> Option<RegisterOperand> {
+        let Expression::Identifier(name) = expr else {
+            return None;
+        };
+        let name = self.resolve_identifier_expect(*name);
+        let binding = self.lexical_scope.get_identifier_reference(name);
+        if let BindingKind::Local(Some(register)) = self.get_binding(&binding) {
+            return Some(register.into());
+        }
+        if self.in_with {
+            return None;
+        }
+        let register = self.const_binding_cache.get(&binding.locator())?;
+        Some((*register).into())
     }
 
     /// Compile an expression and return the operand where the result lives.
@@ -1821,20 +1893,9 @@ impl<'ctx> ByteCompiler<'ctx> {
         expr: &Expression,
         inner_fn: impl FnOnce(&mut Self, RegisterOperand),
     ) {
-        if let Expression::Identifier(name) = expr {
-            let name = self.resolve_identifier_expect(*name);
-            let binding = self.lexical_scope.get_identifier_reference(name);
-            let index = self.get_binding(&binding);
-            if let BindingKind::Local(Some(local_reg)) = &index {
-                inner_fn(self, RegisterOperand::from(*local_reg));
-                return;
-            }
-            if !self.in_with
-                && let Some(&cached_reg) = self.const_binding_cache.get(&binding.locator())
-            {
-                inner_fn(self, cached_reg.into());
-                return;
-            }
+        if let Some(register) = self.variable_register(expr) {
+            inner_fn(self, register);
+            return;
         }
         let reg = self.register_allocator.alloc();
         self.compile_expr(expr, &reg);
@@ -2414,7 +2475,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     /// Compile a [`Declaration`].
     #[allow(unused_variables)]
     pub fn compile_decl(&mut self, decl: &Declaration, block: bool) {
-        match decl {
+        boa_ast::stack::with_room(|| match decl {
             #[cfg(feature = "annex-b")]
             Declaration::FunctionDeclaration(function) if block => {
                 let name = function.name();
@@ -2425,7 +2486,9 @@ impl<'ctx> ByteCompiler<'ctx> {
 
                     let value = self.register_allocator.alloc();
                     self.emit_binding_access(BindingAccessOpcode::GetName, &index, &value);
-                    match self.variable_scope.set_mutable_binding_var(name.clone()) {
+                    // From the block outwards: with parameter expressions the `var`s are in a
+                    // scope inside the function scope.
+                    match self.lexical_scope.set_mutable_binding_var(name.clone()) {
                         Ok(binding) => {
                             let index = self.get_binding(&binding);
                             self.emit_binding_access(BindingAccessOpcode::SetName, &index, &value);
@@ -2442,7 +2505,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             Declaration::ClassDeclaration(class) => self.compile_class(class.as_ref().into(), None),
             Declaration::Lexical(lexical) => self.compile_lexical_decl(lexical),
             _ => {}
-        }
+        });
     }
 
     /// Compiles a function AST Node into bytecode, and returns its index into
@@ -2646,19 +2709,15 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let this = self.register_allocator.alloc();
                 let dst = self.register_allocator.alloc();
                 self.compile_access_preserve_this(access, &this, &dst);
-                self.push_from_register(&this);
-                self.push_from_register(&dst);
-                self.register_allocator.dealloc(this);
-                self.register_allocator.dealloc(dst);
+                self.push_temporary(this);
+                self.push_temporary(dst);
             }
             Expression::Optional(opt) if kind == CallKind::Call => {
                 let this = self.register_allocator.alloc();
                 let dst = self.register_allocator.alloc();
                 self.compile_optional_preserve_this(opt, &this, &dst);
-                self.push_from_register(&this);
-                self.push_from_register(&dst);
-                self.register_allocator.dealloc(this);
-                self.register_allocator.dealloc(dst);
+                self.push_temporary(this);
+                self.push_temporary(dst);
             }
             expr if kind == CallKind::Call => {
                 if let Expression::Identifier(ident) = expr {
@@ -2694,8 +2753,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let value = self.register_allocator.alloc();
                 self.compile_expr(expr, &value);
                 self.push_from_register(&CallFrame::undefined_register());
-                self.push_from_register(&value);
-                self.register_allocator.dealloc(value);
+                self.push_temporary(value);
             }
         }
 

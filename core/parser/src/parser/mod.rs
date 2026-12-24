@@ -27,6 +27,7 @@ use boa_ast::{
         contains_invalid_object_literal, lexically_declared_names, var_declared_names,
     },
     scope::Scope,
+    stack,
 };
 use boa_interner::{Interner, Sym};
 use rustc_hash::FxHashSet;
@@ -164,11 +165,14 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        let (mut ast, source) = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
-        if let Err(reason) = ast.analyze_scope(scope, interner) {
-            return Err(Error::scope_analysis(reason));
-        }
-        Ok((ast, source))
+        // A tree that the analysis refuses is dropped here too.
+        stack::with_tree_room(|| {
+            let (mut ast, source) = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
+            if let Err(reason) = ast.analyze_scope(scope, interner) {
+                return Err(Error::scope_analysis(reason));
+            }
+            Ok((ast, source))
+        })
     }
 
     /// Parse the full input as an [ECMAScript Module][spec] into the boa AST representation without source text.
@@ -207,11 +211,14 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         R: ReadChar,
     {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        let (mut module, source) = ModuleParser.parse(&mut self.cursor, interner)?;
-        if let Err(reason) = module.analyze_scope(scope, interner) {
-            return Err(Error::scope_analysis(reason));
-        }
-        Ok((module, source))
+        // A tree that the analysis refuses is dropped here too.
+        stack::with_tree_room(|| {
+            let (mut module, source) = ModuleParser.parse(&mut self.cursor, interner)?;
+            if let Err(reason) = module.analyze_scope(scope, interner) {
+                return Err(Error::scope_analysis(reason));
+            }
+            Ok((module, source))
+        })
     }
 
     /// [`19.2.1.1 PerformEval ( x, strictCaller, direct )`][spec]
@@ -229,7 +236,7 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
-        ScriptParser::new(direct).parse(&mut self.cursor, interner)
+        stack::with_tree_room(|| ScriptParser::new(direct).parse(&mut self.cursor, interner))
     }
 
     /// Parses the full input as an [ECMAScript `FunctionBody`][spec] into the boa AST representation.
@@ -594,6 +601,33 @@ fn name_in_lexically_declared_names(
                 position,
             ));
         }
+    }
+    Ok(())
+}
+
+/// The early errors of the names that the body of a function or a static block declares: no lexical
+/// name twice, and none that a `var` declares too. A function directly in the body is a `var`.
+fn check_body_names(body: &FunctionBody, position: Position) -> ParseResult<()> {
+    let mut lexical_names = FxHashSet::default();
+    for name in lexically_declared_names(body) {
+        if !lexical_names.insert(name) {
+            return Err(Error::general(
+                "lexical name declared multiple times",
+                position,
+            ));
+        }
+    }
+
+    // Looking for the `var`s goes through the whole body.
+    if !lexical_names.is_empty()
+        && var_declared_names(body)
+            .iter()
+            .any(|name| lexical_names.contains(name))
+    {
+        return Err(Error::general(
+            "lexical name declared in var names",
+            position,
+        ));
     }
     Ok(())
 }

@@ -252,9 +252,10 @@ fn calls_of(code: &str, limit: usize) -> Vec<(String, Option<u32>)> {
         .map(|entry| {
             let line = match entry {
                 ShadowEntry::Native { .. } => None,
-                ShadowEntry::Bytecode { pc, source_info } => {
-                    source_info.map().find(*pc).map(|at| at.line_number())
-                }
+                ShadowEntry::Bytecode { pc, source_info } => source_info
+                    .map()
+                    .find(*pc)
+                    .map(boa_ast::Position::line_number),
             };
             let shown = entry.display(true).to_string();
             let name = shown.split(" (").next().unwrap_or_default();
@@ -279,7 +280,7 @@ fn a_backtrace_has_the_calls_of_scripts_and_of_the_host_in_their_order() {
 function f() {
     [1].map(g);
 }
-try { f() } catch (e) {}
+function r() {} r(); r(); try { f() } catch (e) {}
 [1].some(() => { try { [1].map(g) } catch (e) {} });
 [1].forEach(f);";
     let calls = [

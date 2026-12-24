@@ -137,13 +137,25 @@ where
                         }
                     }
                 } else {
-                    let lhs_inner = self.parse(cursor, interner)?.try_into_expression()?;
+                    let lhs_inner = cursor
+                        .nested(|cursor| self.parse(cursor, interner))?
+                        .try_into_expression()?;
                     let (args, args_span) = match cursor.peek(0, interner)? {
                         Some(next)
                             if next.kind() == &TokenKind::Punctuator(Punctuator::OpenParen) =>
                         {
                             Arguments::new(self.allow_yield, self.allow_await)
                                 .parse(cursor, interner)?
+                        }
+                        // `new a?.b` is no chain on `new a`: the grammar has no such thing.
+                        Some(next)
+                            if next.kind() == &TokenKind::Punctuator(Punctuator::Optional) =>
+                        {
+                            return Err(Error::unexpected(
+                                next.to_string(interner),
+                                next.span(),
+                                "new expression",
+                            ));
                         }
                         _ => (Box::default(), lhs_inner.span()),
                     };
@@ -239,6 +251,15 @@ where
             let Some(tok) = cursor.peek(0, interner)? else {
                 break;
             };
+            if matches!(
+                tok.kind(),
+                TokenKind::Punctuator(Punctuator::Dot | Punctuator::OpenBracket)
+                    | TokenKind::TemplateNoSubstitution { .. }
+                    | TokenKind::TemplateMiddle { .. }
+            ) {
+                cursor.chain_link()?;
+            }
+            let tok = cursor.peek(0, interner).or_abrupt()?;
             match tok.kind() {
                 TokenKind::Punctuator(Punctuator::Dot) => {
                     cursor

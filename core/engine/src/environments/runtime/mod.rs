@@ -349,6 +349,37 @@ impl EnvironmentStack {
         ));
     }
 
+    /// Push the environment of the `var`s of a function with parameter expressions and a direct
+    /// `eval`. To the text of the `eval` it is what a function environment is elsewhere: new `var`s
+    /// go there. It has no `this` of its own.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is no function environment around it.
+    pub(crate) fn push_parameter_var(
+        &mut self,
+        scope: Scope,
+        global: &Gc<DeclarativeEnvironment>,
+        spare: &mut SpareEnvironments,
+    ) {
+        let (function, _) = self
+            .outer_function_environment()
+            .expect("parameter expressions belong to a function");
+        let function_object = function
+            .kind()
+            .as_function()
+            .expect("must be a function environment")
+            .slots()
+            .function_object()
+            .clone();
+        self.push_function(
+            scope,
+            FunctionSlots::new(ThisBindingStatus::Lexical, function_object, None),
+            global,
+            spare,
+        );
+    }
+
     /// Push a module environment on the environments stack.
     pub(crate) fn push_module(&mut self, scope: Scope) {
         self.open.push(DeclarativeEnvironment::module(scope));
@@ -589,8 +620,8 @@ impl Context {
             match self.environment_expect(index) {
                 EnvironmentRef::Declarative(env) => {
                     if env.poisoned() || deleted_binding {
-                        if let Some(env) = env.kind().as_function()
-                            && let Some(b) = env.compile().get_binding(locator.name())
+                        if let Some(function) = env.kind().as_function()
+                            && let Some(b) = function.compile().get_binding(locator.name())
                         {
                             if env.is_deleted_binding(b.binding_index()) {
                                 continue;
@@ -749,8 +780,11 @@ impl Context {
             match self.environment_expect(index) {
                 EnvironmentRef::Declarative(env) => {
                     if env.poisoned() {
-                        if let Some(env) = env.kind().as_function()
-                            && env.compile().get_binding(locator.name()).is_some()
+                        if let Some(function) = env.kind().as_function()
+                            && function
+                                .compile()
+                                .get_binding(locator.name())
+                                .is_some_and(|b| !env.is_deleted_binding(b.binding_index()))
                         {
                             break;
                         }
