@@ -7,6 +7,204 @@
 #[doc(inline)]
 pub use boa_string::*;
 
+use crate::{JsError, JsResult, error::JsNativeError};
+
+/// The longest string that a script can make: [`JsString::MAX_LEN`].
+#[cfg(not(test))]
+pub(crate) const fn max_len() -> usize {
+    JsString::MAX_LEN
+}
+
+#[cfg(test)]
+thread_local! {
+    /// A test lowers this, so that it needs no strings of gigabytes.
+    pub(crate) static TEST_MAX_LEN: std::cell::Cell<usize> =
+        const { std::cell::Cell::new(JsString::MAX_LEN) };
+}
+
+/// The longest string that a script can make: [`JsString::MAX_LEN`], or what
+/// the test on this thread has set.
+#[cfg(test)]
+pub(crate) fn max_len() -> usize {
+    TEST_MAX_LEN.get()
+}
+
+/// The start of `text` that is not longer than [`max_len`] code units.
+pub(crate) fn cut(text: &str) -> &str {
+    // A string never has more code units than it has bytes.
+    if text.len() <= max_len() {
+        return text;
+    }
+    let mut units = 0;
+    let end = text.char_indices().find(|(_, c)| {
+        units += c.len_utf16();
+        units > max_len()
+    });
+    end.map_or(text, |(end, _)| &text[..end])
+}
+
+/// The `RangeError` for a string longer than [`JsString::MAX_LEN`].
+pub(crate) fn too_long() -> JsError {
+    JsNativeError::range()
+        .with_message("Invalid string length")
+        .into()
+}
+
+/// Throws if a string of `len` code units is longer than [`JsString::MAX_LEN`].
+pub(crate) fn check_len(len: usize) -> JsResult<()> {
+    if len > max_len() {
+        return Err(too_long());
+    }
+    Ok(())
+}
+
+/// [`JsString::concat_array`] for what a script makes: it throws instead of
+/// making a string that is longer than [`JsString::MAX_LEN`].
+pub(crate) fn concat(strings: &[JsStr<'_>]) -> JsResult<JsString> {
+    check_len(
+        strings
+            .iter()
+            .fold(0_usize, |sum, s| sum.saturating_add(s.len())),
+    )?;
+    Ok(JsString::concat_array(strings))
+}
+
+/// A string that is put together piece by piece, never longer than
+/// [`JsString::MAX_LEN`]: what would make it longer throws before memory is
+/// taken for it. It stays Latin-1 as long as all code units fit.
+#[derive(Debug)]
+pub(crate) enum StringBuf {
+    Latin1(Vec<u8>),
+    Utf16(Vec<u16>),
+}
+
+impl Default for StringBuf {
+    fn default() -> Self {
+        Self::Latin1(Vec::new())
+    }
+}
+
+impl StringBuf {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    pub(crate) fn with_capacity(capacity: usize) -> Self {
+        Self::Latin1(Vec::with_capacity(capacity.min(max_len())))
+    }
+
+    /// A buffer for a result of `len` code units, which throws if that is too
+    /// long, before any memory is taken for it.
+    pub(crate) fn of_len(len: u64) -> JsResult<Self> {
+        let len = usize::try_from(len).unwrap_or(usize::MAX);
+        check_len(len)?;
+        Ok(Self::with_capacity(len))
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        match self {
+            Self::Latin1(v) => v.len(),
+            Self::Utf16(v) => v.len(),
+        }
+    }
+
+    fn check_more(&self, more: usize) -> JsResult<()> {
+        check_len(self.len().saturating_add(more))
+    }
+
+    /// Turns the buffer into UTF-16.
+    fn widen(&mut self, more: usize) -> &mut Vec<u16> {
+        if let Self::Latin1(v) = self {
+            let mut wide = Vec::with_capacity(v.capacity().max(v.len() + more));
+            wide.extend(v.iter().copied().map(u16::from));
+            *self = Self::Utf16(wide);
+        }
+        match self {
+            Self::Utf16(v) => v,
+            Self::Latin1(_) => unreachable!("widened above"),
+        }
+    }
+
+    pub(crate) fn push(&mut self, unit: u16) -> JsResult<()> {
+        self.check_more(1)?;
+        match (self, u8::try_from(unit)) {
+            (Self::Latin1(v), Ok(byte)) => v.push(byte),
+            (this, _) => this.widen(1).push(unit),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn push_units(&mut self, units: &[u16]) -> JsResult<()> {
+        self.check_more(units.len())?;
+        match self {
+            Self::Latin1(v) if units.iter().all(|&u| u <= 0xFF) => {
+                v.extend(units.iter().map(|&u| u as u8));
+            }
+            this => this.widen(units.len()).extend_from_slice(units),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn push_str(&mut self, string: JsStr<'_>) -> JsResult<()> {
+        match string.variant() {
+            JsStrVariant::Latin1(bytes) => {
+                self.check_more(bytes.len())?;
+                match self {
+                    Self::Latin1(v) => v.extend_from_slice(bytes),
+                    Self::Utf16(v) => v.extend(bytes.iter().copied().map(u16::from)),
+                }
+                Ok(())
+            }
+            JsStrVariant::Utf16(units) => self.push_units(units),
+        }
+    }
+
+    /// Appends `count` code units: `string` again and again, the last one cut.
+    pub(crate) fn push_repeated(&mut self, string: JsStr<'_>, count: usize) -> JsResult<()> {
+        fn double<T: Copy>(v: &mut Vec<T>, start: usize, count: usize) {
+            v.reserve(start + count - v.len());
+            while v.len() - start < count {
+                let filled = v.len() - start;
+                v.extend_from_within(start..start + filled.min(count - filled));
+            }
+        }
+
+        self.check_more(count)?;
+        if count == 0 || string.is_empty() {
+            return Ok(());
+        }
+        let start = self.len();
+        let first = string.len().min(count);
+        for unit in string.iter().take(first) {
+            self.push(unit)?;
+        }
+        match self {
+            Self::Latin1(v) => double(v, start, count),
+            Self::Utf16(v) => double(v, start, count),
+        }
+        Ok(())
+    }
+
+    pub(crate) fn push_text(&mut self, text: &str) -> JsResult<()> {
+        let mut buf = [0; 2];
+        for c in text.chars() {
+            self.push_units(c.encode_utf16(&mut buf))?;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn push_char(&mut self, c: char) -> JsResult<()> {
+        self.push_units(c.encode_utf16(&mut [0; 2]))
+    }
+
+    pub(crate) fn build(self) -> JsString {
+        match self {
+            Self::Latin1(v) => JsString::from(JsStr::latin1(&v)),
+            Self::Utf16(v) => JsString::from(&v[..]),
+        }
+    }
+}
+
 /// Utility macro to create a [`JsString`].
 ///
 /// # Examples
@@ -214,5 +412,27 @@ mod tests {
 
         assert!(string.is_some());
         assert!(string.unwrap().as_str().is_latin1());
+    }
+}
+
+#[cfg(test)]
+mod buffer_tests {
+    use super::{JsString, StringBuf};
+
+    #[test]
+    fn a_result_that_is_too_long_gets_no_buffer() {
+        assert!(StringBuf::of_len(JsString::MAX_LEN as u64 + 1).is_err());
+        assert!(StringBuf::of_len(u64::MAX).is_err());
+        assert!(StringBuf::of_len(3).is_ok());
+    }
+
+    #[test]
+    fn a_wide_character_keeps_the_room_that_was_reserved() {
+        let mut buffer = StringBuf::with_capacity(100);
+        buffer.push(0x100).expect("far below the limit");
+        let StringBuf::Utf16(units) = buffer else {
+            panic!("not widened");
+        };
+        assert!(units.capacity() >= 100);
     }
 }

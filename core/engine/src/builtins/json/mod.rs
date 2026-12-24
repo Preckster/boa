@@ -13,14 +13,11 @@
 //! [json]: https://www.json.org/json-en.html
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/JSON
 
-use std::{borrow::Cow, iter::once};
-
 use rustc_hash::FxHashSet;
 
 use boa_ast::scope::Scope;
 use boa_gc::{Finalize, Gc, Trace};
-use boa_macros::utf16;
-use itertools::Itertools;
+use boa_macros::{js_str, utf16};
 
 use crate::JsExpect;
 use crate::{
@@ -33,7 +30,7 @@ use crate::{
     object::{IntegrityLevel, JsObject, internal_methods::InternalMethodPropertyContext},
     property::{Attribute, PropertyNameKind},
     realm::Realm,
-    string::{CodePoint, StaticJsStrings},
+    string::{self, CodePoint, JsStr, StaticJsStrings, StringBuf},
     symbol::JsSymbol,
     value::IntegerOrInfinity,
     vm::{CallFrame, CallFrameFlags, source_info::SourcePath},
@@ -774,6 +771,7 @@ impl Json {
             indent,
             gap,
             property_list,
+            held: 0,
         };
 
         // 12. Return ? SerializeJSONProperty(state, the empty String, wrapper).
@@ -878,7 +876,7 @@ impl Json {
 
         // 8. If Type(value) is String, return QuoteJSONString(value).
         if let Some(s) = value.as_string() {
-            return Ok(Some(Self::quote_json_string(&s)));
+            return Ok(Some(Self::quote_json_string(&s)?));
         }
 
         // 9. If Type(value) is Number, then
@@ -927,11 +925,11 @@ impl Json {
     ///  - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-quotejsonstring
-    fn quote_json_string(value: &JsString) -> JsString {
+    fn quote_json_string(value: &JsString) -> JsResult<JsString> {
         let mut buf = [0; 2];
         // 1. Let product be the String value consisting solely of the code unit 0x0022 (QUOTATION MARK).
-        let mut product = Vec::with_capacity(value.len() + 2);
-        product.push('"' as u16);
+        let mut product = StringBuf::with_capacity(value.len() + 2);
+        product.push('"' as u16)?;
 
         // 2. For each code point C of ! StringToCodePoints(value), do
         for code_point in value.code_points() {
@@ -940,13 +938,13 @@ impl Json {
                 // i. Set product to the string-concatenation of product and the
                 // escape sequence for C as specified in the "Escape Sequence"
                 // column of the corresponding row.
-                CodePoint::Unicode('\u{0008}') => product.extend_from_slice(utf16!(r"\b")),
-                CodePoint::Unicode('\u{0009}') => product.extend_from_slice(utf16!(r"\t")),
-                CodePoint::Unicode('\u{000A}') => product.extend_from_slice(utf16!(r"\n")),
-                CodePoint::Unicode('\u{000C}') => product.extend_from_slice(utf16!(r"\f")),
-                CodePoint::Unicode('\u{000D}') => product.extend_from_slice(utf16!(r"\r")),
-                CodePoint::Unicode('\u{0022}') => product.extend_from_slice(utf16!(r#"\""#)),
-                CodePoint::Unicode('\u{005C}') => product.extend_from_slice(utf16!(r"\\")),
+                CodePoint::Unicode('\u{0008}') => product.push_units(utf16!(r"\b"))?,
+                CodePoint::Unicode('\u{0009}') => product.push_units(utf16!(r"\t"))?,
+                CodePoint::Unicode('\u{000A}') => product.push_units(utf16!(r"\n"))?,
+                CodePoint::Unicode('\u{000C}') => product.push_units(utf16!(r"\f"))?,
+                CodePoint::Unicode('\u{000D}') => product.push_units(utf16!(r"\r"))?,
+                CodePoint::Unicode('\u{0022}') => product.push_units(utf16!(r#"\""#))?,
+                CodePoint::Unicode('\u{005C}') => product.push_units(utf16!(r"\\"))?,
                 // b. Else if C has a numeric value less than 0x0020 (SPACE), or
                 // if C has the same numeric value as a leading surrogate or
                 // trailing surrogate, then
@@ -956,38 +954,38 @@ impl Json {
                 //     and UnicodeEscape(unit).
                 CodePoint::Unicode(c) if c < '\u{0020}' => {
                     let val = c as u16;
-                    product.extend_from_slice(&[
+                    product.push_units(&[
                         '\\' as u16,
                         'u' as u16,
                         to_hex_digit(val >> 12),
                         to_hex_digit((val >> 8) & 0xF),
                         to_hex_digit((val >> 4) & 0xF),
                         to_hex_digit(val & 0xF),
-                    ]);
+                    ])?;
                 }
                 CodePoint::UnpairedSurrogate(surr) => {
-                    product.extend_from_slice(&[
+                    product.push_units(&[
                         '\\' as u16,
                         'u' as u16,
                         to_hex_digit(surr >> 12),
                         to_hex_digit((surr >> 8) & 0xF),
                         to_hex_digit((surr >> 4) & 0xF),
                         to_hex_digit(surr & 0xF),
-                    ]);
+                    ])?;
                 }
                 // c. Else,
                 CodePoint::Unicode(c) => {
                     // i. Set product to the string-concatenation of product and ! UTF16EncodeCodePoint(C).
-                    product.extend_from_slice(c.encode_utf16(&mut buf));
+                    product.push_units(c.encode_utf16(&mut buf))?;
                 }
             }
         }
 
         // 3. Set product to the string-concatenation of product and the code unit 0x0022 (QUOTATION MARK).
-        product.push('"' as u16);
+        product.push('"' as u16)?;
 
         // 4. Return product.
-        js_string!(&product[..])
+        Ok(product.build())
     }
 
     /// `25.5.2.4 SerializeJSONObject ( state, value )`
@@ -1012,7 +1010,7 @@ impl Json {
         let stepback = state.indent.clone();
 
         // 4. Set state.[[Indent]] to the string-concatenation of state.[[Indent]] and state.[[Gap]].
-        state.indent = js_string!(&state.indent, &state.gap);
+        state.indent = string::concat(&[state.indent.as_str(), state.gap.as_str()])?;
 
         // 5. If state.[[PropertyList]] is not undefined, then
         let k = if let Some(p) = &state.property_list {
@@ -1050,7 +1048,8 @@ impl Json {
         };
 
         // 7. Let partial be a new empty List.
-        let mut partial = Vec::with_capacity(k.len());
+        // What the List would hold is written into the final String at once.
+        let mut r#final = StringBuf::new();
 
         // 8. For each element P of K, do
         for p in &k {
@@ -1067,76 +1066,31 @@ impl Json {
 
             // b. If strP is not undefined, then
             if let Some(str_p) = str_p {
+                // What stands before this member: "{" or the separator.
+                state.separate(&mut r#final, '{')?;
+
                 // i. Let member be QuoteJSONString(P).
-                let mut member = Self::quote_json_string(p).iter().collect::<Vec<_>>();
+                state.append(&mut r#final, Self::quote_json_string(p)?.as_str())?;
 
                 // ii. Set member to the string-concatenation of member and ":".
-                member.push(':' as u16);
+                state.append(&mut r#final, js_str!(":"))?;
 
                 // iii. If state.[[Gap]] is not the empty String, then
                 if !state.gap.is_empty() {
                     // 1. Set member to the string-concatenation of member and the code unit 0x0020 (SPACE).
-                    member.push(' ' as u16);
+                    state.append(&mut r#final, js_str!(" "))?;
                 }
 
                 // iv. Set member to the string-concatenation of member and strP.
-                member.extend(str_p.iter());
-
                 // v. Append member to partial.
-                partial.push(member);
+                state.append(&mut r#final, str_p.as_str())?;
             }
         }
 
-        // 9. If partial is empty, then
-        let r#final = if partial.is_empty() {
-            // a. Let final be "{}".
-            js_string!("{}")
-        // 10. Else,
-        } else {
-            // a. If state.[[Gap]] is the empty String, then
-            if state.gap.is_empty() {
-                // i. Let properties be the String value formed by concatenating all the element Strings of partial
-                //    with each adjacent pair of Strings separated with the code unit 0x002C (COMMA).
-                //    A comma is not inserted either before the first String or after the last String.
-                // ii. Let final be the string-concatenation of "{", properties, and "}".
-                let separator = utf16!(",");
-                let result = once(utf16!("{"))
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Vec::as_slice),
-                        separator,
-                    ))
-                    .chain(once(utf16!("}")))
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            // b. Else,
-            } else {
-                // i. Let separator be the string-concatenation of the code unit 0x002C (COMMA),
-                //    the code unit 0x000A (LINE FEED), and state.[[Indent]].
-                let mut separator = utf16!(",\n").to_vec();
-                separator.extend(state.indent.iter());
-                // ii. Let properties be the String value formed by concatenating all the element Strings of partial
-                //     with each adjacent pair of Strings separated with separator.
-                //     The separator String is not inserted either before the first String or after the last String.
-                // iii. Let final be the string-concatenation of "{", the code
-                //      unit 0x000A (LINE FEED), state.[[Indent]], properties,
-                //      the code unit 0x000A (LINE FEED), stepback, and "}".
-                let indent_vec = state.indent.to_vec();
-                let stepback_vec = stepback.to_vec();
-                let result = [utf16!("{\n"), &indent_vec[..]]
-                    .into_iter()
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Vec::as_slice),
-                        &separator,
-                    ))
-                    .chain([utf16!("\n"), &stepback_vec[..], utf16!("}")])
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            }
-        };
+        // 9. If partial is empty, let final be "{}".
+        // 10. Else, let final be the elements of partial between "{" and "}", each on a line of
+        //     its own if state.[[Gap]] is not the empty String.
+        let r#final = state.close(r#final, &stepback, '{', '}')?;
 
         // 12. Set state.[[Indent]] to stepback.
         state.indent = stepback;
@@ -1171,7 +1125,7 @@ impl Json {
         let stepback = state.indent.clone();
 
         // 4. Set state.[[Indent]] to the string-concatenation of state.[[Indent]] and state.[[Gap]].
-        state.indent = js_string!(&state.indent, &state.gap);
+        state.indent = string::concat(&[state.indent.as_str(), state.gap.as_str()])?;
 
         // 6. Let len be ? LengthOfArrayLike(value).
         let len = match value.length_of_array_like(context) {
@@ -1184,8 +1138,8 @@ impl Json {
         };
 
         // 5. Let partial be a new empty List.
-        let mut partial =
-            Vec::with_capacity(len.min(crate::builtins::array::PREALLOCATED) as usize);
+        // What the List would hold is written into the final String at once.
+        let mut r#final = StringBuf::new();
 
         // 7. Let index be 0.
         let mut index = 0;
@@ -1204,68 +1158,27 @@ impl Json {
                 }
             };
 
+            // What stands before this element: "[" or the separator.
+            state.separate(&mut r#final, '[')?;
+
             // b. If strP is undefined, then
             if let Some(str_p) = str_p {
                 // i. Append strP to partial.
-                partial.push(Cow::Owned(str_p.iter().collect::<_>()));
+                state.append(&mut r#final, str_p.as_str())?;
             // c. Else,
             } else {
                 // i. Append "null" to partial.
-                partial.push(Cow::Borrowed(utf16!("null")));
+                state.append(&mut r#final, js_str!("null"))?;
             }
 
             // d. Set index to index + 1.
             index += 1;
         }
 
-        // 9. If partial is empty, then
-        let r#final = if partial.is_empty() {
-            // a. Let final be "[]".
-            js_string!("[]")
-        // 10. Else,
-        } else {
-            // a. If state.[[Gap]] is the empty String, then
-            if state.gap.is_empty() {
-                // i. Let properties be the String value formed by concatenating all the element Strings of partial
-                //    with each adjacent pair of Strings separated with the code unit 0x002C (COMMA).
-                //    A comma is not inserted either before the first String or after the last String.
-                // ii. Let final be the string-concatenation of "[", properties, and "]".
-                let separator = utf16!(",");
-                let result = once(utf16!("["))
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Cow::as_ref),
-                        separator,
-                    ))
-                    .chain(once(utf16!("]")))
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            // b. Else,
-            } else {
-                // i. Let separator be the string-concatenation of the code unit 0x002C (COMMA),
-                //    the code unit 0x000A (LINE FEED), and state.[[Indent]].
-                let mut separator = utf16!(",\n").to_vec();
-                separator.extend(state.indent.iter());
-                // ii. Let properties be the String value formed by concatenating all the element Strings of partial
-                //     with each adjacent pair of Strings separated with separator.
-                //     The separator String is not inserted either before the first String or after the last String.
-                // iii. Let final be the string-concatenation of "[", the code unit 0x000A (LINE FEED), state.[[Indent]], properties, the code unit 0x000A (LINE FEED), stepback, and "]".
-                let indent_vec = state.indent.to_vec();
-                let stepback_vec = stepback.to_vec();
-                let result = [utf16!("[\n"), &indent_vec[..]]
-                    .into_iter()
-                    .chain(Itertools::intersperse(
-                        partial.iter().map(Cow::as_ref),
-                        &separator,
-                    ))
-                    .chain([utf16!("\n"), &stepback_vec[..], utf16!("]")])
-                    .flatten()
-                    .copied()
-                    .collect::<Vec<_>>();
-                js_string!(&result[..])
-            }
-        };
+        // 9. If partial is empty, let final be "[]".
+        // 10. Else, let final be the elements of partial between "[" and "]", each on a line of
+        //     its own if state.[[Gap]] is not the empty String.
+        let r#final = state.close(r#final, &stepback, '[', ']')?;
 
         // 12. Set state.[[Indent]] to stepback.
         state.indent = stepback;
@@ -1285,4 +1198,49 @@ struct StateRecord {
     indent: JsString,
     gap: JsString,
     property_list: Option<Vec<JsString>>,
+    /// The code units in the Strings of the objects and arrays that are being
+    /// written. All of them end up in the result, so their sum has its limit.
+    held: usize,
+}
+
+impl StateRecord {
+    /// Appends to the String of an object or array that is being written.
+    fn append(&mut self, to: &mut StringBuf, text: JsStr<'_>) -> JsResult<()> {
+        string::check_len(self.held.saturating_add(text.len()))?;
+        to.push_str(text)?;
+        self.held += text.len();
+        Ok(())
+    }
+
+    /// Appends what stands before a member: the opening bracket before the
+    /// first one, else a comma; with a gap also a new line and the indent.
+    fn separate(&mut self, to: &mut StringBuf, open: char) -> JsResult<()> {
+        let mark = [if to.len() == 0 { open as u8 } else { b',' }];
+        self.append(to, JsStr::latin1(&mark))?;
+        if !self.gap.is_empty() {
+            self.append(to, js_str!("\n"))?;
+            let indent = self.indent.clone();
+            self.append(to, indent.as_str())?;
+        }
+        Ok(())
+    }
+
+    /// Ends the String of an object or array, and no longer counts it as held.
+    fn close(
+        &mut self,
+        mut text: StringBuf,
+        stepback: &JsString,
+        open: char,
+        close: char,
+    ) -> JsResult<JsString> {
+        if text.len() == 0 {
+            self.append(&mut text, JsStr::latin1(&[open as u8]))?;
+        } else if !self.gap.is_empty() {
+            self.append(&mut text, js_str!("\n"))?;
+            self.append(&mut text, stepback.as_str())?;
+        }
+        self.append(&mut text, JsStr::latin1(&[close as u8]))?;
+        self.held -= text.len();
+        Ok(text.build())
+    }
 }

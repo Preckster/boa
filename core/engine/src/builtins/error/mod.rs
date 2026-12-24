@@ -418,7 +418,7 @@ impl Error {
 
         // 9. Return the string-concatenation of name, the code unit 0x003A (COLON),
         // the code unit 0x0020 (SPACE), and msg.
-        Ok(js_string!(&name, js_str!(": "), &msg).into())
+        Ok(crate::string::concat(&[name.as_str(), js_str!(": "), msg.as_str()])?.into())
     }
 
     /// [`Error.isError`][spec].

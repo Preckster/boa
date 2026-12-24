@@ -1354,7 +1354,7 @@ impl JsNativeError {
 
         o.create_non_enumerable_data_property_or_throw(
             js_string!("message"),
-            js_string!(message.as_ref()),
+            js_string!(crate::string::cut(message.as_ref())),
             context,
         );
 

@@ -26,7 +26,7 @@ use crate::{
     js_string,
     object::{JsFunction, JsObject},
     realm::Realm,
-    string::{CodePoint, StaticJsStrings},
+    string::{CodePoint, StaticJsStrings, StringBuf},
 };
 
 /// Intrinsics for the [`URI Handling Functions`][spec].
@@ -297,7 +297,7 @@ where
     let str_len = string.len();
 
     // 2. Let R be the empty String.
-    let mut r = Vec::with_capacity(str_len);
+    let mut r = StringBuf::with_capacity(str_len);
 
     // 3. Let k be 0.
     let mut k = 0;
@@ -305,7 +305,7 @@ where
     loop {
         // a. If k = strLen, return R.
         if k == str_len {
-            return Ok(js_string!(&r[..]));
+            return Ok(r.build());
         }
 
         // b. Let C be the code unit at index k within string.
@@ -317,7 +317,7 @@ where
             k += 1;
 
             // ii. Set R to the string-concatenation of R and C.
-            r.push(c);
+            r.push(c)?;
         } else {
             // d. Else,
             // i. Let cp be CodePointAt(string, k).
@@ -346,7 +346,7 @@ where
                 //    "%"
                 //    the String representation of octet, formatted as a two-digit uppercase
                 //    hexadecimal number, padded to the left with a zero if necessary
-                r.extend(format!("%{octet:0>2X}").encode_utf16());
+                r.push_text(&format!("%{octet:0>2X}"))?;
             }
         }
     }
