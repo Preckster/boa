@@ -436,8 +436,6 @@ impl BuiltInFunctionObject {
             new_target.clone()
         };
 
-        let strict = context.is_strict();
-
         let default = if r#async && generator {
             // 5. Else,
             //     a. Assert: kind is async-generator.
@@ -704,6 +702,9 @@ impl BuiltInFunctionObject {
             false,
             Span::new(function_span_start, function_span_end),
         );
+        // The code is strict only if its body says so, whatever the caller and the context are:
+        // the compiler goes by the body, and the analysis has to see the same.
+        let strict = function.body().strict();
         if let Err(reason) =
             function.analyze_scope(strict, context.realm().scope(), context.interner())
         {
@@ -1104,10 +1105,11 @@ pub(crate) fn function_call(
     #[cfg(feature = "native-backtrace")]
     {
         let native_source_info = context.native_source_info();
+        let frames = context.vm.frames.len();
         context
             .vm
             .shadow_stack
-            .patch_last_native(native_source_info);
+            .patch_last_native(frames, native_source_info);
     }
 
     context.vm.push_frame(frame);
@@ -1263,10 +1265,11 @@ fn function_construct(
     #[cfg(feature = "native-backtrace")]
     {
         let native_source_info = context.native_source_info();
+        let frames = context.vm.frames.len();
         context
             .vm
             .shadow_stack
-            .patch_last_native(native_source_info);
+            .patch_last_native(frames, native_source_info);
     }
 
     context.vm.push_frame(frame);

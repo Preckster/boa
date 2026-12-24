@@ -772,6 +772,44 @@ impl AsyncGenerator {
 /// what it calls, such as a getter of `then`, is checked as always.
 fn settle(function: &JsFunction, value: JsValue, context: &mut Context) -> JsResult<()> {
     context.vm.next_native_call_unchecked = true;
-    function.call(&JsValue::undefined(), &[value], context)?;
+    let result = function.call(&JsValue::undefined(), &[value], context);
+    // A call that is refused before it reaches the function leaves the permission to the next one.
+    context.vm.next_native_call_unchecked = false;
+    result?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::settle;
+    use crate::{
+        Context, JsResult, JsValue, NativeFunction, js_string, object::FunctionObjectBuilder,
+    };
+
+    /// Runs `f` where the check of the stack refuses one level more.
+    fn at_the_limit_of_the_stack(f: &mut dyn FnMut()) {
+        if boa_ast::stack::guard(|| at_the_limit_of_the_stack(f)).is_none() {
+            f();
+        }
+    }
+
+    #[test]
+    fn a_refused_settling_leaves_no_call_unchecked() {
+        let context = &mut Context::default();
+        let function = FunctionObjectBuilder::new(
+            context.realm(),
+            NativeFunction::from_copy_closure(|_, _, _| -> JsResult<JsValue> {
+                Ok(JsValue::undefined())
+            }),
+        )
+        .name(js_string!("resolve"))
+        .build();
+        let mut ran = false;
+        at_the_limit_of_the_stack(&mut || {
+            assert!(settle(&function, JsValue::undefined(), context).is_err());
+            ran = true;
+        });
+        assert!(ran);
+        assert!(!context.vm.next_native_call_unchecked);
+    }
 }
