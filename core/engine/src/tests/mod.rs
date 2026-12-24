@@ -23,6 +23,7 @@ mod promise;
 mod prototype_caches;
 mod random_programs;
 mod shadowed_const;
+mod shape_attributes;
 mod simple_opcodes;
 mod spread;
 mod stack_height;

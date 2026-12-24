@@ -4,11 +4,10 @@ pub(crate) mod template;
 #[cfg(test)]
 mod tests;
 
-use std::{collections::hash_map::RandomState, hash::Hash};
+use std::hash::Hash;
 
 use bitflags::bitflags;
 use boa_gc::{Finalize, Gc, Trace, WeakGc, empty_trace};
-use indexmap::IndexMap;
 
 use crate::{JsObject, object::JsPrototype, property::PropertyKey};
 
@@ -297,25 +296,7 @@ impl SharedShape {
             };
         }
 
-        // Rollback before the property has added.
-        let (mut base, prototype, transitions) = self.rollback_before(&key.property_key);
-
-        // Apply prototype transition, if it was found.
-        if let Some(prototype) = prototype {
-            base = base.change_prototype_transition(prototype);
-        }
-
-        // Apply this property.
-        base = base.insert_property_transition(key);
-
-        // Apply previous properties.
-        for (property_key, attributes) in transitions.into_iter().rev() {
-            let transition = TransitionKey {
-                property_key,
-                attributes,
-            };
-            base = base.insert_property_transition(transition);
-        }
+        let base = self.rebuild(&key.property_key, Some(key.attributes));
 
         // Determine action to be performed on the storage.
         let action = if slot.attributes.is_accessor_descriptor() {
@@ -334,15 +315,9 @@ impl SharedShape {
 
     /// Rollback to shape before the insertion of the [`PropertyKey`] that is provided.
     ///
-    /// This returns the shape before the insertion, if it sees a prototype transition it will return the latest one,
-    /// ignoring any others, [`None`] otherwise. It also will return the property transitions ordered from
-    /// latest to oldest that it sees.
-    ///
-    /// NOTE: In the transitions it does not include the property that we are rolling back.
-    ///
-    /// NOTE: The prototype transitions if it sees a property insert and then later an attribute change it will condense
-    /// into one property insert transition with the new attribute in the change attribute transition,
-    /// in the same place that the property was inserted initially.
+    /// Returns the shape before the insertion and, if it sees a prototype transition on the way,
+    /// the latest prototype. The returned shape has the properties that were inserted before
+    /// `key`, with the attributes that they had then: a later change of attributes is not in it.
     //
     // For example with the following chain:
     //
@@ -354,19 +329,9 @@ impl SharedShape {
     //        INSERT(x)             INSERT(y)                INSERT(z)
     // { }  ------------>  { x }  ------------>  { x, y }  ------------>  { x, y, z }
     //                       ^
-    //                       \--- base (with array of transitions to be performed: INSERT(z),
-    //                                                 and protortype: None )
-    fn rollback_before(
-        &self,
-        key: &PropertyKey,
-    ) -> (
-        Self,
-        Option<JsPrototype>,
-        IndexMap<PropertyKey, SlotAttributes>,
-    ) {
+    //                       \--- base
+    fn rollback_before(&self, key: &PropertyKey) -> (Self, Option<JsPrototype>) {
         let mut prototype = None;
-        let mut transitions: IndexMap<PropertyKey, SlotAttributes, RandomState> =
-            IndexMap::default();
 
         let mut current = Some(self);
         let base = loop {
@@ -379,57 +344,67 @@ impl SharedShape {
                 if prototype.is_none() {
                     prototype = Some(current_shape.prototype().clone());
                 }
-
-                // Skip when it is a prototype transition.
-                current = current_shape.previous();
-                continue;
-            }
-
-            let (current_property_key, slot) = current_shape.property();
-
-            if current_shape.flags().is_insert_transition_type() && &current_property_key == key {
-                let base = if let Some(base) = current_shape.previous() {
-                    base.clone()
-                } else {
-                    // It's the root, because it doesn't have previous.
-                    current_shape.clone()
-                };
-                break base;
-            }
-
-            // Do not add property that we are trying to delete.
-            // this can happen if a configure was called after inserting it into the shape
-            if &current_property_key != key {
-                // Only take the latest changes to a property. To try to build a smaller tree.
-                transitions
-                    .entry(current_property_key)
-                    .or_insert(slot.attributes);
+            } else if current_shape.flags().is_insert_transition_type()
+                && &current_shape.property().0 == key
+            {
+                // Only an insert transition adds the last property of its shape: a change of
+                // attributes can be of any property.
+                break current_shape.previous().unwrap_or(current_shape).clone();
             }
 
             current = current_shape.previous();
         };
 
-        (base, prototype, transitions)
+        (base, prototype)
     }
 
-    /// Remove a property from [`SharedShape`], returning the new [`SharedShape`].
-    pub(crate) fn remove_property_transition(&self, key: &PropertyKey) -> Self {
-        let (mut base, prototype, transitions) = self.rollback_before(key);
+    /// Build the shape again from before the insertion of `key`: with `attributes` for `key`,
+    /// or without it if they are [`None`]. All else stays as it is in this shape.
+    fn rebuild(&self, key: &PropertyKey, attributes: Option<SlotAttributes>) -> Self {
+        let (mut base, prototype) = self.rollback_before(key);
 
         // Apply prototype transition, if it was found.
         if let Some(prototype) = prototype {
             base = base.change_prototype_transition(prototype);
         }
 
-        for (property_key, attributes) in transitions.into_iter().rev() {
+        // This shape's table has the properties in the order of their insertion, with the
+        // attributes that they have now. Copied, because a transition may write to the table.
+        let properties = self.property_table().inner().borrow().keys
+            [..self.property_count() as usize]
+            .to_vec();
+
+        for (property_key, slot) in properties {
+            let is_key = &property_key == key;
+            let attributes = if is_key {
+                let Some(attributes) = attributes else {
+                    continue;
+                };
+                attributes
+            } else {
+                slot.attributes
+            };
             let transition = TransitionKey {
                 property_key,
                 attributes,
             };
-            base = base.insert_property_transition(transition);
+            base = match base.lookup(&transition.property_key) {
+                None => base.insert_property_transition(transition),
+                // Inserted before `key`. A change between data and accessor builds the chain
+                // again, so what changed since is only an attribute that keeps the width.
+                Some(old) if old.attributes != attributes => {
+                    base.change_attributes_transition(transition).shape
+                }
+                Some(_) => base,
+            };
         }
 
         base
+    }
+
+    /// Remove a property from [`SharedShape`], returning the new [`SharedShape`].
+    pub(crate) fn remove_property_transition(&self, key: &PropertyKey) -> Self {
+        self.rebuild(key, None)
     }
 
     /// Do a property lookup, returns [`None`] if property not found.
