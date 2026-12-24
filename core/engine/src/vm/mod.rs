@@ -146,6 +146,16 @@ impl Stack {
         self.stack[frame.rp as usize + index] = value;
     }
 
+    /// The number of values on the stack.
+    pub(crate) fn height(&self) -> usize {
+        self.stack.len()
+    }
+
+    /// Drops the values above the given height.
+    pub(crate) fn truncate(&mut self, height: usize) {
+        self.stack.truncate(height);
+    }
+
     /// Truncate the stack to the given frame.
     pub(crate) fn truncate_to_frame(&mut self, frame: &CallFrame) {
         self.stack.truncate(frame.frame_pointer());
@@ -655,6 +665,10 @@ impl Vm {
 
         let catch_address = handler.handler();
         let environment_sp = frame.env_fp + handler.environment_count;
+        // No handler returns into an expression, so nothing above the registers is used again: the
+        // values of a call that was not made are dropped. A `try` statement begins with none. The
+        // handler of an array pattern can begin inside of a call, but it always throws on.
+        let stack_height = frame.rp + frame.code_block().register_count;
 
         // Go to handler location.
         frame.pc = u32::from(catch_address);
@@ -662,6 +676,7 @@ impl Vm {
         self.frame_mut()
             .environments
             .truncate(environment_sp as usize);
+        self.stack.truncate(stack_height as usize);
 
         true
     }
@@ -939,9 +954,8 @@ impl Context {
             let pc = self.vm.frame().pc;
             let exit_early = self.vm.frame().exit_early();
 
+            // This also drops the values of the frames that the exception passed through.
             if self.vm.handle_exception_at(pc) {
-                // The frames that the exception passed through are gone, and so are their values.
-                self.vm.stack.truncate_to_frame(&frame);
                 return ControlFlow::Continue(());
             }
 

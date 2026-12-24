@@ -21,6 +21,7 @@ mod own_write;
 mod promise;
 mod random_programs;
 mod spread;
+mod stack_height;
 mod to_string;
 
 use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};

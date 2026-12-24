@@ -37,7 +37,7 @@ pub use variable::*;
 /// See the [module level documentation][self] for more information.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Declaration {
     /// See [`FunctionDeclaration`]
     FunctionDeclaration(FunctionDeclaration),
@@ -56,6 +56,20 @@ pub enum Declaration {
 
     /// See [`LexicalDeclaration`]
     Lexical(LexicalDeclaration),
+}
+
+// Written out, not derived: nested functions and classes are copied by recursion on their depth.
+impl Clone for Declaration {
+    fn clone(&self) -> Self {
+        crate::stack::with_room(|| match self {
+            Self::FunctionDeclaration(node) => Self::FunctionDeclaration(node.clone()),
+            Self::GeneratorDeclaration(node) => Self::GeneratorDeclaration(node.clone()),
+            Self::AsyncFunctionDeclaration(node) => Self::AsyncFunctionDeclaration(node.clone()),
+            Self::AsyncGeneratorDeclaration(node) => Self::AsyncGeneratorDeclaration(node.clone()),
+            Self::ClassDeclaration(node) => Self::ClassDeclaration(node.clone()),
+            Self::Lexical(node) => Self::Lexical(node.clone()),
+        })
+    }
 }
 
 impl ToIndentedString for Declaration {
@@ -80,21 +94,21 @@ impl VisitWith for Declaration {
     where
         V: Visitor<'a>,
     {
-        match self {
+        crate::stack::with_room(|| match self {
             Self::FunctionDeclaration(f) => visitor.visit_function_declaration(f),
             Self::GeneratorDeclaration(g) => visitor.visit_generator_declaration(g),
             Self::AsyncFunctionDeclaration(af) => visitor.visit_async_function_declaration(af),
             Self::AsyncGeneratorDeclaration(ag) => visitor.visit_async_generator_declaration(ag),
             Self::ClassDeclaration(c) => visitor.visit_class_declaration(c),
             Self::Lexical(ld) => visitor.visit_lexical_declaration(ld),
-        }
+        })
     }
 
     fn visit_with_mut<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
     where
         V: VisitorMut<'a>,
     {
-        match self {
+        crate::stack::with_room(|| match self {
             Self::FunctionDeclaration(f) => visitor.visit_function_declaration_mut(f),
             Self::GeneratorDeclaration(g) => visitor.visit_generator_declaration_mut(g),
             Self::AsyncFunctionDeclaration(af) => visitor.visit_async_function_declaration_mut(af),
@@ -103,7 +117,7 @@ impl VisitWith for Declaration {
             }
             Self::ClassDeclaration(c) => visitor.visit_class_declaration_mut(c),
             Self::Lexical(ld) => visitor.visit_lexical_declaration_mut(ld),
-        }
+        })
     }
 }
 

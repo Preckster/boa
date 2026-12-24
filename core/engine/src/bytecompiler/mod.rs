@@ -2431,7 +2431,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     /// Compile a [`Declaration`].
     #[allow(unused_variables)]
     pub fn compile_decl(&mut self, decl: &Declaration, block: bool) {
-        match decl {
+        boa_ast::stack::with_room(|| match decl {
             #[cfg(feature = "annex-b")]
             Declaration::FunctionDeclaration(function) if block => {
                 let name = function.name();
@@ -2461,7 +2461,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             Declaration::ClassDeclaration(class) => self.compile_class(class.as_ref().into(), None),
             Declaration::Lexical(lexical) => self.compile_lexical_decl(lexical),
             _ => {}
-        }
+        });
     }
 
     /// Compiles a function AST Node into bytecode, and returns its index into
