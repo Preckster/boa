@@ -620,8 +620,8 @@ impl Context {
             match self.environment_expect(index) {
                 EnvironmentRef::Declarative(env) => {
                     if env.poisoned() || deleted_binding {
-                        if let Some(env) = env.kind().as_function()
-                            && let Some(b) = env.compile().get_binding(locator.name())
+                        if let Some(function) = env.kind().as_function()
+                            && let Some(b) = function.compile().get_binding(locator.name())
                         {
                             if env.is_deleted_binding(b.binding_index()) {
                                 continue;
@@ -780,8 +780,8 @@ impl Context {
             match self.environment_expect(index) {
                 EnvironmentRef::Declarative(env) => {
                     if env.poisoned() {
-                        if let Some(env) = env.kind().as_function()
-                            && env
+                        if let Some(function) = env.kind().as_function()
+                            && function
                                 .compile()
                                 .get_binding(locator.name())
                                 .is_some_and(|b| !env.is_deleted_binding(b.binding_index()))
