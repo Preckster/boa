@@ -391,6 +391,7 @@ impl String {
         let mut next_index = 0;
         // 8. Repeat,
         loop {
+            context.check_interrupt_every(next_index)?;
             // a. Let nextKey be ! ToString(𝔽(nextIndex)).
             let next_key = next_index;
 

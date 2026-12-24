@@ -678,8 +678,10 @@ impl Context {
     /// soon, with [`RuntimeLimitError::Interrupted`]: no `catch` and no `finally` runs. The
     /// context stays usable.
     ///
-    /// The engine never clears the flag. While it is set, every call and every loop of a script
-    /// ends the same way, so the host clears it when it wants to run script again.
+    /// The engine never clears the flag. While it is set, every call of a function of a script and
+    /// every loop ends the same way, so the host clears it when it wants to run script again.
+    /// It may do so only after the script has returned: a search that was already stopped would
+    /// otherwise be taken for one that found nothing, and the script would go on.
     #[inline]
     #[must_use]
     pub fn interrupt_flag(&self) -> Arc<AtomicBool> {

@@ -12,7 +12,7 @@ use std::{
 };
 
 use boa_engine::{
-    Context, JsError, JsResult, JsValue, NativeFunction, Source, error::EngineError,
+    Context, JsError, JsResult, JsValue, Module, NativeFunction, Source, error::EngineError,
     error::RuntimeLimitError, js_string,
 };
 
@@ -263,4 +263,129 @@ fn modules_and_jobs() {
     let error = context.run_jobs().expect_err("stopped");
     assert!(interrupted(&error), "{error}");
     context.interrupt_flag().store(false, Ordering::SeqCst);
+}
+
+/// The flag is set while the script runs `stop()`; the error reaches the host, from the script or
+/// from its jobs, nothing panics and the context goes on.
+#[test]
+fn async_functions_and_generators() {
+    for script in [
+        "(async function* () { stop(); for (;;) {} })().next()",
+        "var g = (async function* () { await 0; stop(); for (;;) {} })(); g.next(); g.next()",
+        "(async () => { await 0; stop(); for (;;) {} })()",
+    ] {
+        let mut context = with_stop("var ran = '';");
+        let error = run(&mut context, script)
+            .and_then(|_| context.run_jobs().map(|()| JsValue::undefined()))
+            .expect_err(script);
+        assert!(interrupted(&error), "{script}: {error}");
+        context.interrupt_flag().store(false, Ordering::SeqCst);
+        run(&mut context, "if (typeof g === 'object') g.next().then(r => ran += r.done)")
+            .expect(script);
+        context.run_jobs().expect(script);
+        let ran = run(&mut context, "typeof g === 'object' ? ran : 'true'").expect(script);
+        assert_eq!(
+            ran.to_string(&mut context).expect("a string"),
+            "true",
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn modules() {
+    for source in [
+        "stop(); for (;;) {} await 0;",
+        "await 0; stop(); for (;;) {}",
+    ] {
+        let mut context = with_stop("");
+        let module = Module::parse(Source::from_bytes(source), None, &mut context).expect("parses");
+        let _promise = module.load_link_evaluate(&mut context);
+        let error = context.run_jobs().expect_err(source);
+        assert!(interrupted(&error), "{source}: {error}");
+        context.interrupt_flag().store(false, Ordering::SeqCst);
+        run(&mut context, "for (let i = 0; i < 10; i++) {}").expect("runs");
+    }
+}
+
+#[test]
+fn an_import_that_waits() {
+    let mut context = Context::default();
+    run(&mut context, "import('nothing').catch(() => {})").expect("runs");
+    context.interrupt_flag().store(true, Ordering::SeqCst);
+    // Refused by the loader: nothing of a script runs, so there may be no error at all.
+    if let Err(error) = context.run_jobs() {
+        assert!(interrupted(&error), "{error}");
+    }
+}
+
+/// Loops in Rust whose calls all go to native functions.
+#[test]
+fn loops_over_native_functions() {
+    stops(
+        "var endless = { [Symbol.iterator]() { return { next: Object.bind(null, null) } } };",
+        "new Set(endless)",
+    );
+}
+
+/// Entries that a native callback adds without end: it asks to stop at the hundredth.
+#[test]
+fn for_each_with_a_native_callback() {
+    fn grow(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        let next = args[1].to_number(context)? + 1.0;
+        if next >= 100.0 {
+            context.interrupt_flag().store(true, Ordering::SeqCst);
+        }
+        let collection = args[2].as_object().expect("a collection");
+        let name = if collection.has_property(js_string!("add"), context)? {
+            js_string!("add")
+        } else {
+            js_string!("set")
+        };
+        let add = collection.get(name, context)?;
+        add.as_callable()
+            .expect("a method")
+            .call(&args[2], &[next.into(), next.into()], context)
+    }
+    for script in [
+        "new Set([0]).forEach(grow)",
+        "new Map([[0, 0]]).forEach(grow)",
+    ] {
+        let mut context = Context::default();
+        context
+            .register_global_callable(js_string!("grow"), 3, NativeFunction::from_fn_ptr(grow))
+            .expect("registers");
+        let error = run(&mut context, script).expect_err(script);
+        assert!(interrupted(&error), "{script}: {error}");
+    }
+}
+
+#[test]
+fn a_stopped_match_does_not_try_the_next_start() {
+    // Each start position reads the rest of the text: all of them take minutes.
+    stops("var a = 'a'.repeat(3000000);", "/a*b/.test(a)");
+}
+
+#[test]
+fn more_loops_over_a_length() {
+    stops(
+        "var sparse = []; sparse.length = 2 ** 32 - 1;",
+        "JSON.stringify({}, sparse)",
+    );
+    stops("", "String.raw({ raw: { length: 2 ** 53 - 1 } })");
+    stops(
+        "var r = /a/g, done; r.exec = () => done ? null : (done = true, { length: 2 ** 32, index: 0, 0: 'a' });",
+        "done = false; 'a'.replace(r, '')",
+    );
+    stops(
+        "var splitter = { lastIndex: 0, exec() { this.lastIndex = 1; return { length: 2 ** 32 } } };
+         var rx = { flags: '', constructor: { [Symbol.species]: function () { return splitter } } };",
+        "RegExp.prototype[Symbol.split].call(rx, 'ab')",
+    );
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn locales_of_a_huge_length() {
+    stops("", "Intl.getCanonicalLocales({ length: 2 ** 53 - 1 })");
 }

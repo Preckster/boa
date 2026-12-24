@@ -447,6 +447,9 @@ impl Set {
 
         // 7. Repeat, while index < numEntries,
         while index < obj.borrow().data().full_len() {
+            // The callback may be a native function that adds entries without end.
+            context.check_interrupt()?;
+
             // a. Let e be entries[index].
             let e = obj.borrow().data().get_index(index).cloned();
 

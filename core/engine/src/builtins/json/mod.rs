@@ -663,6 +663,7 @@ impl Json {
 
                     // 4. Repeat, while k < len,
                     while k < len {
+                        context.check_interrupt_every(k)?;
                         // a. Let prop be ! ToString(𝔽(k)).
                         // b. Let v be ? Get(replacer, prop).
                         let v = replacer_obj.get(k, context)?;

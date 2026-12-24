@@ -17,6 +17,9 @@ option. `LICENSE-UNLICENSE` and `LICENSE-MIT` are exactly as in Boa. Boa's
 authors keep the credit for their work; the history of Boa up to the tag
 `v0.22` is in this repository as it was.
 
+`vendor/regress` is a copy of `regress` 0.12.0, under the MIT licence or the
+Apache licence 2.0; its licence files are in that folder.
+
 The browser in `Preckster/project-sisu` uses and passes on this code under the
 MIT licence. Our own changes in this repository are offered under both of
 Boa's licences, like the rest.

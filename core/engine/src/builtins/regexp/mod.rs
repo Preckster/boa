@@ -1769,6 +1769,7 @@ impl RegExp {
             // h. Let n be 1.
             // i. Repeat, while n ≤ nCaptures,
             for n in 1..=n_captures {
+                context.check_interrupt_every(n as u64)?;
                 // i. Let capN be ? Get(result, ! ToString(𝔽(n))).
                 let mut cap_n = result.get(n, context)?;
 
@@ -2061,6 +2062,7 @@ impl RegExp {
                     // 8. Let i be 1.
                     // 9. Repeat, while i ≤ numberOfCaptures,
                     for i in 1..=number_of_captures {
+                        context.check_interrupt_every(i as u64)?;
                         // a. Let nextCapture be ? Get(z, ! ToString(𝔽(i))).
                         let next_capture = result.get(i, context)?;
 
