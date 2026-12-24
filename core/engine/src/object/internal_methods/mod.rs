@@ -9,13 +9,14 @@ use std::ops::{Deref, DerefMut};
 
 use super::{
     JsPrototype, PROTOTYPE,
+    property_map::PropertyRead,
     shape::slot::{Slot, SlotAttributes},
 };
 use crate::{
     Context, JsNativeError, JsResult,
     context::intrinsics::{StandardConstructor, StandardConstructors},
     object::JsObject,
-    property::{DescriptorKind, PropertyDescriptor, PropertyKey},
+    property::{PropertyDescriptor, PropertyKey},
     value::JsValue,
     vm::source_info::NativeSourceInfo,
 };
@@ -727,6 +728,22 @@ pub(crate) fn ordinary_has_property(
     }
 }
 
+/// `O.[[GetOwnProperty]](P)` for a read, which needs only the value or the getter of the property.
+///
+/// OPTIMIZATION: Where the method is the ordinary one, no descriptor is made.
+fn read_own_property(
+    obj: &JsObject,
+    key: &PropertyKey,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<Option<PropertyRead>> {
+    if obj.vtable().__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
+    {
+        return Ok(obj.borrow().properties.read_with_slot(key, context.slot()));
+    }
+    let desc = obj.__get_own_property__(key, context)?;
+    Ok(desc.as_ref().map(PropertyRead::from))
+}
+
 /// Abstract operation `OrdinaryGet`.
 ///
 /// More information:
@@ -741,7 +758,7 @@ pub(crate) fn ordinary_get(
 ) -> JsResult<JsValue> {
     // 1. Assert: IsPropertyKey(P) is true.
     // 2. Let desc be ? O.[[GetOwnProperty]](P).
-    let mut desc = obj.__get_own_property__(key, context)?;
+    let mut desc = read_own_property(obj, key, context)?;
 
     // 3. If desc is undefined, then
     if desc.is_none() {
@@ -762,26 +779,25 @@ pub(crate) fn ordinary_get(
             if obj.vtable().__get__ as usize != ordinary_get as *const () as usize {
                 return crate::recursion::guard(|| obj.__get__(key, receiver, context));
             }
-            desc = obj.__get_own_property__(key, context)?;
+            desc = read_own_property(&obj, key, context)?;
             if desc.is_none() {
                 parent = obj.__get_prototype_of__(context)?;
             }
         }
     }
 
-    match desc.as_ref().map(PropertyDescriptor::kind) {
+    match desc {
         // 4. If IsDataDescriptor(desc) is true, return desc.[[Value]].
-        Some(DescriptorKind::Data {
-            value: Some(value), ..
-        }) => Ok(value.clone()),
+        // 7. If getter is undefined, return undefined.
+        Some(PropertyRead::Value(value)) => Ok(value),
         // 5. Assert: IsAccessorDescriptor(desc) is true.
         // 6. Let getter be desc.[[Get]].
-        Some(DescriptorKind::Accessor { get: Some(get), .. }) if !get.is_undefined() => {
+        Some(PropertyRead::Getter(get)) => {
             // 8. Return ? Call(getter, Receiver).
-            get.call(&context.accessor_receiver(get, receiver), &[], context)
+            get.call(&context.accessor_receiver(&get, receiver), &[], context)
         }
-        // 7. If getter is undefined, return undefined.
-        _ => Ok(JsValue::undefined()),
+        // The loop ends only with a property.
+        None => Ok(JsValue::undefined()),
     }
 }
 
@@ -803,7 +819,7 @@ pub(crate) fn ordinary_try_get(
 ) -> JsResult<Option<JsValue>> {
     // 1. Assert: IsPropertyKey(P) is true.
     // 2. Let desc be ? O.[[GetOwnProperty]](P).
-    let mut desc = obj.__get_own_property__(key, context)?;
+    let mut desc = read_own_property(obj, key, context)?;
 
     // 3. If desc is undefined, then
     if desc.is_none() {
@@ -824,27 +840,26 @@ pub(crate) fn ordinary_try_get(
             if obj.vtable().__try_get__ as usize != ordinary_try_get as *const () as usize {
                 return crate::recursion::guard(|| obj.__try_get__(key, receiver, context));
             }
-            desc = obj.__get_own_property__(key, context)?;
+            desc = read_own_property(&obj, key, context)?;
             if desc.is_none() {
                 parent = obj.__get_prototype_of__(context)?;
             }
         }
     }
 
-    match desc.as_ref().map(PropertyDescriptor::kind) {
+    match desc {
         // 4. If IsDataDescriptor(desc) is true, return desc.[[Value]].
-        Some(DescriptorKind::Data {
-            value: Some(value), ..
-        }) => Ok(Some(value.clone())),
+        // 7. If getter is undefined, return undefined.
+        Some(PropertyRead::Value(value)) => Ok(Some(value)),
         // 5. Assert: IsAccessorDescriptor(desc) is true.
         // 6. Let getter be desc.[[Get]].
-        Some(DescriptorKind::Accessor { get: Some(get), .. }) if !get.is_undefined() => {
+        Some(PropertyRead::Getter(get)) => {
             // 8. Return ? Call(getter, Receiver).
-            let receiver = context.accessor_receiver(get, receiver);
+            let receiver = context.accessor_receiver(&get, receiver);
             get.call(&receiver, &[], context).map(Some)
         }
-        // 7. If getter is undefined, return undefined.
-        _ => Ok(Some(JsValue::undefined())),
+        // The loop ends only with a property.
+        None => Ok(None),
     }
 }
 
@@ -855,6 +870,45 @@ fn has_ordinary_properties(obj: &JsObject) -> bool {
     methods.__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
         && methods.__define_own_property__ as usize
             == ordinary_define_own_property as *const () as usize
+}
+
+/// Whether a write to `obj` can add the property `key` to it at once: the object can get new properties, neither
+/// it nor an object of its chain of prototypes has the property, and all of them look it up in the ordinary way.
+/// Then no script runs and `[[DefineOwnProperty]]` has nothing to refuse.
+fn can_add_at_once(obj: &JsObject, key: &PropertyKey) -> bool {
+    let methods = obj.vtable();
+    if !(has_ordinary_properties(obj) || obj.is_array())
+        || methods.__is_extensible__ as usize != ordinary_is_extensible as *const () as usize
+        || methods.__get_prototype_of__ as usize != ordinary_get_prototype_of as *const () as usize
+    {
+        return false;
+    }
+    let mut parent = {
+        let object = obj.borrow();
+        if !object.extensible || object.properties.contains_key(key) {
+            return false;
+        }
+        object.prototype()
+    };
+    while let Some(proto) = parent {
+        let methods = proto.vtable();
+        if methods.__set__ as usize != ordinary_set as *const () as usize
+            || methods.__get_own_property__ as usize
+                != ordinary_get_own_property as *const () as usize
+            || methods.__get_prototype_of__ as usize
+                != ordinary_get_prototype_of as *const () as usize
+        {
+            return false;
+        }
+        let object = proto.borrow();
+        if object.properties.contains_key(key) {
+            return false;
+        }
+        let next = object.prototype();
+        drop(object);
+        parent = next;
+    }
+    true
 }
 
 /// Abstract operation `OrdinarySet`.
@@ -879,11 +933,10 @@ pub(crate) fn ordinary_set(
 
     // OPTIMIZATION: The usual write is to an own, writable data property of an object that reads and defines
     // its properties in the ordinary way. All steps below then come to writing its value.
-    if has_ordinary_properties(obj)
-        && receiver
-            .as_object()
-            .is_some_and(|receiver| JsObject::equals(obj, &receiver))
-    {
+    let obj_is_receiver = receiver
+        .as_object()
+        .is_some_and(|receiver| JsObject::equals(obj, &receiver));
+    if obj_is_receiver && has_ordinary_properties(obj) {
         // Only looked up at first: before a setter runs, the object is borrowed no more than without this way.
         let found = obj.borrow().properties.writable_data_slot(&key);
         if let Some(found) = found {
@@ -899,6 +952,22 @@ pub(crate) fn ordinary_set(
                 | SlotAttributes::FOUND;
             slot.attributes
                 .set(SlotAttributes::NOT_CACHEABLE, from_below);
+            return Ok(true);
+        }
+    }
+
+    // OPTIMIZATION: The second usual write adds a property that is nowhere on the chain of prototypes. All steps
+    // below then come to `CreateDataProperty`, which has nothing left to check. The slot stays without `FOUND`, so
+    // no cache takes it.
+    if obj_is_receiver && can_add_at_once(obj, &key) {
+        let mut object = obj.borrow_mut();
+        let added = if obj.is_array() {
+            object.properties.add_to_array(&key, &value)
+        } else {
+            object.properties.add_data_property(&key, &value);
+            true
+        };
+        if added {
             return Ok(true);
         }
     }

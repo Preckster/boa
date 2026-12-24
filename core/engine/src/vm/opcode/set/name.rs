@@ -74,12 +74,12 @@ impl SetName {
         // The compiler leaves a name to be looked up here if it is a global `const` or was not found.
         if binding_locator.is_global() {
             context.find_runtime_name(&mut binding_locator, index.into())?;
-            verify_initialized(&mut binding_locator, context)?;
-            verify_mutable(&binding_locator, context)?;
         } else {
             context.find_runtime_binding(&mut binding_locator)?;
-            verify_initialized(&mut binding_locator, context)?;
         }
+        verify_initialized(&mut binding_locator, context)?;
+        // A variable of an `eval` that is not there can stand for a global `const` too.
+        verify_mutable(&binding_locator, context)?;
 
         context.set_binding(&binding_locator, value, strict)?;
 

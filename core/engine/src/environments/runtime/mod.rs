@@ -430,15 +430,42 @@ impl EnvironmentStack {
 
     /// Get the environment at the given index if it is where the compiler put it: no `with` and no variable
     /// that an `eval` added can come before it. A deleted variable of it has no value.
+    ///
+    /// `below_eval` says that an `eval` can add variables that the running code has to see.
     #[inline]
-    fn get_unchanged(&self, index: usize) -> Option<&DeclarativeEnvironment> {
+    fn get_unchanged(&self, index: usize, below_eval: bool) -> Option<&DeclarativeEnvironment> {
         let innermost = self.last()?.as_declarative()?;
         if innermost.with() || innermost.poisoned() {
             return None;
         }
+        if below_eval {
+            return self.get_unpoisoned(index);
+        }
         self.get(index)?
             .as_declarative()
             .filter(|env| !env.poisoned())
+    }
+
+    /// Get the environment at the given index if neither it nor one inside it is poisoned.
+    ///
+    /// An environment takes the poison of the one around it when it is made. One that was made
+    /// before an `eval` ran further out (that of a closure or of a suspended generator) has
+    /// none, so each one on the way has to be asked.
+    #[inline(never)]
+    fn get_unpoisoned(&self, index: usize) -> Option<&DeclarativeEnvironment> {
+        let mut found = None;
+        for env in self.iter_from_tip().take(self.len().checked_sub(index)?) {
+            found = Some(env.as_declarative().filter(|env| !env.poisoned())?);
+        }
+        found
+    }
+
+    /// Whether the environment at `index` or one inside it is poisoned.
+    fn any_poisoned_from(&self, index: usize) -> bool {
+        self.iter_from_tip()
+            .take(self.len().saturating_sub(index))
+            .filter_map(EnvironmentRef::as_declarative)
+            .any(DeclarativeEnvironment::poisoned)
     }
 
     /// Get the innermost environment for something that keeps it, or `None` if it is an object
@@ -598,28 +625,30 @@ impl Context {
     /// are completely removed of runtime checks because the specification guarantees that runtime
     /// semantics cannot add or remove lexical bindings.
     pub(crate) fn find_runtime_binding(&mut self, locator: &mut BindingLocator) -> JsResult<()> {
-        let deleted_binding = self.is_deleted_binding(locator);
+        self.skip_deleted_bindings(locator);
 
-        let global = self.vm.frame().realm.environment();
-        if let Some(env) = self.vm.frame().environments.current_declarative_ref(global)
+        let min_index = match locator.scope() {
+            BindingLocatorScope::GlobalObject | BindingLocatorScope::GlobalDeclarative => 0,
+            BindingLocatorScope::Stack(index) => index,
+        };
+
+        let frame = self.vm.frame();
+        let below_eval = frame.code_block.below_direct_eval();
+        let global = frame.realm.environment();
+        if let Some(env) = frame.environments.current_declarative_ref(global)
             && !env.with()
             && !env.poisoned()
-            && !deleted_binding
+            && !(below_eval && frame.environments.any_poisoned_from(min_index as usize))
         {
             return Ok(());
         }
 
-        let min_index = match locator.scope() {
-            BindingLocatorScope::GlobalObject | BindingLocatorScope::GlobalDeclarative => 0,
-            BindingLocatorScope::Stack(_) if deleted_binding => 0,
-            BindingLocatorScope::Stack(index) => index,
-        };
         let max_index = self.vm.frame().environments.len() as u32;
 
         for index in (min_index..max_index).rev() {
             match self.environment_expect(index) {
                 EnvironmentRef::Declarative(env) => {
-                    if env.poisoned() || deleted_binding {
+                    if env.poisoned() {
                         if let Some(function) = env.kind().as_function()
                             && let Some(b) = function.compile().get_binding(locator.name())
                         {
@@ -630,7 +659,7 @@ impl Context {
                             locator.set_binding_index(b.binding_index());
                             return Ok(());
                         }
-                    } else if !env.with() {
+                    } else if !env.with() && !below_eval {
                         return Ok(());
                     }
                 }
@@ -650,27 +679,37 @@ impl Context {
             }
         }
 
-        if deleted_binding
-            && let BindingLocatorScope::Stack(index) = locator.scope()
-            && let EnvironmentRef::Declarative(env) = self.environment_expect(index)
-            && let Some(function_env) = env.kind().as_function()
-        {
-            let mut scope = function_env.compile().outer();
-            while let Some(current_scope) = scope {
-                if let Some(binding) = current_scope.get_binding(locator.name()) {
-                    locator.set_scope(binding.scope());
-                    locator.set_binding_index(binding.binding_index());
-                    return Ok(());
-                }
-                scope = current_scope.outer();
-            }
-
-            locator.set_scope(BindingLocatorScope::GlobalObject);
-            locator.set_binding_index(0);
-            return Ok(());
-        }
-
         Ok(())
+    }
+
+    /// Points a locator of a variable that an `eval` declared, and that does not exist here, to
+    /// the binding of its name that the scopes further out have, or else to the global object.
+    ///
+    /// The `eval` added the name to a scope that all calls of the function share. To a call that
+    /// has not declared it, or has deleted it, it is not there, and a `let`, a `catch`
+    /// parameter or a parameter of that name is seen.
+    fn skip_deleted_bindings(&self, locator: &mut BindingLocator) {
+        while let BindingLocatorScope::Stack(index) = locator.scope()
+            && let EnvironmentRef::Declarative(env) = self.environment_expect(index)
+            && env.is_deleted_binding(locator.binding_index())
+            && let Some(function) = env.kind().as_function()
+        {
+            let mut scope = function.compile().outer();
+            loop {
+                let Some(current) = scope else {
+                    // The last of these scopes is the global one, with the `let`, `const` and
+                    // `class` names of all scripts, so the name is none of those.
+                    locator.set_scope(BindingLocatorScope::GlobalObject);
+                    locator.set_binding_index(0);
+                    return;
+                };
+                if let Some(binding) = current.get_binding(locator.name()) {
+                    *locator = binding;
+                    break;
+                }
+                scope = current.outer();
+            }
+        }
     }
 
     /// The environment and the index in it of the binding at `index` in the running code block, if it is a
@@ -683,7 +722,9 @@ impl Context {
         let BindingLocatorScope::Stack(scope) = locator.scope() else {
             return None;
         };
-        let env = frame.environments.get_unchanged(scope as usize)?;
+        let env = frame
+            .environments
+            .get_unchanged(scope as usize, frame.code_block.below_direct_eval())?;
         Some((env, locator.binding_index()))
     }
 
@@ -769,6 +810,9 @@ impl Context {
         {
             return Ok(None);
         }
+
+        let mut locator = locator.clone();
+        self.skip_deleted_bindings(&mut locator);
 
         let min_index = match locator.scope() {
             BindingLocatorScope::GlobalObject | BindingLocatorScope::GlobalDeclarative => 0,

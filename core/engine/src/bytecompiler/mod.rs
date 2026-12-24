@@ -2843,6 +2843,10 @@ impl<'ctx> ByteCompiler<'ctx> {
         };
 
         let register_count = self.register_allocator.finish();
+        self.code_block_flags.set(
+            CodeBlockFlags::BELOW_DIRECT_EVAL,
+            self.lexical_scope.is_below_direct_eval(),
+        );
 
         let source_map_entries = self.source_map_builder.build(final_bytecode_len.as_u32());
 
