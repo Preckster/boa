@@ -12,7 +12,8 @@
 
 use crate::{
     Context, JsArgs, JsObject, JsResult, JsString, JsValue, context::intrinsics::Intrinsics,
-    js_string, realm::Realm, string::StaticJsStrings,
+    js_string, realm::Realm,
+    string::{StaticJsStrings, StringBuf},
 };
 
 use super::{BuiltInBuilder, BuiltInObject, IntrinsicObject};
@@ -53,7 +54,7 @@ fn escape(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
     let string = args.get_or_undefined(0).to_string(context)?;
 
     // 3. Let R be the empty String.
-    let mut vec = Vec::with_capacity(string.len());
+    let mut vec = StringBuf::with_capacity(string.len());
 
     // 2. Let len be the length of string.
     // 5. Let k be 0.
@@ -63,7 +64,7 @@ fn escape(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
         // b. If unescapedSet contains C, then
         if is_unescaped(cp) {
             // i. Let S be C.
-            vec.push(cp);
+            vec.push(cp)?;
             continue;
         }
         // c. Else,
@@ -82,11 +83,11 @@ fn escape(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
         };
         // d. Set R to the string-concatenation of R and S.
         // e. Set k to k + 1.
-        vec.extend(c.encode_utf16());
+        vec.push_text(&c)?;
     }
 
     // 7. Return R.
-    Ok(js_string!(&vec[..]).into())
+    Ok(vec.build().into())
 }
 
 /// The `unescape` function

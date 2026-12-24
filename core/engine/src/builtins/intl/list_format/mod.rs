@@ -239,6 +239,13 @@ impl ListFormat {
         // TODO: support for UTF-16 unpaired surrogates formatting
         let strings = string_list_from_iterable(args.get_or_undefined(0), context)?;
 
+        // The elements are all in the result, so it is not shorter than they are.
+        crate::string::check_len(
+            strings
+                .iter()
+                .fold(0_usize, |sum, s| sum.saturating_add(s.len())),
+        )?;
+
         // Borrowed only now: the iteration runs the script's code, which may write to `this`.
         let lf = lf.borrow();
         let lf = lf.data();
@@ -247,7 +254,9 @@ impl ListFormat {
             .format_to_string(strings.into_iter().map(|s| s.to_std_string_escaped()));
 
         // 4. Return ! FormatList(lf, stringList).
-        Ok(js_string!(formatted).into())
+        let formatted = js_string!(formatted);
+        crate::string::check_len(formatted.len())?;
+        Ok(formatted.into())
     }
 
     /// [`Intl.ListFormat.prototype.formatToParts ( list )`][spec].

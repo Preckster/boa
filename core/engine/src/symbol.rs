@@ -256,6 +256,15 @@ impl JsSymbol {
         )
     }
 
+    /// [`JsSymbol::descriptive_string`] for a script: it throws if that is
+    /// longer than [`JsString::MAX_LEN`].
+    pub(crate) fn checked_descriptive_string(&self) -> crate::JsResult<JsString> {
+        if let Some(desc) = self.description() {
+            crate::string::check_len(desc.len().saturating_add("Symbol()".len()))?;
+        }
+        Ok(self.descriptive_string())
+    }
+
     /// Consumes the [`JsSymbol`], returning a pointer to `RawJsSymbol`.
     ///
     /// To avoid a memory leak the pointer must be converted back to a `JsSymbol` using

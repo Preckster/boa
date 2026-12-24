@@ -654,6 +654,73 @@ impl JsString {
         (self.vtable().as_str)(self.ptr)
     }
 
+    /// The longest string that a script can make, in code units.
+    ///
+    /// ECMAScript allows 2^53 - 1, which no engine has: V8 ends at 2^29 - 24,
+    /// `SpiderMonkey` at 2^30 - 2 and `JavaScriptCore` at 2^31 - 1. This is
+    /// `SpiderMonkey`'s: a page that relies on a long string in Firefox keeps
+    /// working, and one string takes 1 GiB (Latin-1) or 2 GiB (UTF-16) at most.
+    ///
+    /// The engine's built-ins and operators throw a `RangeError` rather than make
+    /// a longer string. The functions of this crate that cannot fail do not look
+    /// at it: a host that calls them answers for the length itself.
+    pub const MAX_LEN: usize = (1 << 30) - 2;
+
+    /// `count` copies of this string, or `None` if that would be longer than
+    /// [`JsString::MAX_LEN`]. One allocation, of the length of the result.
+    #[must_use]
+    pub fn repeat(&self, count: usize) -> Option<Self> {
+        let total = self
+            .len()
+            .checked_mul(count)
+            .filter(|&total| total <= Self::MAX_LEN)?;
+        if total == 0 {
+            return Some(StaticJsStrings::EMPTY_STRING);
+        }
+
+        /// Writes `pattern` once and then doubles it until `total` elements are there.
+        ///
+        /// # Safety
+        /// `data` must be valid for writes of `total` elements, `pattern` must not
+        /// overlap it and `0 < pattern.len() <= total`.
+        unsafe fn fill<T: Copy>(data: *mut T, pattern: &[T], total: usize) {
+            // SAFETY: the caller's promise; each copy ends at or before `total`
+            // and reads only what is already written.
+            unsafe {
+                ptr::copy_nonoverlapping(pattern.as_ptr(), data, pattern.len());
+                let mut filled = pattern.len();
+                while filled < total {
+                    let count = filled.min(total - filled);
+                    ptr::copy_nonoverlapping(data, data.add(filled), count);
+                    filled += count;
+                }
+            }
+        }
+
+        let string = match self.as_str().variant() {
+            JsStrVariant::Latin1(pattern) => {
+                let ptr = SequenceString::<Latin1>::allocate(total);
+                // SAFETY: the allocation has room for `total` elements, and is new.
+                unsafe {
+                    let data = (&raw mut (*ptr.as_ptr()).data).cast::<u8>();
+                    fill(data, pattern, total);
+                }
+                Self { ptr: ptr.cast() }
+            }
+            JsStrVariant::Utf16(pattern) => {
+                let ptr = SequenceString::<Utf16>::allocate(total);
+                // SAFETY: the allocation has room for `total` elements, and is new.
+                unsafe {
+                    let data = (&raw mut (*ptr.as_ptr()).data).cast::<u16>();
+                    fill(data, pattern, total);
+                }
+                Self { ptr: ptr.cast() }
+            }
+        };
+
+        Some(StaticJsStrings::get_string(&string.as_str()).unwrap_or(string))
+    }
+
     /// Creates a new [`JsString`] from the concatenation of `x` and `y`.
     #[inline]
     #[must_use]

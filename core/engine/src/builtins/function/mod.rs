@@ -501,18 +501,19 @@ impl BuiltInFunctionObject {
             (true, true) => js_str!("async function*"),
         };
         // `prefix anonymous(P\n) {\nbody\n}`, with P the parameters with commas between them.
-        let mut code: Vec<u16> = prefix.iter().collect();
-        code.extend(js_str!(" anonymous(").iter());
+        let mut code = crate::string::StringBuf::new();
+        code.push_str(prefix)?;
+        code.push_str(js_str!(" anonymous("))?;
         for (index, parameter) in param_list.iter().enumerate() {
             if index > 0 {
-                code.push(u16::from(b','));
+                code.push(u16::from(b','))?;
             }
-            code.extend(parameter.iter());
+            code.push_str(parameter.as_str())?;
         }
-        code.extend(js_str!("\n) {\n").iter());
-        code.extend(body.iter());
-        code.extend(js_str!("\n}").iter());
-        let code_string = JsString::from(&code[..]);
+        code.push_str(js_str!("\n) {\n"))?;
+        code.push_str(body.as_str())?;
+        code.push_str(js_str!("\n}"))?;
+        let code_string = code.build();
         let (body_arg, parameter_args) = match args.split_last() {
             Some((body_arg, parameter_args)) => (body_arg.clone(), parameter_args),
             None => (JsValue::undefined(), args),
@@ -937,9 +938,12 @@ impl BuiltInFunctionObject {
                     value.to_string(context)?
                 }
             };
-            return Ok(
-                js_string!(js_str!("function "), &name, js_str!("() { [native code] }")).into(),
-            );
+            return Ok(crate::string::concat(&[
+                js_str!("function "),
+                name.as_str(),
+                js_str!("() { [native code] }"),
+            ])?
+            .into());
         } else if object.is::<Proxy>() || object.is::<BoundFunction>() {
             return Ok(js_string!("function () { [native code] }").into());
         }
@@ -953,11 +957,11 @@ impl BuiltInFunctionObject {
             return Ok(JsString::from(code_points).into());
         }
 
-        Ok(js_string!(
+        Ok(crate::string::concat(&[
             js_str!("function "),
-            code.name(),
-            js_str!("() { [native code] }")
-        )
+            code.name().as_str(),
+            js_str!("() { [native code] }"),
+        ])?
         .into())
     }
 
@@ -998,10 +1002,12 @@ pub(crate) fn set_function_name(
             // a. Let description be name's [[Description]] value.
             // b. If description is undefined, set name to the empty String.
             // c. Else, set name to the string-concatenation of "[", description, and "]".
-            sym.description().map_or_else(
-                || js_string!(),
-                |desc| js_string!(js_str!("["), &desc, js_str!("]")),
-            )
+            match sym.description() {
+                Some(desc) => {
+                    crate::string::concat(&[js_str!("["), desc.as_str(), js_str!("]")])?
+                }
+                None => js_string!(),
+            }
         }
         PropertyKey::String(string) => string.clone(),
         PropertyKey::Index(index) => js_string!(format!("{}", index.get())),
@@ -1017,7 +1023,7 @@ pub(crate) fn set_function_name(
 
     // 5. If prefix is present, then
     if let Some(prefix) = prefix {
-        name = js_string!(prefix, js_str!(" "), &name);
+        name = crate::string::concat(&[prefix, js_str!(" "), name.as_str()])?;
         // b. If F has an [[InitialName]] internal slot, then
         // i. Optionally, set F.[[InitialName]] to name.
         // todo: implement [[InitialName]] for builtins
