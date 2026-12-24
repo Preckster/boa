@@ -45,7 +45,7 @@ use crate::{
 use ast::expression::RegExpLiteral as AstRegExp;
 use boa_ast::{
     self as ast, Keyword, Punctuator, Span, Spanned,
-    declaration::Variable,
+    declaration::{Binding, Variable},
     expression::{
         Identifier, Parenthesized, This,
         literal::{self, Literal, LiteralKind, TemplateElement},
@@ -53,7 +53,7 @@ use boa_ast::{
     },
     function::{FormalParameter, FormalParameterList},
     operations::{ContainsSymbol, contains},
-    pattern::{ArrayPattern, ObjectPattern, Pattern},
+    pattern::{ArrayPattern, ArrayPatternElement, ObjectPattern, ObjectPatternElement, Pattern},
 };
 use boa_interner::{Interner, Sym};
 
@@ -551,11 +551,57 @@ where
             ));
         }
 
+        // An object or array literal can be a pattern with a property as a target, which an
+        // assignment can have and a parameter cannot (`({a: b.c}) => 1`).
+        if parameters.as_ref().iter().any(|parameter| {
+            matches!(parameter.variable().binding(), Binding::Pattern(pattern) if has_property_target(pattern))
+        }) {
+            return Err(Error::general(
+                "invalid binding pattern in formal parameter list of arrow function",
+                span_start.start(),
+            ));
+        }
+
         Ok(FormalParameterListOrExpression::FormalParameterList {
             fpl: parameters,
             span_start: span.start(),
         })
     }
+}
+
+/// Whether a property is a target anywhere in this pattern.
+fn has_property_target(pattern: &Pattern) -> bool {
+    // A loop, as patterns can nest deeply.
+    let mut patterns = vec![pattern];
+    while let Some(pattern) = patterns.pop() {
+        match pattern {
+            Pattern::Object(object) => {
+                for element in object.bindings() {
+                    match element {
+                        ObjectPatternElement::AssignmentPropertyAccess { .. }
+                        | ObjectPatternElement::AssignmentRestPropertyAccess { .. } => return true,
+                        ObjectPatternElement::Pattern { pattern, .. } => patterns.push(pattern),
+                        ObjectPatternElement::SingleName { .. }
+                        | ObjectPatternElement::RestProperty { .. } => {}
+                    }
+                }
+            }
+            Pattern::Array(array) => {
+                for element in array.bindings() {
+                    match element {
+                        ArrayPatternElement::PropertyAccess { .. }
+                        | ArrayPatternElement::PropertyAccessRest { .. } => return true,
+                        ArrayPatternElement::Pattern { pattern, .. }
+                        | ArrayPatternElement::PatternRest { pattern } => patterns.push(pattern),
+                        ArrayPatternElement::Elision
+                        | ArrayPatternElement::SingleName { .. }
+                        | ArrayPatternElement::SingleNameRest { .. } => {}
+                    }
+                }
+            }
+        }
+    }
+    false
 }
 
 /// Convert an expression to a formal parameter and append it to the given parameter list.

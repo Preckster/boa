@@ -1,5 +1,6 @@
 //! Tests for the parser.
 
+mod early_errors;
 mod format;
 #[cfg(feature = "annex-b")]
 mod late;
@@ -625,7 +626,11 @@ fn spread_in_object() {
                         interner.get_or_intern_static("x", utf16!("x")),
                         Span::new((1, 5), (1, 6)),
                     ),
-                    Some(ObjectLiteral::new(object_properties, Span::new((1, 9), (4, 2))).into()),
+                    Some(
+                        ObjectLiteral::new(object_properties, Span::new((1, 9), (4, 2)))
+                            .with_trailing_comma_spread(true)
+                            .into(),
+                    ),
                 )]
                 .try_into()
                 .unwrap(),
