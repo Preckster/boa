@@ -6,7 +6,7 @@ use crate::{
     lexer::{Error as LexError, TokenKind, token::ContainsEscapeSequence},
     parser::{
         AllowAwait, AllowDefault, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
-        check_body_names, name_in_lexically_declared_names,
+        check_body_names,
         expression::{
             AssignmentExpression, AsyncGeneratorMethod, AsyncMethod, BindingIdentifier,
             GeneratorMethod, LeftHandSideExpression, PropertyName,
@@ -14,6 +14,7 @@ use crate::{
         function::{
             FUNCTION_BREAK_TOKENS, FunctionBody, UniqueFormalParameters, property_set_parameters,
         },
+        name_in_lexically_declared_names,
         statement::StatementList,
     },
     source::ReadChar,
@@ -344,7 +345,8 @@ where
                         interner,
                     )?;
                     // A private getter was read with any list of parameters.
-                    if m.kind() == MethodDefinitionKind::Get && !m.parameters().as_ref().is_empty() {
+                    if m.kind() == MethodDefinitionKind::Get && !m.parameters().as_ref().is_empty()
+                    {
                         return Err(Error::general("a getter has no parameters", position));
                     }
 

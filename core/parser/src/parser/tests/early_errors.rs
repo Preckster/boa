@@ -253,10 +253,22 @@ fn a_function_body_is_the_whole_text() {
             .parse_function_body(&mut Interner::default(), false, false)
             .is_ok()
     };
-    for text in ["return 1 } x", "}", "return 1 }", "let a; let a", "let a; var a"] {
+    for text in [
+        "return 1 } x",
+        "}",
+        "return 1 }",
+        "let a; let a",
+        "let a; var a",
+    ] {
         assert!(!body(text), "{text}");
     }
-    for text in ["", "return 1", "{ return 1 }", "let a; { let a }", "var a; var a"] {
+    for text in [
+        "",
+        "return 1",
+        "{ return 1 }",
+        "let a; { let a }",
+        "var a; var a",
+    ] {
         assert!(body(text), "{text}");
     }
 }

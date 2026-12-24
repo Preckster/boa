@@ -1,6 +1,6 @@
 use crate::{
-    Context, JsNativeErrorKind, JsValue, Module, Source, TestAction, builtins::promise::PromiseState,
-    run_test_actions,
+    Context, JsNativeErrorKind, JsValue, Module, Source, TestAction,
+    builtins::promise::PromiseState, run_test_actions,
 };
 use boa_macros::js_str;
 use indoc::indoc;
@@ -1042,10 +1042,7 @@ fn assignment_to_a_using_name_throws() {
 /// The same for the names at the top of a module.
 #[test]
 fn assignment_to_a_using_name_of_a_module_throws() {
-    for text in [
-        "using x = null; x = 1;",
-        "await using y = null; y = 1;",
-    ] {
+    for text in ["using x = null; x = 1;", "await using y = null; y = 1;"] {
         let context = &mut Context::default();
         let module = Module::parse(Source::from_bytes(text), None, context).unwrap();
         let promise = module.load_link_evaluate(context);
