@@ -17,6 +17,7 @@ use crate::{
         FunctionExpression, GeneratorDeclaration, GeneratorExpression, LateBody, LateFlags,
     },
     name_cache::{NameCache, ToCachedJsString},
+    name_list::NameList,
     operations::{
         ContainsSymbol, LexicallyScopedDeclaration, VarScopedDeclaration, bound_names, contains,
         lexically_declared_names, lexically_scoped_declarations, var_declared_names,
@@ -2052,7 +2053,7 @@ fn function_declaration_instantiation(
     // 4. Let formals be func.[[FormalParameters]].
 
     // 5. Let parameterNames be the BoundNames of formals.
-    let mut parameter_names = bound_names(formals);
+    let mut parameter_names = NameList::from(bound_names(formals));
 
     // 6. If parameterNames has any duplicate entries, let hasDuplicates be true. Otherwise, let hasDuplicates be false.
     // 7. Let simpleParameterList be IsSimpleParameterList of formals.
@@ -2067,10 +2068,10 @@ fn function_declaration_instantiation(
     let var_declarations = var_scoped_declarations(body);
 
     // 11. Let lexicalNames be the LexicallyDeclaredNames of code.
-    let lexical_names = lexically_declared_names(body);
+    let lexical_names = NameList::from(lexically_declared_names(body));
 
     // 12. Let functionNames be a new empty List.
-    let mut function_names = Vec::new();
+    let mut function_names = NameList::new();
 
     // 13. Let functionsToInitialize be a new empty List.
     // let mut functions_to_initialize = Vec::new();
@@ -2094,8 +2095,6 @@ fn function_declaration_instantiation(
             function_names.push(name.sym());
         }
     }
-
-    function_names.reverse();
 
     // 15. Let argumentsObjectNeeded be true.
     let mut arguments_object_needed = true;
@@ -2161,7 +2160,7 @@ fn function_declaration_instantiation(
     }
 
     // 21. For each String paramName of parameterNames, do
-    for param_name in &parameter_names {
+    for param_name in parameter_names.iter() {
         let param_name = param_name.to_js_string(interner);
 
         // a. Let alreadyDeclared be ! env.HasBinding(paramName).
@@ -2216,7 +2215,7 @@ fn function_declaration_instantiation(
         // c. Set the VariableEnvironment of calleeContext to varEnv.
 
         // d. Let instantiatedVarNames be a new empty List.
-        let mut instantiated_var_names = Vec::new();
+        let mut instantiated_var_names = NameList::new();
 
         // e. For each element n of varNames, do
         for n in var_names {
@@ -2365,13 +2364,13 @@ fn module_instantiation(module: &Module, env: &Scope, interner: &NameCache<'_>) 
         env.create_immutable_binding(local_name, true);
     }
     let var_declarations = var_scoped_declarations(module);
-    let mut declared_var_names = Vec::new();
+    let mut declared_var_names = NameList::new();
     for var in var_declarations {
         for name in var.bound_names() {
-            let name = name.to_js_string(interner);
             if !declared_var_names.contains(&name) {
-                drop(env.create_mutable_binding(name.clone(), false));
                 declared_var_names.push(name);
+                let name = name.to_js_string(interner);
+                drop(env.create_mutable_binding(name, false));
             }
         }
     }
@@ -2545,7 +2544,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
     let mut functions_to_initialize = Vec::new();
 
     // 9. Let declaredFunctionNames be a new empty List.
-    let mut declared_function_names = Vec::new();
+    let mut declared_function_names = NameList::new();
 
     // 10. For each element d of varDeclarations, in reverse List order, do
     for declaration in var_declarations.iter().rev() {
@@ -2609,7 +2608,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
     }
 
     // 12. Let declaredVarNames be a new empty List.
-    let mut declared_var_names = Vec::new();
+    let mut declared_var_names = NameList::new();
 
     // 13. For each element d of varDeclarations, do
     for declaration in var_declarations {

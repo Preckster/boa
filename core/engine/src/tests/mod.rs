@@ -26,6 +26,7 @@ mod simple_opcodes;
 mod spread;
 mod stack_height;
 mod stacks_after_errors;
+mod super_write;
 mod to_string;
 mod using_in_for;
 
