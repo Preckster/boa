@@ -319,6 +319,55 @@ fn placed_using(r: &mut Rng, d: &str) -> String {
     format!("try {{ eval('{code}'); }} catch (e) {{ L.push(e.name); }}")
 }
 
+/// `++` or `--` of a variable or a parameter whose conversion may throw, and what it holds after.
+fn thrown_update(r: &mut Rng) -> String {
+    let value = r.pick(&[
+        "Symbol()",
+        "{ valueOf() { throw new RangeError('v'); } }",
+        "{ valueOf() { return 4; } }",
+        "'5'",
+        "1n",
+        "2147483647",
+    ]);
+    let update = r.pick(&["u++", "++u", "u--", "--u"]);
+    let update = if r.one_in(2) {
+        format!("{update};")
+    } else {
+        format!("L.push(String({update}));")
+    };
+    let (parameter, declaration, argument) = if r.one_in(2) {
+        ("u", String::new(), value)
+    } else {
+        ("", format!("let u = {value};"), "")
+    };
+    format!(
+        "(function ({parameter}) {{ {declaration} try {{ {update} }} catch (e) {{ L.push(e.name); }} L.push(typeof u); }})({argument});"
+    )
+}
+
+/// A class that reads its own name in its heritage, in a computed element name or in a static
+/// element.
+fn class_own_name(r: &mut Rng) -> String {
+    let body = r.pick(&[
+        "extends K {}",
+        "{ [K.name]() {} }",
+        "{ static [typeof K]() {} }",
+        "{ get [K]() { return 1; } }",
+        "{ [K] = 1; }",
+        "{ static [K] = 1; }",
+        "{ [(F.push(() => typeof K), 'm')]() {} }",
+        "{ static x = L.push(typeof K); }",
+        "{ static { L.push(typeof K); } }",
+        "{ m() { return K; } }",
+    ]);
+    let class = if r.one_in(2) {
+        format!("class K {body}")
+    } else {
+        format!("(class K {body});")
+    };
+    format!("try {{ (function () {{ {class} }})(); }} catch (e) {{ L.push(e.name); }}")
+}
+
 /// Parameter lists with expressions: the function then keeps its `var`s apart from its parameters.
 const PARAMETER_EXPRESSIONS: &[&str] = &[
     "a = 1",
@@ -390,7 +439,7 @@ fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
         s
     };
     let inner = |r: &mut Rng| code(r, strict);
-    let kind = match r.below(35) {
+    let kind = match r.below(37) {
         // Neither `with` nor `delete` of a name parses in strict code.
         18 | 24 if strict => 8,
         kind => kind,
@@ -497,6 +546,8 @@ fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
             let code = code(r, strict);
             with_parameter_expressions(r, strict, d, &d.cow_replace("\\", "\\\\"), n, k, &code)
         }
+        34 => thrown_update(r),
+        35 => class_own_name(r),
         _ => format!(
             "try {{ (class {d} {{ static x = {n}; static m() {{ {} }} }}).m(); }} catch (e) {{ L.push(e.name); }}",
             code(r, true)
