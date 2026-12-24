@@ -18,12 +18,14 @@ impl PushScope {
     #[inline(always)]
     pub(crate) fn operation(index: IndexOperand, context: &mut Context) {
         let (frame, spare) = context.vm.frame_and_spare();
-        let count = frame
-            .code_block
-            .constant_scope(index.into())
-            .num_bindings_non_local();
+        let scope = frame.code_block.constant_scope(index.into());
         let global = frame.realm.environment();
-        frame.environments.push_lexical(count, global, spare);
+        if scope.is_open_to_eval() {
+            frame.environments.push_parameter_var(scope, global, spare);
+        } else {
+            let count = scope.num_bindings_non_local();
+            frame.environments.push_lexical(count, global, spare);
+        }
     }
 }
 

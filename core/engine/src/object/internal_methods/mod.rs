@@ -818,6 +818,15 @@ pub(crate) fn ordinary_try_get(
     }
 }
 
+/// Whether `[[GetOwnProperty]]` and `[[DefineOwnProperty]]` of the object are the ordinary ones. Not so for
+/// an array (its `length`), a string, a typed array, a mapped `arguments` object, a module and a proxy.
+fn has_ordinary_properties(obj: &JsObject) -> bool {
+    let methods = obj.vtable();
+    methods.__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
+        && methods.__define_own_property__ as usize
+            == ordinary_define_own_property as *const () as usize
+}
+
 /// Abstract operation `OrdinarySet`.
 ///
 /// More information:
@@ -837,6 +846,32 @@ pub(crate) fn ordinary_set(
 
     // OrdinarySetWithOwnDescriptor ( O, P, V, Receiver, ownDesc )
     // https://tc39.es/ecma262/multipage/ordinary-and-exotic-objects-behaviours.html#sec-ordinarysetwithowndescriptor
+
+    // OPTIMIZATION: The usual write is to an own, writable data property of an object that reads and defines
+    // its properties in the ordinary way. All steps below then come to writing its value.
+    if has_ordinary_properties(obj)
+        && receiver
+            .as_object()
+            .is_some_and(|receiver| JsObject::equals(obj, &receiver))
+    {
+        // Only looked up at first: before a setter runs, the object is borrowed no more than without this way.
+        let found = obj.borrow().properties.writable_data_slot(&key);
+        if let Some(found) = found {
+            obj.borrow_mut().properties.storage[found.index as usize] = value;
+
+            // The write can come from an object below this one: `super.x = v`, where `this` is a prototype of
+            // the object at which it started. The slot is not one of that object's shape then.
+            let slot = context.slot();
+            let from_below = slot.attributes.contains(SlotAttributes::PROTOTYPE);
+            slot.index = found.index;
+            slot.attributes = (slot.attributes & SlotAttributes::INLINE_CACHE_BITS)
+                | found.attributes
+                | SlotAttributes::FOUND;
+            slot.attributes
+                .set(SlotAttributes::NOT_CACHEABLE, from_below);
+            return Ok(true);
+        }
+    }
 
     let mut has_own_desc = false;
 

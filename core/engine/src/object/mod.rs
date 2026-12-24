@@ -327,7 +327,14 @@ impl<T: ?Sized> Object<T> {
             }
         }
 
+        let capacity = self.private_elements.capacity();
         self.private_elements.push((name, element));
+        // Topic `gc-growth` of the Preckster fork.
+        if self.private_elements.capacity() != capacity {
+            boa_gc::external_memory::allocated(
+                self.private_elements.capacity() * size_of::<(PrivateName, PrivateElement)>(),
+            );
+        }
     }
 }
 

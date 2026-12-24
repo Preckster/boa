@@ -349,6 +349,37 @@ impl EnvironmentStack {
         ));
     }
 
+    /// Push the environment of the `var`s of a function with parameter expressions and a direct
+    /// `eval`. To the text of the `eval` it is what a function environment is elsewhere: new `var`s
+    /// go there. It has no `this` of its own.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is no function environment around it.
+    pub(crate) fn push_parameter_var(
+        &mut self,
+        scope: Scope,
+        global: &Gc<DeclarativeEnvironment>,
+        spare: &mut SpareEnvironments,
+    ) {
+        let (function, _) = self
+            .outer_function_environment()
+            .expect("parameter expressions belong to a function");
+        let function_object = function
+            .kind()
+            .as_function()
+            .expect("must be a function environment")
+            .slots()
+            .function_object()
+            .clone();
+        self.push_function(
+            scope,
+            FunctionSlots::new(ThisBindingStatus::Lexical, function_object, None),
+            global,
+            spare,
+        );
+    }
+
     /// Push a module environment on the environments stack.
     pub(crate) fn push_module(&mut self, scope: Scope) {
         self.open.push(DeclarativeEnvironment::module(scope));
