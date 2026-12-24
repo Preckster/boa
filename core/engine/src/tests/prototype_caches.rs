@@ -2,6 +2,8 @@
 //! something hides the property. The rule is in `vm/inline_cache/mod.rs`. All values are those
 //! of V8.
 
+use std::fmt::Write as _;
+
 use boa_parser::Source;
 
 use crate::{Context, TestAction, run_test_actions, vm::SWITCHED_OFF};
@@ -125,7 +127,8 @@ fn a_frozen_object() {
 /// one is added.
 #[test]
 fn an_object_with_very_many_properties() {
-    const BIG: &str = "const big = o => { for (let i = 0; i < 1100; i++) o['k' + i] = i; return o; };";
+    const BIG: &str =
+        "const big = o => { for (let i = 0; i < 1100; i++) o['k' + i] = i; return o; };";
     for script in [
         // A new own property hides the one of the prototype.
         "const p = { x: 1 }, o = big({ __proto__: p }); const get = () => o.x; get(); get(); \
@@ -235,7 +238,8 @@ fn random_program(seed: u64) -> String {
     // The holder of what `o` inherits: an ordinary object, a built-in one or a very large one.
     let p = random.one_of(&["{}", "{}", "{}", "Math", "Object.prototype", "big({})"]);
     let o = random.one_of(&["{}", "{}", "{}", "big({})"]);
-    program.push_str(&format!(
+    write!(
+        program,
         "const g = {{ y: 'gy' }}, p = {p}, q = {{ x: 'qx', a: 'qa' }}, o = {o}, o2 = {{ own: 1 }};
          p.a = 'pa'; p.x = 'px'; p.m = function () {{ return 'pm'; }};
          if (p !== Object.prototype) Object.setPrototypeOf(p, g);
@@ -256,7 +260,8 @@ fn random_program(seed: u64) -> String {
              }}
          }};
          look(0); look(1);\n"
-    ));
+    )
+    .expect("a String takes any text");
 
     for step in 2..40 {
         let target = random.one_of(&["p", "p", "p", "p", "o", "o2", "g", "Object.prototype"]);
@@ -295,15 +300,20 @@ fn random_program(seed: u64) -> String {
                 random.one_of(&["p", "p", "q", "g"]),
             ),
             10 if random.below(4) == 0 => format!("Object.freeze({target})"),
-            11 => format!("Object.preventExtensions({})", random.one_of(&["o", "o2", "p"])),
+            11 => format!(
+                "Object.preventExtensions({})",
+                random.one_of(&["o", "o2", "p"])
+            ),
             12 => format!("globalThis.{name} = 'G{step}'"),
             13 => format!("delete globalThis.{name}"),
             _ => format!("{target}.n{step} = 0; delete {target}.a; {target}.a = 'r{step}'"),
         };
-        program.push_str(&format!(
+        write!(
+            program,
             "try {{ {change}; }} catch (e) {{ log.push('{step}!' + e.constructor.name); }}
              look({step}); look({step});\n"
-        ));
+        )
+        .expect("a String takes any text");
     }
     program.push_str("log.join()");
     program

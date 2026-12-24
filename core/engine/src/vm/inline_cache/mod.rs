@@ -126,7 +126,9 @@ impl InlineCache {
         let key = PropertyKey::from(self.name.clone());
         let found = Slot {
             index: slot.index,
-            attributes: slot.attributes.difference(SlotAttributes::INLINE_CACHE_BITS),
+            attributes: slot
+                .attributes
+                .difference(SlotAttributes::INLINE_CACHE_BITS),
         };
         let holder = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
             let Some(prototype) = shape.prototype() else {
