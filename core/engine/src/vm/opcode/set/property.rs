@@ -16,6 +16,7 @@ fn set_by_name(
     value_object: &JsValue,
     receiver: &JsValue,
     index: IndexOperand,
+    separate_receiver: bool,
     context: &mut Context,
 ) -> JsResult<()> {
     let value = context.vm.get_register(value.into()).clone();
@@ -24,8 +25,13 @@ fn set_by_name(
 
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
 
+    // The cache is looked up by the shape of the object at which the lookup starts. With a receiver of its
+    // own (`super.x = v`), a data property of that lookup is not the one to write: the write goes to the
+    // receiver. Only a setter, which the same lookup finds, can be called from the cache then.
     let object_borrowed = object.borrow();
-    if let Some((shape, slot)) = ic.get(object_borrowed.shape()) {
+    if let Some((shape, slot)) = ic.get(object_borrowed.shape())
+        && (!separate_receiver || slot.attributes.is_accessor_descriptor())
+    {
         let slot_index = slot.index as usize;
 
         if slot.attributes.is_accessor_descriptor() {
@@ -39,26 +45,26 @@ fn set_by_name(
             };
 
             drop(object_borrowed);
-            if slot.attributes.has_set() && result.is_object() {
-                result.as_object().expect("should contain getter").call(
-                    receiver,
-                    std::slice::from_ref(&value),
-                    context,
-                )?;
+            // Without a setter the write is refused, which the way below does: it throws in strict code.
+            if let Some(setter) = result.as_object() {
+                setter.call(receiver, std::slice::from_ref(&value), context)?;
+                return Ok(());
             }
         } else if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
             let prototype = shape.prototype().expect("prototype should have value");
             let mut prototype = prototype.borrow_mut();
 
             prototype.properties_mut().storage[slot_index] = value.clone();
+            return Ok(());
         } else {
             drop(object_borrowed);
             let mut object_borrowed = object.borrow_mut();
             object_borrowed.properties_mut().storage[slot_index] = value.clone();
+            return Ok(());
         }
-        return Ok(());
+    } else {
+        drop(object_borrowed);
     }
-    drop(object_borrowed);
 
     let name: PropertyKey = ic.name.clone().into();
 
@@ -70,9 +76,12 @@ fn set_by_name(
             .into());
     }
 
-    // Cache the property.
+    // Cache the property. With a receiver of its own, a data slot can be one of the receiver's storage.
     let slot = *context.slot();
-    if succeeded && slot.is_cacheable() {
+    if succeeded
+        && slot.is_cacheable()
+        && (!separate_receiver || slot.attributes.is_accessor_descriptor())
+    {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
@@ -96,7 +105,7 @@ impl SetPropertyByName {
         context: &mut Context,
     ) -> JsResult<()> {
         let object = context.vm.get_register(object.into()).clone();
-        set_by_name(value, &object, &object, index, context)
+        set_by_name(value, &object, &object, index, false, context)
     }
 }
 
@@ -126,7 +135,9 @@ impl SetPropertyByNameWithThis {
     ) -> JsResult<()> {
         let value_object = context.vm.get_register(object.into()).clone();
         let receiver = context.vm.get_register(receiver.into()).clone();
-        set_by_name(value, &value_object, &receiver, index, context)
+        // Both are one object in a method of an object literal that is called on the object's prototype.
+        let separate = !JsValue::same_value(&value_object, &receiver);
+        set_by_name(value, &value_object, &receiver, index, separate, context)
     }
 }
 

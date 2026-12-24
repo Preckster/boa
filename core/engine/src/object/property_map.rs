@@ -39,6 +39,8 @@ fn table_bytes<V>(capacity: usize) -> usize {
 
 /// Boxes a new map of sparse elements, and tells the collector about it (topic `gc-growth`).
 #[inline]
+// The map is kept boxed in `IndexedProperties`, so that the enum stays small.
+#[allow(clippy::unnecessary_box_returns)]
 fn counted_map<V>(map: FxHashMap<u32, V>) -> Box<FxHashMap<u32, V>> {
     boa_gc::external_memory::allocated(table_bytes::<V>(map.capacity()));
     Box::new(map)

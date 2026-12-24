@@ -4,7 +4,7 @@
 use crate::{Context, Source};
 
 /// Runs each script in a context of its own. Each has to end with `true`. Names all that do not.
-fn all_true(scripts: &[&str]) {
+pub(super) fn all_true(scripts: &[&str]) {
     let wrong: Vec<_> = scripts
         .iter()
         .filter_map(|script| {

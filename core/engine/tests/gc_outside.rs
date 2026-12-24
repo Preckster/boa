@@ -1,6 +1,6 @@
 //! What a value keeps outside the collector's heap brings the next collection nearer (topic
-//! `gc-growth` of the Preckster fork of Boa). Each script drops far more than 64 MiB outside the
-//! heap and far less than 16 MiB inside it, so it collects only if those bytes are reported.
+//! `gc-growth` of the Preckster fork of Boa). Each script drops far more than 64 `MiB` outside the
+//! heap and far less than 16 `MiB` inside it, so it collects only if those bytes are reported.
 #![allow(unused_crate_dependencies)]
 
 use boa_engine::{
@@ -17,7 +17,7 @@ fn collections_during(script: &str) -> usize {
     boa_gc::control::collections() - before
 }
 
-/// More than 100 MiB outside the heap, at most 64 MiB of it between two collections.
+/// More than 100 `MiB` outside the heap, at most 64 `MiB` of it between two collections.
 fn assert_collected(script: &str) {
     let collections = collections_during(script);
     assert!(
