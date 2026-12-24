@@ -19,6 +19,7 @@ mod open_environments;
 mod operators;
 mod promise;
 mod random_programs;
+mod shadowed_const;
 mod spread;
 mod to_string;
 

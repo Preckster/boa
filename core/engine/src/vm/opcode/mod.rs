@@ -2152,8 +2152,16 @@ generate_opcodes! {
     ///   - Output: dst
     CreateUnmappedArgumentsObject { dst: RegisterOperand },
 
-    /// Reserved [`Opcode`].
-    Reserved1 => Reserved,
+    /// Assigns a value to the binding pointed by the top of the `bindings_stack`, unless that is the
+    /// immutable binding at `binding_index`.
+    ///
+    /// - Operands:
+    ///   - binding_index: `IndexOperand`
+    ///   - throws: `IndexOperand`, not zero if a write to the immutable binding throws
+    /// - Registers:
+    ///   - Input: src
+    SetNameUnlessImmutable { src: RegisterOperand, binding_index: IndexOperand, throws: IndexOperand },
+
     /// Reserved [`Opcode`].
     Reserved2 => Reserved,
     /// Reserved [`Opcode`].

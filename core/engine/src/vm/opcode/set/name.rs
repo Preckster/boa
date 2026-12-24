@@ -125,6 +125,52 @@ impl Operation for SetNameByLocator {
     const COST: u8 = 4;
 }
 
+/// `SetNameUnlessImmutable` implements the Opcode Operation for `Opcode::SetNameUnlessImmutable`
+///
+/// Operation:
+///  - Assigns a value to the variable that the `current_binding` of the current frame names, unless it
+///    is the immutable binding that the compiler found. That one is left as it is, with an error if
+///    `throws` says so.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SetNameUnlessImmutable;
+
+impl SetNameUnlessImmutable {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (value, index, throws): (RegisterOperand, IndexOperand, IndexOperand),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let frame = context.vm.frame_mut();
+        let strict = frame.code_block.strict();
+        let mut binding_locator = frame
+            .binding_stack
+            .pop()
+            .js_expect("locator should have been popped before")?;
+        let value = context.vm.get_register(value.into()).clone();
+
+        if context.is_deleted_binding(&binding_locator) {
+            context.find_runtime_binding(&mut binding_locator)?;
+        }
+
+        verify_initialized(&mut binding_locator, context)?;
+
+        if binding_locator == context.vm.frame().code_block.bindings[usize::from(index)] {
+            if u32::from(throws) != 0 {
+                return Err(mutate_immutable_error(binding_locator.name()));
+            }
+            return Ok(());
+        }
+
+        context.set_binding(&binding_locator, value, strict)
+    }
+}
+
+impl Operation for SetNameUnlessImmutable {
+    const NAME: &'static str = "SetNameUnlessImmutable";
+    const INSTRUCTION: &'static str = "INST - SetNameUnlessImmutable";
+    const COST: u8 = 4;
+}
+
 /// Checks that the binding pointed by `locator` is not a global `const`.
 ///
 /// The compiler knows all others.

@@ -140,20 +140,24 @@ impl ByteCompiler<'_> {
                         .get_identifier_reference(name.clone());
                     let is_lexical = binding.is_lexical();
                     let index = compiler.get_binding(&binding);
+                    let shadowable = compiler.shadowable_immutable(&name);
+                    let by_locator = !is_lexical || shadowable.is_some();
 
-                    if is_lexical {
-                        compiler.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
-                    } else {
+                    if by_locator {
                         compiler.emit_binding_access(
                             BindingAccessOpcode::GetNameAndLocator,
                             &index,
                             dst,
                         );
+                    } else {
+                        compiler.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
                     }
 
                     early_exit = emit(&mut compiler, dst, assign.rhs(), assign.op());
 
-                    if is_lexical {
+                    if let Some(throws) = shadowable {
+                        compiler.emit_set_unless_immutable(&index, dst, throws);
+                    } else if is_lexical {
                         match compiler.lexical_scope.set_mutable_binding(name.clone()) {
                             Ok(binding) => {
                                 let index = compiler.insert_binding(binding);

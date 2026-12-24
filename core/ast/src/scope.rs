@@ -208,6 +208,8 @@ pub(crate) struct Inner {
     parameter_var: bool,
     /// The text of a direct `eval` can add `var`s to this scope, so it has to be there at run time.
     open_to_eval: Cell<bool>,
+    /// A function scope whose function, or a function inside it, calls `eval` directly.
+    contains_direct_eval: Cell<bool>,
     // Has the `this` been accessed/escaped outside the function environment boundary.
     this_escaped: Cell<bool>,
     /// The number of bindings before the first direct `eval` added one to this scope.
@@ -229,6 +231,7 @@ impl Scope {
                 function: true,
                 parameter_var: false,
                 open_to_eval: Cell::new(false),
+                contains_direct_eval: Cell::new(false),
                 this_escaped: Cell::new(false),
                 before_eval: Cell::new(None),
                 context: Rc::default(),
@@ -247,6 +250,7 @@ impl Scope {
                 function,
                 parameter_var: false,
                 open_to_eval: Cell::new(false),
+                contains_direct_eval: Cell::new(false),
                 this_escaped: Cell::new(false),
                 before_eval: Cell::new(None),
                 context: parent.inner.context.clone(),
@@ -284,6 +288,28 @@ impl Scope {
         if self.inner.parameter_var {
             self.inner.open_to_eval.set(true);
         }
+    }
+
+    /// Says that the function of this scope, or a function inside it, has a direct `eval`.
+    pub(crate) fn set_contains_direct_eval(&self) {
+        self.inner.contains_direct_eval.set(true);
+    }
+
+    /// Whether a `var` that a direct `eval` declares can come to be nearer to this scope than the
+    /// binding `name` that the scopes have now.
+    #[must_use]
+    pub fn eval_may_shadow(&self, name: &JsString) -> bool {
+        let mut current = Some(self);
+        while let Some(scope) = current {
+            if scope.inner.bindings.borrow().find(Key::new(name)).is_some() {
+                return false;
+            }
+            if scope.inner.contains_direct_eval.get() {
+                return true;
+            }
+            current = scope.outer();
+        }
+        false
     }
 
     /// Checks if the scope has only local bindings, and so is not needed at run time.

@@ -532,6 +532,13 @@ impl CodeBlock {
             | Instruction::SetName { src, binding_index } => {
                 format!("src:{src}, binding_index:{binding_index}")
             }
+            Instruction::SetNameUnlessImmutable {
+                src,
+                binding_index,
+                throws,
+            } => {
+                format!("src:{src}, binding_index:{binding_index}, throws:{throws}")
+            }
             Instruction::GetName { dst, binding_index }
             | Instruction::GetNameAndLocator { dst, binding_index }
             | Instruction::GetNameOrUndefined { dst, binding_index }
@@ -886,8 +893,7 @@ impl CodeBlock {
             | Instruction::PopPrivateEnvironment
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved1
-            | Instruction::Reserved2
+            Instruction::Reserved2
             | Instruction::Reserved3
             | Instruction::Reserved4
             | Instruction::Reserved5
