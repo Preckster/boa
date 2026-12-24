@@ -53,6 +53,26 @@ fn alloc_overflow() -> ! {
     panic!("detected overflow during string allocation")
 }
 
+thread_local!(static TEXT_ALLOCATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+
+#[inline]
+fn count_text(bytes: usize) {
+    TEXT_ALLOCATED.with(|total| total.set(total.get().wrapping_add(bytes)));
+}
+
+/// The bytes that the calling thread has allocated so far for strings, of any length. It only
+/// rises (and wraps): freeing a string does not take its bytes out. A static string allocates
+/// nothing, and a slice that shares the text of another only its own small box.
+///
+/// `boa_gc` reads it, so that a program which drops much text is collected in time. It belongs
+/// to the topic `gc-growth` of the Preckster fork of Boa.
+#[doc(hidden)]
+#[must_use]
+#[inline]
+pub fn text_allocated() -> usize {
+    TEXT_ALLOCATED.with(std::cell::Cell::get)
+}
+
 /// Helper function to check if a `char` is trimmable.
 pub(crate) const fn is_trimmable_whitespace(c: char) -> bool {
     // The rust implementation of `trim` does not regard the same characters whitespace as
@@ -584,6 +604,7 @@ impl JsString {
         }
         // SAFETY: `inner` points into the characters of `owner`.
         let slice = Box::new(unsafe { SliceString::new(owner, inner) });
+        count_text(size_of::<SliceString>());
 
         Self {
             ptr: NonNull::from(Box::leak(slice)).cast(),

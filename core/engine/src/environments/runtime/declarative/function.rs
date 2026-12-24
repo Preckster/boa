@@ -26,6 +26,8 @@ impl FunctionEnvironment {
         // The bindings that a direct `eval` added to the scope in an earlier call do not exist
         // here until the `eval` runs again.
         let count = bindings_count as usize;
+        // Topic `gc-growth` of the Preckster fork: the bindings are outside the collector's heap.
+        boa_gc::external_memory::allocated(count * size_of::<Option<JsValue>>());
         let first_eval = scope
             .first_eval_binding()
             .map_or(count, |first| (first as usize).min(count));
