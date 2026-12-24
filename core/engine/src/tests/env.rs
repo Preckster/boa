@@ -895,3 +895,67 @@ fn the_scopes_in_a_computed_name_of_a_class_method_have_their_places() {
         ),
     ]);
 }
+
+/// The lists of declared names have a set beside them from the 17th name on. The same rules hold for
+/// short and long ones: a name that is declared twice is one variable, a function wins over a `var`, a
+/// parameter keeps its value, and a function in a block does not become a `var` over a `let`.
+#[test]
+fn many_declared_names_follow_the_rules_of_few() {
+    for count in [0, 1, 14, 15, 16, 17, 18, 40, 300] {
+        let filler = |kind: &str| -> String {
+            (0..count).map(|i| format!("{kind}{i}")).collect::<Vec<_>>().join(", ")
+        };
+        let vars = if count == 0 {
+            String::new()
+        } else {
+            format!("var {};", filler("v"))
+        };
+        let lets = if count == 0 {
+            String::new()
+        } else {
+            format!("let {};", filler("l"))
+        };
+        let functions: String = (0..count).map(|i| format!("function f{i}() {{ return {i} }}")).collect();
+        let parameters: String = (0..count).map(|i| format!("p{i}, ")).collect();
+        let last = count.max(1) - 1;
+        let body = format!(
+            "{vars} {functions} {lets}
+             var twice = 1; var twice;
+             function g() {{ return 'first' }} var g; function g() {{ return 'last' }}
+             let own = 'let';
+             {{ function own() {{}} }}
+             {{ function block() {{ return 'block' }} }}
+             var kept;
+             var all = [twice, g(), own, block(), typeof v{last}, typeof f{last}, typeof kept];"
+        );
+        let v = "undefined";
+        let f = if count == 0 { "undefined" } else { "function" };
+        let expected = |kept: &str| format!("1,last,let,block,{v},{f},{kept}");
+
+        let function = format!("(function ({parameters}kept) {{ {body} return String(all) }})");
+        let undefined: String = (0..count).map(|_| "0, ").collect();
+        let with_expressions =
+            format!("(function ({parameters}kept, more = 1) {{ {body} return String(all) }})");
+        // `eval` is indirect: a script of its own, or a direct one in a function.
+        let script = format!("{body} String(all)");
+        assert_each_gives(&[
+            (
+                format!("{function}({undefined}'x')").as_str(),
+                expected("string").as_str(),
+            ),
+            (
+                format!("{with_expressions}({undefined}'x')").as_str(),
+                expected("string").as_str(),
+            ),
+            (script.as_str(), expected("undefined").as_str()),
+            (
+                format!("(function () {{ return eval({script:?}) }})()").as_str(),
+                expected("undefined").as_str(),
+            ),
+        ]);
+        run_test_actions([
+            TestAction::run(body),
+            TestAction::assert(format!("String(all) === {:?}", expected("undefined"))),
+        ]);
+    }
+}

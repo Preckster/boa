@@ -5,7 +5,7 @@ use crate::{
     vm::{CallFrame, GlobalFunctionBinding, opcode::BindingOpcode},
 };
 use boa_ast::{
-    Script,
+    NameList, Script,
     declaration::Binding,
     function::{FormalParameterList, FunctionBody},
     operations::{
@@ -71,7 +71,7 @@ pub(crate) fn global_declaration_instantiation_context(
     // SKIP: 6. Let functionsToInitialize be a new empty List.
 
     // 7. Let declaredFunctionNames be a new empty List.
-    let mut declared_function_names = Vec::new();
+    let mut declared_function_names = NameList::new();
 
     // 8. For each element d of varDeclarations, in reverse List order, do
     for declaration in var_declarations.iter().rev() {
@@ -99,7 +99,7 @@ pub(crate) fn global_declaration_instantiation_context(
     }
 
     // // 9. Let declaredVarNames be a new empty List.
-    let mut declared_var_names = Vec::new();
+    let mut declared_var_names = NameList::new();
 
     // 10. For each element d of varDeclarations, do
     //     a. If d is either a VariableDeclaration, a ForBinding, or a BindingIdentifier, then
@@ -132,7 +132,7 @@ pub(crate) fn global_declaration_instantiation_context(
     // a. Let strict be IsStrict of script.
     // b. If strict is false, then
     if !script.strict() {
-        let lex_names = lexically_declared_names(script);
+        let lex_names = NameList::from(lexically_declared_names(script));
 
         // i. Let declaredFunctionOrVarNames be the list-concatenation of declaredFunctionNames and declaredVarNames.
         // ii. For each FunctionDeclaration f that is directly contained in the StatementList of a Block, CaseClause,
@@ -240,7 +240,7 @@ pub(crate) fn prepare_eval_declaration_instantiation(
 
     // 9. Let declaredFunctionNames be a new empty List.
     #[cfg(feature = "annex-b")]
-    let mut declared_function_names = Vec::new();
+    let mut declared_function_names = NameList::new();
 
     // 10. For each element d of varDeclarations, in reverse List order, do
     #[cfg(feature = "annex-b")]
@@ -272,7 +272,7 @@ pub(crate) fn prepare_eval_declaration_instantiation(
     // 11. If strict is false, then
     #[cfg(feature = "annex-b")]
     if !strict {
-        let lexically_declared_names = lexically_declared_names(body);
+        let lexically_declared_names = NameList::from(lexically_declared_names(body));
 
         // a. Let declaredFunctionOrVarNames be the list-concatenation of declaredFunctionNames and declaredVarNames.
         // b. For each FunctionDeclaration f that is directly contained in the StatementList
@@ -380,7 +380,7 @@ impl ByteCompiler<'_> {
     /// [spec]: https://tc39.es/ecma262/#sec-globaldeclarationinstantiation
     pub(crate) fn global_declaration_instantiation(&mut self, script: &Script) {
         // 1. Let lexNames be the LexicallyDeclaredNames of script.
-        let lex_names = lexically_declared_names(script);
+        let lex_names = NameList::from(lexically_declared_names(script));
 
         // 2. Let varNames be the VarDeclaredNames of script.
         // 3. For each element name of lexNames, do
@@ -405,7 +405,7 @@ impl ByteCompiler<'_> {
         let mut functions_to_initialize = Vec::new();
 
         // 7. Let declaredFunctionNames be a new empty List.
-        let mut declared_function_names = Vec::new();
+        let mut declared_function_names = NameList::new();
 
         // 8. For each element d of varDeclarations, in reverse List order, do
         for declaration in var_declarations.iter().rev() {
@@ -441,7 +441,7 @@ impl ByteCompiler<'_> {
         functions_to_initialize.reverse();
 
         // 9. Let declaredVarNames be a new empty List.
-        let mut declared_var_names = Vec::new();
+        let mut declared_var_names = NameList::new();
 
         // 10. For each element d of varDeclarations, do
         //     a. If d is either a VariableDeclaration, a ForBinding, or a BindingIdentifier, then
@@ -657,7 +657,7 @@ impl ByteCompiler<'_> {
         let mut functions_to_initialize = Vec::new();
 
         // 9. Let declaredFunctionNames be a new empty List.
-        let mut declared_function_names = Vec::new();
+        let mut declared_function_names = NameList::new();
 
         // 10. For each element d of varDeclarations, in reverse List order, do
         for declaration in var_declarations.iter().rev() {
@@ -717,7 +717,7 @@ impl ByteCompiler<'_> {
         }
 
         // 12. Let declaredVarNames be a new empty List.
-        let mut declared_var_names = Vec::new();
+        let mut declared_var_names = NameList::new();
 
         // 13. For each element d of varDeclarations, do
         for declaration in var_declarations {
@@ -905,7 +905,7 @@ impl ByteCompiler<'_> {
         // 4. Let formals be func.[[FormalParameters]].
 
         // 5. Let parameterNames be the BoundNames of formals.
-        let mut parameter_names = bound_names(formals);
+        let mut parameter_names = NameList::from(bound_names(formals));
 
         // 6. If parameterNames has any duplicate entries, let hasDuplicates be true. Otherwise, let hasDuplicates be false.
         // let has_duplicates = formals.has_duplicates();
@@ -923,10 +923,10 @@ impl ByteCompiler<'_> {
         let var_declarations = var_scoped_declarations(body);
 
         // 11. Let lexicalNames be the LexicallyDeclaredNames of code.
-        let lexical_names = lexically_declared_names(body);
+        let lexical_names = NameList::from(lexically_declared_names(body));
 
         // 12. Let functionNames be a new empty List.
-        let mut function_names = Vec::new();
+        let mut function_names = NameList::new();
 
         // 13. Let functionsToInitialize be a new empty List.
         let mut functions_to_initialize = Vec::new();
@@ -959,7 +959,6 @@ impl ByteCompiler<'_> {
             }
         }
 
-        function_names.reverse();
         functions_to_initialize.reverse();
 
         // 15. Let argumentsObjectNeeded be true.
@@ -1121,7 +1120,7 @@ impl ByteCompiler<'_> {
                 let mut variable_scope = self.lexical_scope.clone();
 
                 // d. Let instantiatedVarNames be a new empty List.
-                let mut instantiated_var_names = Vec::new();
+                let mut instantiated_var_names = NameList::new();
 
                 // e. For each element n of varNames, do
                 for n in var_names {
