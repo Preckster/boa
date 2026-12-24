@@ -298,12 +298,14 @@ where
         };
 
         if let Some(ForLoopInitializer::Lexical(initializer)) = &init
-            && let ast::declaration::LexicalDeclaration::Const(list) = initializer.declaration()
+            && let ast::declaration::LexicalDeclaration::Const(list)
+            | ast::declaration::LexicalDeclaration::Using(list)
+            | ast::declaration::LexicalDeclaration::AwaitUsing(list) = initializer.declaration()
         {
             for decl in list.as_ref() {
                 if decl.init().is_none() {
                     return Err(Error::general(
-                        "Expected initializer for const declaration",
+                        "Expected initializer for const or using declaration",
                         position,
                     ));
                 }

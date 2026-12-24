@@ -3222,6 +3222,11 @@ mod tests {
     }
 
     const RIGHT: &[&str] = &[
+        "({async a(){(a=yield)=>{}}})",
+        "({async a(){yield/1}})",
+        "({async a(){var yield}})",
+        "({async a(){yield=1}})",
+        "({async a(){(yield)=>1}})",
         "[()=>{}]/a",
         "((()=>{}))/a",
         "if(a)b\n;else c",
@@ -3511,6 +3516,10 @@ mod tests {
     ];
 
     const WRONG: &[&str] = &[
+        "({async a(){yield 1}})",
+        "class A{async a(){yield}}",
+        "for(using a=null,b;;)break",
+        "async function f(){for(await using a=null,b;;)break}",
         "using a=null",
         "function f(){using a=null}",
         "()=>{using a=null}",

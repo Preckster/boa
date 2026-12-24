@@ -481,6 +481,9 @@ fn using_in_the_head_of_a_for() {
     ]);
     check_refused(&[
         "for (using a;;) ;",
+        "for (using a = null, b;;) break;",
+        "for (using a = null, b, c = null;;) break;",
+        "async function f() { for (await using a = null, b;;) break }",
         "for (using\na = null;;) ;",
         "for (using a = null, a = null;;) ;",
         "for (using a = null of []) ;",
@@ -675,6 +678,49 @@ fn await_is_a_name_in_a_class_field() {
         "async function f() { class a { b = await 1 } }",
         "async function f() { class a { #b = await 1 } }",
     ]);
+}
+
+#[test]
+fn yield_is_a_name_in_an_async_method() {
+    check_right(&[
+        ("({async a(){ (a=yield)=>{} }}); 1", "1"),
+        ("var yield = 4; ({async a(){ r = yield/1 }}).a(); r", "4"),
+        ("({async a(){ var yield = 2; r = yield }}).a(); r", "2"),
+        ("var yield; ({async a(){ yield=1 }}).a(); yield", "1"),
+        ("({async a(){ r = ((yield)=>yield)(3) }}).a(); r", "3"),
+    ]);
+    check_refused(&[
+        "({async a(){yield 1}})",
+        "class A{async a(){yield}}",
+        "({async *a(){var yield}})",
+    ]);
+}
+
+#[test]
+fn async_after_export_default() {
+    for module in [
+        "export default async () => {}",
+        "export default async x => x",
+        "export default async(() => {})",
+        "export default async",
+        "export default\nasync () => {}",
+        "export default async\nfunction f(){}",
+        "export default async\nx => x",
+        "export default\nasync function f(){ await 1 }",
+        "export default async function(){ await 1 }",
+        "export default async function*(){ await 1; yield 2 }",
+    ] {
+        let parsed = Module::parse(Source::from_bytes(module), None, &mut Context::default());
+        assert!(parsed.is_ok(), "{module:?}: {parsed:?}");
+    }
+    for module in [
+        "export default \\u0061sync function f(){}",
+        "export default async\nfunction(){}",
+        "export default async () => {} 1",
+    ] {
+        let parsed = Module::parse(Source::from_bytes(module), None, &mut Context::default());
+        assert!(parsed.is_err(), "{module:?}");
+    }
 }
 
 #[test]
