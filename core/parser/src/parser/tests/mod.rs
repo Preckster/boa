@@ -873,3 +873,50 @@ fn a_direct_eval_needs_the_arguments_object_of_its_own_function_only() {
         assert_eq!(f.scopes().arguments_object_accessed(), expected, "{source}");
     }
 }
+
+/// The text of a function is cut out of the source by these places, for `toString`.
+#[test]
+fn an_arrow_function_ends_at_its_last_token() {
+    for source in [
+        "a => 1",
+        "a => 1.5",
+        "a => 1n",
+        "a => 'b'",
+        "a => null",
+        "a => true",
+        "a => b",
+        "a => 1 + 2",
+        "a => b + 'c'",
+        "a => this",
+        "a => `b`",
+    ] {
+        let script = Parser::new(Source::from_bytes(&format!("{source}  ;")))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .expect("failed to parse");
+        let Some(StatementListItem::Statement(statement)) = script.statements().first() else {
+            panic!("expected a statement");
+        };
+        let Statement::Expression(Expression::ArrowFunction(f)) = statement.as_ref() else {
+            panic!("expected an arrow function");
+        };
+        assert_eq!(f.linear_span().end().pos(), source.len(), "{source}");
+    }
+}
+
+/// The name comes before the token after it, which is wrong too.
+#[test]
+fn a_reserved_name_is_the_first_of_two_errors() {
+    for source in [
+        "'use strict'; x = static\n1y;",
+        "'use strict'; x = a + static @;",
+    ] {
+        let error = Parser::new(Source::from_bytes(source))
+            .parse_script(&Scope::new_global(), &mut Interner::default())
+            .expect_err("it is wrong")
+            .to_string();
+        assert!(
+            error.contains("strict reserved word"),
+            "{source:?}: {error}"
+        );
+    }
+}

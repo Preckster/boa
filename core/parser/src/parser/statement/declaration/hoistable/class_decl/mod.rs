@@ -330,14 +330,8 @@ where
             match &element {
                 function::ClassElement::MethodDefinition(m) => {
                     // It is a Syntax Error if PropName of MethodDefinition is not "constructor" and HasDirectSuper of MethodDefinition is true.
-                    if let ClassElementName::PropertyName(name) = m.name()
-                        && contains(name, ContainsSymbol::SuperCall)
-                    {
-                        return Err(Error::lex(LexError::Syntax(
-                            "invalid super call usage".into(),
-                            position,
-                        )));
-                    }
+                    // `HasDirectSuper` looks at the parameters and the body only: a computed name is
+                    // checked by what stands around the class.
                     if contains(m.parameters(), ContainsSymbol::SuperCall)
                         || contains(m.body(), ContainsSymbol::SuperCall)
                     {
@@ -501,6 +495,22 @@ pub(crate) enum PrivateElement {
     StaticGetter,
 }
 
+/// Whether a line break comes after the next token.
+fn line_break_follows<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    // A line break before the next token takes a place in the buffer.
+    let after = if cursor.peek_is_line_terminator(0, interner).or_abrupt()? {
+        2
+    } else {
+        1
+    };
+    Ok(cursor
+        .peek_is_line_terminator(after, interner)?
+        .unwrap_or(false))
+}
+
 /// `ClassElement` parsing.
 ///
 /// More information:
@@ -545,8 +555,11 @@ where
             }
             TokenKind::IdentifierName((Sym::STATIC, ContainsEscapeSequence(contains_escape))) => {
                 let contains_escape = *contains_escape;
+                // Written with an escape, `static` is a name, and a line break ends the field.
+                let line_break = contains_escape && line_break_follows(cursor, interner)?;
                 let token = cursor.peek(1, interner).or_abrupt()?;
                 match token.kind() {
+                    _ if line_break => false,
                     TokenKind::IdentifierName(_)
                     | TokenKind::StringLiteral(_)
                     | TokenKind::NumericLiteral(_)
@@ -583,6 +596,9 @@ where
             )
         );
 
+        // No line break may follow the `async` of a method: with one it is the name of a field.
+        let async_is_keyword = is_keyword && !line_break_follows(cursor, interner)?;
+
         let token = cursor.peek(0, interner).or_abrupt()?;
         let start_linear_span = token.linear_span();
         let start_linear_pos = start_linear_span.start();
@@ -617,10 +633,14 @@ where
             }
             TokenKind::Punctuator(Punctuator::OpenBlock) if r#static => {
                 cursor.advance(interner);
-                let (statement_list, end) = if let Some(token) =
+                let element_start = position;
+                let body = if let Some(token) =
                     cursor.next_if(TokenKind::Punctuator(Punctuator::CloseBlock), interner)?
                 {
-                    (ast::StatementList::default(), token.span().end())
+                    AstFunctionBody::new(
+                        ast::StatementList::default(),
+                        Span::new(element_start, token.span().end()),
+                    )
                 } else {
                     let strict = cursor.strict();
                     cursor.set_strict(true);
@@ -629,66 +649,6 @@ where
                         StatementList::new(false, true, false, &FUNCTION_BREAK_TOKENS, false, true)
                             .without_using()
                             .parse(cursor, interner)?;
-
-                    let mut lexical_names = FxHashSet::default();
-
-                    // It is a Syntax Error if the LexicallyDeclaredNames of
-                    // ClassStaticBlockStatementList contains any duplicate entries.
-                    for name in &lexically_declared_names(&statement_list) {
-                        if !lexical_names.insert(*name) {
-                            return Err(Error::general(
-                                "lexical name declared multiple times",
-                                position,
-                            ));
-                        }
-                    }
-
-                    // It is a Syntax Error if any element of the LexicallyDeclaredNames of
-                    // ClassStaticBlockStatementList also occurs in the VarDeclaredNames of
-                    // ClassStaticBlockStatementList.
-                    for name in var_declared_names(&statement_list) {
-                        if lexical_names.contains(&name) {
-                            return Err(Error::general(
-                                "lexical name declared in var names",
-                                position,
-                            ));
-                        }
-                    }
-
-                    // It is a Syntax Error if ContainsDuplicateLabels of
-                    // ClassStaticBlockStatementList with argument « » is true.
-                    // It is a Syntax Error if ContainsUndefinedBreakTarget of
-                    // ClassStaticBlockStatementList with argument « » is true.
-                    // It is a Syntax Error if ContainsUndefinedContinueTarget of
-                    // ClassStaticBlockStatementList with arguments « » and « » is true.
-                    check_labels(&statement_list).map_err(|error| {
-                        Error::lex(LexError::Syntax(error.message(interner).into(), position))
-                    })?;
-
-                    // It is a Syntax Error if ContainsArguments of ClassStaticBlockStatementList is true.
-                    if contains_arguments(&statement_list) {
-                        return Err(Error::general(
-                            "'arguments' not allowed in class static block",
-                            position,
-                        ));
-                    }
-
-                    // It is a Syntax Error if ClassStaticBlockStatementList Contains SuperCall is true.
-                    if contains(&statement_list, ContainsSymbol::SuperCall) {
-                        return Err(Error::general("invalid super usage", position));
-                    }
-
-                    // It is a Syntax Error if ClassStaticBlockStatementList Contains await is true.
-                    if contains(&statement_list, ContainsSymbol::AwaitExpression) {
-                        return Err(Error::general("invalid await usage", position));
-                    }
-
-                    if contains_invalid_object_literal(&statement_list) {
-                        return Err(Error::lex(LexError::Syntax(
-                            "invalid object literal in class static block statement list".into(),
-                            position,
-                        )));
-                    }
 
                     let end = cursor
                         .expect(
@@ -701,12 +661,75 @@ where
 
                     cursor.set_strict(strict);
 
-                    (statement_list, end)
+                    // The names of a static block are those of a function body: a function directly
+                    // in it is a `var`, not a lexical name.
+                    let body = AstFunctionBody::new(statement_list, Span::new(element_start, end));
+
+                    let mut lexical_names = FxHashSet::default();
+
+                    // It is a Syntax Error if the LexicallyDeclaredNames of
+                    // ClassStaticBlockStatementList contains any duplicate entries.
+                    for name in &lexically_declared_names(&body) {
+                        if !lexical_names.insert(*name) {
+                            return Err(Error::general(
+                                "lexical name declared multiple times",
+                                position,
+                            ));
+                        }
+                    }
+
+                    // It is a Syntax Error if any element of the LexicallyDeclaredNames of
+                    // ClassStaticBlockStatementList also occurs in the VarDeclaredNames of
+                    // ClassStaticBlockStatementList.
+                    for name in var_declared_names(&body) {
+                        if lexical_names.contains(&name) {
+                            return Err(Error::general(
+                                "lexical name declared in var names",
+                                position,
+                            ));
+                        }
+                    }
+
+                    let statement_list = body.statement_list();
+
+                    // It is a Syntax Error if ContainsDuplicateLabels of
+                    // ClassStaticBlockStatementList with argument « » is true.
+                    // It is a Syntax Error if ContainsUndefinedBreakTarget of
+                    // ClassStaticBlockStatementList with argument « » is true.
+                    // It is a Syntax Error if ContainsUndefinedContinueTarget of
+                    // ClassStaticBlockStatementList with arguments « » and « » is true.
+                    check_labels(statement_list).map_err(|error| {
+                        Error::lex(LexError::Syntax(error.message(interner).into(), position))
+                    })?;
+
+                    // It is a Syntax Error if ContainsArguments of ClassStaticBlockStatementList is true.
+                    if contains_arguments(statement_list) {
+                        return Err(Error::general(
+                            "'arguments' not allowed in class static block",
+                            position,
+                        ));
+                    }
+
+                    // It is a Syntax Error if ClassStaticBlockStatementList Contains SuperCall is true.
+                    if contains(statement_list, ContainsSymbol::SuperCall) {
+                        return Err(Error::general("invalid super usage", position));
+                    }
+
+                    // It is a Syntax Error if ClassStaticBlockStatementList Contains await is true.
+                    if contains(statement_list, ContainsSymbol::AwaitExpression) {
+                        return Err(Error::general("invalid await usage", position));
+                    }
+
+                    if contains_invalid_object_literal(statement_list) {
+                        return Err(Error::lex(LexError::Syntax(
+                            "invalid object literal in class static block statement list".into(),
+                            position,
+                        )));
+                    }
+
+                    body
                 };
-                function::ClassElement::StaticBlock(StaticBlockBody::new(AstFunctionBody::new(
-                    statement_list,
-                    Span::new(position, end),
-                )))
+                function::ClassElement::StaticBlock(StaticBlockBody::new(body))
             }
             TokenKind::Punctuator(Punctuator::Mul) => {
                 let token = cursor.peek(1, interner).or_abrupt()?;
@@ -754,15 +777,14 @@ where
                     start_linear_pos,
                 ))
             }
-            TokenKind::Keyword((Keyword::Async, true)) if is_keyword => {
+            TokenKind::Keyword((Keyword::Async, true)) if async_is_keyword => {
                 return Err(Error::general(
                     "Keyword must not contain escaped characters",
                     token.span().start(),
                 ));
             }
-            TokenKind::Keyword((Keyword::Async, false)) if is_keyword => {
+            TokenKind::Keyword((Keyword::Async, false)) if async_is_keyword => {
                 cursor.advance(interner);
-                cursor.peek_expect_no_lineterminator(0, "Async object methods", interner)?;
                 let token = cursor.peek(0, interner).or_abrupt()?;
                 match token.kind() {
                     TokenKind::Punctuator(Punctuator::Mul) => {
@@ -1093,9 +1115,8 @@ where
                         cursor.advance(interner);
                         let strict = cursor.strict();
                         cursor.set_strict(true);
-                        let mut rhs =
-                            AssignmentExpression::new(true, self.allow_yield, self.allow_await)
-                                .parse(cursor, interner)?;
+                        let mut rhs = AssignmentExpression::new(true, false, false)
+                            .parse(cursor, interner)?;
                         cursor.expect_semicolon("expected semicolon", interner)?;
                         cursor.set_strict(strict);
                         let function_name = interner.get_or_intern(
@@ -1186,9 +1207,8 @@ where
                         cursor.advance(interner);
                         let strict = cursor.strict();
                         cursor.set_strict(true);
-                        let mut rhs =
-                            AssignmentExpression::new(true, self.allow_yield, self.allow_await)
-                                .parse(cursor, interner)?;
+                        let mut rhs = AssignmentExpression::new(true, false, false)
+                            .parse(cursor, interner)?;
                         cursor.expect_semicolon("expected semicolon", interner)?;
                         cursor.set_strict(strict);
                         if let Some(name) = name.literal() {

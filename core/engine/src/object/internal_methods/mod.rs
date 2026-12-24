@@ -760,7 +760,7 @@ pub(crate) fn ordinary_get(
         // 6. Let getter be desc.[[Get]].
         Some(DescriptorKind::Accessor { get: Some(get), .. }) if !get.is_undefined() => {
             // 8. Return ? Call(getter, Receiver).
-            get.call(&context.script_receiver(receiver), &[], context)
+            get.call(&context.accessor_receiver(get, receiver), &[], context)
         }
         // 7. If getter is undefined, return undefined.
         _ => Ok(JsValue::undefined()),
@@ -822,7 +822,7 @@ pub(crate) fn ordinary_try_get(
         // 6. Let getter be desc.[[Get]].
         Some(DescriptorKind::Accessor { get: Some(get), .. }) if !get.is_undefined() => {
             // 8. Return ? Call(getter, Receiver).
-            let receiver = context.script_receiver(receiver);
+            let receiver = context.accessor_receiver(get, receiver);
             get.call(&receiver, &[], context).map(Some)
         }
         // 7. If getter is undefined, return undefined.
@@ -1018,7 +1018,7 @@ pub(crate) fn ordinary_set(
     match own_desc.set() {
         Some(set) if !set.is_undefined() => {
             // 7. Perform ? Call(setter, Receiver, « V »).
-            let receiver = context.script_receiver(receiver);
+            let receiver = context.accessor_receiver(set, receiver);
             set.call(&receiver, &[value], context)?;
 
             // 8. Return true.
