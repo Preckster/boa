@@ -14,7 +14,10 @@ use crate::{
         AllowAwait, AllowIn, AllowYield, OrAbrupt, ParseResult, TokenParser,
         cursor::{Cursor, SemicolonResult},
         expression::Initializer,
-        statement::{ArrayBindingPattern, BindingIdentifier, ObjectBindingPattern},
+        statement::{
+            ArrayBindingPattern, BindingIdentifier, ObjectBindingPattern,
+            variable::patterns_have_values,
+        },
     },
     source::ReadChar,
 };
@@ -156,6 +159,10 @@ where
 
         if !self.loop_init {
             cursor.expect_semicolon("lexical declaration", interner)?;
+            patterns_have_values(
+                lexical_declaration.variable_list().as_ref(),
+                tok.span().start(),
+            )?;
         }
 
         // It is a Syntax Error if the BoundNames of BindingList contains "let".

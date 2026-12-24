@@ -334,10 +334,14 @@ impl JsObject {
     #[track_caller]
     pub fn downcast_ref<T: NativeObject>(&self) -> Option<Ref<'_, T>> {
         if self.is::<T>() {
-            let obj = self.borrow();
-
-            // SAFETY: We have verified that the object is of type `T`, so we can safely cast it.
-            let obj = unsafe { GcRef::cast::<Object<T>>(obj) };
+            // SAFETY: We have verified that the object is of type `T`: it was allocated as a
+            // `VTableObject<T>`. The cast comes before the borrow, so that the reference of the
+            // borrow is made for the whole `Object<T>` and not only for the erased part of it.
+            let inner = unsafe { Gc::cast_ref_unchecked::<VTableObject<T>>(&self.inner) };
+            let obj = inner
+                .object
+                .try_borrow()
+                .expect("Object already mutably borrowed");
 
             return Some(Ref::map(obj, |r| r.data()));
         }
@@ -371,10 +375,14 @@ impl JsObject {
     #[track_caller]
     pub fn downcast_mut<T: NativeObject>(&self) -> Option<RefMut<'_, T>> {
         if self.is::<T>() {
-            let obj = self.borrow_mut();
-
-            // SAFETY: We have verified that the object is of type `T`, so we can safely cast it.
-            let obj = unsafe { GcRefMut::cast::<Object<T>>(obj) };
+            // SAFETY: We have verified that the object is of type `T`: it was allocated as a
+            // `VTableObject<T>`. The cast comes before the borrow, so that the reference of the
+            // borrow is made for the whole `Object<T>` and not only for the erased part of it.
+            let inner = unsafe { Gc::cast_ref_unchecked::<VTableObject<T>>(&self.inner) };
+            let obj = inner
+                .object
+                .try_borrow_mut()
+                .expect("Object already borrowed");
 
             return Some(RefMut::map(obj, |c| c.data_mut()));
         }

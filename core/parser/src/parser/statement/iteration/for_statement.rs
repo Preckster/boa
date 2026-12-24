@@ -16,7 +16,7 @@ use crate::{
         statement::{
             Statement,
             declaration::{LexicalDeclaration, allowed_token_after_let, using_declares},
-            variable::VariableDeclarationList,
+            variable::{VariableDeclarationList, patterns_have_values},
         },
     },
     source::ReadChar,
@@ -296,6 +296,25 @@ where
             }
             (init, _) => init,
         };
+
+        // `for await` has only the form with `of`.
+        if r#await {
+            return Err(Error::general(
+                "`await` can only be used in a `for await .. of` loop",
+                position,
+            ));
+        }
+
+        // Only the heads of `for-in` and `for-of` can have a pattern without a value.
+        match &init {
+            Some(ForLoopInitializer::Var(declaration)) => {
+                patterns_have_values(declaration.0.as_ref(), position)?;
+            }
+            Some(ForLoopInitializer::Lexical(initializer)) => {
+                patterns_have_values(initializer.declaration().variable_list().as_ref(), position)?;
+            }
+            _ => {}
+        }
 
         if let Some(ForLoopInitializer::Lexical(initializer)) = &init
             && let ast::declaration::LexicalDeclaration::Const(list)
