@@ -200,7 +200,10 @@ fn repeat_and_json() {
 /// A context with a `stop()` that sets the flag. A built-in that calls it while it reads its
 /// arguments is past the check of its own call, so only its loop can notice.
 fn with_stop(setup: &str) -> Context {
-    #[allow(clippy::unnecessary_wraps, reason = "the signature of a native function")]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the signature of a native function"
+    )]
     fn stop(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         context.interrupt_flag().store(true, Ordering::SeqCst);
         Ok(0.into())
@@ -436,7 +439,10 @@ fn promise_jobs_of_native_functions() {
 #[test]
 fn loops_with_a_native_callback() {
     // `every` goes on only while its callback says yes.
-    #[allow(clippy::unnecessary_wraps, reason = "the signature of a native function")]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "the signature of a native function"
+    )]
     fn yes(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         context.interrupt_flag().store(true, Ordering::SeqCst);
         Ok(true.into())
