@@ -63,6 +63,8 @@ fn arguments_registers_and_results() {
     all_true(&[
         "(function (a, b, c) { return a === 1 && b === undefined && c === undefined; })(1)",
         "(function (a) { return a === 1 && arguments.length === 3; })(1, 2, 3)",
+        // The registers behind the arguments hold the promise of an async function.
+        "(function () { var r = 0; (async function (a, b, c, d) { r = [a, b, c, d]; })(); return r.length === 4 && r.every(v => v === undefined); })()",
         "(function () { var a = [undefined, null, true, false, 0, 1, -7, 300, 70000]; return a.join() === ',,true,false,0,1,-7,300,70000'; })()",
         "(function (f) { return f(f(1, 2), f(3, f(4, 5))) === '1,2,3,4,5'; })((a, b) => a + ',' + b)",
         "(function () { var a = 1, b = 2; [a, b] = [b, a]; return a === 2 && b === 1; })()",
