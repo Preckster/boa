@@ -23,9 +23,10 @@ impl Context {
         let frame = self.vm.frame();
         let mut pc = frame.pc as usize;
         let rp = frame.rp as usize;
+        let code: *const [u8] = &raw const *frame.code_block.bytecode.bytes;
         // SAFETY: The frame holds its code block, whose code does not change, and no opcode below changes the
         // frames.
-        let code: &[u8] = unsafe { &*(&raw const *frame.code_block.bytecode.bytes) };
+        let code: &[u8] = unsafe { &*code };
 
         macro_rules! register {
             ($index:expr) => {{
@@ -138,7 +139,8 @@ impl Context {
                     let ([index, dst], next) = read::<[u32; 2]>(code, pc + 1);
                     let frame = self.vm.frame();
                     let value = if index < frame.argument_count {
-                        self.vm.stack.stack[(frame.fp + CallFrame::FUNCTION_PROLOGUE + index) as usize]
+                        self.vm.stack.stack
+                            [(frame.fp + CallFrame::FUNCTION_PROLOGUE + index) as usize]
                             .clone()
                     } else {
                         JsValue::undefined()

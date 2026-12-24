@@ -18,8 +18,8 @@ mod late;
 mod open_environments;
 mod operators;
 mod promise;
-mod simple_opcodes;
 mod random_programs;
+mod simple_opcodes;
 mod spread;
 mod to_string;
 

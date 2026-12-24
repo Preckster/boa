@@ -83,7 +83,8 @@ fn captured_variables() {
     ]);
 }
 
-/// The place of an error is the one of the opcode that threw, also after others that kept no place.
+/// The place of an error is the one of the opcode that threw, also after others that kept no place. (`b -= a`:
+/// the compiler notes a place for an assignment, but none for `b - a`.)
 #[test]
 fn an_error_after_simple_opcodes_is_caught_and_placed() {
     let context = &mut Context::default();
@@ -92,7 +93,7 @@ fn an_error_after_simple_opcodes_is_caught_and_placed() {
     let value = context.eval(Source::from_bytes(source));
     assert_eq!(value.expect("it is caught"), JsValue::new(2));
 
-    let source = "function g(a) {\n  var b = 1;\n  b = b + 1;\n  return b - a;\n}\ng(1n)";
+    let source = "function g(a) {\n  var b = 1;\n  b = b + 1;\n  b -= a;\n  return b;\n}\ng(1n)";
     let error = context
         .eval(Source::from_bytes(source))
         .expect_err("a number and a bigint");
