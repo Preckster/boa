@@ -17,11 +17,19 @@ fn takes(script: &str, late: bool) -> bool {
 fn check_refused(scripts: &[&str]) {
     let accepted: Vec<_> = scripts
         .iter()
-        .flat_map(|script| [(*script).to_string(), format!("function never(){{\n{script}\n}}")])
+        .flat_map(|script| {
+            [
+                (*script).to_string(),
+                format!("function never(){{\n{script}\n}}"),
+            ]
+        })
         .flat_map(|script| [(script.clone(), false), (script, true)])
         .filter(|(script, late)| takes(script, *late))
         .collect();
-    assert!(accepted.is_empty(), "accepted (script, late): {accepted:#?}");
+    assert!(
+        accepted.is_empty(),
+        "accepted (script, late): {accepted:#?}"
+    );
 }
 
 #[test]
@@ -171,19 +179,12 @@ fn await_as_a_name_in_a_static_field() {
 
 #[test]
 fn let_before_a_line_with_a_slash() {
-    check_refused(&[
-        "let\n/a/.x",
-        "let\n/a/",
-    ]);
+    check_refused(&["let\n/a/.x", "let\n/a/"]);
 }
 
 #[test]
 fn new_before_an_optional_chain() {
-    check_refused(&[
-        "new a?.b",
-        "new a?.()",
-        "new a?.b()",
-    ]);
+    check_refused(&["new a?.b", "new a?.()", "new a?.b()"]);
 }
 
 #[test]

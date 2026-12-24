@@ -96,8 +96,7 @@ impl ArrayLiteral {
                     Expression::Spread(spread) => {
                         match spread.target().in_pattern(strict, assignment) {
                             Expression::Identifier(ident)
-                                if strict
-                                    && (*ident == Sym::EVAL || *ident == Sym::ARGUMENTS) =>
+                                if strict && (*ident == Sym::EVAL || *ident == Sym::ARGUMENTS) =>
                             {
                                 return None;
                             }
