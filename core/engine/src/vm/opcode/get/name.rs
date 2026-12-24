@@ -25,7 +25,14 @@ impl GetName {
             context.vm.set_register(value.into(), result);
             return Ok(());
         }
+        Self::look_up(value, index, context)
+    }
 
+    /// The way for a variable that an `eval` or a `with` can hide, or that is not initialized. Apart from the
+    /// other one, which is so short that the registers saved for this one would be a third of it.
+    #[cold]
+    #[inline(never)]
+    fn look_up(value: RegisterOperand, index: IndexOperand, context: &mut Context) -> JsResult<()> {
         let mut binding_locator =
             context.vm.frame().code_block.bindings[usize::from(index)].clone();
         // The compiler found this name: the others are read by `GetNameGlobal`.

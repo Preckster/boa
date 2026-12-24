@@ -1,7 +1,7 @@
 use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 
 use crate::{
-    Context, JsError, JsExpect, JsNativeError, JsResult, JsString,
+    Context, JsError, JsExpect, JsNativeError, JsResult, JsString, JsValue,
     environments::EnvironmentRef,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
@@ -56,12 +56,17 @@ impl SetName {
     ) -> JsResult<()> {
         let value = context.vm.get_register(value.into()).clone();
         if let Some((env, binding)) = context.unchanged_binding(index.into())
-            && env.get(binding).is_some()
+            && env.is_initialized(binding)
         {
             env.set(binding, value);
             return Ok(());
         }
+        Self::look_up(value, index, context)
+    }
 
+    /// The way for a variable that is not simply a value in its environment.
+    #[inline(never)]
+    fn look_up(value: JsValue, index: IndexOperand, context: &mut Context) -> JsResult<()> {
         let code_block = context.vm.frame().code_block();
         let mut binding_locator = code_block.bindings[usize::from(index)].clone();
         let strict = code_block.strict();
@@ -76,7 +81,7 @@ impl SetName {
             verify_initialized(&mut binding_locator, context)?;
         }
 
-        context.set_binding(&binding_locator, value.clone(), strict)?;
+        context.set_binding(&binding_locator, value, strict)?;
 
         Ok(())
     }
