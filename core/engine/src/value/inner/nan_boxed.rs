@@ -787,9 +787,9 @@ impl NanBoxedValue {
                     .unwrap_or_else(|| PropertyKey::String(ManuallyDrop::into_inner(string)))
             }
             // SAFETY: The kind says that it is a symbol.
-            bits::MASK_SYMBOL => {
-                PropertyKey::Symbol(ManuallyDrop::into_inner(unsafe { self.as_symbol_unchecked() }))
-            }
+            bits::MASK_SYMBOL => PropertyKey::Symbol(ManuallyDrop::into_inner(unsafe {
+                self.as_symbol_unchecked()
+            })),
             _ => return None,
         });
         Some(f(&key))
