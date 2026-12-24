@@ -53,14 +53,11 @@ impl FunctionEnvironment {
         &self.scope
     }
 
-    /// Gets the binding value from the environment by it's index.
-    ///
-    /// # Panics
-    ///
-    /// Panics if the binding value is out of range or not initialized.
+    /// Gets the binding value from the environment by it's index, or `None` if it is not
+    /// initialized or the environment has no place for it (see [`Self::is_deleted_binding`]).
     #[track_caller]
     pub(crate) fn get(&self, index: u32) -> Option<JsValue> {
-        self.bindings.borrow()[index as usize].clone()
+        self.bindings.borrow().get(index as usize).cloned().flatten()
     }
 
     /// Sets the binding value from the environment by index.
@@ -87,12 +84,17 @@ impl FunctionEnvironment {
         }
     }
 
+    /// Whether the binding does not exist here: it was deleted, or a later call's `eval` added it
+    /// to the scope that all calls share, and this environment has no place for it.
     pub(crate) fn is_deleted_binding(&self, index: u32) -> bool {
-        self.deleted_bindings
-            .borrow()
-            .get(index as usize)
-            .copied()
-            .unwrap_or_default()
+        let index = index as usize;
+        index >= self.bindings.borrow().len()
+            || self
+                .deleted_bindings
+                .borrow()
+                .get(index)
+                .copied()
+                .unwrap_or_default()
     }
 
     #[track_caller]

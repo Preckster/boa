@@ -747,7 +747,10 @@ impl Context {
                 EnvironmentRef::Declarative(env) => {
                     if env.poisoned() {
                         if let Some(env) = env.kind().as_function()
-                            && env.compile().get_binding(locator.name()).is_some()
+                            && env
+                                .compile()
+                                .get_binding(locator.name())
+                                .is_some_and(|b| !env.is_deleted_binding(b.binding_index()))
                         {
                             break;
                         }

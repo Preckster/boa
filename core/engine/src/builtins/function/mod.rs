@@ -415,6 +415,8 @@ impl BuiltInFunctionObject {
             new_target.clone()
         };
 
+        let strict = context.is_strict();
+
         let default = if r#async && generator {
             // 5. Else,
             //     a. Assert: kind is async-generator.
@@ -681,9 +683,6 @@ impl BuiltInFunctionObject {
             false,
             Span::new(function_span_start, function_span_end),
         );
-        // The code is strict only if its body says so, whatever the caller and the context are:
-        // the compiler goes by the body, and the analysis has to see the same.
-        let strict = function.body().strict();
         if let Err(reason) =
             function.analyze_scope(strict, context.realm().scope(), context.interner())
         {
