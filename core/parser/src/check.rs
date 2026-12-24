@@ -8,7 +8,7 @@
 //! script that is wrong, because the error would come at a call and not before the script runs.
 //!
 //! Boa's parser refuses some scripts that are right. The check copies the commonest of these faults (the
-//! list `NOT_TAKEN` in the tests) and not all of them (`PARSER_REFUSES`).
+//! list `NOT_TAKEN` in the tests) and would list the others in `PARSER_REFUSES`, which is empty.
 //!
 //! This file belongs to the topic `late-parse` of the Preckster fork of Boa (see `PRECK.md`). It is not
 //! part of Boa 0.22.0.
@@ -3279,6 +3279,11 @@ mod tests {
     }
 
     const RIGHT: &[&str] = &[
+        "({async a(){(a=yield)=>{}}})",
+        "({async a(){yield/1}})",
+        "({async a(){var yield}})",
+        "({async a(){yield=1}})",
+        "({async a(){(yield)=>1}})",
         "[()=>{}]/a",
         "((()=>{}))/a",
         "if(a)b\n;else c",
@@ -3469,11 +3474,6 @@ mod tests {
         "\\u0061b:for(;;)break \\u0061b",
         "let a=1\n,b=2",
         "function a(){const b=1\n,c=2}",
-    ];
-
-    /// Right, and Boa's parser refuses them, but the check takes them. In a function that waits the error
-    /// comes at the call. Without the check the whole script fails.
-    const PARSER_REFUSES: &[&str] = &[
         "switch(a){case b=>1:let b}",
         "switch(a){case{c(b){}}:let b}",
         "let b;switch(a){case b=>1:}",
@@ -3487,16 +3487,14 @@ mod tests {
         "{let b;switch(a){case()=>{c=>{};switch(a){case b=>1:}}:}}",
     ];
 
+    /// Right, and Boa's parser refuses them, but the check takes them. In a function that waits the error
+    /// comes at the call. Without the check the whole script fails. No such script is known.
+    const PARSER_REFUSES: &[&str] = &[];
+
     /// Right, and Boa's parser refuses them. The check refuses them too.
     const NOT_TAKEN: &[&str] = &[
-        "async()",
         "async(a,b)",
-        "async",
-        "async/1",
-        "x=async=>1",
         "x=of=>1",
-        "of:a",
-        "async:a",
         "[(a)]=1",
         "[...(a)]=1",
         "[(a.b)]=1",
@@ -3506,45 +3504,10 @@ mod tests {
         "await/1",
         "x=function let(){}",
         "async let=>1",
-        "async async=>1",
-        "class a{static async\nb(){}}",
-        "class a{async\nb(){}}",
-        "({[a]:[b]}=c)",
-        "({[a]:{b}}=c)",
-        "({[a]:b=1}=c)",
-        "({1:[b]}=c)",
-        "({1:b=1}=c)",
-        "class a{arguments=()=>{}}",
-        "class a{'arguments'=()=>{}}",
-        "class a{static{function b(){}function b(){}}}",
-        "class a{static{var b;function b(){}}}",
-        "class a{static{function b(){}var b}}",
-        "class a extends b{constructor(){super().c}}",
-        "class a extends b{constructor(){super()()}}",
-        "class a extends b{constructor(){super()`a`}}",
-        "class a extends b{constructor(){super()[c]}}",
-        "x=class of{}",
-        "x=class async{}",
         "class a extends b{'c\\u006fnstructor'(){super()}}",
-        "function*f(){yield/=/}",
-        "class a{#a;m(){#a in b in c}}",
-        "class a{#a;m(){#a in b<c}}",
-        "class a{#a;m(){#a in b instanceof c}}",
-        "({[a]:b=1})=>1",
-        "({[a]:[b]})=>1",
-        "({1:b=1})=>1",
         "({__proto__:a,__proto__:b})=>1",
         "[{__proto__:a,__proto__:b}]=1",
         "({a:{__proto__:a,__proto__:b}}=1)",
-        "l\\u0065t:a",
-        "\\u0061sync:a",
-        "\\u0061sync/a",
-        "class a{st\\u0061tic\nb}",
-        "class a{\\u0061sync\nb(){}}",
-        "async function f(){class a{b=await}}",
-        "async function f(){class a{b=\\u0061wait}}",
-        "-->a",
-        "#!a\n-->b",
     ];
 
     /// Right, and the check refuses them although the parser takes them. Rare, and it costs only time.
@@ -3566,9 +3529,54 @@ mod tests {
         "for(using of a);",
         "async function f(){await using[a]}",
         "x=function using(){}",
+        "async()",
+        "async",
+        "async/1",
+        "x=async=>1",
+        "of:a",
+        "async:a",
+        "async async=>1",
+        "class a{static async\nb(){}}",
+        "class a{async\nb(){}}",
+        "({[a]:[b]}=c)",
+        "({[a]:{b}}=c)",
+        "({[a]:b=1}=c)",
+        "({1:[b]}=c)",
+        "({1:b=1}=c)",
+        "class a{arguments=()=>{}}",
+        "class a{'arguments'=()=>{}}",
+        "class a{static{function b(){}function b(){}}}",
+        "class a{static{var b;function b(){}}}",
+        "class a{static{function b(){}var b}}",
+        "class a extends b{constructor(){super().c}}",
+        "class a extends b{constructor(){super()()}}",
+        "class a extends b{constructor(){super()`a`}}",
+        "class a extends b{constructor(){super()[c]}}",
+        "x=class of{}",
+        "x=class async{}",
+        "function*f(){yield/=/}",
+        "class a{#a;m(){#a in b in c}}",
+        "class a{#a;m(){#a in b<c}}",
+        "class a{#a;m(){#a in b instanceof c}}",
+        "({[a]:b=1})=>1",
+        "({[a]:[b]})=>1",
+        "({1:b=1})=>1",
+        "l\\u0065t:a",
+        "\\u0061sync:a",
+        "\\u0061sync/a",
+        "class a{st\\u0061tic\nb}",
+        "class a{\\u0061sync\nb(){}}",
+        "async function f(){class a{b=await}}",
+        "async function f(){class a{b=\\u0061wait}}",
+        "-->a",
+        "#!a\n-->b",
     ];
 
     const WRONG: &[&str] = &[
+        "({async a(){yield 1}})",
+        "class A{async a(){yield}}",
+        "for(using a=null,b;;)break",
+        "async function f(){for(await using a=null,b;;)break}",
         "using a=null",
         "function f(){using a=null}",
         "()=>{using a=null}",
@@ -3839,7 +3847,7 @@ mod tests {
     }
 
     /// What the check accepts the parser accepts too: otherwise an error would come at a call and not
-    /// before the script runs. The scripts of `PARSER_REFUSES` are right, and not in here. Every script of
+    /// before the script runs. A script of `PARSER_REFUSES` would be right, and is not in here. Every script of
     /// the other lists, with one piece removed, doubled or replaced.
     #[test]
     fn the_parser_accepts_what_the_check_accepts() {
