@@ -41,7 +41,7 @@ use super::{declaration::VarDeclaration, expression::Expression};
 /// See the [module level documentation][self] for more information.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Statement {
     /// See [`Block`].
     Block(Block),
@@ -117,6 +117,33 @@ pub enum Statement {
     /// [spec]: https://tc39.es/ecma262/#sec-debugger-statement
     /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/debugger
     Debugger,
+}
+
+// Written out, not derived: a tree is copied by recursion on its depth, with up to 2.8 KiB a level.
+impl Clone for Statement {
+    fn clone(&self) -> Self {
+        crate::stack::with_room(|| match self {
+            Self::Block(node) => Self::Block(node.clone()),
+            Self::Var(node) => Self::Var(node.clone()),
+            Self::Empty => Self::Empty,
+            Self::Expression(node) => Self::Expression(node.clone()),
+            Self::If(node) => Self::If(node.clone()),
+            Self::DoWhileLoop(node) => Self::DoWhileLoop(node.clone()),
+            Self::WhileLoop(node) => Self::WhileLoop(node.clone()),
+            Self::ForLoop(node) => Self::ForLoop(node.clone()),
+            Self::ForInLoop(node) => Self::ForInLoop(node.clone()),
+            Self::ForOfLoop(node) => Self::ForOfLoop(node.clone()),
+            Self::Switch(node) => Self::Switch(node.clone()),
+            Self::Continue(node) => Self::Continue(*node),
+            Self::Break(node) => Self::Break(*node),
+            Self::Return(node) => Self::Return(node.clone()),
+            Self::Labelled(node) => Self::Labelled(node.clone()),
+            Self::Throw(node) => Self::Throw(node.clone()),
+            Self::Try(node) => Self::Try(node.clone()),
+            Self::With(node) => Self::With(node.clone()),
+            Self::Debugger => Self::Debugger,
+        })
+    }
 }
 
 impl Statement {
@@ -205,6 +232,23 @@ impl VisitWith for Statement {
     where
         V: Visitor<'a>,
     {
+        crate::stack::with_room(|| self.visit_with_unchecked(visitor))
+    }
+
+    fn visit_with_mut<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
+    where
+        V: VisitorMut<'a>,
+    {
+        crate::stack::with_room(|| self.visit_with_mut_unchecked(visitor))
+    }
+}
+
+impl Statement {
+    /// `visit_with`, without the check against the stack.
+    fn visit_with_unchecked<'a, V>(&'a self, visitor: &mut V) -> ControlFlow<V::BreakTy>
+    where
+        V: Visitor<'a>,
+    {
         match self {
             Self::Block(b) => visitor.visit_block(b),
             Self::Var(v) => visitor.visit_var_declaration(v),
@@ -230,7 +274,8 @@ impl VisitWith for Statement {
         }
     }
 
-    fn visit_with_mut<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
+    /// `visit_with_mut`, without the check against the stack.
+    fn visit_with_mut_unchecked<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
     where
         V: VisitorMut<'a>,
     {

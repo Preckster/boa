@@ -74,6 +74,19 @@ impl Eval {
         x: &JsValue,
         direct: bool,
         lexical_scope: Option<Scope>,
+        strict: bool,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        boa_ast::stack::with_tree_room(|| {
+            Self::perform_eval_unchecked(x, direct, lexical_scope, strict, context)
+        })
+    }
+
+    /// `perform_eval`, without the check against the stack.
+    fn perform_eval_unchecked(
+        x: &JsValue,
+        direct: bool,
+        lexical_scope: Option<Scope>,
         mut strict: bool,
         context: &mut Context,
     ) -> JsResult<JsValue> {
