@@ -243,8 +243,8 @@ where
             (Some(init), TokenKind::Keyword((kw @ (Keyword::In | Keyword::Of), false))) => {
                 if kw == &Keyword::Of
                     && let ForLoopInitializer::Expression(expression) = &init
-                    && (starts_with_let
-                        || matches!(expression, ast::Expression::Identifier(ident) if ident.sym() == Sym::LET))
+                    // The word as written: `for (l\u0065t of b)` and `for ((let) of b)` are right.
+                    && starts_with_let
                 {
                     return Err(Error::general(
                         "'let' cannot be used as the iterable in a for-of loop",
@@ -434,7 +434,9 @@ fn initializer_to_iterable_loop_initializer(
             if matches!(expr, ast::Expression::Parenthesized(_))
                 && matches!(
                     expr.flatten(),
-                    ast::Expression::Identifier(_) | ast::Expression::PropertyAccess(_)
+                    ast::Expression::Identifier(_)
+                        | ast::Expression::PropertyAccess(_)
+                        | ast::Expression::Call(_)
                 )
             {
                 expr = expr.flatten().clone();
@@ -473,6 +475,8 @@ fn initializer_to_iterable_loop_initializer(
                 ast::Expression::PropertyAccess(access) => {
                     Ok(IterableLoopInitializer::Access(access))
                 }
+                // For old web code: it throws when it runs.
+                ast::Expression::Call(call) if !strict => Ok(IterableLoopInitializer::Call(call)),
                 _ => Err(Error::lex(LexError::Syntax(
                     "invalid variable for iterable loop".into(),
                     position,

@@ -21,7 +21,7 @@ use boa_interner::{Interner, Sym, ToInternedString};
 
 use crate::{
     Span, Spanned,
-    expression::{Expression, access::PropertyAccess, identifier::Identifier},
+    expression::{Call, Expression, access::PropertyAccess, identifier::Identifier},
     pattern::Pattern,
     visitor::{VisitWith, Visitor, VisitorMut},
 };
@@ -147,6 +147,9 @@ pub enum AssignTarget {
     Identifier(Identifier),
     /// A property access, such as `a.prop`.
     Access(PropertyAccess),
+    /// A call, as in `f() = 1`: for old web code it is no early error in sloppy code, and it throws a
+    /// `ReferenceError` when it runs. Never inside a pattern.
+    Call(Call),
     /// A pattern assignment, such as `{a, b, ...c}`.
     Pattern(Pattern),
 }
@@ -204,6 +207,7 @@ impl Spanned for AssignTarget {
         match self {
             AssignTarget::Identifier(identifier) => identifier.span(),
             AssignTarget::Access(property_access) => property_access.span(),
+            AssignTarget::Call(call) => call.span(),
             AssignTarget::Pattern(pattern) => pattern.span(),
         }
     }
@@ -215,6 +219,7 @@ impl ToInternedString for AssignTarget {
         match self {
             Self::Identifier(id) => id.to_interned_string(interner),
             Self::Access(access) => access.to_interned_string(interner),
+            Self::Call(call) => call.to_interned_string(interner),
             Self::Pattern(pattern) => pattern.to_interned_string(interner),
         }
     }
@@ -235,6 +240,7 @@ impl VisitWith for AssignTarget {
         match self {
             Self::Identifier(id) => visitor.visit_identifier(id),
             Self::Access(pa) => visitor.visit_property_access(pa),
+            Self::Call(call) => visitor.visit_call(call),
             Self::Pattern(pat) => visitor.visit_pattern(pat),
         }
     }
@@ -246,6 +252,7 @@ impl VisitWith for AssignTarget {
         match self {
             Self::Identifier(id) => visitor.visit_identifier_mut(id),
             Self::Access(pa) => visitor.visit_property_access_mut(pa),
+            Self::Call(call) => visitor.visit_call_mut(call),
             Self::Pattern(pat) => visitor.visit_pattern_mut(pat),
         }
     }

@@ -3527,6 +3527,13 @@ mod tests {
 
     /// Right, and the check refuses them although the parser takes them. Rare, and it costs only time.
     const TOO_CAREFUL: &[&str] = &[
+        "a()=1",
+        "a()+=1",
+        "a()++",
+        "++a()",
+        "for(a() of b);",
+        "for(a() in b);",
+        "for(l\\u0065t of b);",
         "x=of=>1",
         "[(a)]=1",
         "[...(a)]=1",

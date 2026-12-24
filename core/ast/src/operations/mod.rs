@@ -28,7 +28,7 @@ use crate::{
         PrivateFieldDefinition,
     },
     statement::{
-        LabelledItem, With,
+        Labelled, LabelledItem, With,
         iteration::{ForLoopInitializer, IterableLoopInitializer},
     },
     visitor::{NodeRef, VisitWith, Visitor},
@@ -471,6 +471,16 @@ where
             _: &'ast AsyncGeneratorDeclaration,
         ) -> ControlFlow<Self::BreakTy> {
             ControlFlow::Continue(())
+        }
+
+        // A label is no identifier reference, so the specification allows `arguments: ;` here. V8 and
+        // SpiderMonkey refuse it, and so do we.
+        fn visit_labelled(&mut self, node: &'ast Labelled) -> ControlFlow<Self::BreakTy> {
+            if node.label() == Sym::ARGUMENTS {
+                ControlFlow::Break(())
+            } else {
+                node.visit_with(self)
+            }
         }
 
         // The names of functions and classes are not identifier references. Walking them would
