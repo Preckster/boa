@@ -108,6 +108,7 @@ where
                     }
 
                     cursor.advance(interner);
+                    cursor.chain_link()?;
 
                     lhs = Binary::new(
                         Punctuator::Comma
@@ -217,6 +218,7 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     previous = PreviousExpr::Logical;
                     let rhs =
                         BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
@@ -236,15 +238,19 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     previous = PreviousExpr::Logical;
-                    let rhs = Self::with_previous(
-                        self.allow_in,
-                        self.allow_yield,
-                        self.allow_await,
-                        PreviousExpr::Logical,
-                    )
-                    .parse(cursor, interner)?
-                    .try_into_expression()?;
+                    let rhs = cursor
+                        .nested(|cursor| {
+                            Self::with_previous(
+                                self.allow_in,
+                                self.allow_yield,
+                                self.allow_await,
+                                PreviousExpr::Logical,
+                            )
+                            .parse(cursor, interner)
+                        })?
+                        .try_into_expression()?;
                     current_node =
                         Binary::new(BinaryOp::Logical(LogicalOp::Or), current_node, rhs).into();
                 }
@@ -258,6 +264,7 @@ where
                         ));
                     }
                     cursor.advance(interner);
+                    cursor.chain_link()?;
                     previous = PreviousExpr::Coalesce;
                     let rhs =
                         BinaryExpression::new(self.allow_in, self.allow_yield, self.allow_await)
@@ -392,7 +399,9 @@ impl BinaryExpression {
             )),
             TokenKind::Keyword((Keyword::In, false)) => {
                 cursor.advance(interner);
+                cursor.chain_link()?;
                 cursor.advance(interner);
+                cursor.chain_link()?;
 
                 let rhs = self.right_side(Precedence::Relational, cursor, interner)?;
                 let name = PrivateName::new(identifier, identifier_span);
@@ -412,7 +421,8 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         // The strongest operator that may come next. After an operator of one level the grammar goes on
         // at that level or a weaker one. The right side has taken all that are stronger, but for one
-        // case: `#a in b` is a whole `RelationalExpression`, and `#a in b < c` is an error.
+        // case: `#a in b` is a whole `RelationalExpression`, after which no shift or stronger operator
+        // may come.
         let mut strongest = Precedence::Multiplicative;
 
         let private_in = if self.allow_in.0 && self.weakest <= Precedence::Relational {
@@ -421,7 +431,7 @@ where
             None
         };
         let mut lhs = if let Some(private_in) = private_in {
-            strongest = Precedence::Equality;
+            strongest = Precedence::Relational;
             private_in
         } else {
             cursor.set_goal(InputElement::Div);
@@ -463,6 +473,7 @@ where
             }
 
             cursor.advance(interner);
+            cursor.chain_link()?;
             let rhs = self.right_side(precedence, cursor, interner)?;
             let op = op.expect("Could not get binary operation.");
             lhs = Binary::new(op, lhs, rhs).into();
