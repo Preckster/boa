@@ -9,15 +9,15 @@ use thin_vec::ThinVec;
 mod declarative;
 mod global_names;
 mod private;
+mod spare;
 
-use self::declarative::ModuleEnvironment;
 pub(crate) use self::{
     declarative::{
-        DeclarativeEnvironment, DeclarativeEnvironmentKind, FunctionEnvironment, FunctionSlots,
-        LexicalEnvironment, ThisBindingStatus,
+        DeclarativeEnvironment, DeclarativeEnvironmentKind, FunctionSlots, ThisBindingStatus,
     },
     global_names::{GlobalNameCache, GlobalNames},
     private::PrivateEnvironment,
+    spare::SpareEnvironments,
 };
 
 /// A single node in the environment chain.
@@ -314,13 +314,15 @@ impl EnvironmentStack {
         &mut self,
         bindings_count: u32,
         global: &Gc<DeclarativeEnvironment>,
+        spare: &mut SpareEnvironments,
     ) -> u32 {
         let (poisoned, with) = self.compute_poisoned_with(global);
 
         let index = self.len() as u32;
 
-        self.push_open(DeclarativeEnvironment::new(
-            DeclarativeEnvironmentKind::Lexical(LexicalEnvironment::new(bindings_count)),
+        self.open_list(spare).push(DeclarativeEnvironment::lexical(
+            spare.take_bindings(),
+            bindings_count,
             poisoned,
             with,
         ));
@@ -334,17 +336,14 @@ impl EnvironmentStack {
         scope: Scope,
         function_slots: FunctionSlots,
         global: &Gc<DeclarativeEnvironment>,
+        spare: &mut SpareEnvironments,
     ) {
-        let num_bindings = scope.num_bindings_non_local();
-
         let (poisoned, with) = self.compute_poisoned_with(global);
 
-        self.push_open(DeclarativeEnvironment::new(
-            DeclarativeEnvironmentKind::Function(FunctionEnvironment::new(
-                num_bindings,
-                function_slots,
-                scope,
-            )),
+        self.open_list(spare).push(DeclarativeEnvironment::function(
+            spare.take_bindings(),
+            scope,
+            function_slots,
             poisoned,
             with,
         ));
@@ -352,20 +351,25 @@ impl EnvironmentStack {
 
     /// Push a module environment on the environments stack.
     pub(crate) fn push_module(&mut self, scope: Scope) {
-        let num_bindings = scope.num_bindings_non_local();
-        self.push_open(DeclarativeEnvironment::new(
-            DeclarativeEnvironmentKind::Module(ModuleEnvironment::new(num_bindings, scope)),
-            false,
-            false,
-        ));
+        self.open.push(DeclarativeEnvironment::module(scope));
     }
 
     /// Pop environment from the environments stack.
     #[inline]
     #[track_caller]
-    pub(crate) fn pop(&mut self) {
-        if self.open.pop().is_none() {
+    pub(crate) fn pop(&mut self, spare: &mut SpareEnvironments) {
+        if self.open.is_empty() {
             self.pop_closed();
+        } else {
+            spare.drop_last(&mut self.open);
+        }
+    }
+
+    /// Drops the open environments of a call that has returned and keeps their memory.
+    #[inline]
+    pub(crate) fn recycle(&mut self, spare: &mut SpareEnvironments) {
+        if self.open.capacity() != 0 {
+            spare.keep_environments(std::mem::take(&mut self.open));
         }
     }
 
@@ -394,7 +398,7 @@ impl EnvironmentStack {
     }
 
     /// Get the environment at the given index if it is where the compiler put it: no `with` and no variable
-    /// that an `eval` added can come before it, and none of its variables can be deleted.
+    /// that an `eval` added can come before it. A deleted variable of it has no value.
     #[inline]
     fn get_unchanged(&self, index: usize) -> Option<&DeclarativeEnvironment> {
         let innermost = self.last()?.as_declarative()?;
@@ -439,6 +443,7 @@ impl EnvironmentStack {
     ///
     /// Panics if the environment or binding index are out of range.
     #[track_caller]
+    #[inline]
     pub(crate) fn put_lexical_value(
         &mut self,
         environment: BindingLocatorScope,
@@ -476,7 +481,7 @@ impl EnvironmentStack {
                 .and_then(EnvironmentRef::as_declarative)
                 .expect("must be declarative environment"),
         };
-        if env.get(binding_index).is_none() {
+        if !env.is_initialized(binding_index) {
             env.set(binding_index, value);
         }
     }
@@ -527,29 +532,27 @@ impl EnvironmentStack {
 
     // ---- Private helpers ----
 
-    /// Push an environment that is not on the heap yet.
+    /// The list for an environment that is not on the heap yet.
     #[inline]
-    fn push_open(&mut self, env: DeclarativeEnvironment) {
+    fn open_list(&mut self, spare: &mut SpareEnvironments) -> &mut ThinVec<DeclarativeEnvironment> {
         if self.open.capacity() == 0 {
-            // Nearly every call has one or two, and `ThinVec` begins with four.
-            self.open.reserve_exact(1);
+            self.open = spare.take_environments();
         }
-        self.open.push(env);
+        &mut self.open
     }
 
     /// Compute the `(poisoned, with)` flags for a new environment.
+    #[inline]
     fn compute_poisoned_with(&self, global: &Gc<DeclarativeEnvironment>) -> (bool, bool) {
-        let with = if let Some(env) = self.last() {
-            env.as_declarative().is_none()
-        } else {
-            false
-        };
-
+        if let Some(innermost) = self.current_declarative_ref(global) {
+            return (innermost.poisoned(), innermost.with());
+        }
+        // Directly inside a `with`.
         let environment = self
             .iter_from_tip()
             .find_map(EnvironmentRef::as_declarative)
             .unwrap_or(global);
-        (environment.poisoned(), with || environment.with())
+        (environment.poisoned(), true)
     }
 }
 
@@ -787,10 +790,10 @@ impl Context {
             }
             BindingLocatorScope::GlobalDeclarative => {
                 let env = self.vm.frame().realm.environment();
-                Ok(env.get(locator.binding_index()).is_some())
+                Ok(env.is_initialized(locator.binding_index()))
             }
             BindingLocatorScope::Stack(index) => match self.environment_expect(index) {
-                EnvironmentRef::Declarative(env) => Ok(env.get(locator.binding_index()).is_some()),
+                EnvironmentRef::Declarative(env) => Ok(env.is_initialized(locator.binding_index())),
                 EnvironmentRef::Object(obj) => {
                     let key = locator.name().clone();
                     let obj = obj.clone();

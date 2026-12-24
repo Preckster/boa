@@ -381,11 +381,10 @@ impl Eval {
         // in `eval_declaration_instantiation` get their proper
         // environment stack.
         {
-            let frame = context.vm.frame_mut();
+            let (frame, spare) = context.vm.frame_and_spare();
             let global = frame.realm.environment();
-            frame
-                .environments
-                .push_lexical(lexical_scope.num_bindings_non_local(), global);
+            let count = lexical_scope.num_bindings_non_local();
+            frame.environments.push_lexical(count, global, spare);
         }
 
         context
