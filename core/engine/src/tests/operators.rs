@@ -1,4 +1,7 @@
-use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};
+use crate::{
+    Context, JsNativeErrorKind, JsValue, Module, Source, TestAction, builtins::promise::PromiseState,
+    run_test_actions,
+};
 use boa_macros::js_str;
 use indoc::indoc;
 
@@ -1021,9 +1024,35 @@ fn assignment_to_a_using_name_throws() {
             JsNativeErrorKind::Type,
             "cannot mutate an immutable binding 'y'",
         ),
+        // Directly in the body of a function the name is its own too, not one of the global object.
+        TestAction::assert_native_error(
+            "(function () { using w = null; w = 1 })()",
+            JsNativeErrorKind::Type,
+            "cannot mutate an immutable binding 'w'",
+        ),
+        TestAction::run("(function () { using own = null })()"),
+        TestAction::assert("!('own' in globalThis)"),
         TestAction::run(
             "var caught; (async () => { await using z = null; try { z = 1 } catch (e) { caught = e.name } })()",
         ),
         TestAction::assert("caught === 'TypeError'"),
     ]);
+}
+
+/// The same for the names at the top of a module.
+#[test]
+fn assignment_to_a_using_name_of_a_module_throws() {
+    for text in [
+        "using x = null; x = 1;",
+        "await using y = null; y = 1;",
+    ] {
+        let context = &mut Context::default();
+        let module = Module::parse(Source::from_bytes(text), None, context).unwrap();
+        let promise = module.load_link_evaluate(context);
+        context.run_jobs().unwrap();
+        assert!(
+            matches!(promise.state(), PromiseState::Rejected(_)),
+            "{text}"
+        );
+    }
 }
