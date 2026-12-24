@@ -642,6 +642,21 @@ impl PropertyMap {
         builder.build()
     }
 
+    /// The slot of a data property that is there and writable. `None` for every other key: one that is not
+    /// there, an accessor, a property that is not writable, an index.
+    pub(crate) fn writable_data_slot(&self, key: &PropertyKey) -> Option<Slot> {
+        if matches!(key, PropertyKey::Index(_)) {
+            return None;
+        }
+        let slot = self.shape.lookup(key)?;
+        if slot.attributes.is_accessor_descriptor()
+            || !slot.attributes.contains(SlotAttributes::WRITABLE)
+        {
+            return None;
+        }
+        Some(slot)
+    }
+
     /// Insert the given property descriptor with the given key [`PropertyMap`].
     pub fn insert(&mut self, key: &PropertyKey, property: PropertyDescriptor) -> bool {
         let mut dummy_slot = Slot::new();
