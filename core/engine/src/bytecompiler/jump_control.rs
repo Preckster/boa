@@ -538,10 +538,7 @@ impl ByteCompiler<'_> {
     /// Emits the jumps that leave the current loop for something outside of it. The code before
     /// must not fall through, and the handler of the loop must have ended.
     pub(crate) fn emit_leaving_jumps(&mut self) {
-        let info = self
-            .jump_info
-            .last_mut()
-            .expect("there should be a loop");
+        let info = self.jump_info.last_mut().expect("there should be a loop");
         let start_address = info.start_address;
         let (leaving, staying): (Vec<_>, Vec<_>) = std::mem::take(&mut info.jumps)
             .into_iter()

@@ -79,11 +79,11 @@ use boa_ast::{
     scope::{BindingLocator, BindingLocatorError, FunctionScopes, IdentifierReference, Scope},
 };
 use boa_gc::Gc;
-use statement::using::DisposableResource;
 use boa_interner::{Interner, Sym};
 use boa_macros::js_str;
 use boa_string::StaticJsStrings;
 use rustc_hash::FxHashMap;
+use statement::using::DisposableResource;
 use thin_vec::ThinVec;
 
 pub(crate) use declarations::{
