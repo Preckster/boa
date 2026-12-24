@@ -14,7 +14,7 @@ use crate::{
     Error,
     lexer::{Error as LexError, InputElement, TokenKind},
     parser::{
-        AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
+        AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser, check_body_names,
         expression::{BindingIdentifier, Initializer},
         statement::{ArrayBindingPattern, ObjectBindingPattern, StatementList},
     },
@@ -203,6 +203,36 @@ where
         }
         Ok(params)
     }
+}
+
+/// `PropertySetParameterList` parsing, with its parentheses: one parameter, and no comma after it.
+/// Also gives where the parameter starts.
+///
+/// More information:
+///  - [ECMAScript specification][spec]
+///
+/// [spec]: https://tc39.es/ecma262/#prod-PropertySetParameterList
+pub(in crate::parser) fn property_set_parameters<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<(FormalParameterList, Position)> {
+    let start = cursor
+        .expect(Punctuator::OpenParen, "set method definition", interner)?
+        .span()
+        .end();
+    let params: FormalParameterList = FormalParameter::new(false, false)
+        .parse(cursor, interner)?
+        .into();
+    cursor.expect(Punctuator::CloseParen, "set method definition", interner)?;
+
+    // A pattern can bind a name twice.
+    if params.has_duplicates() {
+        return Err(Error::lex(LexError::Syntax(
+            "duplicate parameter name not allowed in unique formal parameters".into(),
+            start,
+        )));
+    }
+    Ok((params, start))
 }
 
 /// Rest parameter parsing.
@@ -522,6 +552,14 @@ where
         }
 
         let end = if self.parse_full_input {
+            // The statements stop at a `}`, which opens nothing here.
+            if let Some(token) = cursor.peek(0, interner)? {
+                return Err(Error::unexpected(
+                    token.to_string(interner),
+                    token.span(),
+                    self.context,
+                ));
+            }
             end.unwrap_or(start)
         } else {
             cursor
@@ -530,6 +568,8 @@ where
                 .end()
         };
 
-        Ok(AstFunctionBody::new(body, Span::new(start, end)))
+        let body = AstFunctionBody::new(body, Span::new(start, end));
+        check_body_names(&body, start)?;
+        Ok(body)
     }
 }

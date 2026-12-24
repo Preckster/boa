@@ -1,5 +1,7 @@
 use crate::{
-    bytecompiler::{Access, BindingAccessOpcode, ByteCompiler, Label, Register, ToJsString},
+    bytecompiler::{
+        Access, BindingAccessOpcode, BindingKind, ByteCompiler, Label, Register, ToJsString,
+    },
     vm::opcode::BindingOpcode,
 };
 use boa_ast::{
@@ -130,7 +132,8 @@ impl ByteCompiler<'_> {
             };
 
             let early_exit;
-
+            // Whether the read of a variable left its locator for the write.
+            let mut left_locator = false;
             match access {
                 Access::Variable { name } => {
                     let name = name.to_js_string(compiler.interner());
@@ -140,20 +143,25 @@ impl ByteCompiler<'_> {
                         .get_identifier_reference(name.clone());
                     let is_lexical = binding.is_lexical();
                     let index = compiler.get_binding(&binding);
+                    let shadowable = compiler.shadowable_immutable(&name);
+                    let by_locator = !is_lexical || shadowable.is_some();
 
-                    if is_lexical {
-                        compiler.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
-                    } else {
+                    if by_locator {
+                        left_locator = !matches!(index, BindingKind::Local(_));
                         compiler.emit_binding_access(
                             BindingAccessOpcode::GetNameAndLocator,
                             &index,
                             dst,
                         );
+                    } else {
+                        compiler.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
                     }
 
                     early_exit = emit(&mut compiler, dst, assign.rhs(), assign.op());
 
-                    if is_lexical {
+                    if let Some(throws) = shadowable {
+                        compiler.emit_set_unless_immutable(&index, dst, throws);
+                    } else if is_lexical {
                         match compiler.lexical_scope.set_mutable_binding(name.clone()) {
                             Ok(binding) => {
                                 let index = compiler.insert_binding(binding);
@@ -301,6 +309,9 @@ impl ByteCompiler<'_> {
             if let Some(early_exit) = early_exit {
                 let skip = compiler.jump();
                 compiler.patch_jump(early_exit);
+                if left_locator {
+                    compiler.bytecode.emit_pop_locator();
+                }
                 compiler.patch_jump(skip);
             }
         }
