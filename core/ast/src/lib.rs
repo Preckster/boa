@@ -26,6 +26,7 @@
 
 mod module_item_list;
 mod name_cache;
+mod name_list;
 mod position;
 mod punctuator;
 mod source;
@@ -53,6 +54,7 @@ pub use self::{
     expression::Expression,
     keyword::Keyword,
     module_item_list::{ModuleItem, ModuleItemList},
+    name_list::NameList,
     position::{
         LinearPosition, LinearSpan, LinearSpanIgnoreEq, Position, PositionGroup, Span, Spanned,
     },
