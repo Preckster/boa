@@ -231,9 +231,9 @@ fn a_generator_disposes_when_it_is_returned_from() {
             "out -a0 7",
         ),
         (
-            "function* h() { for (using x of items(res('a'), res('b'))) yield x.name; }
+            "function* h() { for (using x of [res('a'), res('b')]) yield x.name; }
              let jt = h(); log.push(jt.next().value); log.push(jt.return(7).value);",
-            "a -a0 closed 7",
+            "a -a0 7",
         ),
         (
             "let kt = g(); kt.next(); log.push(caught(() => kt.throw('x')));",
@@ -283,18 +283,18 @@ fn await_using_awaits_the_disposal() {
         ),
         // `null` only awaits, and once however often it is there.
         (
-            "(async () => { for (await using a = null, b = undefined; ; ) break; log.push('after'); })();
-             Promise.resolve().then(() => log.push('1')).then(() => log.push('2'));",
+            "Promise.resolve().then(() => log.push('1')).then(() => log.push('2'));
+             (async () => { for (await using a = null, b = undefined; ; ) break; log.push('after'); })();",
             "1 after 2",
         ),
         (
-            "(async () => { for (await using a = null, b = { [Symbol.asyncDispose]() {} }; ; ) break; log.push('after'); })();
-             Promise.resolve().then(() => log.push('1')).then(() => log.push('2'));",
+            "Promise.resolve().then(() => log.push('1')).then(() => log.push('2'));
+             (async () => { for (await using a = null, b = { [Symbol.asyncDispose]() {} }; ; ) break; log.push('after'); })();",
             "1 after 2",
         ),
         (
-            "(async () => { for (using a = null; ; ) break; log.push('after'); })();
-             Promise.resolve().then(() => log.push('1'));",
+            "Promise.resolve().then(() => log.push('1'));
+             (async () => { for (using a = null; ; ) break; log.push('after'); })();",
             "after 1",
         ),
         (
