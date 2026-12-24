@@ -464,6 +464,9 @@ fn functions_in_strict_code_are_analysed_as_strict() {
     run_test_actions(actions);
 }
 
+// One of the probes declares a function in a block, which is seen outside the
+// block with the feature only.
+#[cfg(feature = "annex-b")]
 #[test]
 fn a_function_next_to_strict_code_is_not_strict() {
     // Each kind of strict code, then code that is not strict: beside it and in the same function.

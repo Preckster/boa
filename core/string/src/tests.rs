@@ -675,3 +675,22 @@ fn texts_of_every_length_are_counted() {
     let bytes = counted(&|| long.slice(1, 900));
     assert!(bytes > 0 && bytes < 200, "{bytes} for a slice");
 }
+
+#[test]
+fn text_of_an_allocated_string() {
+    // The characters lie behind the header of the allocation. Miri checks that
+    // the pointer that reads them reaches them.
+    let latin1 = JsString::from("a text that is not static");
+    assert_eq!(latin1.kind(), JsStringKind::Latin1Sequence);
+    assert_eq!(
+        latin1.as_str(),
+        JsStr::latin1("a text that is not static".as_bytes())
+    );
+    assert_eq!(latin1.code_points().count(), 25);
+
+    let units = ascii_to_utf16(b"\xFF text that is not static");
+    let utf16 = JsString::from(&[0x100, units[0], units[1]][..]);
+    assert_eq!(utf16.kind(), JsStringKind::Utf16Sequence);
+    assert_eq!(utf16.as_str(), JsStr::utf16(&[0x100, 0xFF, 0x20]));
+    assert_eq!(utf16.code_points().count(), 3);
+}
