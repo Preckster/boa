@@ -1,7 +1,15 @@
 //! The ECMAScript context.
 
 use std::any::Any;
-use std::{cell::Cell, path::Path, rc::Rc};
+use std::{
+    cell::Cell,
+    path::Path,
+    rc::Rc,
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+};
 
 use boa_ast::StatementList;
 use boa_interner::Interner;
@@ -15,6 +23,7 @@ use timezone_provider::experimental_tzif::ZeroCompiledTzdbProvider;
 #[cfg(any(feature = "temporal", feature = "intl"))]
 use timezone_provider::provider::TimeZoneProvider;
 
+use crate::error::RuntimeLimitError;
 use crate::job::Job;
 use crate::js_error;
 use crate::module::DynModuleLoader;
@@ -702,6 +711,45 @@ impl Context {
     #[inline]
     pub fn runtime_limits_mut(&mut self) -> &mut RuntimeLimits {
         &mut self.vm.runtime_limits
+    }
+
+    /// The flag that stops the script. Any thread may store `true` in it. The script then ends
+    /// soon, with [`RuntimeLimitError::Interrupted`]: no `catch` and no `finally` runs. The
+    /// context stays usable.
+    ///
+    /// The engine never clears the flag. While it is set, every call of a function of a script and
+    /// every loop ends the same way, so the host clears it when it wants to run script again.
+    /// It may do so only after the script has returned: a search that was already stopped would
+    /// otherwise be taken for one that found nothing, and the script would go on.
+    #[inline]
+    #[must_use]
+    pub fn interrupt_flag(&self) -> Arc<AtomicBool> {
+        self.vm.interrupt.clone()
+    }
+
+    /// Uses `flag`, which the host already has, as the [`Context::interrupt_flag`].
+    #[inline]
+    pub fn set_interrupt_flag(&mut self, flag: Arc<AtomicBool>) {
+        self.vm.interrupt = flag;
+    }
+
+    /// The error that ends the script, if the host has asked for it.
+    #[inline]
+    pub(crate) fn check_interrupt(&self) -> JsResult<()> {
+        if self.vm.interrupt.load(Ordering::Relaxed) {
+            return Err(RuntimeLimitError::Interrupted.into());
+        }
+        Ok(())
+    }
+
+    /// [`Context::check_interrupt`] for a loop in Rust, at every 1024th of its steps `k`. A
+    /// built-in that the host itself runs on a few values therefore does not fail.
+    #[inline]
+    pub(crate) fn check_interrupt_every(&self, k: u64) -> JsResult<()> {
+        if k & 0x3FF == 0x3FF {
+            self.check_interrupt()?;
+        }
+        Ok(())
     }
 
     /// Returns `true` if this context can be suspended by an `Atomics.wait` call.
