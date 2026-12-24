@@ -377,7 +377,10 @@ fn run_checked(text: &str, strict: bool, context: &mut Context) -> Result<String
 #[test]
 fn a_text_that_was_checked_on_another_thread_is_the_same_script() {
     for (script, wanted) in [
-        ("function f() { return 1; } function g() { return 2; } f()", 1),
+        (
+            "function f() { return 1; } function g() { return 2; } f()",
+            1,
+        ),
         // Names from outside, one of them not ASCII and one that is in two functions.
         (
             "(function () { let a = 1, \u{e4}b = 2, c = 3; function f() { return a + \u{e4}b; } \
@@ -385,7 +388,10 @@ fn a_text_that_was_checked_on_another_thread_is_the_same_script() {
             2,
         ),
         // The text before the function is longer in UTF-8 than in UTF-16.
-        ("'\u{4e00}\u{1f600}'; function f() { return '\u{4e00}'; } f()", 1),
+        (
+            "'\u{4e00}\u{1f600}'; function f() { return '\u{4e00}'; } f()",
+            1,
+        ),
         // Wrong scripts, and one that the check refuses.
         ("function f() { return 1 1; }", 0),
         ("function f() { let a; let a; }", 0),
@@ -426,6 +432,9 @@ fn a_text_that_was_checked_for_other_code_is_checked_again() {
     // Checked as strict code it is refused, which must not make the parser read all functions.
     let before = COMPILED.get();
     let script = "function f() { with ({ a: 1 }) { return a; } } f()";
-    assert_eq!(run_checked(script, true, &mut late_context()), Ok("1".into()));
+    assert_eq!(
+        run_checked(script, true, &mut late_context()),
+        Ok("1".into())
+    );
     assert_eq!(COMPILED.get() - before, 1);
 }
