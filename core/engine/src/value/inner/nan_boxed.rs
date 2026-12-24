@@ -831,6 +831,23 @@ impl NanBoxedValue {
 }
 
 impl NanBoxedValue {
+    /// Drops the value like [`Drop::drop`], with the case of an object put into the caller as well.
+    #[inline(always)]
+    pub(crate) fn drop_here(self) {
+        let this = ManuallyDrop::new(self);
+        let value = this.value();
+        if bits::is_pointer(value) {
+            // SAFETY: The kind says what the pointer is, and `this` is not used afterwards.
+            unsafe {
+                if value & bits::MASK_KIND == bits::MASK_OBJECT {
+                    drop(ManuallyDrop::into_inner(this.as_object_unchecked()));
+                } else {
+                    this.drop_pointer();
+                }
+            }
+        }
+    }
+
     /// Drops what the value points to.
     ///
     /// # Safety
@@ -1101,4 +1118,25 @@ fn a_dropped_value_gives_its_text_back() {
     drop(second);
     assert_eq!(text.refcount(), before);
     assert!(before.is_some());
+}
+
+#[test]
+fn a_value_dropped_in_place_gives_back_what_it_holds() {
+    let text = JsString::from("a text that is not one of the static ones");
+    let value = NanBoxedValue::string(text.clone());
+    assert_eq!(text.refcount(), Some(2));
+    value.drop_here();
+    assert_eq!(text.refcount(), Some(1));
+
+    let before = boa_gc::control::live_allocations();
+    let object = JsObject::with_null_proto();
+    let made = boa_gc::control::live_allocations();
+    assert!(made > before);
+    let value = NanBoxedValue::object(object);
+    value.drop_here();
+    boa_gc::force_collect();
+    assert!(boa_gc::control::live_allocations() < made);
+
+    NanBoxedValue::integer32(1).drop_here();
+    NanBoxedValue::undefined().drop_here();
 }
