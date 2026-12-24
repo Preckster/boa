@@ -308,3 +308,28 @@ it.next();";
         named(&[("<main>", Some(8)), ("next", None), ("h", Some(3))])
     );
 }
+
+/// A host that wants no calls in its backtraces gets none.
+#[test]
+fn a_backtrace_may_have_no_calls() {
+    assert!(calls_of("missing", 0).is_empty());
+    assert!(calls_of("throw new Error('x')", 0).is_empty());
+}
+
+/// `new Error()` keeps the calls around it, and not the call of `Error` itself.
+#[test]
+fn the_stack_of_a_new_error_has_the_calls_around_it() {
+    let mut context = Context::default();
+    let code = "function f() {
+    return new Error('x').stack;
+}
+[1].map(f)[0]";
+    let source = Source::from_bytes(code).with_path(Path::new("test.js"));
+    let stack = context.eval(source).expect("the code runs");
+    let stack = stack.as_string().expect("a text").to_std_string_escaped();
+    let lines: Vec<_> = stack.lines().collect();
+    assert_eq!(lines.len(), 3, "{stack}");
+    assert!(lines[0].starts_with("    at f (test.js:2:"), "{stack}");
+    assert!(lines[1].starts_with("    at map (native"), "{stack}");
+    assert!(lines[2].starts_with("    at <main> (test.js:4:"), "{stack}");
+}

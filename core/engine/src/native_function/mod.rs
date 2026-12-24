@@ -354,12 +354,12 @@ pub(crate) fn native_function_call(
         .expect("the object should be a native function object")
         .clone();
 
-    let pc = context.vm.frame().pc;
+    let frames = context.vm.frames.len();
     let native_source_info = context.native_source_info();
     context
         .vm
         .shadow_stack
-        .push_native(pc, name, native_source_info);
+        .push_native(frames, name, native_source_info);
 
     let mut realm = realm.unwrap_or_else(|| context.realm().clone());
 
@@ -376,7 +376,7 @@ pub(crate) fn native_function_call(
     context.vm.native_active_function = None;
     context.swap_realm(&mut realm);
 
-    context.vm.shadow_stack.pop();
+    context.vm.shadow_stack.pop_native();
 
     context.vm.stack.push(result?);
 
@@ -410,12 +410,12 @@ fn native_function_construct(
         .expect("the object should be a native function object")
         .clone();
 
-    let pc = context.vm.frame().pc;
+    let frames = context.vm.frames.len();
     let native_source_info = context.native_source_info();
     context
         .vm
         .shadow_stack
-        .push_native(pc, name, native_source_info);
+        .push_native(frames, name, native_source_info);
 
     let mut realm = realm.unwrap_or_else(|| context.realm().clone());
 
@@ -459,7 +459,7 @@ fn native_function_construct(
     context.vm.native_active_function = None;
     context.swap_realm(&mut realm);
 
-    context.vm.shadow_stack.pop();
+    context.vm.shadow_stack.pop_native();
 
     context.vm.stack.push(result?);
 
