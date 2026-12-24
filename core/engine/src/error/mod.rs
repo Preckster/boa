@@ -2,6 +2,9 @@
 
 #[cfg(test)]
 mod tests;
+mod thrown_by;
+
+pub use thrown_by::ThrownBy;
 
 use crate::{
     Context, JsResult, JsString, JsValue,

@@ -58,7 +58,8 @@ struct Inner {
     source_text: SourceText,
     loaded_modules: GcRefCell<FxHashMap<JsString, Module>>,
     host_defined: HostDefined,
-    path: Option<PathBuf>,
+    #[unsafe_ignore_trace]
+    path: Option<Rc<Path>>,
 }
 
 impl Script {
@@ -132,7 +133,7 @@ impl Script {
                 source_text,
                 loaded_modules: GcRefCell::default(),
                 host_defined: HostDefined::default(),
-                path,
+                path: path.map(Rc::from),
             }),
         })
     }
@@ -265,6 +266,10 @@ impl Script {
 
     pub(super) fn path(&self) -> Option<&Path> {
         self.inner.path.as_deref()
+    }
+
+    pub(super) fn shared_path(&self) -> Option<Rc<Path>> {
+        self.inner.path.clone()
     }
 
     pub(super) fn get_source(&self) -> SourceText {
