@@ -1142,8 +1142,7 @@ where
                         cursor.advance(interner);
                         let strict = cursor.strict();
                         cursor.set_strict(true);
-                        let mut rhs = AssignmentExpression::new(true, false, false)
-                            .parse(cursor, interner)?;
+                        let mut rhs = field_value(r#static, cursor, interner)?;
                         cursor.expect_semicolon("expected semicolon", interner)?;
                         cursor.set_strict(strict);
                         let function_name = interner.get_or_intern(
@@ -1234,8 +1233,7 @@ where
                         cursor.advance(interner);
                         let strict = cursor.strict();
                         cursor.set_strict(true);
-                        let mut rhs = AssignmentExpression::new(true, false, false)
-                            .parse(cursor, interner)?;
+                        let mut rhs = field_value(r#static, cursor, interner)?;
                         cursor.expect_semicolon("expected semicolon", interner)?;
                         cursor.set_strict(strict);
                         if let Some(name) = name.literal() {
@@ -1367,4 +1365,19 @@ fn class_property_name<R: ReadChar>(
     let name = PropertyName::new(allow_yield, allow_await).parse(cursor, interner);
     cursor.set_strict(strict);
     name
+}
+
+/// The value of a field. In a field of an instance, an `await` that is a name does not count for the
+/// arguments around the class: `async (x = class { y = await }) => 1` is right, but not with `static`.
+fn field_value<R: ReadChar>(
+    is_static: bool,
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<Expression> {
+    let value = AssignmentExpression::new(true, false, false);
+    if is_static {
+        value.parse(cursor, interner)
+    } else {
+        cursor.with_own_await(|cursor| value.parse(cursor, interner))
+    }
 }

@@ -1018,6 +1018,8 @@ fn await_and_compound_assignment_in_the_arguments_of_async() {
         "async(x=class{m(await){await}})=>1",
         "async(x={await(){}})=>1",
         "async(x=()=>await,y={await:1})=>1",
+        "async(x=class{y=await})=>1",
+        "async(x=class{#y=await})=>1",
     ] {
         let parsed = Script::parse(Source::from_bytes(script), None, &mut Context::default());
         assert!(parsed.is_ok(), "{script:?}: {parsed:?}");
@@ -1041,5 +1043,7 @@ fn await_and_compound_assignment_in_the_arguments_of_async() {
         "async(x=function(){},await)=>1",
         "async(x=()=>1,y=await)=>1",
         "async(x=function(){}+await)=>1",
+        "async(x=class{static y=await})=>1",
+        "async(x=class{static #y=await})=>1",
     ]);
 }
