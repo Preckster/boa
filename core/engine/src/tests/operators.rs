@@ -1056,3 +1056,45 @@ fn assignment_to_a_using_name_of_a_module_throws() {
         );
     }
 }
+
+/// 13.4: when the conversion of `++` or `--` throws, the variable keeps its value. In a
+/// function the variable has a register of its own, which the operator works on.
+#[test]
+fn update_that_throws_keeps_the_variable() {
+    let kept = |update: &str| {
+        format!(
+            "(function () {{
+                const o = {{ valueOf() {{ throw new Error(); }} }};
+                return [Symbol(), o].every(v => {{
+                    let a = v;
+                    try {{ {update}; return false; }} catch {{}}
+                    return a === v;
+                }});
+            }})()"
+        )
+    };
+    run_test_actions(
+        [
+            "a++",
+            "++a",
+            "a--",
+            "--a",
+            "let b = a++",
+            "let b = ++a",
+            "let b = a--",
+            "let b = --a",
+        ]
+        .map(|update| TestAction::assert(kept(update))),
+    );
+}
+
+/// The same for a parameter and for a variable of a block of the script.
+#[test]
+fn update_that_throws_keeps_a_parameter_and_a_block_variable() {
+    run_test_actions([
+        TestAction::assert(
+            "(function (p) { try { p++; } catch {} return typeof p; })(Symbol()) === 'symbol'",
+        ),
+        TestAction::assert("{ let a = Symbol(); try { --a } catch {} typeof a === 'symbol' }"),
+    ]);
+}

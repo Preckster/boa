@@ -277,7 +277,7 @@ where
                 let member = MemberExpression::new(self.allow_yield, self.allow_await)
                     .parse(cursor, interner)?;
                 if let Some(tok) = cursor.peek(0, interner)?
-                    && tok.kind() == &TokenKind::Punctuator(Punctuator::OpenParen)
+                    && matches!(tok.kind(), TokenKind::Punctuator(Punctuator::OpenParen))
                 {
                     CallExpression::new(
                         self.allow_yield,
@@ -292,7 +292,7 @@ where
             };
 
         if let Some(tok) = cursor.peek(0, interner)?
-            && tok.kind() == &TokenKind::Punctuator(Punctuator::Optional)
+            && matches!(tok.kind(), TokenKind::Punctuator(Punctuator::Optional))
         {
             lhs = OptionalExpression::new(
                 self.allow_yield,

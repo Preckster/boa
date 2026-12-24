@@ -26,6 +26,8 @@ use crate::{
                 conditional::ConditionalExpression,
                 r#yield::YieldExpression,
             },
+            is_one_token,
+            primary::PrimaryExpression,
         },
         name_in_lexically_declared_names,
     },
@@ -220,6 +222,23 @@ impl AssignmentExpression {
 
         cursor.set_goal(InputElement::Div);
 
+        // The punctuators that end an expression.
+        if is_one_token(cursor, interner, |next| {
+            matches!(
+                next,
+                Punctuator::Comma
+                    | Punctuator::CloseParen
+                    | Punctuator::CloseBracket
+                    | Punctuator::CloseBlock
+                    | Punctuator::Semicolon
+                    | Punctuator::Colon
+            )
+        })? {
+            return PrimaryExpression::new(self.allow_yield, self.allow_await)
+                .parse(cursor, interner)?
+                .try_into_expression();
+        }
+
         let peek_token = cursor.peek(0, interner).or_abrupt()?;
         let position = peek_token.span().start();
         let start_linear_span = peek_token.linear_span();
@@ -304,9 +323,12 @@ impl AssignmentExpression {
         };
 
         // Review if we are trying to assign to an invalid left hand side expression.
-        if let Some(tok) = cursor.peek(0, interner)?.cloned() {
-            match tok.kind() {
-                TokenKind::Punctuator(Punctuator::Assign) => {
+        if let Some(tok) = cursor.peek(0, interner)?
+            && let TokenKind::Punctuator(punctuator) = *tok.kind()
+        {
+            let operator_start = tok.span().start();
+            match punctuator {
+                Punctuator::Assign => {
                     cursor.advance(interner);
                     cursor.set_goal(InputElement::RegExp);
 
@@ -325,11 +347,11 @@ impl AssignmentExpression {
                     } else {
                         return Err(Error::lex(LexError::Syntax(
                             "Invalid left-hand side in assignment".into(),
-                            tok.span().start(),
+                            operator_start,
                         )));
                     }
                 }
-                TokenKind::Punctuator(p) if p.as_assign_op().is_some() => {
+                p if p.as_assign_op().is_some() => {
                     cursor.advance(interner);
                     if let Some(target) = AssignTarget::from_expression_simple(lhs, cursor.strict())
                     {
@@ -347,7 +369,7 @@ impl AssignmentExpression {
                     } else {
                         return Err(Error::lex(LexError::Syntax(
                             "Invalid left-hand side in assignment".into(),
-                            tok.span().start(),
+                            operator_start,
                         )));
                     }
                 }
