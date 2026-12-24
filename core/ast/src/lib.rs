@@ -25,7 +25,6 @@
 )]
 
 mod module_item_list;
-mod name_cache;
 mod name_list;
 mod position;
 mod punctuator;
@@ -47,7 +46,7 @@ pub mod statement;
 pub mod visitor;
 
 use boa_interner::{Interner, Sym, ToIndentedString, ToInternedString};
-use boa_string::{JsStr, JsString};
+use boa_string::JsString;
 use expression::Identifier;
 
 pub use self::{
@@ -123,15 +122,8 @@ pub(crate) trait ToJsString {
 }
 
 impl ToJsString for Sym {
-    #[allow(clippy::cast_possible_truncation)]
     fn to_js_string(&self, interner: &Interner) -> JsString {
-        let utf16 = interner.resolve_expect(*self).utf16();
-        if interner.is_latin1(*self) {
-            let bytes: Vec<u8> = utf16.iter().map(|&c| c as u8).collect();
-            JsString::from(JsStr::latin1(&bytes))
-        } else {
-            JsString::from(utf16)
-        }
+        interner.js_string(*self)
     }
 }
 

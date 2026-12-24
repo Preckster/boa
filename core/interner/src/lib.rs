@@ -35,6 +35,8 @@ mod sym;
 mod tests;
 
 use alloc::{borrow::Cow, format, string::String, vec::Vec};
+use boa_string::{JsStr, JsString};
+use core::cell::RefCell;
 use raw::RawInterner;
 
 pub use sym::*;
@@ -248,6 +250,29 @@ impl core::fmt::Display for JSInternedStrRef<'_, '_> {
     }
 }
 
+/// The longest string, in code units, of which [`Interner::js_string`] keeps the [`JsString`].
+const LONGEST_KEPT: usize = 128;
+
+/// `string` in UTF-8, or `None` if it has a surrogate without its other half.
+fn to_utf8(string: &[u16]) -> Option<String> {
+    // Nearly every name and text of a script is ASCII. Without a branch in it, the compiler looks at
+    // eight units at once.
+    if string.iter().fold(0, |all, unit| all | unit) < 0x80 {
+        #[allow(clippy::cast_possible_truncation)]
+        let bytes = string.iter().map(|&unit| unit as u8).collect();
+        return String::from_utf8(bytes).ok();
+    }
+    String::from_utf16(string).ok()
+}
+
+/// `string` in UTF-16.
+fn to_utf16(string: &str) -> Vec<u16> {
+    if string.is_ascii() {
+        return string.bytes().map(u16::from).collect();
+    }
+    string.encode_utf16().collect()
+}
+
 /// The string interner for Boa.
 #[derive(Debug, Default)]
 pub struct Interner {
@@ -255,6 +280,8 @@ pub struct Interner {
     utf16_interner: RawInterner<u16>,
     /// Latin1-encodability cache for dynamically-interned strings (all code units ≤ 0xFF).
     latin1_flags: Vec<bool>,
+    /// What [`Interner::js_string`] has made, by symbol.
+    js_strings: RefCell<Vec<Option<JsString>>>,
 }
 
 impl Interner {
@@ -293,6 +320,7 @@ impl Interner {
             utf8_interner: RawInterner::with_capacity(capacity),
             utf16_interner: RawInterner::with_capacity(capacity),
             latin1_flags: Vec::with_capacity(capacity),
+            js_strings: RefCell::default(),
         }
     }
 
@@ -395,11 +423,8 @@ impl Interner {
         let string = string.into();
         self.get(string).unwrap_or_else(|| {
             let (utf8, utf16) = match string {
-                JStrRef::Utf8(s) => (
-                    Some(Cow::Borrowed(s)),
-                    Cow::Owned(s.encode_utf16().collect()),
-                ),
-                JStrRef::Utf16(s) => (String::from_utf16(s).ok().map(Cow::Owned), Cow::Borrowed(s)),
+                JStrRef::Utf8(s) => (Some(Cow::Borrowed(s)), Cow::Owned(to_utf16(s))),
+                JStrRef::Utf16(s) => (to_utf8(s).map(Cow::Owned), Cow::Borrowed(s)),
             };
 
             // We need a way to check for the strings that can be interned by `utf16_interner` but
@@ -582,6 +607,55 @@ impl Interner {
             .get(dynamic_index)
             .copied()
             .unwrap_or(false)
+    }
+
+    /// Returns the string of `symbol` as a [`JsString`].
+    ///
+    /// It is made once and kept, unless it is long: the scope analysis and the compiler ask for the same
+    /// names again and again, and two equal names are then the same pointer, which is the first thing that
+    /// the comparison of two strings looks at.
+    ///
+    /// # Panics
+    ///
+    /// If the interner cannot resolve the given symbol.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use boa_interner::Interner;
+    ///
+    /// let mut interner = Interner::new();
+    /// let sym = interner.get_or_intern("hello");
+    /// assert_eq!(interner.js_string(sym), "hello");
+    /// ```
+    #[inline]
+    #[must_use]
+    pub fn js_string(&self, symbol: Sym) -> JsString {
+        if let Some(Some(string)) = self.js_strings.borrow().get(symbol.get() - 1) {
+            return string.clone();
+        }
+        self.make_js_string(symbol)
+    }
+
+    #[inline(never)]
+    fn make_js_string(&self, symbol: Sym) -> JsString {
+        let utf16 = self.resolve_expect(symbol).utf16();
+        let string = if self.is_latin1(symbol) {
+            #[allow(clippy::cast_possible_truncation)]
+            let bytes: Vec<u8> = utf16.iter().map(|&unit| unit as u8).collect();
+            JsString::from(JsStr::latin1(&bytes))
+        } else {
+            JsString::from(utf16)
+        };
+        if utf16.len() <= LONGEST_KEPT {
+            let mut kept = self.js_strings.borrow_mut();
+            let index = symbol.get() - 1;
+            if kept.len() <= index {
+                kept.resize(index + 1, None);
+            }
+            kept[index] = Some(string.clone());
+        }
+        string
     }
 
     fn get_common(string: JStrRef<'_>) -> Option<Sym> {

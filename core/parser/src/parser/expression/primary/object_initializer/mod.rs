@@ -22,7 +22,7 @@ use crate::{
         function::{
             FormalParameters, FunctionBody, UniqueFormalParameters, property_set_parameters,
         },
-        name_in_lexically_declared_names,
+        name_in_lexically_declared_names, refuse_names_reserved_in_strict,
     },
     source::ReadChar,
 };
@@ -410,14 +410,6 @@ where
                 let body = FunctionBody::new(false, false, "set method definition")
                     .parse(cursor, interner)?;
 
-                // Catch early error for BindingIdentifier.
-                if body.strict() && contains(&params, ContainsSymbol::EvalOrArguments) {
-                    return Err(Error::lex(LexError::Syntax(
-                        "unexpected identifier 'eval' or 'arguments' in strict mode".into(),
-                        params_start_position,
-                    )));
-                }
-
                 // It is a Syntax Error if FunctionBodyContainsUseStrict of FunctionBody is true
                 // and IsSimpleParameterList of PropertySetParameterList is false.
                 // https://tc39.es/ecma262/#sec-method-definitions-static-semantics-early-errors
@@ -432,6 +424,11 @@ where
                 // It is a Syntax Error if any element of the BoundNames of PropertySetParameterList also
                 // occurs in the LexicallyDeclaredNames of FunctionBody.
                 // https://tc39.es/ecma262/#sec-method-definitions-static-semantics-early-errors
+                refuse_names_reserved_in_strict(
+                    &bound_names(&params),
+                    body.strict(),
+                    params_start_position,
+                )?;
                 name_in_lexically_declared_names(
                     &bound_names(&params),
                     &lexically_declared_names(&body),
@@ -497,6 +494,11 @@ where
 
                 // It is a Syntax Error if any element of the BoundNames of FormalParameters also occurs in the
                 // LexicallyDeclaredNames of FunctionBody.
+                refuse_names_reserved_in_strict(
+                    &bound_names(&params),
+                    body.strict(),
+                    params_start_position,
+                )?;
                 name_in_lexically_declared_names(
                     &bound_names(&params),
                     &lexically_declared_names(&body),
@@ -764,6 +766,11 @@ where
 
         // Early Error: It is a Syntax Error if any element of the BoundNames of UniqueFormalParameters also
         // occurs in the LexicallyDeclaredNames of GeneratorBody.
+        refuse_names_reserved_in_strict(
+            &bound_names(&params),
+            body.strict(),
+            params_start_position,
+        )?;
         name_in_lexically_declared_names(
             &bound_names(&params),
             &lexically_declared_names(&body),
@@ -863,6 +870,11 @@ where
 
         // Early Error: It is a Syntax Error if any element of the BoundNames of UniqueFormalParameters
         // also occurs in the LexicallyDeclaredNames of AsyncGeneratorBody.
+        refuse_names_reserved_in_strict(
+            &bound_names(&params),
+            body.strict(),
+            params_start_position,
+        )?;
         name_in_lexically_declared_names(
             &bound_names(&params),
             &lexically_declared_names(&body),
@@ -938,6 +950,11 @@ where
 
         // Early Error: It is a Syntax Error if any element of the BoundNames of UniqueFormalParameters
         // also occurs in the LexicallyDeclaredNames of AsyncFunctionBody.
+        refuse_names_reserved_in_strict(
+            &bound_names(&params),
+            body.strict(),
+            params_start_position,
+        )?;
         name_in_lexically_declared_names(
             &bound_names(&params),
             &lexically_declared_names(&body),
@@ -998,6 +1015,7 @@ where
         let expr = AssignmentExpression::new(true, self.allow_yield, self.allow_await)
             .parse(cursor, interner)?;
 
+        cursor.set_cover_initialized();
         Ok(PropertyDefinitionNode::CoverInitializedName(ident, expr))
     }
 }

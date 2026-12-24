@@ -1,5 +1,7 @@
-use crate::{COMMON_STRINGS_UTF8, COMMON_STRINGS_UTF16, Interner, Sym};
+use crate::{COMMON_STRINGS_UTF8, COMMON_STRINGS_UTF16, Interner, LONGEST_KEPT, Sym};
+use alloc::vec::Vec;
 use boa_macros::utf16;
+use boa_string::JsString;
 
 #[track_caller]
 fn sym_from_usize(index: usize) -> Sym {
@@ -179,4 +181,59 @@ fn the_empty_string_is_the_common_one_after_a_string_without_utf8() {
     assert_eq!(interner.get(&[0xD800u16][..]), Some(surrogate));
     // A common string is found as one, whatever the script has added.
     assert_eq!(interner.get("break"), Some(Sym::BREAK));
+}
+
+#[test]
+fn a_js_string_is_made_once_and_is_the_text() {
+    let mut interner = Interner::default();
+    let long = "x".repeat(LONGEST_KEPT + 1);
+    let kept = "y".repeat(LONGEST_KEPT);
+    let texts = ["caf\u{e9}", "\u{4e2d}", "a_name", "\u{1f600}", &kept];
+    // Asked for in another order than made, so that places in the list stay empty for a while.
+    let symbols = texts.map(|text| interner.get_or_intern(text));
+    for (symbol, text) in symbols.into_iter().zip(texts).rev() {
+        let first = interner.js_string(symbol);
+        let second = interner.js_string(symbol);
+        assert_eq!(first, JsString::from(text));
+        assert_eq!(second, first);
+        // The interner, `first` and `second` hold one string.
+        assert_eq!(first.refcount(), Some(3));
+    }
+
+    // A long text is not kept.
+    let symbol = interner.get_or_intern(long.as_str());
+    assert_eq!(interner.js_string(symbol), long.as_str());
+    assert_eq!(interner.js_string(symbol).refcount(), Some(1));
+
+    // Half a surrogate pair has no UTF-8 form.
+    let half = interner.get_or_intern(&[0x61u16, 0xD800][..]);
+    assert_eq!(interner.js_string(half), [0x61u16, 0xD800][..]);
+    assert_eq!(interner.js_string(Sym::EMPTY_STRING), "");
+    assert_eq!(interner.js_string(Sym::BREAK), "break");
+}
+
+#[test]
+fn both_forms_of_a_text_are_right() {
+    // Around the end of ASCII and with other lengths than a multiple of eight.
+    let texts = [
+        "a",
+        "\u{7f}",
+        "\u{80}",
+        "abcdefg\u{7f}h",
+        "abcdefgh\u{80}",
+        "abc\u{ff}",
+        "\u{100}bc",
+        "a\u{1f600}",
+    ];
+    for text in texts {
+        let units: Vec<u16> = text.encode_utf16().collect();
+        let (mut from_utf8, mut from_utf16) = (Interner::default(), Interner::default());
+        let one = from_utf8.get_or_intern(text);
+        let two = from_utf16.get_or_intern(units.as_slice());
+        for (interner, symbol) in [(&from_utf8, one), (&from_utf16, two)] {
+            let found = interner.resolve_expect(symbol);
+            assert_eq!(found.utf8(), Some(text));
+            assert_eq!(found.utf16(), units.as_slice());
+        }
+    }
 }

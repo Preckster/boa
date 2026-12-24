@@ -659,7 +659,7 @@ impl JsString {
     /// ECMAScript allows 2^53 - 1, which no engine has: V8 ends at 2^29 - 24,
     /// `SpiderMonkey` at 2^30 - 2 and `JavaScriptCore` at 2^31 - 1. This is
     /// `SpiderMonkey`'s: a page that relies on a long string in Firefox keeps
-    /// working, and one string takes 1 GiB (Latin-1) or 2 GiB (UTF-16) at most.
+    /// working, and one string takes 1 `GiB` (Latin-1) or 2 `GiB` (UTF-16) at most.
     ///
     /// The engine's built-ins and operators throw a `RangeError` rather than make
     /// a longer string. The functions of this crate that cannot fail do not look
@@ -669,6 +669,7 @@ impl JsString {
     /// `count` copies of this string, or `None` if that would be longer than
     /// [`JsString::MAX_LEN`]. One allocation, of the length of the result.
     #[must_use]
+    #[allow(clippy::items_after_statements)]
     pub fn repeat(&self, count: usize) -> Option<Self> {
         let total = self
             .len()

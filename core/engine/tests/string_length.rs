@@ -1,7 +1,7 @@
 //! The real limit, `JsString::MAX_LEN`, for a handful of the ways to a string.
 //! All of them, with a low limit, are in `src/tests/string_length.rs`.
 //!
-//! These make strings of up to 1 GiB, in one test function, so that only one
+//! These make strings of up to 1 `GiB`, in one test function, so that only one
 //! of them holds memory at a time.
 
 #![allow(unused_crate_dependencies)]

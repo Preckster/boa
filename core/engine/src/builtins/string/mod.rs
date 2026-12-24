@@ -225,9 +225,6 @@ impl BuiltInConstructor for String {
 }
 
 impl String {
-    /// JavaScript strings must be between `0` and less than positive `Infinity` and cannot be a negative number.
-    /// The range of allowed values can be described like this: `[0, +∞)`.
-
     /// Abstract function `StringCreate( value, prototype )`.
     ///
     /// Call this function if you want to create a `String` exotic object.
@@ -2193,7 +2190,6 @@ impl String {
         // A normalized text can be up to 18 times as long (U+FDFA in NFKC). Its
         // length is counted before it takes any memory.
         if s.len() > string::max_len() / 18 {
-            let chars = || char::decode_utf16(s.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}'));
             fn longer(normalized: impl Iterator<Item = char>) -> bool {
                 let mut len = 0;
                 normalized.map(char::len_utf16).any(|units| {
@@ -2201,6 +2197,7 @@ impl String {
                     len > string::max_len()
                 })
             }
+            let chars = || char::decode_utf16(s.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}'));
             let too_long = match normalization {
                 Normalization::Nfc => longer(normalizers.nfc.as_borrowed().normalize_iter(chars())),
                 Normalization::Nfd => longer(normalizers.nfd.as_borrowed().normalize_iter(chars())),

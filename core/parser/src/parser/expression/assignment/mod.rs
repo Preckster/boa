@@ -29,7 +29,7 @@ use crate::{
             is_one_token,
             primary::PrimaryExpression,
         },
-        name_in_lexically_declared_names,
+        name_in_lexically_declared_names, refuse_names_reserved_in_strict,
     },
     source::ReadChar,
 };
@@ -267,6 +267,12 @@ impl AssignmentExpression {
                         position,
                     )));
                 }
+
+                refuse_names_reserved_in_strict(
+                    &bound_names(&parameters),
+                    body.strict(),
+                    position,
+                )?;
 
                 // It is a Syntax Error if any element of the BoundNames of ArrowParameters
                 // also occurs in the LexicallyDeclaredNames of ConciseBody.

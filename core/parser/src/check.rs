@@ -328,6 +328,8 @@ struct Checker<'a> {
     // The names: an open table of numbers, and for each number the name.
     table: Vec<u32>,
     names: Vec<Name>,
+    /// The numbers of the names that are one ASCII letter, by the letter.
+    letters: [u32; 128],
     escaped: Vec<Box<[u8]>>,
     /// For each name its last declaration.
     last: Vec<u32>,
@@ -482,6 +484,7 @@ impl<'a> Checker<'a> {
             arrow_at: usize::MAX,
             table: vec![NONE; 1024],
             names: Vec::new(),
+            letters: [NONE; 128],
             escaped: Vec::new(),
             last: Vec::new(),
             used_in: Vec::new(),
@@ -713,6 +716,21 @@ impl<'a> Checker<'a> {
 
     fn name(&mut self, tok: Tok) {
         let start = self.t.start;
+        // Nearly half of the names of a minified script are one letter long. From its second use on, such a
+        // name is found here.
+        let (letter, after) = (self.byte(start), self.byte(start + 1));
+        if is_part(letter) && after < 0x80 && after != b'\\' && !is_part(after) {
+            let id = self.letters[usize::from(letter)];
+            if id != NONE {
+                self.at = start + 1;
+                self.t.end = start + 1;
+                self.t.tok = tok;
+                self.t.id = id;
+                // No word of the grammar is that short.
+                self.t.word = Word::Plain;
+                return;
+            }
+        }
         let mut at = start;
         loop {
             while self.text.get(at).is_some_and(|&byte| is_part(byte)) {
@@ -745,6 +763,9 @@ impl<'a> Checker<'a> {
         let key = key(&self.text[start..at]);
         self.t.id = self.intern(key, start as u32, (at - start) as u32, false);
         self.t.word = self.names[self.t.id as usize].word;
+        if at == start + 1 {
+            self.letters[usize::from(letter)] = self.t.id;
+        }
         if self.t.word == Word::Arguments {
             self.arguments = self.t.id;
         }
@@ -2435,6 +2456,8 @@ impl<'a> Checker<'a> {
                 return None;
             }
             let outer = self.enter_field();
+            // In a static field `await` is no name, as in a static block.
+            self.context.static_block = fixed;
             let seen = std::mem::replace(&mut self.seen, LateFlags::empty());
             self.value(false)?;
             self.seen_inside(seen, false);
@@ -3804,6 +3827,95 @@ mod tests {
         "class a{get #b(){}static set #b(c){}}",
         "class a{get #b(){}set #b(c){}#b}",
         "class a{m(){class c{#b}this.#b}}",
+        "((a=1))=>1",
+        "async((a=1))=>1",
+        "(a+=1)=>1",
+        "({a}=1, (b))=>1",
+        "([a+=1])=>1",
+        "for(([a]) of b);",
+        "for(([a])of b);",
+        "for(({a}) of b);",
+        "for(([a]) in b);",
+        "for((([a])) of b);",
+        "async function f(){for await(([a]) of b);}",
+        "'use strict';[eval]=[]",
+        "'use strict';({a:eval}=1)",
+        "'use strict';[...eval]=[]",
+        "'use strict';({...arguments}=1)",
+        "'use strict';({arguments}=1)",
+        "'use strict';for([eval] of x);",
+        "'use strict';for({a:arguments} in x);",
+        "'use strict';[[eval]]=[]",
+        "'use strict';({a:arguments})=>1",
+        "class c{[[eval]=[]]=1}",
+        "'use strict';({a:arguments}=1)",
+        "function let(){'use strict'}",
+        "a=async\nfunction let(){'use strict'}",
+        "function static(){'use strict'}",
+        "function yield(){'use strict'}",
+        "async function let(){'use strict'}",
+        "function* let(){'use strict'}",
+        "function f(let){'use strict'}",
+        "function f(static){'use strict'}",
+        "function f(yield){'use strict'}",
+        "x=function(let){'use strict'}",
+        "x=async function(static){'use strict'}",
+        "x=function*(package){'use strict'}",
+        "async function* f(static){'use strict'}",
+        "x=async function*(interface){'use strict'}",
+        "(let)=>{'use strict'}",
+        "(eval)=>{'use strict'}",
+        "(yield)=>{'use strict'}",
+        "(static)=>{'use strict'}",
+        "(a,implements)=>{'use strict'}",
+        "x={m(let){'use strict'}}",
+        "x={set a(static){'use strict'}}",
+        "x={*m(let){'use strict'}}",
+        "x={async m(let){'use strict'}}",
+        "x={async*m(let){'use strict'}}",
+        "'use strict'\n010",
+        "'use strict'\n09",
+        "'use strict'//c\n010",
+        "'use strict'\n'\\1'",
+        "function f(){'use strict'\n010}",
+        "function f(){'use strict'\n'\\01'}",
+        "function f(){'use strict'\n'\\8'}",
+        "function f(){'a'\n'use strict'\n010}",
+        "x=()=>{'use strict'\n010}",
+        "x={m(){'use strict'\n010}}",
+        "'use strict';class c{010(){}}",
+        "'use strict';class c{'\\1'(){}}",
+        "'use strict';class c{static 010=1}",
+        "'use strict';class c{09(){}}",
+        "function f(){'use strict';x=class{010(){}}}",
+        "'use strict';class c extends (010){}",
+        "for(v\\u0061r a;;);",
+        "for(v\\u0061r a of b);",
+        "for(v\\u0061r a in b);",
+        "for(v\\u0061r [a] of b);",
+        "for(let.a of b);",
+        "for(let.b of a);",
+        "for(let().a of b);",
+        "for(let.a of\nb);",
+        "async function f(){for await(let.a of b);}",
+        "function*g(){async(a=yield)=>1}",
+        "function*g(){async([a=yield])=>1}",
+        "async function*g(){async(a=yield)=>1}",
+        "class c{static y=await}",
+        "x=class{static y=await}",
+        "async(x=class{static y=await})",
+        "class c{static y=await+1}",
+        "class c{static y={await}}",
+        "class c{static y=(await)=>1}",
+        "class c{static y=await=>1}",
+        "class c{static #a=await}",
+        "class c{static y=[await]}",
+        "async function f(){class c{static y=await}}",
+        "class c{static y=function(){}; static z=await}",
+        "let\n/a/.x",
+        "let\n/a/",
+        "new a?.()",
+        "new a?.b()",
     ];
 
     fn parser_takes(text: &str) -> bool {
@@ -4183,6 +4295,23 @@ mod tests {
             checker.t.id
         });
         assert_eq!(ids, [0, 0, 1, 1, 2]);
+        // One letter, with something after it that belongs to the name or does not.
+        let mut checker = Checker::new(b"a #a \\u0061 a\\u0062 ab a1 a.a");
+        let ids = [0; 9].map(|_| {
+            checker.next();
+            (checker.t.tok == super::Tok::Private, checker.t.id)
+        });
+        let names = [
+            (false, 0),
+            (true, 0),
+            (false, 0),
+            (false, 1),
+            (false, 1),
+            (false, 2),
+            (false, 0),
+        ];
+        assert_eq!(ids[..7], names);
+        assert_eq!(ids[8], (false, 0));
     }
 
     /// Names that differ in one place only, wherever it is, do not fall on few places of the table.
@@ -4238,6 +4367,36 @@ mod tests {
                 Word::Instanceof,
             ]
         );
+    }
+
+    /// From its second use on, a name of one letter is found by the letter. A longer name that starts with it is
+    /// another one.
+    #[test]
+    fn a_letter_is_one_name_each_time() {
+        for longer in [
+            "ab",
+            "a1",
+            "a$",
+            "a\u{e9}",
+            "a\u{200d}",
+            r"a\u0062",
+            r"a\u{62}",
+        ] {
+            let text = format!("a a {longer} a");
+            let mut checker = Checker::new(text.as_bytes());
+            let names = [0; 4].map(|_| {
+                checker.next();
+                (checker.t.id, checker.t.end)
+            });
+            let (first, other) = (names[0].0, names[2].0);
+            let end = 4 + longer.len();
+            assert_ne!(first, other, "{longer}");
+            assert_eq!(
+                names,
+                [(first, 1), (first, 3), (other, end), (first, end + 2)],
+                "{longer}"
+            );
+        }
     }
 
     /// Different names with one key, as somebody who knows how it is made can write them.

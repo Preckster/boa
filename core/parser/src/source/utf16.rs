@@ -52,6 +52,10 @@ impl ReadChar for UTF16Input<'_> {
         Ok(Some(self.handle_surrogate_pair(u1)))
     }
 
+    fn units_left(&self) -> Option<usize> {
+        Some(self.input.len() - self.index)
+    }
+
     fn take_units(&mut self, count: usize) -> Option<&[u16]> {
         let rest = &self.input[self.index..];
         let mut units = &rest[..count.min(rest.len())];

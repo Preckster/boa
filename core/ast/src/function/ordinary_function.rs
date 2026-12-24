@@ -3,7 +3,6 @@ use crate::{
     Declaration, LinearSpan, LinearSpanIgnoreEq, Span, Spanned, block_to_string,
     expression::{Expression, Identifier},
     join_nodes,
-    name_cache::NameCache,
     operations::{ContainsSymbol, contains},
     scope::{FunctionScopes, Scope},
     scope_analyzer::{
@@ -283,9 +282,8 @@ impl FunctionExpression {
         scope: &Scope,
         interner: &Interner,
     ) -> Result<(), &'static str> {
-        let names = NameCache::new(interner);
-        collect_bindings(self, strict, false, scope, &names)?;
-        analyze_binding_escapes(self, false, scope.clone(), &names)?;
+        collect_bindings(self, strict, false, scope, interner)?;
+        analyze_binding_escapes(self, false, scope.clone(), interner)?;
         optimize_scope_indices_function_constructor(self, scope);
         Ok(())
     }
