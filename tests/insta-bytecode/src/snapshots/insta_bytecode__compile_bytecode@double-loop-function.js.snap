@@ -19,7 +19,7 @@ Location     Handler      Opcode                            Operands
   000041                    JumpIfNotLessThan                 lhs:r05, rhs:r06, address:000075
   00004e                    PushFromRegister                  src:r00
   000053                    GetNameGlobal                     dst:r07, binding_index:0, ic_index:0
-  000060                    PushFromRegister                  src:r07
+  000060                    PushTemporary                     src:r07
   000065                    PushFromRegister                  src:r05
   00006a                    Call                              argument_count:1
   00006f                    Pop                               
@@ -40,5 +40,7 @@ Bindings:
 Handlers: <empty>
 Source Map:
     0000: 17..56: (5, 25)
-    0001: 56..101: (6, 27)
-    0002: 101..112: (7, 6)
+    0001: 56..83: (6, 27)
+    0002: 83..101: (7, 5)
+    0003: 101..122: (7, 6)
+    0004: 122..135: (11, 1)

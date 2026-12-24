@@ -664,6 +664,16 @@ impl CodeBlock {
             } => {
                 format!("object:{object}, proto:{proto}, value:{value}, name_index:{name_index}")
             }
+            Instruction::AddDisposableResource {
+                value,
+                method,
+                hint,
+            } => {
+                format!("value:{value}, method:{method}, hint:{hint}")
+            }
+            Instruction::CreateSuppressedError { suppressed, error } => {
+                format!("suppressed:{suppressed}, error:{error}")
+            }
             Instruction::ThrowMutateImmutable { index } => {
                 format!("index:{index}")
             }
@@ -905,9 +915,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved3
-            | Instruction::Reserved4
-            | Instruction::Reserved5
+            Instruction::Reserved5
             | Instruction::Reserved6
             | Instruction::Reserved7
             | Instruction::Reserved8

@@ -2906,6 +2906,11 @@ impl<'a> Checker<'a> {
         if e & (INIT | ARROW) != 0 {
             return None;
         }
+        // `new eval(x)` is no direct `eval`, but the tree holds it as a call of `eval`, and the
+        // analysis of the scopes takes it for one.
+        if e & EVAL != 0 {
+            self.direct_eval();
+        }
         loop {
             match self.t.tok {
                 Tok::Dot | Tok::BracketOpen => {
@@ -3527,6 +3532,12 @@ mod tests {
         "using[a]",
         "using\na",
         "for(using of a);",
+        "for(using of of);",
+        "for(using x of y);",
+        "for(using of=null;;)break",
+        "async function f(){for(await using x of y);}",
+        "async function f(){for await(using x of y);}",
+        "async function f(){for await(await using of of y);}",
         "async function f(){await using[a]}",
         "x=function using(){}",
         "async()",
@@ -3576,6 +3587,19 @@ mod tests {
         "({async a(){yield 1}})",
         "class A{async a(){yield}}",
         "for(using a=null,b;;)break",
+        "for(using x in y);",
+        "for(using x of y,z);",
+        "for(using x=1 of y);",
+        "for(using x,y of z);",
+        "for(using x;;);",
+        "for(using{a}of y);",
+        "for(using of of y);",
+        "for(using x of y){var x}",
+        "for(using let of y);",
+        "for(using\nx of y);",
+        "for(await using x of y);",
+        "async function f(){for(await using x in y);}",
+        "async function f(){for(await\nusing x of y);}",
         "async function f(){for(await using a=null,b;;)break}",
         "using a=null",
         "function f(){using a=null}",

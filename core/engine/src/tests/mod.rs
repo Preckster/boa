@@ -20,16 +20,19 @@ mod late;
 mod open_environments;
 mod operators;
 mod own_write;
+mod plain_get;
 mod promise;
 mod prototype_caches;
 mod random_programs;
 mod shadowed_const;
+mod shape_attributes;
 mod simple_opcodes;
 mod spread;
 mod stack_height;
 mod stacks_after_errors;
 mod super_write;
 mod to_string;
+mod using_in_for;
 
 use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};
 

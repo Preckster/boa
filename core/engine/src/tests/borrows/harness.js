@@ -29,6 +29,7 @@ const receivers = {
     SyntaxError: () => new SyntaxError('m'),
     TypeError: () => new TypeError('m'),
     URIError: () => new URIError('m'),
+    SuppressedError: () => new SuppressedError(1, 2, 'm'),
     Map: () => new Map([[1, 2]]),
     Set: () => new Set([1, 2]),
     WeakMap: () => new WeakMap(),
