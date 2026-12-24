@@ -67,6 +67,11 @@ pub mod flowgraph;
 #[cfg(test)]
 mod tests;
 
+thread_local! {
+    /// Only for an experiment, not for the browser: a hash of every instruction that was run, and their number.
+    pub(crate) static PATH: std::cell::Cell<(u64, u64)> = const { std::cell::Cell::new((0, 0)) };
+}
+
 /// Virtual Machine.
 #[derive(Debug)]
 pub struct Vm {
@@ -1058,21 +1063,20 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
-    /// The next opcode that needs its handler, and its place. The simple ones before it have been run.
-    #[cfg(not(any(feature = "trace", feature = "fuzz")))]
-    #[allow(clippy::inline_always)]
-    #[inline(always)]
-    fn next_opcode(&mut self) -> Option<(Opcode, usize)> {
-        self.run_simple()
-    }
-
-    /// The next opcode and its place. `trace` and `fuzz` have to see every one.
-    #[cfg(any(feature = "trace", feature = "fuzz"))]
+    /// The next opcode and its place. The experiment has to see every one.
     fn next_opcode(&mut self) -> Option<(Opcode, usize)> {
         let frame = self.vm.frame();
         let pc = frame.pc as usize;
-        let byte = frame.code_block.bytecode.bytes.get(pc)?;
-        Some((Opcode::decode(*byte), pc))
+        let byte = *frame.code_block.bytecode.bytes.get(pc)?;
+        PATH.with(|path| {
+            let (hash, count) = path.get();
+            let step = ((pc as u64) << 8) | u64::from(byte);
+            path.set((
+                (hash.rotate_left(5) ^ step).wrapping_mul(0x517c_c1b7_2722_0a95),
+                count + 1,
+            ));
+        });
+        Some((Opcode::decode(byte), pc))
     }
 
     pub(crate) fn run(&mut self) -> CompletionRecord {
