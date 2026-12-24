@@ -12,7 +12,8 @@ use crate::{
     parser::{
         AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
         expression::{
-            FormalParameterListOrExpression, unary::UnaryExpression, update::UpdateExpression,
+            FormalParameterListOrExpression, is_one_token, primary::PrimaryExpression,
+            unary::UnaryExpression, update::UpdateExpression,
         },
     },
     source::ReadChar,
@@ -84,6 +85,23 @@ impl ExponentiationExpression {
             _ => {}
         }
 
+        // What is not the start of a call, a property, an update or a power: another operator, or the end.
+        if is_one_token(cursor, interner, |next| {
+            !matches!(
+                next,
+                Punctuator::Dot
+                    | Punctuator::OpenBracket
+                    | Punctuator::OpenParen
+                    | Punctuator::Optional
+                    | Punctuator::Inc
+                    | Punctuator::Dec
+                    | Punctuator::Exp
+            )
+        })? {
+            return PrimaryExpression::new(self.allow_yield, self.allow_await)
+                .parse(cursor, interner);
+        }
+
         let lhs =
             UpdateExpression::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
         let FormalParameterListOrExpression::Expression(lhs) = lhs else {
@@ -91,7 +109,7 @@ impl ExponentiationExpression {
         };
 
         if let Some(tok) = cursor.peek(0, interner)?
-            && tok.kind() == &TokenKind::Punctuator(Punctuator::Exp)
+            && matches!(tok.kind(), TokenKind::Punctuator(Punctuator::Exp))
         {
             cursor.advance(interner);
             return Ok(Binary::new(
