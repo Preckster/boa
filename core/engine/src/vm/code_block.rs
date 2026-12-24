@@ -53,6 +53,10 @@ bitflags! {
         /// If the function requires a function scope.
         const HAS_FUNCTION_SCOPE = 0b1_0000_0000;
 
+        /// The code is inside a function with a direct `eval`, which can add variables that the
+        /// compiler did not see.
+        const BELOW_DIRECT_EVAL = 0b10_0000_0000;
+
         /// Trace instruction execution to `stdout`.
         #[cfg(feature = "trace")]
         const TRACEABLE = 0b1000_0000_0000_0000;
@@ -254,6 +258,12 @@ impl CodeBlock {
     /// Check if the function is in strict mode.
     pub(crate) fn strict(&self) -> bool {
         self.flags.get().contains(CodeBlockFlags::STRICT)
+    }
+
+    /// Whether an `eval` can add a variable that this code has to see.
+    #[inline]
+    pub(crate) fn below_direct_eval(&self) -> bool {
+        self.flags.get().contains(CodeBlockFlags::BELOW_DIRECT_EVAL)
     }
 
     /// Indicates if the function is an expression and has a binding identifier.

@@ -295,6 +295,20 @@ impl Scope {
         self.inner.contains_direct_eval.set(true);
     }
 
+    /// Whether this scope is inside a function that has a direct `eval`, or is the scope of one:
+    /// only code there can see a variable that an `eval` declares at run time.
+    #[must_use]
+    pub fn is_below_direct_eval(&self) -> bool {
+        let mut current = Some(self);
+        while let Some(scope) = current {
+            if scope.inner.contains_direct_eval.get() {
+                return true;
+            }
+            current = scope.inner.outer.as_ref();
+        }
+        false
+    }
+
     /// Whether a `var` that a direct `eval` declares can come to be nearer to this scope than the
     /// binding `name` that the scopes have now.
     #[must_use]

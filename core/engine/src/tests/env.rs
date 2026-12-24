@@ -840,6 +840,158 @@ fn a_var_of_eval_belongs_to_one_call() {
     }));
 }
 
+/// Runs each script and compares what it gives.
+fn each_gives(cases: &[(&'static str, &'static str)]) {
+    run_test_actions(
+        cases
+            .iter()
+            .map(|&(script, expected)| TestAction::assert_eq(script, JsString::from(expected))),
+    );
+}
+
+#[test]
+fn a_suspended_generator_sees_a_var_that_an_eval_adds_later() {
+    each_gives(&[
+        (
+            "function o() { let x = 1; return (function m(s) {
+                function* g() { let q = 0; const c = () => q; yield; yield x + c(); }
+                const i = g(); i.next(); eval(s); return i.next().value;
+            })('var x = 5'); } String(o())",
+            "5",
+        ),
+        // Suspended inside a block, and a write.
+        (
+            "var x = 1; var r = (function (s) {
+                function* g() { { let q = 0; (() => q); yield; x += q + 1; yield x; } }
+                const i = g(); i.next(); eval(s); return i.next().value;
+            })('var x = 5'); [r, x].join()",
+            "6,1",
+        ),
+    ]);
+}
+
+#[test]
+fn an_async_function_that_waits_sees_a_var_that_an_eval_adds_later() {
+    run_test_actions([
+        TestAction::run(
+            "var x = 1, seen; (function (s) {
+                (async function () { { let q = 0; (() => q); await 0; seen = x + q; } })();
+                eval(s);
+            })('var x = 5')",
+        ),
+        TestAction::inspect_context(|context| context.run_jobs().unwrap()),
+        TestAction::assert_eq("seen", 5),
+    ]);
+}
+
+#[test]
+fn a_closure_made_before_an_eval_sees_its_var() {
+    each_gives(&[
+        // A variable from further out, read with a block in between.
+        (
+            "function o() { var x = 1; return (function (s) {
+                var f; { let q = 0; f = () => q + x; }
+                eval(s); return f();
+            })('var x = 5'); } String(o())",
+            "5",
+        ),
+        // A global name, which no scope has.
+        (
+            "(function (s) {
+                var f; { let q = 0; f = () => { (() => q); return typeof y; }; }
+                eval(s); return f();
+            })('var y = 5')",
+            "number",
+        ),
+        // A closure of a closure, and the other ways to use a name.
+        (
+            "var x = 1; var r = (function (s) {
+                var g; { let q = 0; g = function () { let p = q; return [
+                    () => p + x, () => typeof x, () => x = p + 7, () => x++, () => delete x, () => x,
+                ]; }; }
+                var f = g(); eval(s); return f.map(h => h()).join();
+            })('var x = 5'); [r, x].join()",
+            "5,number,7,7,true,1,1",
+        ),
+    ]);
+}
+
+#[test]
+fn a_var_that_only_an_earlier_call_declared_does_not_hide_a_name() {
+    each_gives(&[
+        // A parameter, with parameter expressions.
+        (
+            "var a = 'outer', R = [];
+            function f(a = 1) { R.push(eval('a')); eval('var a') }
+            f(); f(); R.join()",
+            "1,1",
+        ),
+        // A `let` of a block.
+        (
+            "var a = 'outer', R = [];
+            { let a = 1; var g = function () { R.push(eval('a')); eval('var a') }; g(); g(); }
+            R.join()",
+            "1,1",
+        ),
+        // A `catch` parameter, read by a closure and written.
+        (
+            "var a = 'outer', R = [];
+            try { throw 1 } catch (a) {
+                var g = function (s) { eval(s); R.push((() => a)()); eval('a += 1') };
+                g('var a = 9'); g(''); g('');
+            }
+            [R.join(), a].join()",
+            "9,1,2,outer",
+        ),
+        // A parameter between two functions.
+        (
+            "var a = 'outer';
+            (function (a) {
+                var g = function () { var r = eval('a'); eval('var a'); return r };
+                return [g(), g()].join();
+            })(1)",
+            "1,1",
+        ),
+        // Deleted in the same call.
+        (
+            "var a = 'outer';
+            (function (a) { return (function () { eval('var a = 2; delete a'); return eval('a') })() })(1) + ''",
+            "1",
+        ),
+    ]);
+}
+
+#[test]
+fn a_call_after_an_eval_var_takes_the_with_object_as_this() {
+    each_gives(&[(
+        "var o = { c: function () { return this === o ? 'o' : 'other' } };
+        var f; with (o) { f = function (s) { eval(s); return c(); }; }
+        [f('var c = function () { return 1 }'), f('')].join()",
+        "1,o",
+    )]);
+}
+
+#[test]
+fn a_text_of_eval_that_declares_a_name_twice_is_refused() {
+    let texts = [
+        "function g() { let a; var a }",
+        "(function () { const a = 1; var a })",
+        "() => { var a; let a }",
+        "(async () => { let a; { var a } })",
+        "(function* () { let a; var a })",
+        "({ m() { let a; var a } })",
+        "(class { static { let a; var a } })",
+    ];
+    let script = format!(
+        "var texts = {texts:?};
+        texts.filter(t => {{
+            try {{ (function (a = 1) {{ eval(t) }})(); return true }}
+            catch (e) {{ return e.name !== 'SyntaxError' }}
+        }}).join()"
+    );
+    run_test_actions([TestAction::assert_eq(script, JsString::from(""))]);
+}
+
 #[cfg(feature = "annex-b")]
 #[test]
 fn a_function_in_a_block_of_an_eval_is_a_var_of_one_call() {
