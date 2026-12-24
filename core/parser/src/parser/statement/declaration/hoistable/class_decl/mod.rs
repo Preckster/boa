@@ -6,7 +6,7 @@ use crate::{
     lexer::{Error as LexError, TokenKind, token::ContainsEscapeSequence},
     parser::{
         AllowAwait, AllowDefault, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser,
-        check_body_names,
+        check_body_names, name_in_lexically_declared_names,
         expression::{
             AssignmentExpression, AsyncGeneratorMethod, AsyncMethod, BindingIdentifier,
             GeneratorMethod, LeftHandSideExpression, PropertyName,
@@ -21,7 +21,7 @@ use crate::{
 use ast::{
     function::FunctionBody as AstFunctionBody,
     function::PrivateName,
-    operations::{check_labels, contains_invalid_object_literal},
+    operations::{check_labels, contains_invalid_object_literal, lexically_declared_names},
     property::MethodDefinitionKind,
 };
 use boa_ast::{
@@ -32,7 +32,7 @@ use boa_ast::{
         ClassMethodDefinition, FormalParameterList, FunctionExpression, PrivateFieldDefinition,
         StaticBlockBody,
     },
-    operations::{ContainsSymbol, contains, contains_arguments},
+    operations::{ContainsSymbol, bound_names, contains, contains_arguments},
 };
 use boa_interner::{Interner, Sym};
 use boa_macros::utf16;
@@ -322,6 +322,13 @@ where
                         position,
                     ));
                 }
+                // A parameter cannot be declared again by a lexical name of the body.
+                name_in_lexically_declared_names(
+                    &bound_names(c.parameters()),
+                    &lexically_declared_names(c.body()),
+                    position,
+                    interner,
+                )?;
                 constructor = Some(c);
             }
             let Some(element) = element else {
@@ -330,6 +337,17 @@ where
 
             match &element {
                 function::ClassElement::MethodDefinition(m) => {
+                    name_in_lexically_declared_names(
+                        &bound_names(m.parameters()),
+                        &lexically_declared_names(m.body()),
+                        position,
+                        interner,
+                    )?;
+                    // A private getter was read with any list of parameters.
+                    if m.kind() == MethodDefinitionKind::Get && !m.parameters().as_ref().is_empty() {
+                        return Err(Error::general("a getter has no parameters", position));
+                    }
+
                     // It is a Syntax Error if PropName of MethodDefinition is not "constructor" and HasDirectSuper of MethodDefinition is true.
                     // `HasDirectSuper` looks at the parameters and the body only: a computed name is
                     // checked by what stands around the class.
