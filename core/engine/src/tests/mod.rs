@@ -7,6 +7,7 @@ mod async_generator;
 mod borrows;
 mod class;
 mod control_flow;
+mod downcast;
 mod env;
 mod function;
 mod generators;
