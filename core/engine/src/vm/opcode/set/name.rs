@@ -166,7 +166,11 @@ impl SetNameUnlessImmutable {
             return Ok(());
         }
 
-        context.set_binding(&binding_locator, value, strict)
+        // The binding of the compiler, or another immutable one, found again at run time.
+        if verify_mutable(&binding_locator, context)? {
+            context.set_binding(&binding_locator, value, strict)?;
+        }
+        Ok(())
     }
 }
 
