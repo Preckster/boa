@@ -33,6 +33,9 @@ pub(crate) enum JumpRecordAction {
     /// Closes the an iterator.
     CloseIterator { r#async: bool },
 
+    /// Drops the iterator of a `for`-`in` loop, which is never closed.
+    DropIterator,
+
     /// Takes the value of a `return` off the stack while a `finally` block runs: a handler
     /// inside of the block drops every value above the registers.
     StashReturnValue { register: u32 },
@@ -140,6 +143,7 @@ impl JumpRecord {
                 JumpRecordAction::CloseIterator { r#async } => {
                     compiler.iterator_close(r#async);
                 }
+                JumpRecordAction::DropIterator => compiler.iterator_drop(),
             }
         }
 
@@ -245,6 +249,8 @@ pub(crate) struct JumpControlInfo {
     pub(crate) finally_return_value: Option<u32>,
     /// Whether this is the disposal scope of a `using` and not a `try` of the script.
     pub(crate) disposal: bool,
+    /// Whether this is a `for`-`in` loop.
+    for_in: bool,
 }
 
 bitflags! {
@@ -285,6 +291,7 @@ impl JumpControlInfo {
             finally_throw: None,
             finally_return_value: None,
             disposal: false,
+            for_in: false,
         }
     }
 
@@ -508,6 +515,51 @@ impl ByteCompiler<'_> {
             .with_start_address(start_address);
 
         self.push_control_info(new_info, use_expr);
+    }
+
+    /// The actions of a jump that leaves the `for`-`in` or `for`-`of` loop at `index`.
+    ///
+    /// The jump goes to the loop first, and its iterator is closed there: the handler of the
+    /// loop, and every handler inside of it, must not see what `return()` throws.
+    pub(crate) fn leave_iterator_loop(&self, index: usize, actions: &mut Vec<JumpRecordAction>) {
+        let info = &self.jump_info[index];
+        actions.push(JumpRecordAction::Transfer {
+            index: index as u32,
+        });
+        actions.push(if info.for_in {
+            JumpRecordAction::DropIterator
+        } else {
+            JumpRecordAction::CloseIterator {
+                r#async: info.for_await_of_loop(),
+            }
+        });
+    }
+
+    /// Emits the jumps that leave the current loop for something outside of it. The code before
+    /// must not fall through, and the handler of the loop must have ended.
+    pub(crate) fn emit_leaving_jumps(&mut self) {
+        let info = self
+            .jump_info
+            .last_mut()
+            .expect(\"there should be a loop\");
+        let start_address = info.start_address;
+        let (leaving, staying): (Vec<_>, Vec<_>) = std::mem::take(&mut info.jumps)
+            .into_iter()
+            .partition(|record| !record.actions.is_empty());
+        info.jumps = staying;
+
+        for record in leaving {
+            self.patch_jump(record.label);
+            record.perform_actions(start_address, self);
+        }
+    }
+
+    /// Marks the current loop as a `for`-`in` loop.
+    pub(crate) fn set_for_in_loop(&mut self) {
+        self.jump_info
+            .last_mut()
+            .expect(\"there should be a loop\")
+            .for_in = true;
     }
 
     /// Pushes a `ForInOfStatement`'s `JumpControlInfo` on to the `jump_info` stack.

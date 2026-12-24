@@ -41,9 +41,7 @@ impl ByteCompiler<'_> {
             }
 
             if info.iterator_loop() {
-                actions.push(JumpRecordAction::CloseIterator {
-                    r#async: info.for_await_of_loop(),
-                });
+                self.leave_iterator_loop(i, &mut actions);
             }
         }
 

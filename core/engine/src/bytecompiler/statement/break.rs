@@ -38,6 +38,10 @@ impl ByteCompiler<'_> {
                 actions.push(JumpRecordAction::Transfer { index: i as u32 });
                 break;
             }
+
+            if info.iterator_loop() {
+                self.leave_iterator_loop(i, &mut actions);
+            }
         }
 
         actions.reverse();

@@ -2195,10 +2195,18 @@ generate_opcodes! {
     ///   - Output: suppressed
     CreateSuppressedError { suppressed: RegisterOperand, error: RegisterOperand },
 
-    /// Reserved [`Opcode`].
-    Reserved5 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved6 => Reserved,
+    /// [`Opcode::IteratorNext`] for an array pattern: after an error the iterator stays on the
+    /// stack, done, so that the handler of the pattern finds it and not the one of a loop.
+    ///
+    /// - Iterator Stack: `iterator` **=>** `iterator`
+    IteratorNextKeep,
+
+    /// [`Opcode::IteratorValue`] for an array pattern, as [`Opcode::IteratorNextKeep`].
+    ///
+    /// - Registers:
+    ///   - Output: dst
+    /// - Iterator Stack: `iterator` **=>** `iterator`
+    IteratorValueKeep { dst: RegisterOperand },
     /// Reserved [`Opcode`].
     Reserved7 => Reserved,
     /// Reserved [`Opcode`].

@@ -1,10 +1,10 @@
-//! The disposal of the resources of `using` and `await using`, as the head of a `for` loop
-//! declares them.
+//! The disposal of the resources of `using` and `await using`, declared in a block or in the
+//! head of a `for` loop.
 //!
-//! A declaration has a fixed number of names, so each resource has two registers of its own and
-//! no stack is needed. The code that declares and uses them is compiled like the block of a
-//! `try` with a `finally`, so that `break`, `continue`, `return`, an error and the `return()` of
-//! a generator all run the disposal.
+//! A block or a head declares a fixed number of names, so each resource has two registers of
+//! its own and no stack is needed. The code that declares and uses them is compiled like the
+//! block of a `try` with a `finally`, so that `break`, `continue`, `return`, an error and the
+//! `return()` of a generator all run the disposal.
 
 use crate::bytecompiler::{ByteCompiler, Register, jump_control::JumpControlInfoFlags};
 
@@ -15,22 +15,25 @@ pub(crate) struct DisposableResource {
     /// The method that disposes of the value: `undefined` if there is nothing to do, and `null`
     /// for an `await using` of `null` or `undefined`, which only awaits.
     pub(crate) method: Register,
+    /// Whether `await using` declares it.
+    pub(crate) r#await: bool,
 }
 
 impl ByteCompiler<'_> {
-    /// Compiles `body`, then the disposal of the `count` resources that it declares, the last
-    /// one first.
+    /// Compiles `body`, then the disposal of the resources that it declares, the last one
+    /// first. `awaits` says for each of them whether `await using` declares it.
     pub(crate) fn compile_disposal_scope(
         &mut self,
-        count: usize,
-        r#await: bool,
+        awaits: &[bool],
         use_expr: bool,
         body: impl FnOnce(&mut Self, &[DisposableResource]),
     ) {
-        let resources: Vec<_> = (0..count)
-            .map(|_| DisposableResource {
+        let resources: Vec<_> = awaits
+            .iter()
+            .map(|&r#await| DisposableResource {
                 value: self.register_allocator.alloc(),
                 method: self.register_allocator.alloc(),
+                r#await,
             })
             .collect();
         for resource in &resources {
@@ -72,7 +75,7 @@ impl ByteCompiler<'_> {
             .emit_set_register_from_accumulator(accumulator.variable());
 
         // Whether something was awaited, and whether an `await` is still owed.
-        let awaits = r#await.then(|| {
+        let awaits = awaits.contains(&true).then(|| {
             let awaited = self.register_allocator.alloc();
             let owed = self.register_allocator.alloc();
             self.bytecode.emit_store_false(awaited.variable());
@@ -143,7 +146,9 @@ impl ByteCompiler<'_> {
         resource: &DisposableResource,
         awaits: Option<&(Register, Register)>,
     ) {
-        if let Some((_, owed)) = awaits {
+        if let Some((_, owed)) = awaits
+            && resource.r#await
+        {
             let is_null = self.register_allocator.alloc();
             self.bytecode.emit_store_null(is_null.variable());
             self.bytecode.emit_strict_eq(
@@ -158,12 +163,29 @@ impl ByteCompiler<'_> {
         }
 
         let nothing = self.jump_if_null_or_undefined(&resource.method);
+        // An `await using` of `null` that was declared later still owes its `await`, which
+        // comes before the next method of a plain `using` is called.
+        if let Some((awaited, owed)) = awaits
+            && !resource.r#await
+        {
+            let not_owed = self.jump_if_false(owed);
+            let done = self.jump_if_true(awaited);
+            let value = self.register_allocator.alloc();
+            self.bytecode.emit_store_undefined(value.variable());
+            self.compile_await(&value);
+            self.register_allocator.dealloc(value);
+            self.patch_jump(not_owed);
+            self.patch_jump(done);
+            self.bytecode.emit_store_false(owed.variable());
+        }
         self.push_from_register(&resource.value);
         self.push_from_register(&resource.method);
         self.bytecode.emit_call(0u8.into());
         let result = self.register_allocator.alloc();
         self.pop_into_register(&result);
-        if let Some((awaited, _)) = awaits {
+        if let Some((awaited, _)) = awaits
+            && resource.r#await
+        {
             self.bytecode.emit_store_true(awaited.variable());
             self.compile_await(&result);
         }

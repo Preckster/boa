@@ -45,18 +45,14 @@ impl ByteCompiler<'_> {
         self.patch_jump(early_exit);
     }
 
-    /// Closes all active iterators in the current [`CallFrame`][crate::vm::CallFrame].
-    pub(super) fn close_active_iterators(&mut self) {
-        let start = self.next_opcode_location();
-
-        let empty = self.register_allocator.alloc();
-        self.bytecode.emit_iterator_stack_empty(empty.variable());
-        let exit = self.jump_if_true(&empty);
-        self.register_allocator.dealloc(empty);
-
-        self.iterator_close(self.is_async_generator());
-        self.bytecode.emit_jump(start);
-        self.patch_jump(exit);
+    /// Takes the current iterator off the iterator stack without a call of its `return`.
+    pub(super) fn iterator_drop(&mut self) {
+        let iterator = self.register_allocator.alloc();
+        let next = self.register_allocator.alloc();
+        self.bytecode
+            .emit_iterator_pop(iterator.variable(), next.variable());
+        self.register_allocator.dealloc(iterator);
+        self.register_allocator.dealloc(next);
     }
 
     /// Yields from the current generator.

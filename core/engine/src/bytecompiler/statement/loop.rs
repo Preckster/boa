@@ -1,5 +1,5 @@
 use boa_ast::{
-    declaration::{Binding, LexicalDeclaration},
+    declaration::{Binding, LexicalDeclaration, Variable},
     operations::bound_names,
     statement::{
         DoWhileLoop, ForInLoop, ForLoop, ForOfLoop, WhileLoop,
@@ -28,8 +28,7 @@ impl ByteCompiler<'_> {
         {
             let r#await = matches!(decl.declaration(), LexicalDeclaration::AwaitUsing(_));
             self.compile_disposal_scope(
-                list.as_ref().len(),
-                r#await,
+                &vec![r#await; list.as_ref().len()],
                 use_expr,
                 |compiler, resources| {
                     compiler.compile_for_loop_with(for_loop, label, use_expr, resources);
@@ -92,13 +91,8 @@ impl ByteCompiler<'_> {
                     }
                     match decl.declaration() {
                         LexicalDeclaration::Using(list) | LexicalDeclaration::AwaitUsing(list) => {
-                            let r#await =
-                                matches!(decl.declaration(), LexicalDeclaration::AwaitUsing(_));
                             for (variable, resource) in list.as_ref().iter().zip(resources) {
-                                if let Some(init) = variable.init() {
-                                    self.compile_expr(init, &resource.value);
-                                }
-                                self.compile_using_binding(variable.binding(), resource, r#await);
+                                self.compile_using_variable(variable, resource);
                             }
                         }
                         declaration => self.compile_lexical_decl(declaration),
@@ -223,6 +217,7 @@ impl ByteCompiler<'_> {
 
         let start_address = self.next_opcode_location();
         self.push_loop_control_info_for_of_in_loop(label, start_address, use_expr);
+        self.set_for_in_loop();
         self.bytecode.emit_increment_loop_iteration();
 
         self.bytecode.emit_iterator_next();
@@ -236,7 +231,7 @@ impl ByteCompiler<'_> {
 
         // For let/const with a local identifier binding, emit iterator_value
         // directly into the binding's persistent register to avoid a Move.
-        if let IterableLoopInitializer::Let(Binding::Identifier(ident))
+        let handler_index = if let IterableLoopInitializer::Let(Binding::Identifier(ident))
         | IterableLoopInitializer::Const(Binding::Identifier(ident)) = for_in_loop.initializer()
             && let ident = ident.to_js_string(self.interner())
             && let binding = self.lexical_scope.get_identifier_reference(ident)
@@ -245,9 +240,12 @@ impl ByteCompiler<'_> {
             let reg = self.register_allocator.alloc_persistent();
             self.local_binding_registers.insert(binding, reg.index());
             self.bytecode.emit_iterator_value(reg.variable());
+
+            self.push_handler()
         } else {
             let value = self.register_allocator.alloc();
             self.bytecode.emit_iterator_value(value.variable());
+            let handler_index = self.push_handler();
 
             match for_in_loop.initializer() {
                 IterableLoopInitializer::Identifier(ident) => {
@@ -289,17 +287,26 @@ impl ByteCompiler<'_> {
             }
 
             self.register_allocator.dealloc(value);
-        }
+            handler_index
+        };
 
         self.compile_stmt(for_in_loop.body(), use_expr, true);
         self.pop_declarative_scope(outer_scope);
 
         self.bytecode.emit_jump(start_address);
 
+        // An error, or the `return()` of a generator, leaves the loop: its iterator goes, so
+        // that a loop around it finds its own.
+        self.patch_handler(handler_index);
+        self.iterator_drop();
+        self.bytecode.emit_re_throw();
+
+        self.emit_leaving_jumps();
+
         self.patch_jump(exit);
         self.pop_loop_control_info();
 
-        self.iterator_close(false);
+        self.iterator_drop();
         self.patch_jump(early_exit);
     }
 
@@ -370,12 +377,12 @@ impl ByteCompiler<'_> {
             let value = self.register_allocator.alloc();
             self.bytecode.emit_iterator_value(value.variable());
             let handler_index = self.push_handler();
-            self.compile_disposal_scope(1, r#await, use_expr, |compiler, resources| {
+            self.compile_disposal_scope(&[r#await], use_expr, |compiler, resources| {
                 let resource = &resources[0];
                 compiler
                     .bytecode
                     .emit_move(resource.value.variable(), value.variable());
-                compiler.compile_using_binding(binding, resource, r#await);
+                compiler.compile_using_binding(binding, resource);
                 compiler.compile_stmt(for_of_loop.body(), use_expr, true);
             });
             self.register_allocator.dealloc(value);
@@ -459,7 +466,18 @@ impl ByteCompiler<'_> {
             self.patch_handler(handler_index);
 
             let error = self.register_allocator.alloc();
-            self.bytecode.emit_exception(error.variable());
+            // The `return()` of a generator comes here too, without an exception.
+            let returning = if self.is_generator() {
+                let has_exception = self.register_allocator.alloc();
+                self.bytecode
+                    .emit_maybe_exception(has_exception.variable(), error.variable());
+                let returning = self.jump_if_false(&has_exception);
+                self.register_allocator.dealloc(has_exception);
+                Some(returning)
+            } else {
+                self.bytecode.emit_exception(error.variable());
+                None
+            };
 
             // NOTE: Capture throw of the iterator close and ignore it.
             let handler_index = self.push_handler();
@@ -468,11 +486,26 @@ impl ByteCompiler<'_> {
 
             self.bytecode.emit_throw(error.variable());
             self.register_allocator.dealloc(error);
+
+            if let Some(returning) = returning {
+                // What `return()` of the iterator throws replaces the value of the generator's
+                // `return()`. The `await` of an async close takes the accumulator, which holds
+                // that value.
+                self.patch_jump(returning);
+                let value = self.register_allocator.alloc();
+                self.bytecode
+                    .emit_set_register_from_accumulator(value.variable());
+                self.iterator_close(for_of_loop.r#await());
+                self.bytecode.emit_set_accumulator(value.variable());
+                self.bytecode.emit_re_throw();
+                self.register_allocator.dealloc(value);
+            }
             self.patch_jump(exit);
         }
 
         self.pop_declarative_scope(outer_scope);
         self.bytecode.emit_jump(start_address);
+        self.emit_leaving_jumps();
 
         self.patch_jump(exit);
         self.pop_loop_control_info();
@@ -480,20 +513,27 @@ impl ByteCompiler<'_> {
         self.iterator_close(for_of_loop.r#await());
     }
 
-    /// Takes the dispose method of the value in `resource` and binds the value to the name.
-    fn compile_using_binding(
+    /// One name of a `using` or `await using` declaration.
+    pub(crate) fn compile_using_variable(
         &mut self,
-        binding: &Binding,
+        variable: &Variable,
         resource: &DisposableResource,
-        r#await: bool,
     ) {
+        if let Some(init) = variable.init() {
+            self.compile_expr(init, &resource.value);
+        }
+        self.compile_using_binding(variable.binding(), resource);
+    }
+
+    /// Takes the dispose method of the value in `resource` and binds the value to the name.
+    fn compile_using_binding(&mut self, binding: &Binding, resource: &DisposableResource) {
         let Binding::Identifier(ident) = binding else {
             unreachable!("the parser refuses a pattern in a `using` declaration")
         };
         self.bytecode.emit_add_disposable_resource(
             resource.value.variable(),
             resource.method.variable(),
-            u32::from(r#await).into(),
+            u32::from(resource.r#await).into(),
         );
         let ident = ident.to_js_string(self.interner());
         self.emit_binding(BindingOpcode::InitLexical, ident, &resource.value);
