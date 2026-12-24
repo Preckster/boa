@@ -655,10 +655,6 @@ impl Vm {
             frame.active_runnable.clone_from(&current.active_runnable);
         }
 
-        let current_pc = self.frame().pc;
-        self.shadow_stack
-            .push_bytecode(current_pc, frame.code_block().source_info.clone());
-
         self.frames.push(frame);
     }
 
@@ -679,7 +675,6 @@ impl Vm {
         if self.frames.len() <= 1 {
             return None;
         }
-        self.shadow_stack.pop();
         self.frames.pop()
     }
 
@@ -687,7 +682,6 @@ impl Vm {
     fn drop_frame(&mut self) {
         // Don't drop the dummy frame (index 0).
         assert!(self.frames.len() > 1, "frame must exist");
-        self.shadow_stack.pop();
         let (frame, spare) = self.frame_and_spare();
         frame.environments.recycle(spare);
         self.frames.truncate(self.frames.len() - 1);
@@ -882,11 +876,8 @@ impl Context {
         // so that errors caught by internal handlers (e.g. async module
         // evaluation) still carry source position information.
         if err.backtrace.is_none() {
-            err.backtrace = Some(
-                self.vm
-                    .shadow_stack
-                    .take(self.vm.runtime_limits.backtrace_limit(), self.vm.frame().pc),
-            );
+            let limit = self.vm.runtime_limits.backtrace_limit();
+            err.backtrace = Some(self.vm.backtrace(limit));
         }
 
         // If we hit the execution step limit, bubble up the error to the
@@ -918,11 +909,8 @@ impl Context {
         if let Some(native) = err.as_native_mut()
             && let ErrorStack::Position(position) = &mut native.stack.0
         {
-            let backtrace = self.vm.shadow_stack.take_and_push(
-                self.vm.runtime_limits.backtrace_limit(),
-                self.vm.frame().pc,
-                position.clone(),
-            );
+            let limit = self.vm.runtime_limits.backtrace_limit();
+            let backtrace = self.vm.backtrace_and(limit, position.clone());
             native.stack.0 = ErrorStack::Backtrace(backtrace);
         }
 
@@ -973,9 +961,8 @@ impl Context {
             .as_ref()
             .is_some_and(|err| err.backtrace.is_none())
         {
-            let pc = self.vm.frames.last().expect("frame must exist").pc;
             let limit = self.vm.runtime_limits.backtrace_limit();
-            let backtrace = self.vm.shadow_stack.take(limit, pc);
+            let backtrace = self.vm.backtrace(limit);
             self.vm
                 .pending_exception
                 .as_mut()
