@@ -2162,8 +2162,9 @@ generate_opcodes! {
     ///   - Input: src
     SetNameUnlessImmutable { src: RegisterOperand, binding_index: IndexOperand, throws: IndexOperand },
 
-    /// Reserved [`Opcode`].
-    Reserved2 => Reserved,
+    /// Drops the top of the `bindings_stack`.
+    PopLocator,
+
     /// Reserved [`Opcode`].
     Reserved3 => Reserved,
     /// Reserved [`Opcode`].

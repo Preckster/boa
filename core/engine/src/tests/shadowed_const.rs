@@ -1,7 +1,7 @@
 //! Writes to a name that is immutable where the compiler finds it, while a `with` object or a `var`
 //! of a direct `eval` can stand in front of it (9.4.2, 13.15.2).
 
-use crate::{JsNativeErrorKind, TestAction, run_test_actions};
+use crate::{Context, JsNativeErrorKind, Script, Source, TestAction, run_test_actions};
 
 /// Every form of write, and what `[inner, outer]` is after it.
 const WRITES: &[(&str, &str)] = &[
@@ -71,6 +71,27 @@ fn a_var_of_eval_shadows_the_name_of_a_function() {
         },
         |values| values.replace(",1", ",function"),
     );
+}
+
+#[test]
+fn a_const_of_the_script_that_is_shadowed() {
+    for (write, values) in WRITES {
+        for script in [
+            format!(
+                "const c = 1; const r = (function () {{ eval('var c = 2'); {write}; return c }})(); \
+                 String([r, c]) === '{values}'"
+            ),
+            format!(
+                "const c = 1; const o = {{c: 2}}; with (o) {{ {write} }} String([o.c, c]) === '{values}'"
+            ),
+        ] {
+            run_test_actions([TestAction::assert(script)]);
+        }
+    }
+    run_test_actions([TestAction::assert(
+        "const c = 1; (function () { eval('var c = 0'); for (var n = 0; c < 3 && n < 9; c++) n++; \
+         return String([n, c]) })() === '3,3'",
+    )]);
 }
 
 #[test]
@@ -158,6 +179,49 @@ fn a_short_circuit_does_not_change_where_the_next_write_goes() {
         TestAction::run("var a = 0; var v = 1; a = (v ||= 2); var w = 0; w = (v &&= 1) + (v ??= 7);"),
         TestAction::assert("String([a, v, w]) === '1,1,2'"),
     ]);
+}
+
+/// The compiler still decides that a write throws where nothing can come between.
+#[test]
+fn a_write_to_a_const_that_cannot_be_shadowed_needs_no_lookup() {
+    for source in [
+        "{ const c = 1; (() => c); c = 2 }",
+        "{ const c = 1; (function () { eval('') }); (() => c); c++ }",
+        "{ const c = 1; (() => c); [c] = [2] }",
+    ] {
+        let context = &mut Context::default();
+        let script = Script::parse(Source::from_bytes(source), None, context).expect("parses");
+        let code = script.codeblock(context).expect("compiles").to_string();
+        assert!(code.contains("ThrowMutateImmutable"), "{source}\n{code}");
+        assert!(!code.contains("SetNameUnlessImmutable"), "{source}\n{code}");
+    }
+}
+
+/// `Function` compiles in a `with` statement text that the analysis did not see in one.
+#[test]
+fn a_const_in_the_text_of_a_function_made_in_a_with_statement() {
+    for script in [
+        "with ({}) { new Function('const c = 1; c = 2')() }",
+        "with ({}) { eval('const c = 1; c = 2') }",
+    ] {
+        run_test_actions([TestAction::assert_native_error(
+            script,
+            JsNativeErrorKind::Type,
+            "cannot mutate an immutable binding 'c'",
+        )]);
+    }
+}
+
+/// The value deletes the `var` that the write was to go to, so that it is the `const` again.
+#[test]
+fn a_var_of_eval_that_the_value_deletes() {
+    for write in ["c = (delete c, 3)", "c += (delete c, 3)"] {
+        run_test_actions([TestAction::assert_native_error(
+            format!("const c = 1; (function () {{ eval('var c = 2'); {write} }})()"),
+            JsNativeErrorKind::Type,
+            "cannot mutate an immutable binding 'c'",
+        )]);
+    }
 }
 
 #[test]

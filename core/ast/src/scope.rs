@@ -1086,6 +1086,22 @@ mod tests {
     }
 
     #[test]
+    fn eval_may_shadow_what_is_outside_a_function_with_an_eval() {
+        let global = Scope::new_global();
+        let outer = Scope::new(global.clone(), false);
+        let function = Scope::new(outer.clone(), true);
+        let block = Scope::new(function.clone(), false);
+        let (outside, inside) = (JsString::from("outside"), JsString::from("inside"));
+        outer.create_immutable_binding(outside.clone(), true);
+        block.create_immutable_binding(inside.clone(), true);
+        assert!(!block.eval_may_shadow(&outside));
+        function.set_contains_direct_eval();
+        assert!(block.eval_may_shadow(&outside));
+        assert!(!block.eval_may_shadow(&inside));
+        assert!(!outer.eval_may_shadow(&outside));
+    }
+
+    #[test]
     fn a_global_const_is_looked_up_by_its_name_when_it_is_set() {
         let global = Scope::new_global();
         let inner = Scope::new(global.clone(), true);

@@ -1,5 +1,5 @@
 use crate::{
-    bytecompiler::{Access, BindingAccessOpcode, ByteCompiler, Label, Register, ToJsString},
+    bytecompiler::{Access, BindingAccessOpcode, BindingKind, ByteCompiler, Label, Register, ToJsString},
     vm::opcode::BindingOpcode,
 };
 use boa_ast::{
@@ -130,7 +130,8 @@ impl ByteCompiler<'_> {
             };
 
             let early_exit;
-
+            // Whether the read of a variable left its locator for the write.
+            let mut left_locator = false;
             match access {
                 Access::Variable { name } => {
                     let name = name.to_js_string(compiler.interner());
@@ -144,6 +145,7 @@ impl ByteCompiler<'_> {
                     let by_locator = !is_lexical || shadowable.is_some();
 
                     if by_locator {
+                        left_locator = !matches!(index, BindingKind::Local(_));
                         compiler.emit_binding_access(
                             BindingAccessOpcode::GetNameAndLocator,
                             &index,
@@ -305,6 +307,9 @@ impl ByteCompiler<'_> {
             if let Some(early_exit) = early_exit {
                 let skip = compiler.jump();
                 compiler.patch_jump(early_exit);
+                if left_locator {
+                    compiler.bytecode.emit_pop_locator();
+                }
                 compiler.patch_jump(skip);
             }
         }

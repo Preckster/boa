@@ -171,6 +171,26 @@ impl Operation for SetNameUnlessImmutable {
     const COST: u8 = 4;
 }
 
+/// `PopLocator` implements the Opcode Operation for `Opcode::PopLocator`
+///
+/// Operation:
+///  - Drops the `current_binding` of the current frame: nothing is written to it after all.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PopLocator;
+
+impl PopLocator {
+    #[inline(always)]
+    pub(crate) fn operation((): (), context: &mut Context) {
+        context.vm.frame_mut().binding_stack.pop();
+    }
+}
+
+impl Operation for PopLocator {
+    const NAME: &'static str = "PopLocator";
+    const INSTRUCTION: &'static str = "INST - PopLocator";
+    const COST: u8 = 1;
+}
+
 /// Checks that the binding pointed by `locator` is not a global `const`.
 ///
 /// The compiler knows all others.
