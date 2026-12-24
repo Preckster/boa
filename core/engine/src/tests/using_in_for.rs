@@ -200,7 +200,7 @@ fn what_cannot_be_disposed_of_is_a_type_error() {
             "-a0 TypeError -b0 TypeError",
         ),
         (
-            "log.push(caught(() => { for (using x of [x]); }).name);",
+            "log.push(caught(() => { const y = null; { for (using y of [y]); } }).name);",
             "ReferenceError",
         ),
     ]);
