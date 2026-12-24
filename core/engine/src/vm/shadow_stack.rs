@@ -4,7 +4,10 @@ use boa_gc::{Finalize, Trace};
 use boa_string::JsString;
 use thin_vec::ThinVec;
 
-use super::source_info::{NativeSourceInfo, SourceInfo};
+use super::{
+    CallFrame, Vm,
+    source_info::{NativeSourceInfo, SourceInfo},
+};
 
 #[derive(Debug, Default, Clone, Trace, Finalize)]
 pub(crate) struct Backtrace {
@@ -134,103 +137,101 @@ impl Display for DisplayShadowEntry<'_> {
     }
 }
 
+/// A call of a function of the host that has not returned.
+#[derive(Debug, Clone)]
+struct NativeCall {
+    /// How many frames there were when it was called. It stands above the last of them.
+    frames: usize,
+    function_name: JsString,
+    source_info: NativeSourceInfo,
+}
+
+/// What a backtrace needs besides the frames of the machine: the calls of functions of the host, which have no
+/// frame. A call of a function of the script has nothing to do here.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct ShadowStack {
-    stack: ThinVec<ShadowEntry>,
+    natives: ThinVec<NativeCall>,
 }
 
 impl ShadowStack {
+    /// Enters a function of the host, called while there are `frames` frames.
     pub(crate) fn push_native(
         &mut self,
-        last_pc: u32,
+        frames: usize,
         function_name: JsString,
-        native_source_info: NativeSourceInfo,
+        source_info: NativeSourceInfo,
     ) {
-        // NOTE: pc points to the next opcode, so we offset by -1 to put it within range.
-        let last_pc = last_pc.saturating_sub(1);
-
-        match self.stack.last_mut() {
-            Some(ShadowEntry::Bytecode { pc, .. }) => *pc = last_pc,
-            Some(ShadowEntry::Native { source_info, .. }) => *source_info = native_source_info,
-            _ => {}
-        }
-        self.stack.push(ShadowEntry::Native {
-            function_name: Some(function_name),
-            source_info: native_source_info,
+        self.patch_last_native(frames, source_info);
+        self.natives.push(NativeCall {
+            frames,
+            function_name,
+            source_info,
         });
     }
 
-    pub(crate) fn push_bytecode(&mut self, last_pc: u32, source_info: SourceInfo) {
-        // NOTE: pc points to the next opcode, so we offset by -1 to put it within range.
-        let last_pc = last_pc.saturating_sub(1);
+    /// Leaves the function of the host that was entered last.
+    pub(crate) fn pop_native(&mut self) {
+        self.natives.pop();
+    }
 
-        if let Some(ShadowEntry::Bytecode { pc, .. }) = self.stack.last_mut() {
-            *pc = last_pc;
+    /// If a function of the host is what runs, this is the place in it that calls something now.
+    pub(crate) fn patch_last_native(&mut self, frames: usize, source_info: NativeSourceInfo) {
+        if let Some(last) = self.natives.last_mut()
+            && last.frames == frames
+        {
+            last.source_info = source_info;
         }
-        self.stack
-            .push(ShadowEntry::Bytecode { pc: 0, source_info });
     }
 
-    pub(crate) fn pop(&mut self) -> Option<ShadowEntry> {
-        self.stack.pop()
+    /// All calls that have not returned, the last one first. `frames` are those of the machine.
+    fn calls<'a>(&'a self, frames: &'a [CallFrame]) -> impl Iterator<Item = ShadowEntry> + 'a {
+        let mut natives = self.natives.iter().rev().peekable();
+        let mut above = frames.len();
+        std::iter::from_fn(move || {
+            if let Some(native) = natives.next_if(|native| native.frames >= above) {
+                return Some(ShadowEntry::Native {
+                    function_name: Some(native.function_name.clone()),
+                    source_info: native.source_info,
+                });
+            }
+            // The first frame belongs to no code.
+            if above <= 1 {
+                return None;
+            }
+            above -= 1;
+            let frame = &frames[above];
+            Some(ShadowEntry::Bytecode {
+                // NOTE: pc points to the next opcode, so we offset by -1 to put it within range.
+                pc: frame.pc.saturating_sub(1),
+                source_info: frame.code_block.source_info.clone(),
+            })
+        })
+    }
+}
+
+impl Backtrace {
+    /// Puts calls into the order of a backtrace, which begins with the first one.
+    fn new(calls: impl Iterator<Item = ShadowEntry>) -> Self {
+        let mut stack = calls.collect::<ThinVec<_>>();
+        stack.reverse();
+        Self { stack }
+    }
+}
+
+impl Vm {
+    /// The last `n` calls.
+    pub(crate) fn backtrace(&self, n: usize) -> Backtrace {
+        Backtrace::new(self.shadow_stack.calls(&self.frames).take(n))
     }
 
-    pub(crate) fn take(&self, n: usize, last_pc: u32) -> Backtrace {
-        let mut stack = self
-            .stack
-            .iter()
-            .rev()
-            .take(n)
-            .rev()
-            .cloned()
-            .collect::<ThinVec<_>>();
-
-        if let Some(ShadowEntry::Bytecode { pc, .. }) = stack.last_mut() {
-            // NOTE: pc points to the next opcode, so we offset by -1 to put it within range.
-            *pc = last_pc.saturating_sub(1);
-        }
-        Backtrace { stack }
+    /// The last `n` calls, and `value` as one more.
+    pub(crate) fn backtrace_and(&self, n: usize, value: ShadowEntry) -> Backtrace {
+        let calls = self.shadow_stack.calls(&self.frames).take(n);
+        Backtrace::new(std::iter::once(value).chain(calls))
     }
 
-    pub(crate) fn take_and_push(&self, n: usize, last_pc: u32, value: ShadowEntry) -> Backtrace {
-        let mut stack = self
-            .stack
-            .iter()
-            .rev()
-            .take(n)
-            .rev()
-            .cloned()
-            .chain(std::iter::once(value))
-            .collect::<ThinVec<_>>();
-
-        let last = stack.len() - 2;
-        if let Some(ShadowEntry::Bytecode { pc, .. }) = stack.get_mut(last) {
-            // NOTE: pc points to the next opcode, so we offset by -1 to put it within range.
-            *pc = last_pc.saturating_sub(1);
-        }
-        Backtrace { stack }
-    }
-
-    pub(crate) fn caller_position(&self, n: usize) -> Backtrace {
-        // NOTE: We push the function that is currently executing, so skip the last one.
-        let stack = self
-            .stack
-            .iter()
-            .rev()
-            .skip(1)
-            .take(n)
-            .rev()
-            .cloned()
-            .collect::<ThinVec<_>>();
-
-        Backtrace { stack }
-    }
-
-    #[cfg(feature = "native-backtrace")]
-    pub(crate) fn patch_last_native(&mut self, new_source_info: NativeSourceInfo) {
-        let Some(ShadowEntry::Native { source_info, .. }) = self.stack.last_mut() else {
-            return;
-        };
-        *source_info = new_source_info;
+    /// The last `n` calls without the function that runs now.
+    pub(crate) fn caller_backtrace(&self, n: usize) -> Backtrace {
+        Backtrace::new(self.shadow_stack.calls(&self.frames).skip(1).take(n))
     }
 }

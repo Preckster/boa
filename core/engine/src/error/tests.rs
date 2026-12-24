@@ -237,3 +237,98 @@ fn eval_error_has_backtrace() {
         }
     }
 }
+
+/// The calls of the backtrace of the error that `code` ends with, the first one first: the name of the function,
+/// and the line in it or `None` for a function of the host.
+fn calls_of(code: &str, limit: usize) -> Vec<(String, Option<u32>)> {
+    let mut context = Context::default();
+    context.runtime_limits_mut().set_backtrace_limit(limit);
+    let source = Source::from_bytes(code).with_path(Path::new("test.js"));
+    let error = context.eval(source).expect_err("the code throws");
+    error
+        .backtrace
+        .expect("a backtrace")
+        .iter()
+        .map(|entry| {
+            let line = match entry {
+                ShadowEntry::Native { .. } => None,
+                ShadowEntry::Bytecode { pc, source_info } => {
+                    source_info.map().find(*pc).map(|at| at.line_number())
+                }
+            };
+            let shown = entry.display(true).to_string();
+            let name = shown.split(" (").next().unwrap_or_default();
+            (name.to_owned(), line)
+        })
+        .collect()
+}
+
+/// Functions of the host have no frame, and stand in a backtrace where they were called. Calls that have
+/// returned, thrown or been left by an error before do not stand in it.
+#[test]
+fn a_backtrace_has_the_calls_of_scripts_and_of_the_host_in_their_order() {
+    let named = |calls: &[(&str, Option<u32>)]| {
+        calls
+            .iter()
+            .map(|(name, line)| ((*name).to_owned(), *line))
+            .collect::<Vec<_>>()
+    };
+    let nested = "function g() {
+    missing;
+}
+function f() {
+    [1].map(g);
+}
+try { f() } catch (e) {}
+[1].some(() => { try { [1].map(g) } catch (e) {} });
+[1].forEach(f);";
+    let calls = [
+        ("<main>", Some(9)),
+        ("forEach", None),
+        ("f", Some(5)),
+        ("map", None),
+        ("g", Some(2)),
+    ];
+    assert_eq!(calls_of(nested, 50), named(&calls));
+    // The last ones, if there are more than the limit.
+    assert_eq!(calls_of(nested, 2), named(&calls[3..]));
+
+    // A generator goes on in a frame of its own.
+    let generator = "function* h() {
+    yield 1;
+    missing;
+}
+const it = h();
+it.next();
+
+it.next();";
+    assert_eq!(
+        calls_of(generator, 50),
+        named(&[("<main>", Some(8)), ("next", None), ("h", Some(3))])
+    );
+}
+
+/// A host that wants no calls in its backtraces gets none.
+#[test]
+fn a_backtrace_may_have_no_calls() {
+    assert!(calls_of("missing", 0).is_empty());
+    assert!(calls_of("throw new Error('x')", 0).is_empty());
+}
+
+/// `new Error()` keeps the calls around it, and not the call of `Error` itself.
+#[test]
+fn the_stack_of_a_new_error_has_the_calls_around_it() {
+    let mut context = Context::default();
+    let code = "function f() {
+    return new Error('x').stack;
+}
+[1].map(f)[0]";
+    let source = Source::from_bytes(code).with_path(Path::new("test.js"));
+    let stack = context.eval(source).expect("the code runs");
+    let stack = stack.as_string().expect("a text").to_std_string_escaped();
+    let lines: Vec<_> = stack.lines().collect();
+    assert_eq!(lines.len(), 3, "{stack}");
+    assert!(lines[0].starts_with("    at f (test.js:2:"), "{stack}");
+    assert!(lines[1].starts_with("    at map (native"), "{stack}");
+    assert!(lines[2].starts_with("    at <main> (test.js:4:"), "{stack}");
+}
