@@ -716,22 +716,20 @@ impl<'a> Checker<'a> {
 
     fn name(&mut self, tok: Tok) {
         let start = self.t.start;
-        // Nearly half of the names of a minified script are one letter long.
+        // Nearly half of the names of a minified script are one letter long. From its second use on, such a
+        // name is found here.
         let (letter, after) = (self.byte(start), self.byte(start + 1));
         if is_part(letter) && after < 0x80 && after != b'\\' && !is_part(after) {
-            let mut id = self.letters[usize::from(letter)];
-            if id == NONE {
-                id = self.intern(key(&[letter]), start as u32, 1, false);
-                self.letters[usize::from(letter)] = id;
-                self.many_steps();
+            let id = self.letters[usize::from(letter)];
+            if id != NONE {
+                self.at = start + 1;
+                self.t.end = start + 1;
+                self.t.tok = tok;
+                self.t.id = id;
+                // No word of the grammar is that short.
+                self.t.word = Word::Plain;
+                return;
             }
-            self.at = start + 1;
-            self.t.end = start + 1;
-            self.t.tok = tok;
-            self.t.id = id;
-            // No word of the grammar is that short.
-            self.t.word = Word::Plain;
-            return;
         }
         let mut at = start;
         loop {
@@ -765,6 +763,9 @@ impl<'a> Checker<'a> {
         let key = key(&self.text[start..at]);
         self.t.id = self.intern(key, start as u32, (at - start) as u32, false);
         self.t.word = self.names[self.t.id as usize].word;
+        if at == start + 1 {
+            self.letters[usize::from(letter)] = self.t.id;
+        }
         if self.t.word == Word::Arguments {
             self.arguments = self.t.id;
         }
