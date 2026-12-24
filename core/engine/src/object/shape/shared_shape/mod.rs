@@ -370,9 +370,8 @@ impl SharedShape {
 
         // This shape's table has the properties in the order of their insertion, with the
         // attributes that they have now. Copied, because a transition may write to the table.
-        let properties = self.property_table().inner().borrow().keys
-            [..self.property_count() as usize]
-            .to_vec();
+        let properties =
+            self.property_table().inner().borrow().keys[..self.property_count() as usize].to_vec();
 
         for (property_key, slot) in properties {
             let is_key = &property_key == key;
