@@ -67,7 +67,7 @@ pub mod operator;
 /// See the [module level documentation][self] for more information.
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub enum Expression {
     /// The ECMAScript `this` keyword refers to the object it belongs to.
     ///
@@ -178,6 +178,47 @@ pub enum Expression {
 
     /// See [`Parenthesized`].
     Parenthesized(Parenthesized),
+}
+
+// Written out, not derived: a tree is copied by recursion on its depth, with up to 2.8 KiB a level.
+impl Clone for Expression {
+    fn clone(&self) -> Self {
+        crate::stack::with_room(|| match self {
+            Self::This(node) => Self::This(*node),
+            Self::Identifier(node) => Self::Identifier(*node),
+            Self::Literal(node) => Self::Literal(node.clone()),
+            Self::RegExpLiteral(node) => Self::RegExpLiteral(*node),
+            Self::ArrayLiteral(node) => Self::ArrayLiteral(node.clone()),
+            Self::ObjectLiteral(node) => Self::ObjectLiteral(node.clone()),
+            Self::Spread(node) => Self::Spread(node.clone()),
+            Self::FunctionExpression(node) => Self::FunctionExpression(node.clone()),
+            Self::ArrowFunction(node) => Self::ArrowFunction(node.clone()),
+            Self::AsyncArrowFunction(node) => Self::AsyncArrowFunction(node.clone()),
+            Self::GeneratorExpression(node) => Self::GeneratorExpression(node.clone()),
+            Self::AsyncFunctionExpression(node) => Self::AsyncFunctionExpression(node.clone()),
+            Self::AsyncGeneratorExpression(node) => Self::AsyncGeneratorExpression(node.clone()),
+            Self::ClassExpression(node) => Self::ClassExpression(node.clone()),
+            Self::TemplateLiteral(node) => Self::TemplateLiteral(node.clone()),
+            Self::PropertyAccess(node) => Self::PropertyAccess(node.clone()),
+            Self::New(node) => Self::New(node.clone()),
+            Self::Call(node) => Self::Call(node.clone()),
+            Self::SuperCall(node) => Self::SuperCall(node.clone()),
+            Self::ImportCall(node) => Self::ImportCall(node.clone()),
+            Self::Optional(node) => Self::Optional(node.clone()),
+            Self::TaggedTemplate(node) => Self::TaggedTemplate(node.clone()),
+            Self::NewTarget(node) => Self::NewTarget(*node),
+            Self::ImportMeta(node) => Self::ImportMeta(*node),
+            Self::Assign(node) => Self::Assign(node.clone()),
+            Self::Unary(node) => Self::Unary(node.clone()),
+            Self::Update(node) => Self::Update(node.clone()),
+            Self::Binary(node) => Self::Binary(node.clone()),
+            Self::BinaryInPrivate(node) => Self::BinaryInPrivate(node.clone()),
+            Self::Conditional(node) => Self::Conditional(node.clone()),
+            Self::Await(node) => Self::Await(node.clone()),
+            Self::Yield(node) => Self::Yield(node.clone()),
+            Self::Parenthesized(node) => Self::Parenthesized(node.clone()),
+        })
+    }
 }
 
 impl Expression {
@@ -337,6 +378,23 @@ impl VisitWith for Expression {
     where
         V: Visitor<'a>,
     {
+        crate::stack::with_room(|| self.visit_with_unchecked(visitor))
+    }
+
+    fn visit_with_mut<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
+    where
+        V: VisitorMut<'a>,
+    {
+        crate::stack::with_room(|| self.visit_with_mut_unchecked(visitor))
+    }
+}
+
+impl Expression {
+    /// `visit_with`, without the check against the stack.
+    fn visit_with_unchecked<'a, V>(&'a self, visitor: &mut V) -> ControlFlow<V::BreakTy>
+    where
+        V: Visitor<'a>,
+    {
         match self {
             Self::This(this) => visitor.visit_this(this),
             Self::Identifier(id) => visitor.visit_identifier(id),
@@ -374,7 +432,8 @@ impl VisitWith for Expression {
         }
     }
 
-    fn visit_with_mut<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
+    /// `visit_with_mut`, without the check against the stack.
+    fn visit_with_mut_unchecked<'a, V>(&'a mut self, visitor: &mut V) -> ControlFlow<V::BreakTy>
     where
         V: VisitorMut<'a>,
     {

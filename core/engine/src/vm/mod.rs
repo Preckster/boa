@@ -78,6 +78,10 @@ pub struct Vm {
 
     pub(crate) return_value: JsValue,
 
+    /// How the run ends, set by the handler that ends it. Not in the result of every handler: that would be a
+    /// place in memory which each of them has to write and the loop to read.
+    completion: Option<CompletionRecord>,
+
     /// When an error is thrown, the pending exception is set.
     ///
     /// If we throw an empty exception ([`None`]), this means that `return()` was called on a generator,
@@ -435,6 +439,7 @@ impl Vm {
             frames,
             stack: Stack::new(1024),
             return_value: JsValue::undefined(),
+            completion: None,
             pending_exception: None,
             runtime_limits: RuntimeLimits::default(),
             interrupt: Arc::default(),
@@ -461,7 +466,7 @@ impl Vm {
         // guaranteed to be within the register bounds for well-formed bytecode. The
         // debug_assert above catches any compiler bugs during development.
         unsafe {
-            *self.stack.stack.get_unchecked_mut(rp + index) = value;
+            std::mem::replace(self.stack.stack.get_unchecked_mut(rp + index), value).drop_here();
         }
     }
 
@@ -745,13 +750,9 @@ impl Context {
         );
     }
 
-    fn trace_execute_instruction<F>(
-        &mut self,
-        f: F,
-        opcode: Opcode,
-    ) -> ControlFlow<CompletionRecord>
+    fn trace_execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         if self.vm.current_frame != Some(self.vm.frame()) {
             println!();
@@ -792,22 +793,37 @@ impl Context {
 }
 
 impl Context {
-    fn execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<CompletionRecord>
+    fn execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         f(self, opcode)
     }
 
-    fn execute_one<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<CompletionRecord>
+    /// Ends the run with this. The loop takes it out again at once.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn end_run(&mut self, completion: CompletionRecord) -> ControlFlow<()> {
+        self.vm.completion = Some(completion);
+        ControlFlow::Break(())
+    }
+
+    fn take_completion(&mut self) -> CompletionRecord {
+        self.vm
+            .completion
+            .take()
+            .expect("a handler that ends the run says how")
+    }
+
+    fn execute_one<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         #[cfg(feature = "fuzz")]
         {
             use crate::error::EngineError;
             if self.instructions_remaining == 0 {
-                return ControlFlow::Break(CompletionRecord::Throw(
+                return self.end_run(CompletionRecord::Throw(
                     EngineError::NoInstructionsRemain.into(),
                 ));
             }
@@ -999,7 +1015,7 @@ impl Context {
                 opcode,
             ) {
                 ControlFlow::Continue(()) => {}
-                ControlFlow::Break(value) => return value,
+                ControlFlow::Break(()) => return self.take_completion(),
             }
 
             if runtime_budget == 0 {
@@ -1032,7 +1048,7 @@ impl Context {
                 opcode,
             ) {
                 ControlFlow::Continue(()) => {}
-                ControlFlow::Break(value) => return value,
+                ControlFlow::Break(()) => return self.take_completion(),
             }
         }
 

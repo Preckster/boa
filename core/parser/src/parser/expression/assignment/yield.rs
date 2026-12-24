@@ -82,6 +82,7 @@ where
                 .into())
             }
             TokenKind::IdentifierName(_)
+            | TokenKind::PrivateIdentifier(_)
             | TokenKind::Punctuator(
                 Punctuator::OpenParen
                 | Punctuator::Add
@@ -92,7 +93,8 @@ where
                 | Punctuator::Dec
                 | Punctuator::OpenBracket
                 | Punctuator::OpenBlock
-                | Punctuator::Div,
+                | Punctuator::Div
+                | Punctuator::AssignDiv,
             )
             | TokenKind::Keyword((
                 Keyword::Yield

@@ -118,6 +118,17 @@ impl AsyncGenerator {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        // A resumption runs the VM inside this one, as `yield*` does for each generator it
+        // delegates to. Refused here, nothing is queued.
+        crate::recursion::guard(|| Self::next_unchecked(this, args, context))
+    }
+
+    /// `next`, without the check against the stack.
+    fn next_unchecked(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // 1. Let generator be the this value.
         let generator = this;
 
@@ -202,6 +213,16 @@ impl AsyncGenerator {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        // As in `next`.
+        crate::recursion::guard(|| Self::return_unchecked(this, args, context))
+    }
+
+    /// `return`, without the check against the stack.
+    fn return_unchecked(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // 1. Let generator be the this value.
         let generator = this;
 
@@ -277,6 +298,16 @@ impl AsyncGenerator {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-asyncgenerator-prototype-throw
     pub(crate) fn throw(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        // As in `next`.
+        crate::recursion::guard(|| Self::throw_unchecked(this, args, context))
+    }
+
+    /// `throw`, without the check against the stack.
+    fn throw_unchecked(
         this: &JsValue,
         args: &[JsValue],
         context: &mut Context,

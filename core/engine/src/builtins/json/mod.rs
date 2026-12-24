@@ -378,6 +378,20 @@ impl Json {
         source_node: Option<&JsonNode>,
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        // The reviver can put a value of any depth, also a cycle, where the walk still comes.
+        crate::recursion::guard(|| {
+            Self::internalize_json_property_unchecked(holder, name, reviver, source_node, context)
+        })
+    }
+
+    /// `internalize_json_property`, without the check against the stack.
+    fn internalize_json_property_unchecked(
+        holder: &JsObject,
+        name: JsString,
+        reviver: &JsObject,
+        source_node: Option<&JsonNode>,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         context.check_interrupt()?;
 
         // 1. Let val be ? Get(holder, name).
@@ -777,6 +791,18 @@ impl Json {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-serializejsonproperty
     fn serialize_json_property(
+        state: &mut StateRecord,
+        key: JsString,
+        holder: &JsObject,
+        context: &mut Context,
+    ) -> JsResult<Option<JsString>> {
+        crate::recursion::guard(|| {
+            Self::serialize_json_property_unchecked(state, key, holder, context)
+        })
+    }
+
+    /// `serialize_json_property`, without the check against the stack.
+    fn serialize_json_property_unchecked(
         state: &mut StateRecord,
         key: JsString,
         holder: &JsObject,
