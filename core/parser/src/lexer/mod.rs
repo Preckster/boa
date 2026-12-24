@@ -91,6 +91,18 @@ impl<R> Lexer<R> {
         self.cursor.set_strict(strict);
     }
 
+    pub(super) const fn keep_strict_around(&mut self) -> bool {
+        self.cursor.keep_strict_around()
+    }
+
+    pub(super) const fn set_strict_around(&mut self, strict_around: bool) {
+        self.cursor.set_strict_around(strict_around);
+    }
+
+    pub(super) const fn legacy_number(&self) -> Option<boa_ast::Position> {
+        self.cursor.legacy_number()
+    }
+
     /// Returns if module mode is currently active.
     pub(super) const fn module(&self) -> bool {
         self.cursor.module()

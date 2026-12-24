@@ -11,6 +11,8 @@ pub(super) struct Cursor<R> {
     pos: Position,
     module: bool,
     strict: bool,
+    strict_around: bool,
+    legacy_number: Option<Position>,
     peeked: [Option<u32>; 4],
     source_collector: SourceText,
     /// The memory for the name of an identifier, used again for the next one.
@@ -84,6 +86,33 @@ impl<R> Cursor<R> {
         self.strict
     }
 
+    /// Whether a legacy octal literal or escape is an error: in strict code, and in all of a class
+    /// in strict code, whose names are read with strict mode off. V8 takes such a name in a class
+    /// in sloppy code, and so does Boa.
+    pub(super) const fn strict_literals(&self) -> bool {
+        self.strict || self.strict_around
+    }
+
+    /// Keeps literals strict if the code here is strict. Gives what to put back with
+    /// [`Self::set_strict_around`].
+    pub(super) const fn keep_strict_around(&mut self) -> bool {
+        let strict = self.strict_literals();
+        std::mem::replace(&mut self.strict_around, strict)
+    }
+
+    pub(super) const fn set_strict_around(&mut self, strict_around: bool) {
+        self.strict_around = strict_around;
+    }
+
+    /// Where the last number with a leading zero starts that was read in sloppy code.
+    pub(super) const fn legacy_number(&self) -> Option<Position> {
+        self.legacy_number
+    }
+
+    pub(super) const fn note_legacy_number(&mut self, start: Position) {
+        self.legacy_number = Some(start);
+    }
+
     /// Sets the current strict mode.
     pub(super) fn set_strict(&mut self, strict: bool) {
         self.strict = strict;
@@ -111,6 +140,8 @@ impl<R: ReadChar> Cursor<R> {
             iter: inner,
             pos: Position::new(1, 1),
             strict: false,
+            strict_around: false,
+            legacy_number: None,
             module: false,
             peeked: [None; 4],
             source_collector,

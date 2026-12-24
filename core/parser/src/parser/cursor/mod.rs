@@ -277,6 +277,18 @@ where
         self.buffered_lexer.set_strict(strict);
     }
 
+    pub(super) const fn keep_strict_around(&mut self) -> bool {
+        self.buffered_lexer.keep_strict_around()
+    }
+
+    pub(super) const fn set_strict_around(&mut self, strict_around: bool) {
+        self.buffered_lexer.set_strict_around(strict_around);
+    }
+
+    pub(super) const fn legacy_number(&self) -> Option<Position> {
+        self.buffered_lexer.legacy_number()
+    }
+
     /// Returns if the cursor is currently in an arrow function declaration.
     pub(super) const fn arrow(&self) -> bool {
         self.arrow
