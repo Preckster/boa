@@ -74,6 +74,19 @@ impl Eval {
         x: &JsValue,
         direct: bool,
         lexical_scope: Option<Scope>,
+        strict: bool,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        boa_ast::stack::with_tree_room(|| {
+            Self::perform_eval_unchecked(x, direct, lexical_scope, strict, context)
+        })
+    }
+
+    /// `perform_eval`, without the check against the stack.
+    fn perform_eval_unchecked(
+        x: &JsValue,
+        direct: bool,
+        lexical_scope: Option<Scope>,
         mut strict: bool,
         context: &mut Context,
     ) -> JsResult<JsValue> {
@@ -282,6 +295,10 @@ impl Eval {
         let lexical_scope = Scope::new(lexical_scope, strict);
 
         let mut annex_b_function_names = Vec::new();
+
+        if !strict && !variable_scope.is_global() {
+            variable_scope.before_eval_declarations();
+        }
 
         prepare_eval_declaration_instantiation(
             &mut annex_b_function_names,

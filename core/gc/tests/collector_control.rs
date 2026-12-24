@@ -3,8 +3,7 @@
 //!
 //! Each test runs on a thread of its own, so that it has a heap of its own.
 //!
-//! That the collector is as in Boa 0.22.0 when none of this is called is tested in
-//! `src/control/baseline.rs`.
+//! What the collector does when none of this is called is tested in `src/control/baseline.rs`.
 //!
 //! This file belongs to the topic `collector-control` of the Preckster fork of Boa (see
 //! `PRECK.md`).
@@ -24,10 +23,14 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use boa_gc::{Finalize, Gc, GcBox, GcRefCell, Trace, WeakGc, WeakMap, control, force_collect};
+use boa_gc::{
+    Finalize, Gc, GcBox, GcRefCell, Trace, WeakGc, WeakMap, control, external_memory, force_collect,
+};
 
-/// The first threshold of Boa 0.22.0.
-const BOA_THRESHOLD: usize = 1_048_576;
+const MIB: usize = 1_048_576;
+
+/// The first threshold, and the lowest one that the growth rule sets.
+const FIRST_THRESHOLD: usize = 16 * MIB;
 
 /// The bytes that the collector counts for a `Gc<u64>`.
 const SMALL: usize = size_of::<GcBox<u64>>();
@@ -83,9 +86,9 @@ impl Drop for Counted {
 }
 
 #[test]
-fn nothing_called_reads_as_boa() {
+fn with_nothing_called_the_growth_rule_alone_collects() {
     on_a_new_thread(|| {
-        assert_eq!(control::threshold(), BOA_THRESHOLD);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
         assert!(control::growth());
         assert_eq!(control::bytes_allocated(), 0);
         assert_eq!(control::collections(), 0);
@@ -157,10 +160,10 @@ fn threshold_zero_with_growth_does_not_collect_at_every_allocation() {
             drop(Gc::new(i));
         }
 
-        // The first allocation collected, and the rule set the threshold from what was alive.
-        assert_eq!(control::threshold(), live / 70 * 100);
-        assert!(control::collections() >= 1);
-        assert!(control::collections() < 1_000 / 10);
+        // The first allocation collected, and the rule put the threshold at its lowest.
+        assert!(live < FIRST_THRESHOLD / 3);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
+        assert_eq!(control::collections(), 1);
         drop(root);
     });
 }
@@ -190,13 +193,12 @@ fn a_threshold_stays_while_growth_is_off_and_is_raised_when_it_is_on_again() {
         assert_eq!(control::threshold(), 4 * SMALL);
         assert_eq!(control::bytes_allocated(), 100 * SMALL);
 
-        // With the rule on again, the next collection raises the threshold as Boa does:
-        // the allocated bytes, divided by 70 and multiplied by 100.
+        // With the rule on again, the next collection sets the threshold by the rule.
         control::set_growth(true);
         assert!(control::growth());
         kept.push(Gc::new(100));
         assert_eq!(control::collections(), 96);
-        assert_eq!(control::threshold(), 100 * SMALL / 70 * 100);
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
 
         // And the next allocation is below it.
         kept.push(Gc::new(101));
@@ -207,20 +209,75 @@ fn a_threshold_stays_while_growth_is_off_and_is_raised_when_it_is_on_again() {
 #[test]
 fn a_higher_threshold_puts_the_first_collection_off() {
     on_a_new_thread(|| {
-        // Boa's first threshold is 1 MiB: 2 MiB of garbage are collected on the way.
-        for _ in 0..2_000 {
+        // The first threshold is 16 MiB: 20 MiB of garbage are collected on the way.
+        for _ in 0..20_000 {
             drop(Block::new());
         }
         let collections = control::collections();
-        assert!(collections >= 1);
+        assert_eq!(collections, 1);
 
         // With 64 MiB, the same again is not.
-        control::set_threshold(64 * 1_048_576);
-        for _ in 0..2_000 {
+        control::set_threshold(64 * MIB);
+        for _ in 0..20_000 {
             drop(Block::new());
         }
         assert_eq!(control::collections(), collections);
-        assert_eq!(control::threshold(), 64 * 1_048_576);
+        assert_eq!(control::threshold(), 64 * MIB);
+    });
+}
+
+/// The threshold after a collection that the allocator starts and that leaves `alive` external
+/// bytes (and one small value).
+fn threshold_after_a_collection_that_leaves(alive: usize) -> usize {
+    on_a_new_thread(move || {
+        let root = Gc::new(1_u64);
+        external_memory::add(alive);
+        control::set_threshold(0);
+        let next = Gc::new(2_u64);
+        assert_eq!(control::collections(), 1);
+        drop((root, next));
+        control::threshold()
+    })
+}
+
+/// The growth rule: three times what is alive, at least `16 MiB`, and at most `64 MiB` above what is
+/// alive.
+#[test]
+fn the_threshold_follows_what_is_alive_between_a_floor_and_a_bound() {
+    assert_eq!(
+        threshold_after_a_collection_that_leaves(MIB),
+        FIRST_THRESHOLD
+    );
+    assert_eq!(
+        threshold_after_a_collection_that_leaves(10 * MIB),
+        3 * (10 * MIB + SMALL)
+    );
+    assert_eq!(
+        threshold_after_a_collection_that_leaves(100 * MIB),
+        100 * MIB + SMALL + 64 * MIB
+    );
+}
+
+/// A page that lets go of much gets a low threshold again, at the next collection that the
+/// allocator starts.
+#[test]
+fn the_threshold_comes_down_when_less_is_alive() {
+    on_a_new_thread(|| {
+        let root = Gc::new(1_u64);
+        external_memory::add(100 * MIB);
+        control::set_threshold(0);
+        drop(Gc::new(2_u64));
+        let high = control::threshold();
+        assert!(high > 100 * MIB);
+
+        external_memory::subtract(100 * MIB);
+        // Garbage up to the high threshold.
+        let collections = control::collections();
+        while control::collections() == collections {
+            drop(Block::new());
+        }
+        assert_eq!(control::threshold(), FIRST_THRESHOLD);
+        drop(root);
     });
 }
 

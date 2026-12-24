@@ -836,6 +836,7 @@ impl ArrayBuffer {
             bytes.resize(new_len as usize, 0);
         } else {
             bytes.resize(new_len as usize, 0);
+            boa_gc::external_memory::allocated(new_len as usize);
 
             // Realloc the vec to fit onto the new exact length.
             bytes.shrink_to_fit();
@@ -983,6 +984,7 @@ pub(crate) fn create_byte_data_block(
 
     // 2. Set all of the bytes of db to 0.
     data_block.resize(size, 0);
+    boa_gc::external_memory::allocated(data_block.capacity());
 
     // 3. Return db.
     Ok(data_block)

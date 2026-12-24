@@ -15,6 +15,11 @@ mod with;
 impl ByteCompiler<'_> {
     /// Compiles a [`Statement`] `boa_ast` node.
     pub fn compile_stmt(&mut self, node: &Statement, use_expr: bool, root_statement: bool) {
+        boa_ast::stack::with_room(|| self.compile_stmt_unchecked(node, use_expr, root_statement));
+    }
+
+    /// `compile_stmt`, without the check against the stack.
+    fn compile_stmt_unchecked(&mut self, node: &Statement, use_expr: bool, root_statement: bool) {
         match node {
             Statement::Var(var) => self.compile_var_decl(var),
             Statement::If(node) => self.compile_if(node, use_expr),
@@ -103,7 +108,7 @@ impl ByteCompiler<'_> {
     }
 
     pub(crate) fn r#return(&mut self, return_value_on_stack: bool) {
-        let actions = self.return_jump_record_actions();
+        let actions = self.return_jump_record_actions(return_value_on_stack);
 
         JumpRecord::new(
             JumpRecordKind::Return {
@@ -114,7 +119,7 @@ impl ByteCompiler<'_> {
         .perform_actions(Self::DUMMY_ADDRESS, self);
     }
 
-    fn return_jump_record_actions(&self) -> Vec<JumpRecordAction> {
+    fn return_jump_record_actions(&self, return_value_on_stack: bool) -> Vec<JumpRecordAction> {
         let mut actions = Vec::default();
         for (i, info) in self.jump_info.iter().enumerate().rev() {
             let count = self.jump_info_open_environment_count(i);
@@ -123,12 +128,19 @@ impl ByteCompiler<'_> {
             if !info.in_finally()
                 && let Some((finally_throw_flag, finally_throw_index)) = info.finally_throw
             {
+                let register = info.finally_return_value.filter(|_| return_value_on_stack);
+                if let Some(register) = register {
+                    actions.push(JumpRecordAction::StashReturnValue { register });
+                }
                 actions.push(JumpRecordAction::HandleFinally {
                     index: info.jumps.len() as u32,
                     finally_throw_flag,
                     finally_throw_index,
                 });
                 actions.push(JumpRecordAction::Transfer { index: i as u32 });
+                if let Some(register) = register {
+                    actions.push(JumpRecordAction::UnstashReturnValue { register });
+                }
             }
 
             if info.iterator_loop() {

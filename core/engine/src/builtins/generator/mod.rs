@@ -262,6 +262,17 @@ impl Generator {
         value: JsValue,
         context: &mut Context,
     ) -> JsResult<JsValue> {
+        // A resumption runs the VM inside this one, as `yield*` does for each generator it
+        // delegates to. Refused before the generator's state changes, it can be resumed later.
+        crate::recursion::guard(|| Self::generator_resume_unchecked(r#gen, value, context))
+    }
+
+    /// `generator_resume`, without the check against the stack.
+    fn generator_resume_unchecked(
+        r#gen: &JsValue,
+        value: JsValue,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // 1. Let state be ? GeneratorValidate(generator, generatorBrand).
         let Some(generator_obj) = r#gen.as_object() else {
             return Err(JsNativeError::typ()
@@ -338,6 +349,18 @@ impl Generator {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-generatorresumeabrupt
     pub(crate) fn generator_resume_abrupt(
+        r#gen: &JsValue,
+        abrupt_completion: JsResult<JsValue>,
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        // As in `generator_resume`.
+        crate::recursion::guard(|| {
+            Self::generator_resume_abrupt_unchecked(r#gen, abrupt_completion, context)
+        })
+    }
+
+    /// `generator_resume_abrupt`, without the check against the stack.
+    fn generator_resume_abrupt_unchecked(
         r#gen: &JsValue,
         abrupt_completion: JsResult<JsValue>,
         context: &mut Context,

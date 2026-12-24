@@ -374,8 +374,8 @@ fn initializer_to_iterable_loop_initializer(
     let loop_type = if in_loop { "for-in" } else { "for-of" };
     match initializer {
         ForLoopInitializer::Expression(mut expr) => {
-            while let ast::Expression::Parenthesized(p) = expr {
-                expr = p.expression().clone();
+            if matches!(expr, ast::Expression::Parenthesized(_)) {
+                expr = expr.flatten().clone();
             }
             match expr {
                 ast::Expression::Identifier(ident)

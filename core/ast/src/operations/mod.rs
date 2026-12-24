@@ -933,7 +933,7 @@ impl<'ast> Visitor<'ast> for VarDeclaredNamesVisitor<'_> {
     }
 
     fn visit_statement(&mut self, node: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-        match node {
+        crate::stack::with_room(|| match node {
             Statement::Empty
             | Statement::Debugger
             | Statement::Expression(_)
@@ -953,7 +953,7 @@ impl<'ast> Visitor<'ast> for VarDeclaredNamesVisitor<'_> {
             Statement::Labelled(node) => self.visit(node),
             Statement::Try(node) => self.visit(node),
             Statement::With(node) => self.visit(node),
-        }
+        })
     }
 
     fn visit_statement_list_item(
@@ -1508,7 +1508,7 @@ where
         type BreakTy = CheckLabelsError;
 
         fn visit_statement(&mut self, node: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-            match node {
+            crate::stack::with_room(|| match node {
                 Statement::Block(node) => self.visit_block(node),
                 Statement::Var(_)
                 | Statement::Empty
@@ -1528,7 +1528,7 @@ where
                 Statement::Continue(node) => self.visit_continue(node),
                 Statement::Break(node) => self.visit_break(node),
                 Statement::With(with) => self.visit_with(with),
-            }
+            })
         }
 
         fn visit_block(
@@ -2149,7 +2149,7 @@ impl<'ast> Visitor<'ast> for VarScopedDeclarationsVisitor<'_, 'ast> {
     }
 
     fn visit_statement(&mut self, node: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-        match node {
+        crate::stack::with_room(|| match node {
             Statement::Block(s) => self.visit(s),
             Statement::Var(s) => self.visit(s),
             Statement::If(s) => self.visit(s),
@@ -2169,7 +2169,7 @@ impl<'ast> Visitor<'ast> for VarScopedDeclarationsVisitor<'_, 'ast> {
             | Statement::Break(_)
             | Statement::Return(_)
             | Statement::Throw(_) => ControlFlow::Continue(()),
-        }
+        })
     }
 
     fn visit_statement_list_item(
@@ -2401,7 +2401,7 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
     }
 
     fn visit_statement(&mut self, node: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-        match node {
+        crate::stack::with_room(|| match node {
             Statement::Block(node) => self.visit(node),
             Statement::If(node) => self.visit(node),
             Statement::DoWhileLoop(node) => self.visit(node),
@@ -2414,7 +2414,7 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
             Statement::Try(node) => self.visit(node),
             Statement::With(node) => self.visit(node),
             _ => ControlFlow::Continue(()),
-        }
+        })
     }
 
     fn visit_block(&mut self, node: &'ast crate::statement::Block) -> ControlFlow<Self::BreakTy> {
@@ -2598,13 +2598,15 @@ impl<'ast> Visitor<'ast> for ReturnsValueVisitor {
     }
 
     fn visit_statement(&mut self, node: &'ast Statement) -> ControlFlow<Self::BreakTy> {
-        match node {
-            Statement::Empty | Statement::Var(_) => {}
-            Statement::Block(node) => self.visit(node)?,
-            Statement::Labelled(node) => self.visit(node)?,
-            _ => return ControlFlow::Break(()),
-        }
-        ControlFlow::Continue(())
+        crate::stack::with_room(|| {
+            match node {
+                Statement::Empty | Statement::Var(_) => {}
+                Statement::Block(node) => self.visit(node)?,
+                Statement::Labelled(node) => self.visit(node)?,
+                _ => return ControlFlow::Break(()),
+            }
+            ControlFlow::Continue(())
+        })
     }
 
     fn visit_case(&mut self, node: &'ast crate::statement::Case) -> ControlFlow<Self::BreakTy> {
