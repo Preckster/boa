@@ -2085,7 +2085,6 @@ fn function_declaration_instantiation(
         }
     }
 
-
     // 15. Let argumentsObjectNeeded be true.
     let mut arguments_object_needed = true;
 
@@ -2357,10 +2356,10 @@ fn module_instantiation(module: &Module, env: &Scope, interner: &NameCache<'_>) 
     let mut declared_var_names = NameList::new();
     for var in var_declarations {
         for name in var.bound_names() {
-            let name = name.to_js_string(interner);
             if !declared_var_names.contains(&name) {
-                drop(env.create_mutable_binding(name.clone(), false));
                 declared_var_names.push(name);
+                let name = name.to_js_string(interner);
+                drop(env.create_mutable_binding(name, false));
             }
         }
     }
