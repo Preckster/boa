@@ -34,11 +34,24 @@ impl Equivalent<MapKey> for JsValue {
 }
 
 /// A structure wrapping `indexmap::IndexMap`.
-#[derive(Clone, Finalize, JsData)]
+#[derive(Finalize, JsData)]
 pub struct OrderedMap<V> {
     map: IndexMap<MapKey, Option<V>>,
     lock: u32,
     empty_count: usize,
+}
+
+// Written out so that the collector is told about the entries of a copy (topic `gc-growth`).
+impl<V: Clone> Clone for OrderedMap<V> {
+    fn clone(&self) -> Self {
+        let copy = Self {
+            map: self.map.clone(),
+            lock: self.lock,
+            empty_count: self.empty_count,
+        };
+        copy.report_capacity(0);
+        copy
+    }
 }
 
 unsafe impl<V: Trace> Trace for OrderedMap<V> {
@@ -78,10 +91,22 @@ impl<V> OrderedMap<V> {
     /// Creates a new empty `OrderedMap` with the specified capacity.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        Self {
+        let map = Self {
             map: IndexMap::with_capacity(capacity),
             lock: 0,
             empty_count: 0,
+        };
+        map.report_capacity(0);
+        map
+    }
+
+    /// Tells the collector about the entries, if they moved to an allocation of another size
+    /// than the one with room for `before` of them (topic `gc-growth`).
+    #[inline]
+    fn report_capacity(&self, before: usize) {
+        let capacity = self.map.capacity();
+        if capacity != before {
+            boa_gc::external_memory::allocated(capacity * size_of::<(MapKey, Option<V>)>());
         }
     }
 
@@ -120,7 +145,10 @@ impl<V> OrderedMap<V> {
     ///
     /// Computes in **O(1)** time (amortized average).
     pub fn insert(&mut self, key: JsValue, value: V) -> Option<V> {
-        self.map.insert(MapKey::Key(key), Some(value)).flatten()
+        let before = self.map.capacity();
+        let old = self.map.insert(MapKey::Key(key), Some(value)).flatten();
+        self.report_capacity(before);
+        old
     }
 
     /// Remove the key-value pair equivalent to `key` and return

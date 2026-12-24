@@ -259,6 +259,14 @@ pub(crate) fn proxy_exotic_get_prototype_of(
     obj: &JsObject,
     context: &mut Context,
 ) -> JsResult<JsPrototype> {
+    crate::recursion::guard(|| proxy_exotic_get_prototype_of_unchecked(obj, context))
+}
+
+/// `proxy_exotic_get_prototype_of`, without the check against the stack.
+fn proxy_exotic_get_prototype_of_unchecked(
+    obj: &JsObject,
+    context: &mut Context,
+) -> JsResult<JsPrototype> {
     // 1. Let handler be O.[[ProxyHandler]].
     // 2. If handler is null, throw a TypeError exception.
     // 3. Assert: Type(handler) is Object.
@@ -316,6 +324,15 @@ pub(crate) fn proxy_exotic_get_prototype_of(
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-proxy-object-internal-methods-and-internal-slots-setprototypeof-v
 pub(crate) fn proxy_exotic_set_prototype_of(
+    obj: &JsObject,
+    val: JsPrototype,
+    context: &mut Context,
+) -> JsResult<bool> {
+    crate::recursion::guard(|| proxy_exotic_set_prototype_of_unchecked(obj, val, context))
+}
+
+/// `proxy_exotic_set_prototype_of`, without the check against the stack.
+fn proxy_exotic_set_prototype_of_unchecked(
     obj: &JsObject,
     val: JsPrototype,
     context: &mut Context,
@@ -379,6 +396,11 @@ pub(crate) fn proxy_exotic_set_prototype_of(
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-proxy-object-internal-methods-and-internal-slots-isextensible
 pub(crate) fn proxy_exotic_is_extensible(obj: &JsObject, context: &mut Context) -> JsResult<bool> {
+    crate::recursion::guard(|| proxy_exotic_is_extensible_unchecked(obj, context))
+}
+
+/// `proxy_exotic_is_extensible`, without the check against the stack.
+fn proxy_exotic_is_extensible_unchecked(obj: &JsObject, context: &mut Context) -> JsResult<bool> {
     // 1. Let handler be O.[[ProxyHandler]].
     // 2. If handler is null, throw a TypeError exception.
     // 3. Assert: Type(handler) is Object.
@@ -424,6 +446,14 @@ pub(crate) fn proxy_exotic_prevent_extensions(
     obj: &JsObject,
     context: &mut Context,
 ) -> JsResult<bool> {
+    crate::recursion::guard(|| proxy_exotic_prevent_extensions_unchecked(obj, context))
+}
+
+/// `proxy_exotic_prevent_extensions`, without the check against the stack.
+fn proxy_exotic_prevent_extensions_unchecked(
+    obj: &JsObject,
+    context: &mut Context,
+) -> JsResult<bool> {
     // 1. Let handler be O.[[ProxyHandler]].
     // 2. If handler is null, throw a TypeError exception.
     // 3. Assert: Type(handler) is Object.
@@ -465,6 +495,15 @@ pub(crate) fn proxy_exotic_prevent_extensions(
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-proxy-object-internal-methods-and-internal-slots-getownproperty-p
 pub(crate) fn proxy_exotic_get_own_property(
+    obj: &JsObject,
+    key: &PropertyKey,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<Option<PropertyDescriptor>> {
+    crate::recursion::guard(|| proxy_exotic_get_own_property_unchecked(obj, key, context))
+}
+
+/// `proxy_exotic_get_own_property`, without the check against the stack.
+fn proxy_exotic_get_own_property_unchecked(
     obj: &JsObject,
     key: &PropertyKey,
     context: &mut InternalMethodPropertyContext<'_>,
@@ -594,6 +633,16 @@ pub(crate) fn proxy_exotic_define_own_property(
     desc: PropertyDescriptor,
     context: &mut InternalMethodPropertyContext<'_>,
 ) -> JsResult<bool> {
+    crate::recursion::guard(|| proxy_exotic_define_own_property_unchecked(obj, key, desc, context))
+}
+
+/// `proxy_exotic_define_own_property`, without the check against the stack.
+fn proxy_exotic_define_own_property_unchecked(
+    obj: &JsObject,
+    key: &PropertyKey,
+    desc: PropertyDescriptor,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     context.slot().attributes |= SlotAttributes::NOT_CACHEABLE;
 
     // 1. Let handler be O.[[ProxyHandler]].
@@ -706,6 +755,15 @@ pub(crate) fn proxy_exotic_has_property(
     key: &PropertyKey,
     context: &mut InternalMethodPropertyContext<'_>,
 ) -> JsResult<bool> {
+    crate::recursion::guard(|| proxy_exotic_has_property_unchecked(obj, key, context))
+}
+
+/// `proxy_exotic_has_property`, without the check against the stack.
+fn proxy_exotic_has_property_unchecked(
+    obj: &JsObject,
+    key: &PropertyKey,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     context.slot().attributes |= SlotAttributes::NOT_CACHEABLE;
 
     // 1. Let handler be O.[[ProxyHandler]].
@@ -777,6 +835,16 @@ pub(crate) fn proxy_exotic_try_get(
     receiver: JsValue,
     context: &mut InternalMethodPropertyContext<'_>,
 ) -> JsResult<Option<JsValue>> {
+    crate::recursion::guard(|| proxy_exotic_try_get_unchecked(obj, key, receiver, context))
+}
+
+/// `proxy_exotic_try_get`, without the check against the stack.
+fn proxy_exotic_try_get_unchecked(
+    obj: &JsObject,
+    key: &PropertyKey,
+    receiver: JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<Option<JsValue>> {
     // Note: For now, this just calls the normal methods. Could be optimized further.
     if proxy_exotic_has_property(obj, key, context)? {
         Ok(Some(proxy_exotic_get(obj, key, receiver, context)?))
@@ -792,6 +860,16 @@ pub(crate) fn proxy_exotic_try_get(
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-proxy-object-internal-methods-and-internal-slots-get-p-receiver
 pub(crate) fn proxy_exotic_get(
+    obj: &JsObject,
+    key: &PropertyKey,
+    receiver: JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<JsValue> {
+    crate::recursion::guard(|| proxy_exotic_get_unchecked(obj, key, receiver, context))
+}
+
+/// `proxy_exotic_get`, without the check against the stack.
+fn proxy_exotic_get_unchecked(
     obj: &JsObject,
     key: &PropertyKey,
     receiver: JsValue,
@@ -863,6 +941,17 @@ pub(crate) fn proxy_exotic_get(
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-proxy-object-internal-methods-and-internal-slots-set-p-v-receiver
 pub(crate) fn proxy_exotic_set(
+    obj: &JsObject,
+    key: PropertyKey,
+    value: JsValue,
+    receiver: JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
+    crate::recursion::guard(|| proxy_exotic_set_unchecked(obj, key, value, receiver, context))
+}
+
+/// `proxy_exotic_set`, without the check against the stack.
+fn proxy_exotic_set_unchecked(
     obj: &JsObject,
     key: PropertyKey,
     value: JsValue,
@@ -952,6 +1041,15 @@ pub(crate) fn proxy_exotic_delete(
     key: &PropertyKey,
     context: &mut InternalMethodPropertyContext<'_>,
 ) -> JsResult<bool> {
+    crate::recursion::guard(|| proxy_exotic_delete_unchecked(obj, key, context))
+}
+
+/// `proxy_exotic_delete`, without the check against the stack.
+fn proxy_exotic_delete_unchecked(
+    obj: &JsObject,
+    key: &PropertyKey,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     // 1. Let handler be O.[[ProxyHandler]].
     // 2. If handler is null, throw a TypeError exception.
     // 3. Assert: Type(handler) is Object.
@@ -1014,6 +1112,14 @@ pub(crate) fn proxy_exotic_delete(
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-proxy-object-internal-methods-and-internal-slots-ownpropertykeys
 pub(crate) fn proxy_exotic_own_property_keys(
+    obj: &JsObject,
+    context: &mut Context,
+) -> JsResult<Vec<PropertyKey>> {
+    crate::recursion::guard(|| proxy_exotic_own_property_keys_unchecked(obj, context))
+}
+
+/// `proxy_exotic_own_property_keys`, without the check against the stack.
+fn proxy_exotic_own_property_keys_unchecked(
     obj: &JsObject,
     context: &mut Context,
 ) -> JsResult<Vec<PropertyKey>> {
@@ -1151,6 +1257,15 @@ fn proxy_exotic_call(
     argument_count: usize,
     context: &mut InternalMethodCallContext<'_>,
 ) -> JsResult<CallValue> {
+    crate::recursion::guard(|| proxy_exotic_call_unchecked(obj, argument_count, context))
+}
+
+/// `proxy_exotic_call`, without the check against the stack.
+fn proxy_exotic_call_unchecked(
+    obj: &JsObject,
+    argument_count: usize,
+    context: &mut InternalMethodCallContext<'_>,
+) -> JsResult<CallValue> {
     // 1. Let handler be O.[[ProxyHandler]].
     // 2. If handler is null, throw a TypeError exception.
     // 3. Assert: Type(handler) is Object.
@@ -1195,6 +1310,15 @@ fn proxy_exotic_call(
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-proxy-object-internal-methods-and-internal-slots-construct-argumentslist-newtarget
 fn proxy_exotic_construct(
+    obj: &JsObject,
+    argument_count: usize,
+    context: &mut InternalMethodCallContext<'_>,
+) -> JsResult<CallValue> {
+    crate::recursion::guard(|| proxy_exotic_construct_unchecked(obj, argument_count, context))
+}
+
+/// `proxy_exotic_construct`, without the check against the stack.
+fn proxy_exotic_construct_unchecked(
     obj: &JsObject,
     argument_count: usize,
     context: &mut InternalMethodCallContext<'_>,

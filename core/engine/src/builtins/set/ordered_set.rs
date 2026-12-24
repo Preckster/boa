@@ -6,7 +6,7 @@ use indexmap::IndexSet;
 use std::fmt::Debug;
 
 /// A type wrapping `indexmap::IndexSet`
-#[derive(Default, Clone, Finalize, JsData)]
+#[derive(Default, Finalize, JsData)]
 pub struct OrderedSet {
     inner: IndexSet<MapKey>,
     lock: u32,
@@ -29,7 +29,30 @@ impl Debug for OrderedSet {
     }
 }
 
+// Written out so that the collector is told about the elements of a copy (topic `gc-growth`).
+impl Clone for OrderedSet {
+    fn clone(&self) -> Self {
+        let copy = Self {
+            inner: self.inner.clone(),
+            lock: self.lock,
+            empty_count: self.empty_count,
+        };
+        copy.report_capacity(0);
+        copy
+    }
+}
+
 impl OrderedSet {
+    /// Tells the collector about the elements, if they moved to an allocation of another size
+    /// than the one with room for `before` of them (topic `gc-growth`).
+    #[inline]
+    fn report_capacity(&self, before: usize) {
+        let capacity = self.inner.capacity();
+        if capacity != before {
+            boa_gc::external_memory::allocated(capacity * size_of::<MapKey>());
+        }
+    }
+
     /// Creates a new empty `OrderedSet`.
     #[must_use]
     pub fn new() -> Self {
@@ -39,11 +62,13 @@ impl OrderedSet {
     /// Creates a new empty `OrderedSet` with the specified capacity.
     #[must_use]
     pub fn with_capacity(capacity: usize) -> Self {
-        Self {
+        let set = Self {
             inner: IndexSet::with_capacity(capacity),
             lock: 0,
             empty_count: 0,
-        }
+        };
+        set.report_capacity(0);
+        set
     }
 
     /// Return the number of elements in the set, including empty elements.
@@ -80,7 +105,10 @@ impl OrderedSet {
     ///
     /// Computes in **O(1)** time (amortized average).
     pub fn add(&mut self, value: JsValue) -> bool {
-        self.inner.insert(MapKey::Key(value))
+        let before = self.inner.capacity();
+        let added = self.inner.insert(MapKey::Key(value));
+        self.report_capacity(before);
+        added
     }
 
     /// Delete the `value` from the set and return true if successful
