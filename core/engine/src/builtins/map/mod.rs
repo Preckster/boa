@@ -487,6 +487,9 @@ impl Map {
         // 5. For each Record { [[Key]], [[Value]] } e of entries, do
         let mut index = 0;
         loop {
+            // The callback may be a native function that adds entries without end.
+            context.check_interrupt()?;
+
             let arguments = {
                 let map = map.borrow();
                 let map = map.data();
