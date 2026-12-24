@@ -22,6 +22,7 @@ mod promise;
 mod random_programs;
 mod spread;
 mod stack_height;
+mod stacks_after_errors;
 mod super_write;
 mod to_string;
 
