@@ -1744,6 +1744,7 @@ impl RegExp {
 
         // 15. For each element result of results, do
         for result in results {
+            context.check_interrupt()?;
             // a. Let resultLength be ? LengthOfArrayLike(result).
             let result_length = result.length_of_array_like(context)? as i64;
 

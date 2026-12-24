@@ -454,6 +454,10 @@ fn loops_with_a_native_callback() {
             "new Set(a).difference(other)",
             "new Set(a).intersection(other)",
             "other.has = yes; new Set(a).isSubsetOf(other)",
+            "'aaa'.replaceAll('a', stop)",
+            "'aaa'.replace(/a/g, stop)",
+            "JSON.parse('[1, 2, 3]', stop)",
+            "JSON.stringify([{ toJSON: stop }, { toJSON: stop }])",
         ]
         .map(String::from),
     );
