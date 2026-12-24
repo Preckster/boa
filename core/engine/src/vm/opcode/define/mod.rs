@@ -88,6 +88,11 @@ impl DefInitVar {
         context: &mut Context,
     ) -> JsResult<()> {
         let value = context.vm.get_register(value.into()).clone();
+        if let Some((env, binding)) = context.unchanged_binding(index.into()) {
+            env.set(binding, value);
+            return Ok(());
+        }
+
         let frame = context.vm.frame();
         let strict = frame.code_block.strict();
         let mut binding_locator = frame.code_block.bindings[usize::from(index)].clone();
@@ -133,17 +138,14 @@ impl PutLexicalValue {
         context: &mut Context,
     ) {
         let value = context.vm.get_register(value.into()).clone();
-        let binding_locator = context.vm.frame().code_block.bindings[usize::from(index)].clone();
-        {
-            let frame = context.vm.frame_mut();
-            let global = frame.realm.environment();
-            frame.environments.put_lexical_value(
-                binding_locator.scope(),
-                binding_locator.binding_index(),
-                value,
-                global,
-            );
-        }
+        let frame = context.vm.frame_mut();
+        let binding_locator = &frame.code_block.bindings[usize::from(index)];
+        frame.environments.put_lexical_value(
+            binding_locator.scope(),
+            binding_locator.binding_index(),
+            value,
+            frame.realm.environment(),
+        );
     }
 }
 

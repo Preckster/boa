@@ -33,8 +33,8 @@ pub(crate) enum JumpRecordAction {
     /// Closes the an iterator.
     CloseIterator { r#async: bool },
 
-    /// Takes the value of a `return` off the stack while a `finally` block runs: an exception
-    /// that is caught inside of the block may leave values on the stack above it.
+    /// Takes the value of a `return` off the stack while a `finally` block runs: a handler
+    /// inside of the block drops every value above the registers.
     StashReturnValue { register: u32 },
     /// Puts the value of a `return` back on the stack after the `finally` block.
     UnstashReturnValue { register: u32 },
