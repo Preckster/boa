@@ -2321,8 +2321,7 @@ fn function_declaration_instantiation(
                         drop(lex_env.create_mutable_binding(name, false));
                     }
                 }
-                // `const`, `using` and `await using`.
-                Declaration::Lexical(declaration) if declaration.is_const() => {
+                Declaration::Lexical(LexicalDeclaration::Const(declaration)) => {
                     for name in bound_names(declaration) {
                         let name = name.to_js_string(interner);
                         lex_env.create_immutable_binding(name, true);
@@ -2406,13 +2405,13 @@ fn module_instantiation(module: &Module, env: &Scope, interner: &NameCache<'_>) 
             LexicallyScopedDeclaration::LexicalDeclaration(LexicalDeclaration::Using(u)) => {
                 for name in bound_names(u) {
                     let name = name.to_js_string(interner);
-                    env.create_immutable_binding(name, true);
+                    drop(env.create_mutable_binding(name, false));
                 }
             }
             LexicallyScopedDeclaration::LexicalDeclaration(LexicalDeclaration::AwaitUsing(au)) => {
                 for name in bound_names(au) {
                     let name = name.to_js_string(interner);
-                    env.create_immutable_binding(name, true);
+                    drop(env.create_mutable_binding(name, false));
                 }
             }
             LexicallyScopedDeclaration::AssignmentExpression(expr) => {
