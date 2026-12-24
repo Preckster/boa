@@ -1069,7 +1069,9 @@ impl JobExecutor for SimpleJobExecutor {
 
             let jobs = mem::take(&mut *self.promise_jobs.borrow_mut());
             for job in jobs {
-                if let Err(err) = job.call(&mut context.borrow_mut()) {
+                // A job of native functions only may make the next one without end.
+                let stopped = context.borrow().check_interrupt();
+                if let Err(err) = stopped.and_then(|()| job.call(&mut context.borrow_mut())) {
                     self.clear();
                     return Err(err);
                 }

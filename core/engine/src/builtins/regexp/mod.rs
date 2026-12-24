@@ -1082,6 +1082,7 @@ impl RegExp {
     ) -> JsResult<Option<JsObject>> {
         // 1. Assert: Type(R) is Object.
         // 2. Assert: Type(S) is String.
+        context.check_interrupt()?;
 
         // 3. Let exec be ? Get(R, "exec").
         let exec = this.get(js_string!("exec"), context)?;

@@ -1558,6 +1558,7 @@ impl JsValue {
 
         // 6. Repeat,
         loop {
+            context.check_interrupt()?;
             // a. Set O to ? O.[[GetPrototypeOf]]().
             object = match object
                 .__get_prototype_of__(&mut InternalMethodPropertyContext::new(context))?

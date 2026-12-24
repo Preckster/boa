@@ -389,3 +389,92 @@ fn more_loops_over_a_length() {
 fn locales_of_a_huge_length() {
     stops("", "Intl.getCanonicalLocales({ length: 2 ** 53 - 1 })");
 }
+
+#[test]
+fn a_walk_along_endless_prototypes() {
+    let proxy = "var h = {}, p = new Proxy({}, h); h.getPrototypeOf = Object.prototype.valueOf.bind(p);";
+    stops(proxy, "p instanceof function () {}");
+    stops(proxy, "({}).isPrototypeOf(p)");
+}
+
+#[test]
+fn matches_of_a_native_exec() {
+    let regexp = "var r = /a/g; r.exec = Object.prototype.valueOf.bind(['x']);";
+    stops(regexp, "r[Symbol.match]('abc')");
+    stops(regexp, "r[Symbol.replace]('abc', '')");
+}
+
+#[test]
+fn promise_jobs_of_native_functions() {
+    let mut context = Context::default();
+    run(
+        &mut context,
+        "var t = []; t[0] = t; t.then = Array.prototype.forEach; Promise.resolve(t);",
+    )
+    .expect("runs");
+    let flag = context.interrupt_flag();
+    let host = thread::spawn(move || {
+        thread::sleep(Duration::from_millis(100));
+        flag.store(true, Ordering::SeqCst);
+    });
+    let error = context.run_jobs().expect_err("stopped");
+    host.join().expect("the thread ends");
+    assert!(interrupted(&error), "{error}");
+}
+
+/// A native callback asks to stop at its first call. No call of it checks the flag, so the loop
+/// has to, before its next step: 1024 calls of a slow one would take too long.
+#[test]
+fn loops_with_a_native_callback() {
+    // `every` goes on only while its callback says yes.
+    fn yes(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        context.interrupt_flag().store(true, Ordering::SeqCst);
+        Ok(true.into())
+    }
+    let setup = "var a = Array.from({ length: 100 }, (_, i) => i), t = new Int32Array(a);
+        var like = { length: 100 };
+        var other = { size: 1000, has: stop, keys() { return [].values() } };";
+    let mut scripts = Vec::new();
+    for on in ["a", "t"] {
+        for method in [
+            "forEach", "filter", "map", "some", "reduce", "reduceRight", "find", "findIndex",
+            "findLast", "findLastIndex", "sort", "toSorted",
+        ] {
+            scripts.push(format!("{on}.{method}(stop)"));
+        }
+        scripts.push(format!("{on}.every(yes)"));
+    }
+    scripts.extend(
+        [
+            "a.flatMap(stop)",
+            "Array.from(like, stop)",
+            "Int32Array.from(like, stop)",
+            "Int32Array.from(a, stop)",
+            "new Set(a).isDisjointFrom(other)",
+            "new Set(a).difference(other)",
+            "new Set(a).intersection(other)",
+            "other.has = yes; new Set(a).isSubsetOf(other)",
+        ]
+        .map(String::from),
+    );
+    for script in scripts {
+        let mut context = with_stop("");
+        context
+            .register_global_callable(js_string!("yes"), 0, NativeFunction::from_fn_ptr(yes))
+            .expect("registers");
+        run(&mut context, setup).expect("the setup runs");
+        match run(&mut context, &script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+}
+
+/// The same for calls that each take long: at every 1024th step they would go on for minutes.
+#[test]
+fn slow_native_calls() {
+    stops(
+        "var s = 'a'.repeat(1000000), many = Array(1000000).fill(0);",
+        "many.forEach(s.indexOf.bind(s, 'b'))",
+    );
+}

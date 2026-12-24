@@ -628,7 +628,7 @@ impl Array {
         //     ...
         //     ix. Set k to k + 1.
         for k in 0..9_007_199_254_740_991_u64 {
-            context.check_interrupt_every(k)?;
+            context.check_interrupt()?;
             // iii. Let next be ? IteratorStepValue(iteratorRecord).
             let Some(next) = iterator_record.step_value(context)? else {
                 // iv. If next is done, then
@@ -963,7 +963,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for k in 0..len {
-            context.check_interrupt_every(k)?;
+            context.check_interrupt()?;
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -1375,7 +1375,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for k in 0..len {
-            context.check_interrupt_every(k)?;
+            context.check_interrupt()?;
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let kPresent be ? HasProperty(O, Pk).
             // c. If kPresent is true, then
@@ -1429,7 +1429,7 @@ impl Array {
         // 5. Let k be 0.
         // 6. Repeat, while k < len,
         for k in 0..len {
-            context.check_interrupt_every(k)?;
+            context.check_interrupt()?;
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let k_present be ? HasProperty(O, Pk).
             // c. If k_present is true, then
@@ -1894,7 +1894,7 @@ impl Array {
 
         // 6. Repeat, while R(sourceIndex) < sourceLen
         while source_index < source_len {
-            context.check_interrupt_every(source_index)?;
+            context.check_interrupt()?;
             // a. Let P be ToString(sourceIndex)
             let p = source_index;
 
@@ -2550,7 +2550,7 @@ impl Array {
         let mut to = 0u32;
         // 7. Repeat, while k < len,
         for idx in 0..length {
-            context.check_interrupt_every(idx)?;
+            context.check_interrupt()?;
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let kPresent be ? HasProperty(O, Pk).
             // c. If kPresent is true, then
@@ -2607,7 +2607,7 @@ impl Array {
         // 4. Let k be 0.
         // 5. Repeat, while k < len,
         for k in 0..len {
-            context.check_interrupt_every(k)?;
+            context.check_interrupt()?;
             // a. Let Pk be ! ToString(𝔽(k)).
             // b. Let kPresent be ? HasProperty(O, Pk).
             // c. If kPresent is true, then
@@ -2676,7 +2676,7 @@ impl Array {
         let order = merge_sort::sorted_positions(items.len(), |x, y| {
             comparisons += 1;
             // The host may have asked to stop: the default comparison is all in Rust.
-            context.check_interrupt_every(comparisons)?;
+            context.check_interrupt()?;
             sort_compare(&items[x], &items[y], context)
         })?;
         let items = order.into_iter().map(|i| items[i].clone()).collect();
@@ -2884,7 +2884,7 @@ impl Array {
 
         // 9. Repeat, while k < len,
         while k < len {
-            context.check_interrupt_every(k)?;
+            context.check_interrupt()?;
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -2980,7 +2980,7 @@ impl Array {
 
         // 9. Repeat, while k ≥ 0,
         while k >= 0 {
-            context.check_interrupt_every(k.unsigned_abs())?;
+            context.check_interrupt()?;
             // a. Let Pk be ! ToString(𝔽(k)).
             let pk = k;
             // b. Let kPresent be ? HasProperty(O, Pk).
@@ -3418,6 +3418,7 @@ pub(crate) fn find_via_predicate(
 
     // 4. For each integer k of indices, do
     for k in indices {
+        context.check_interrupt()?;
         // a. Let Pk be ! ToString(𝔽(k)).
         let pk = k;
 
