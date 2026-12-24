@@ -9,9 +9,7 @@ use boa_engine::context::{ContextBuilder, HostHooks, intrinsics::Intrinsics};
 use boa_engine::native_function::NativeFunctionPointer;
 use boa_engine::object::FunctionObjectBuilder;
 use boa_engine::property::PropertyDescriptor;
-use boa_engine::{
-    Context, JsArgs, JsObject, JsResult, JsValue, NativeFunction, Source, js_string,
-};
+use boa_engine::{Context, JsArgs, JsObject, JsResult, JsValue, NativeFunction, Source, js_string};
 
 /// A host whose realms have a `this` that is not their global object.
 struct OtherThis;
