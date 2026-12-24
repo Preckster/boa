@@ -736,8 +736,7 @@ fn read_own_property(
     key: &PropertyKey,
     context: &mut InternalMethodPropertyContext<'_>,
 ) -> JsResult<Option<PropertyRead>> {
-    if obj.vtable().__get_own_property__ as usize
-        == ordinary_get_own_property as *const () as usize
+    if obj.vtable().__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
     {
         return Ok(obj.borrow().properties.read_with_slot(key, context.slot()));
     }
