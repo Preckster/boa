@@ -22,7 +22,7 @@ use crate::{
         CONSTRUCTOR, IndexedProperties, JsData, JsObject,
         internal_methods::{
             InternalMethodPropertyContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
-            get_prototype_from_constructor, ordinary_define_own_property,
+            can_add_at_once, get_prototype_from_constructor, ordinary_define_own_property,
             ordinary_get_own_property,
         },
     },
@@ -316,6 +316,26 @@ impl Array {
 
         o.set(StaticJsStrings::LENGTH, len, true, context)?;
         Ok(())
+    }
+
+    /// Puts `values` before the elements of `o` (`at_front`) or after them, all at once: the usual case of `push`
+    /// and `unshift`. Nothing is done and the result is `false` if a step of the standard could run a script, be
+    /// refused or find a hole.
+    fn extend_at_once(o: &JsObject, len: u64, values: &[JsValue], at_front: bool) -> bool {
+        // Without a value, only the write of the `length` is left, and it can be refused.
+        if values.is_empty() || !o.is_array() {
+            return false;
+        }
+        let end = len + values.len() as u64;
+        if end > u64::from(u32::MAX) {
+            return false;
+        }
+        // The places after the last element are the only new ones. Whether the array has all the others is seen
+        // by `extend_array`.
+        (len..end).all(|index| can_add_at_once(o, &index.into()))
+            && o.borrow_mut()
+                .properties_mut()
+                .extend_array(values, at_front)
     }
 
     /// Utility for constructing `Array` objects.
@@ -887,6 +907,9 @@ impl Array {
                 )
                 .into());
         }
+        if Self::extend_at_once(&o, len, args, false) {
+            return Ok((len + arg_count).into());
+        }
         // 5. For each element E of items, do
         for element in args.iter().cloned() {
             // a. Perform ? Set(O, ! ToString(𝔽(len)), E, true).
@@ -1307,6 +1330,9 @@ impl Array {
                 return Err(JsNativeError::typ()
                     .with_message("length + number of arguments exceeds the max safe integer limit")
                     .into());
+            }
+            if Self::extend_at_once(&o, len, args, true) {
+                return Ok((len + arg_count).into());
             }
             // b. Let k be len.
             let mut k = len;

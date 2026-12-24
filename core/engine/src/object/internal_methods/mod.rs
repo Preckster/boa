@@ -872,24 +872,46 @@ fn has_ordinary_properties(obj: &JsObject) -> bool {
             == ordinary_define_own_property as *const () as usize
 }
 
-/// Whether a write to `obj` can add the property `key` to it at once: the object can get new properties, neither
-/// it nor an object of its chain of prototypes has the property, and all of them look it up in the ordinary way.
-/// Then no script runs and `[[DefineOwnProperty]]` has nothing to refuse.
-fn can_add_at_once(obj: &JsObject, key: &PropertyKey) -> bool {
-    let methods = obj.vtable();
+/// Whether `[[DefineOwnProperty]]` of `obj` has nothing to refuse for `key` and runs no script: the object can get
+/// new properties, does not have this one, and defines its properties in the ordinary way or as an array does.
+fn is_new_and_allowed(obj: &JsObject, key: &PropertyKey) -> bool {
     if !(has_ordinary_properties(obj) || obj.is_array())
-        || methods.__is_extensible__ as usize != ordinary_is_extensible as *const () as usize
-        || methods.__get_prototype_of__ as usize != ordinary_get_prototype_of as *const () as usize
+        || obj.vtable().__is_extensible__ as usize != ordinary_is_extensible as *const () as usize
     {
         return false;
     }
-    let mut parent = {
-        let object = obj.borrow();
-        if !object.extensible || object.properties.contains_key(key) {
-            return false;
-        }
-        object.prototype()
-    };
+    let object = obj.borrow();
+    object.extensible && !object.properties.contains_key(key)
+}
+
+/// Adds a writable, enumerable and configurable property that `obj` does not have. Nothing is done and the result
+/// is `false` if the `length` of an array would have to grow and is not writable.
+fn add_at_once(obj: &JsObject, key: &PropertyKey, value: &JsValue) -> bool {
+    let mut object = obj.borrow_mut();
+    if obj.is_array() {
+        return object.properties.add_to_array(key, value);
+    }
+    object.properties.add_data_property(key, value);
+    true
+}
+
+/// The usual case of `CreateDataProperty`: the property is new and nothing can refuse it. Otherwise nothing is
+/// done, the result is `false`, and `[[DefineOwnProperty]]` decides.
+pub(crate) fn create_at_once(obj: &JsObject, key: &PropertyKey, value: &JsValue) -> bool {
+    is_new_and_allowed(obj, key) && add_at_once(obj, key, value)
+}
+
+/// Whether a write to `obj` can add the property `key` to it at once: the object can get new properties, neither
+/// it nor an object of its chain of prototypes has the property, and all of them look it up in the ordinary way.
+/// Then no script runs and `[[DefineOwnProperty]]` has nothing to refuse.
+pub(crate) fn can_add_at_once(obj: &JsObject, key: &PropertyKey) -> bool {
+    if !is_new_and_allowed(obj, key)
+        || obj.vtable().__get_prototype_of__ as usize
+            != ordinary_get_prototype_of as *const () as usize
+    {
+        return false;
+    }
+    let mut parent = obj.borrow().prototype();
     while let Some(proto) = parent {
         let methods = proto.vtable();
         if methods.__set__ as usize != ordinary_set as *const () as usize
@@ -956,20 +978,24 @@ pub(crate) fn ordinary_set(
         }
     }
 
+    // OPTIMIZATION: An element of an array that is stored densely is writable, enumerable and configurable, and
+    // writing it does not touch the `length`.
+    if obj_is_receiver
+        && obj.is_array()
+        && let PropertyKey::Index(index) = &key
+        && obj
+            .borrow_mut()
+            .properties
+            .set_dense_property(index.get(), &value)
+    {
+        return Ok(true);
+    }
+
     // OPTIMIZATION: The second usual write adds a property that is nowhere on the chain of prototypes. All steps
     // below then come to `CreateDataProperty`, which has nothing left to check. The slot stays without `FOUND`, so
     // no cache takes it.
-    if obj_is_receiver && can_add_at_once(obj, &key) {
-        let mut object = obj.borrow_mut();
-        let added = if obj.is_array() {
-            object.properties.add_to_array(&key, &value)
-        } else {
-            object.properties.add_data_property(&key, &value);
-            true
-        };
-        if added {
-            return Ok(true);
-        }
+    if obj_is_receiver && can_add_at_once(obj, &key) && add_at_once(obj, &key, &value) {
+        return Ok(true);
     }
 
     let mut has_own_desc = false;

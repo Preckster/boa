@@ -1,6 +1,6 @@
 use crate::{
     Context, JsNativeError, JsResult,
-    object::internal_methods::InternalMethodPropertyContext,
+    object::internal_methods::{InternalMethodPropertyContext, create_at_once},
     property::PropertyDescriptor,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
@@ -26,8 +26,12 @@ impl DefineOwnPropertyByName {
             .code_block()
             .constant_string(index.into());
         let object = object.to_object(context)?;
+        let key = name.into();
+        if create_at_once(&object, &key, &value) {
+            return Ok(());
+        }
         object.__define_own_property__(
-            &name.into(),
+            &key,
             PropertyDescriptor::builder()
                 .value(value.clone())
                 .writable(true)
@@ -64,6 +68,9 @@ impl DefineOwnPropertyByValue {
         let object = context.vm.get_register(object.into()).clone();
         let object = object.to_object(context)?;
         let key = key.to_property_key(context)?;
+        if create_at_once(&object, &key, &value) {
+            return Ok(());
+        }
         let success = object.__define_own_property__(
             &key,
             PropertyDescriptor::builder()
