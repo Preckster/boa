@@ -199,6 +199,10 @@ where
             ));
         }
 
+        if ident == Sym::AWAIT {
+            cursor.count_await_name();
+        }
+
         Ok(AstIdentifier::new(ident, tok.span()))
     }
 }

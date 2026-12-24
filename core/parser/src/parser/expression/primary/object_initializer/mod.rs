@@ -133,21 +133,17 @@ where
             }
         };
 
-        if let Some(position) = duplicate_proto_position
-            && !cursor.json_parse()
-            && cursor
-                .peek(0, interner)?
-                .is_none_or(|token| token.kind() != &TokenKind::Punctuator(Punctuator::Assign))
-        {
-            return Err(Error::general(
-                "Duplicate __proto__ fields are not allowed in object literals.",
-                position,
-            ));
+        // Two `__proto__` fields are an error in an object and none in a pattern. What the literal
+        // turns into shows later, so the whole tree is asked at the end.
+        let duplicate_proto = duplicate_proto_position.filter(|_| !cursor.json_parse());
+        if duplicate_proto.is_some() {
+            cursor.set_duplicate_proto();
         }
 
         let start = open_block_token.span().start();
         Ok(literal::ObjectLiteral::new(elements, Span::new(start, end))
-            .with_trailing_comma_spread(trailing_comma_spread))
+            .with_trailing_comma_spread(trailing_comma_spread)
+            .with_duplicate_proto(duplicate_proto))
     }
 }
 

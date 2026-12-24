@@ -67,11 +67,13 @@ where
         let (name, name_span) = match token.kind() {
             TokenKind::IdentifierName(_)
             | TokenKind::Keyword((
-                Keyword::Yield | Keyword::Await | Keyword::Async | Keyword::Of,
+                Keyword::Yield | Keyword::Await | Keyword::Async | Keyword::Of | Keyword::Let,
                 _,
             )) => {
                 let span = token.span();
-                let name = BindingIdentifier::new(true, false).parse(cursor, interner)?;
+                let name = cursor.with_own_await(|cursor| {
+                    BindingIdentifier::new(true, false).parse(cursor, interner)
+                })?;
 
                 (Some(name), span)
             }
@@ -114,7 +116,7 @@ where
         // it is a Syntax Error if the StringValue of BindingIdentifier is "eval" or "arguments".
         if let Some(name) = name
             && (cursor.strict() || body.strict())
-            && [Sym::EVAL, Sym::ARGUMENTS].contains(&name.sym())
+            && crate::parser::is_reserved_in_strict(name.sym())
         {
             return Err(Error::lex(LexError::Syntax(
                 "unexpected identifier 'eval' or 'arguments' in strict mode".into(),

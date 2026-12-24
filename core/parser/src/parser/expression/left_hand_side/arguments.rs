@@ -83,6 +83,10 @@ where
                     }
 
                     if let Some(next) = cursor.next_if(Punctuator::CloseParen, interner)? {
+                        // `...a,)` is a call, and no parameters of an arrow function.
+                        if matches!(args.last(), Some(Expression::Spread(_))) {
+                            cursor.set_spread_comma(start);
+                        }
                         break next.span().end();
                     }
                 }

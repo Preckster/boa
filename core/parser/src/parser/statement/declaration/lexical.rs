@@ -234,6 +234,9 @@ pub(in crate::parser) fn await_using_declares<R: ReadChar>(
             .peek_is_line_terminator(0, interner)?
             .unwrap_or(false),
     );
+    // Where `await` is a name, a `/` after it is a division. An operand of `await` that starts
+    // with `/` is read again as a regular expression.
+    cursor.set_goal(InputElement::Div);
     using_declares(cursor, await_at + 1, interner)
 }
 

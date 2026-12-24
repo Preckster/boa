@@ -10,7 +10,7 @@
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/export
 
 use crate::{
-    lexer::{TokenKind, token::ContainsEscapeSequence},
+    lexer::{InputElement, TokenKind, token::ContainsEscapeSequence},
     parser::{
         Error, OrAbrupt, ParseResult, TokenParser,
         cursor::Cursor,
@@ -174,6 +174,8 @@ where
                 if cursor.peek(0, interner).or_abrupt()?.kind()
                     == &TokenKind::Keyword((Keyword::Async, false))
                 {
+                    // After the name `async`, a `/` is a division.
+                    cursor.set_goal(InputElement::Div);
                     let skip_n = if cursor.peek_is_line_terminator(0, interner).or_abrupt()? {
                         2
                     } else {

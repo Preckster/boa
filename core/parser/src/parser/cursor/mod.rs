@@ -41,6 +41,15 @@ pub(super) struct Cursor<R> {
     /// Indicate if the cursor is used in `JSON.parse`.
     json_parse: bool,
 
+    /// Some object literal writes `__proto__` twice.
+    duplicate_proto: bool,
+
+    /// Where the last argument list with a comma after a spread argument starts, as in `f(...a,)`.
+    spread_comma: Option<Position>,
+
+    /// How often `await` was read as a name.
+    await_names: usize,
+
     /// A unique identifier for each parser instance.
     /// This is used to generate unique identifiers tagged template literals.
     identifier: u32,
@@ -71,6 +80,9 @@ where
             buffered_lexer: Lexer::new(reader).into(),
             arrow: false,
             json_parse: false,
+            duplicate_proto: false,
+            spread_comma: None,
+            await_names: 0,
             identifier: 0,
             tagged_templates_count: 0,
             depth: 0,
@@ -263,6 +275,39 @@ where
     /// Returns if the cursor is currently used in `JSON.parse`.
     pub(super) const fn json_parse(&self) -> bool {
         self.json_parse
+    }
+
+    pub(super) fn set_duplicate_proto(&mut self) {
+        self.duplicate_proto = true;
+    }
+
+    pub(super) const fn duplicate_proto(&self) -> bool {
+        self.duplicate_proto
+    }
+
+    pub(super) fn set_spread_comma(&mut self, arguments: Position) {
+        self.spread_comma = Some(arguments);
+    }
+
+    pub(super) const fn spread_comma(&self) -> Option<Position> {
+        self.spread_comma
+    }
+
+    /// Parses a part that has its own rule for `await`, such as the body of a function: the names
+    /// read there do not count for the arguments around it.
+    pub(super) fn with_own_await<T>(&mut self, parse: impl FnOnce(&mut Self) -> T) -> T {
+        let outer = self.await_names;
+        let parsed = parse(self);
+        self.await_names = outer;
+        parsed
+    }
+
+    pub(super) fn count_await_name(&mut self) {
+        self.await_names += 1;
+    }
+
+    pub(super) const fn await_names(&self) -> usize {
+        self.await_names
     }
 
     /// Set if the cursor is currently used in `JSON.parse`.
