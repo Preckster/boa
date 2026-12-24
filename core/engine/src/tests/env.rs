@@ -936,14 +936,17 @@ fn a_lexical_name_hides_block_functions_inside_its_own_construct_only() {
             // The function stands before the construct: it gets its `var`.
             (format!("{{ function f() {{}} }} {start} {end}"), "function"),
             // The function stands inside: it gets none.
-            (format!("{start} {{ function f() {{}} }} {end}"), "undefined"),
+            (
+                format!("{start} {{ function f() {{}} }} {end}"),
+                "undefined",
+            ),
         ] {
             let function = format!("(function () {{ {body} return typeof f }})()");
             let script = format!("{body} typeof f");
             // In a function, in the text of an `eval`, and in a script.
             assert_each_gives(&[(&function, expected), (&script, expected)]);
             run_test_actions([
-                TestAction::run(body.as_str()),
+                TestAction::run(body.clone()),
                 TestAction::assert(format!("typeof f === {expected:?}")),
             ]);
         }
