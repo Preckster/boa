@@ -4267,6 +4267,36 @@ mod tests {
         );
     }
 
+    /// From its second use on, a name of one letter is found by the letter. A longer name that starts with it is
+    /// another one.
+    #[test]
+    fn a_letter_is_one_name_each_time() {
+        for longer in [
+            "ab",
+            "a1",
+            "a$",
+            "a\u{e9}",
+            "a\u{200d}",
+            r"a\u0062",
+            r"a\u{62}",
+        ] {
+            let text = format!("a a {longer} a");
+            let mut checker = Checker::new(text.as_bytes());
+            let names = [0; 4].map(|_| {
+                checker.next();
+                (checker.t.id, checker.t.end)
+            });
+            let (first, other) = (names[0].0, names[2].0);
+            let end = 4 + longer.len();
+            assert_ne!(first, other, "{longer}");
+            assert_eq!(
+                names,
+                [(first, 1), (first, 3), (other, end), (first, end + 2)],
+                "{longer}"
+            );
+        }
+    }
+
     /// Different names with one key, as somebody who knows how it is made can write them.
     #[test]
     fn names_with_one_key_are_refused() {
