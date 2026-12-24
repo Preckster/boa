@@ -403,10 +403,16 @@ pub(crate) struct HoistedOperand {
 #[derive(Debug, Clone, Copy)]
 #[allow(variant_size_differences)]
 enum Access<'a> {
-    Variable { name: Identifier },
-    Property { access: &'a PropertyAccess },
+    Variable {
+        name: Identifier,
+    },
+    Property {
+        access: &'a PropertyAccess,
+    },
     /// A call where a target is wanted: it runs, and then a `ReferenceError` is thrown.
-    Call { call: &'a Call },
+    Call {
+        call: &'a Call,
+    },
     This,
 }
 

@@ -63,12 +63,18 @@ fn check(cases: &[(&str, &str)]) {
 fn check_refused(scripts: &[&str]) {
     let mut accepted = Vec::new();
     for &script in scripts {
+        // A directive counts only at the start, so it goes before the line that records.
+        let (directive, rest) = match script.strip_prefix("'use strict'; ") {
+            Some(rest) => ("'use strict'; ", rest),
+            None => ("", script),
+        };
         for late in [false, true] {
             for whole in [
-                format!("log.push('ran');\n{script}"),
-                format!("log.push('ran');\nfunction never() {{\n{script}\n}}"),
+                format!("{directive}log.push('ran');\n{rest}"),
+                format!("{directive}log.push('ran');\nfunction never() {{\n{rest}\n}}"),
             ] {
-                if run(&whole, late).is_ok() {
+                // An error of the run would be an `Err` too: only the early one counts.
+                if !run(&whole, late).is_err_and(|error| error.starts_with("SyntaxError")) {
                     accepted.push((whole, late));
                 }
             }
@@ -226,17 +232,26 @@ fn a_label_arguments_in_a_class_field_or_static_block() {
     ]);
     check(&[
         ("arguments: log.push(1);", "1"),
-        ("class c { m() { arguments: log.push(1); } } new c().m();", "1"),
+        (
+            "class c { m() { arguments: log.push(1); } } new c().m();",
+            "1",
+        ),
         (
             "class c { y = function () { arguments: log.push(1); } } new c().y();",
             "1",
         ),
-        ("class c { y = () => { x: log.push(1); } } new c().y();", "1"),
+        (
+            "class c { y = () => { x: log.push(1); } } new c().y();",
+            "1",
+        ),
         (
             "class c { y = { arguments: 1 } } log.push(new c().y.arguments);",
             "1",
         ),
         // In the text of a direct `eval` inside a field it is an error when the field is set.
-        ("class c { y = eval('arguments: 1') } new c();", "SyntaxError"),
+        (
+            "class c { y = eval('arguments: 1') } new c();",
+            "SyntaxError",
+        ),
     ]);
 }

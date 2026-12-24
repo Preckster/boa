@@ -374,9 +374,7 @@ impl AssignmentExpression {
                         }
                         _ => AssignTarget::from_expression_simple(lhs, cursor.strict()),
                     };
-                    if let Some(target) = target
-                    {
-
+                    if let Some(target) = target {
                         let mut rhs = self.parse(cursor, interner)?;
                         if (assignop == AssignOp::BoolAnd
                             || assignop == AssignOp::BoolOr
