@@ -29,6 +29,7 @@ impl BindingList {
     #[inline]
     pub(crate) fn new(mut memory: Vec<Option<JsValue>>, count: u32) -> Self {
         debug_assert!(memory.is_empty());
+        memory.clear();
         // Not `resize`, which clones a value that it cannot know to be `None`.
         memory.extend((0..count).map(|_| None));
         Self {
