@@ -111,3 +111,60 @@ fn the_stack_moves_while_opcodes_run() {
     let value = context.eval(Source::from_bytes(source));
     assert_eq!(value.expect("it is right"), js_string!("x1").into());
 }
+
+/// `this` is made at its first use in a call and kept; the loop takes only the kept one.
+#[test]
+fn this_again_and_again() {
+    all_true(&[
+        "(function () { return this === this && this.a + this.a === 2; }).call({ a: 1 })",
+        "(function () { return typeof this === 'object' && this === this; }).call(5)",
+        "(function () { 'use strict'; return this === 5 && this === this; }).call(5)",
+        "(function () { return this === globalThis && this === globalThis; })()",
+        "(function () { 'use strict'; return this === undefined && this === undefined; })()",
+        "(function () { var f = () => this.a + this.a; return f() + this.a + f() === 5; }).call({ a: 1 })",
+        "(function () { class A {} class B extends A { constructor() { var n = 0; try { this; } catch (e) { n += e instanceof ReferenceError; } try { this; } catch (e) { n += e instanceof ReferenceError; } super(); this.n = n; this.same = this === this; } } var b = new B(); return b.n === 2 && b.same; })()",
+        "(function () { var o = { f() { var t = this; return (function () { return this; }).call(1) != t && this === t; } }; return o.f(); })()",
+        "(function () { function* g() { yield this.a; yield this.a; } return [...g.call({ a: 3 })].join() === '3,3'; })()",
+    ]);
+}
+
+#[test]
+fn elements_of_arrays_and_of_other_objects() {
+    all_true(&[
+        "(function (a) { var s = 0; for (var i = 0; i < 4; i++) s += a[i]; return s === 10; })([1, 2, 3, 4])",
+        "(function (a) { var s = 0; for (var i = 0; i < 3; i++) s += a[i]; return s === 2.25; })([0.5, 0.75, 1])",
+        "(function (a) { return a[0] === 'x' && a[1] === a && a[2] === undefined && a[3] === undefined; })((a => (a[1] = a, a))(['x', 0, undefined]))",
+        "(function (a, i) { return a[i] === undefined && a[-i] === 2 && a['-1'] === undefined; })([1, 2], -1)",
+        "(function (a, z, h, s) { return a[z] === 1 && a[h] === undefined && a[s] === 2 && a[1.0] === 2; })([1, 2], -0, 0.5, '1')",
+        "(function (a) { a[-1] = 7; a[0.5] = 8; var i = -1, h = 0.5; return a[i] === 7 && a[h] === 8 && a.length === 1; })([1])",
+        // A place without an element of its own asks the prototype.
+        "(function (a, i) { Array.prototype[1] = 'p'; return a[i] === 'p' && a[i + 1] === 3; })([1, , 3], 1)",
+        "(function (a, i) { Array.prototype[5] = 'p'; return a[i] === 'p'; })([1, 2], 5)",
+        "(function (a, i) { delete a[i]; return a[i] === undefined && a[0] === 1; })([1, 2], 1)",
+        "(function (a, i) { var n = 0; Object.defineProperty(a, 0, { get() { return ++n + this.length; } }); return a[i] === 3 && a[i] === 4; })([1, 2], 0)",
+        "(function (a, i) { a[4000000000] = 1; return a[i] === 2 && a[4000000000] === 1; })([1, 2], 1)",
+        "(function (a, i) { return a[i] === 2 && Object.freeze(a)[i] === 2; })([1, 2], 1)",
+        "(function (a, i) { a.length = 1; return a[i] === undefined; })([1, 2], 1)",
+        // Objects that are no arrays, and values that are no objects.
+        "(function (s, i) { return s[i] === 'b' && s[i + 5] === undefined; })('abc', 1)",
+        "(function (o, i) { return o[i] === 'one' && o[i + 1] === undefined; })({ 1: 'one' }, 1)",
+        "(function (t, i) { return t[i] === 255 && t[i + 5] === undefined; })(new Uint8Array([1, -1]), 1)",
+        "(function (a, b) { arguments[1] = 9; var i = 1; return arguments[i] === 9 && b === 9; })(1, 2)",
+        "(function (p, i) { return p[i] === 'get 1'; })(new Proxy([1, 2], { get(t, k) { return 'get ' + k; } }), 1)",
+        "(function (a, i) { return a[i] === 2 && a instanceof Array; })(new (class extends Array {})(1, 2), 1)",
+        "(function (i) { try { null[i]; } catch (e) { return e instanceof TypeError; } })(1)",
+        "(function (i) { Number.prototype[1] = 'n'; return (5)[i] === 'n'; })(1)",
+        // The place where the element goes is the array or the index itself.
+        "(function (a) { var i = 0; while (typeof a !== 'number') a = a[i]; return a === 6; })([[[6]]])",
+        "(function (a, i) { i = a[i]; i = a[i]; return i === 0; })([1, 2, 0], 1)",
+    ]);
+}
+
+#[test]
+fn literals() {
+    all_true(&[
+        "(function () { var s = ''; for (var i = 0; i < 3; i++) s += 'ab'; return s === 'ababab'; })()",
+        "(function () { var n = 0n; for (var i = 0; i < 3; i++) n += 12345678901234567890n; return n === 37037036703703703670n; })()",
+        "(function () { var f = () => 'x' + '\\u{1F600}'; return f() + f() === 'x\\u{1F600}x\\u{1F600}'; })()",
+    ]);
+}

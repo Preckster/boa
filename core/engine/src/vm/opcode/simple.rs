@@ -1,4 +1,4 @@
-//! The opcodes that only move, compare and count, run within the loop of the machine.
+//! The opcodes that only move, compare and count, and some reads, run within the loop of the machine.
 //!
 //! About half of all opcodes that a page runs do so little that finding the frame, its code and its registers
 //! again for each of them, and calling a handler, is most of their cost. [`Context::run_simple`] finds these
@@ -8,8 +8,20 @@
 //! What an opcode may do here: read and write registers, the stack and the accumulator, and jump. It must not
 //! throw, run code of the script, allocate on the heap of the collector or change the frames.
 
-use super::{Opcode, PutLexicalValue, args::read};
+use super::{Opcode, PutLexicalValue, StoreLiteral, args::read};
 use crate::{Context, JsValue, vm::CallFrame};
+
+/// The element of an array that keeps its elements in one row. `None` for everything else: another object, a
+/// place that has no element of its own, and an array with holes or accessors.
+#[inline]
+fn element_of_array(object: &JsValue, index: i32) -> Option<JsValue> {
+    let index = u32::try_from(index).ok()?;
+    let object = object.as_object()?;
+    if !object.is_array() {
+        return None;
+    }
+    object.borrow().properties().get_dense_property(index)
+}
 
 impl Context {
     /// Runs the simple opcodes that come next. Returns the first other one and its place; `None` at the end of
@@ -167,6 +179,33 @@ impl Context {
                         return Some((opcode, pc));
                     }
                     pc += 1;
+                }
+
+                Opcode::This => {
+                    let frame = self.vm.frame();
+                    // The first `this` of a call may have to be made, or may throw.
+                    if !frame.has_this_value_cached() {
+                        return Some((opcode, pc));
+                    }
+                    let this = self.vm.stack.get_this(frame);
+                    let ([dst], next) = read::<[u32; 1]>(code, pc + 1);
+                    set!(dst, this);
+                    pc = next;
+                }
+                Opcode::GetPropertyByValue => {
+                    let ([dst, key, _receiver, object], next) = read::<[u32; 4]>(code, pc + 1);
+                    let key = register!(key).as_i32();
+                    let element = key.and_then(|key| element_of_array(register!(object), key));
+                    let Some(element) = element else {
+                        return Some((opcode, pc));
+                    };
+                    set!(dst, element);
+                    pc = next;
+                }
+                Opcode::StoreLiteral => {
+                    let ([dst, index], next) = read::<[u32; 2]>(code, pc + 1);
+                    StoreLiteral::operation((dst.into(), index.into()), self);
+                    pc = next;
                 }
 
                 Opcode::StoreUndefined => store!(JsValue::undefined()),
