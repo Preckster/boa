@@ -353,6 +353,25 @@ fn set_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
 }
 
 #[test]
+fn a_setter_through_super_is_cached() -> JsResult<()> {
+    let context = &mut Context::default();
+    let function = context.eval(Source::from_bytes(
+        "({ __proto__: { set x(v) {} }, m(v) { super.x = v; } }).m",
+    ))?;
+    let (function, code) = get_codeblock(&function).unwrap();
+    let this: JsValue = ObjectInitializer::new(context).build().into();
+
+    function.call(&this, &[1.into()], context)?;
+    function.call(&this, &[2.into()], context)?;
+
+    // The second call finds the setter of the first, and adds no entry of its own.
+    assert_eq!(code.ic.len(), 1);
+    assert_eq!(code.ic[0].entries.borrow().len(), 1);
+
+    Ok(())
+}
+
+#[test]
 fn get_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
     let context = &mut Context::default();
     let function = context.eval(Source::from_bytes("(function (o) { o.test = 30; })"))?;
