@@ -16,7 +16,14 @@ use crate::{
 };
 use boa_gc::{Finalize, Gc, Trace, custom_trace};
 use shadow_stack::ShadowStack;
-use std::{future::Future, ops::ControlFlow, path::Path, pin::Pin, task};
+use std::{
+    future::Future,
+    ops::ControlFlow,
+    path::Path,
+    pin::Pin,
+    sync::{Arc, atomic::AtomicBool},
+    task,
+};
 
 #[cfg(feature = "trace")]
 use crate::sys::time::Instant;
@@ -87,6 +94,9 @@ pub struct Vm {
     /// This eliminates the conversion between [`crate::JsNativeError`] and [`crate::JsValue`] if not needed.
     pub(crate) pending_exception: Option<JsError>,
     pub(crate) runtime_limits: RuntimeLimits,
+
+    /// Set, by any thread, to stop the script (see [`Context::interrupt_flag`]).
+    pub(crate) interrupt: Arc<AtomicBool>,
 
     /// This is used to assign a native (rust) function as the active function,
     /// because we don't push a frame for them.
@@ -440,6 +450,7 @@ impl Vm {
             completion: None,
             pending_exception: None,
             runtime_limits: RuntimeLimits::default(),
+            interrupt: Arc::default(),
             native_active_function: None,
             host_call_depth: 0,
             shadow_stack: ShadowStack::default(),

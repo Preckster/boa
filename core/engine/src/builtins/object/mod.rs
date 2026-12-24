@@ -730,6 +730,7 @@ impl OrdinaryObject {
         let mut v = v.clone();
         let o = JsValue::new(this.to_object(context)?);
         loop {
+            context.check_interrupt()?;
             v = Self::get_prototype_of(this, &[v], context)?;
             if v.is_null() {
                 return Ok(JsValue::new(false));

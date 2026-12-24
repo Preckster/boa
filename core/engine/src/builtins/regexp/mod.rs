@@ -1082,6 +1082,7 @@ impl RegExp {
     ) -> JsResult<Option<JsObject>> {
         // 1. Assert: Type(R) is Object.
         // 2. Assert: Type(S) is String.
+        context.check_interrupt()?;
 
         // 3. Let exec be ? Get(R, "exec").
         let exec = this.get(js_string!("exec"), context)?;
@@ -1186,21 +1187,30 @@ impl RegExp {
         }
 
         // 13.c. Let r be matcher(input, inputIndex).
+        let stop = &context.vm.interrupt;
         let r: Option<regress::Match> = match (full_unicode, input.as_str().variant()) {
             (true | false, JsStrVariant::Latin1(units)) => {
                 // TODO: Currently regress does not support latin1 encoding.
                 let input = context.regexp_cache.wide(input, units);
 
                 // NOTE: We can use the faster ucs2 variant since there will never be two byte unicode.
-                matcher.find_from_ucs2(&input, last_index as usize).next()
+                matcher
+                    .find_from_ucs2(&input, last_index as usize)
+                    .stop_on(stop)
+                    .next()
             }
-            (true, JsStrVariant::Utf16(input)) => {
-                matcher.find_from_utf16(input, last_index as usize).next()
-            }
-            (false, JsStrVariant::Utf16(input)) => {
-                matcher.find_from_ucs2(input, last_index as usize).next()
-            }
+            (true, JsStrVariant::Utf16(input)) => matcher
+                .find_from_utf16(input, last_index as usize)
+                .stop_on(stop)
+                .next(),
+            (false, JsStrVariant::Utf16(input)) => matcher
+                .find_from_ucs2(input, last_index as usize)
+                .stop_on(stop)
+                .next(),
         };
+
+        // A search that was stopped says nothing: not even that there is no match.
+        context.check_interrupt()?;
 
         let Some(match_value) = r else {
             // d. If r is failure, then
@@ -1734,6 +1744,7 @@ impl RegExp {
 
         // 15. For each element result of results, do
         for result in results {
+            context.check_interrupt()?;
             // a. Let resultLength be ? LengthOfArrayLike(result).
             let result_length = result.length_of_array_like(context)? as i64;
 
@@ -1760,6 +1771,7 @@ impl RegExp {
             // h. Let n be 1.
             // i. Repeat, while n ≤ nCaptures,
             for n in 1..=n_captures {
+                context.check_interrupt_every(n as u64)?;
                 // i. Let capN be ? Get(result, ! ToString(𝔽(n))).
                 let mut cap_n = result.get(n, context)?;
 
@@ -2052,6 +2064,7 @@ impl RegExp {
                     // 8. Let i be 1.
                     // 9. Repeat, while i ≤ numberOfCaptures,
                     for i in 1..=number_of_captures {
+                        context.check_interrupt_every(i as u64)?;
                         // a. Let nextCapture be ? Get(z, ! ToString(𝔽(i))).
                         let next_capture = result.get(i, context)?;
 

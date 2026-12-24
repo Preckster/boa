@@ -22,6 +22,7 @@ exclude = [
     "tests/fuzz", # Does weird things on Windows tests
     "tests/src", # Just a hack to have fuzz inside tests
     "tests/wpt", # Should not run WPT by default.
+    "vendor/regress", # A copy of the crate `regress`, see PRECK.md.
 ]
 
 [workspace.package]
@@ -75,7 +76,7 @@ oneshot = "0.2.1"
 phf = { version = "0.14.0", default-features = false }
 pollster = "1.0.1"
 regex = "1.13.1"
-regress = { version = "0.12.0", features = ["utf16"] }
+regress = { path = "vendor/regress", version = "0.12.0", features = ["utf16"] }
 reqwest = { version = "0.13.4", default-features = false, features = ["rustls-no-provider"] }
 rustls = { version = "0.23.43", default-features = false, features = ["ring"] }
 stacker = "0.1"
