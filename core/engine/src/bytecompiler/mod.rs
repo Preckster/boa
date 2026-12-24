@@ -617,6 +617,10 @@ impl<'ctx> ByteCompiler<'ctx> {
         code_block_flags.set(CodeBlockFlags::IS_ASYNC, is_async);
         code_block_flags.set(CodeBlockFlags::IS_GENERATOR, is_generator);
         code_block_flags |= CodeBlockFlags::HAS_PROTOTYPE_PROPERTY;
+        code_block_flags.set(
+            CodeBlockFlags::UNDER_DIRECT_EVAL,
+            lexical_scope.is_under_direct_eval(),
+        );
 
         let mut register_allocator = RegisterAllocator::default();
         let undefined_register = register_allocator.alloc_persistent();

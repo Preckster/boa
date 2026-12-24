@@ -35,8 +35,9 @@ impl GetName {
     fn look_up(value: RegisterOperand, index: IndexOperand, context: &mut Context) -> JsResult<()> {
         let mut binding_locator =
             context.vm.frame().code_block.bindings[usize::from(index)].clone();
-        // The compiler found this name: the others are read by `GetNameGlobal`.
-        context.find_runtime_binding(&mut binding_locator)?;
+        // The compiler found this name: the others are read by `GetNameGlobal`. It can still come
+        // to stand for a global `let`, when a variable of an `eval` is not there.
+        context.find_runtime_name(&mut binding_locator, index.into())?;
         let result = context
             .get_declared_binding(&mut binding_locator)?
             .ok_or_else(|| {

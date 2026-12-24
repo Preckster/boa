@@ -108,6 +108,11 @@ impl GeneratorContext {
         let rp = frame.rp;
         context.vm.push_frame(frame);
 
+        // An `eval` may have added variables around the generator while it was not on the stack.
+        if context.vm.frame().code_block().is_under_direct_eval() {
+            context.vm.frame().environments.spread_poison();
+        }
+
         let frame = context.vm.frame_mut();
         frame.fp = fp;
         frame.rp = rp;

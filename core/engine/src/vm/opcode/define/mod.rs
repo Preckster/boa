@@ -107,6 +107,8 @@ impl DefInitVar {
         if by_name {
             if binding_locator.scope() == BindingLocatorScope::GlobalDeclarative {
                 verify_initialized(&mut binding_locator, context)?;
+                // A global `const` is an error; the name is one of the global object, so there
+                // is nothing to leave as it is.
                 verify_mutable(&binding_locator, context)?;
             }
         } else {

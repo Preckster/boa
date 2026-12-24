@@ -206,6 +206,8 @@ pub(crate) struct Inner {
     function: bool,
     /// The scope of the `var`s of a function with parameter expressions.
     parameter_var: bool,
+    /// The scope of a `catch` parameter that is a plain name.
+    catch_identifier: bool,
     /// The text of a direct `eval` can add `var`s to this scope, so it has to be there at run time.
     open_to_eval: Cell<bool>,
     /// A function scope whose function, or a function inside it, calls `eval` directly.
@@ -230,6 +232,7 @@ impl Scope {
                 bindings: RefCell::default(),
                 function: true,
                 parameter_var: false,
+                catch_identifier: false,
                 open_to_eval: Cell::new(false),
                 contains_direct_eval: Cell::new(false),
                 this_escaped: Cell::new(false),
@@ -249,6 +252,7 @@ impl Scope {
                 bindings: RefCell::default(),
                 function,
                 parameter_var: false,
+                catch_identifier: false,
                 open_to_eval: Cell::new(false),
                 contains_direct_eval: Cell::new(false),
                 this_escaped: Cell::new(false),
@@ -268,6 +272,30 @@ impl Scope {
             .expect("the scope is new")
             .parameter_var = true;
         scope
+    }
+
+    /// Creates the scope of the parameter of a `catch` whose parameter is a plain name.
+    #[must_use]
+    pub(crate) fn new_catch_identifier(parent: Self) -> Self {
+        let mut scope = Self::new(parent, false);
+        Rc::get_mut(&mut scope.inner)
+            .expect("the scope is new")
+            .catch_identifier = true;
+        scope
+    }
+
+    /// Checks if this is the scope of a `catch` parameter that is a plain name. A `var` of a
+    /// direct `eval` may have the same name.
+    #[must_use]
+    pub(crate) fn is_catch_identifier(&self) -> bool {
+        self.inner.catch_identifier
+    }
+
+    /// Checks if a direct `eval` stands in this scope or one around it, or in a function there.
+    #[must_use]
+    pub fn is_under_direct_eval(&self) -> bool {
+        std::iter::successors(Some(self), |scope| scope.outer())
+            .any(|scope| scope.inner.contains_direct_eval.get())
     }
 
     /// Checks if the `var`s of a function belong to this scope.
@@ -517,6 +545,21 @@ impl Scope {
                     binding.index,
                     self.inner.unique_id,
                 )
+            })
+    }
+
+    /// Like [`Scope::get_binding`], for a name that is looked up while the code runs, which may
+    /// be for a write: the locator of an immutable binding says so.
+    #[must_use]
+    pub fn get_binding_at_run_time(&self, name: &JsString) -> Option<BindingLocator> {
+        self.inner
+            .bindings
+            .borrow()
+            .find(Key::new(name))
+            .map(|binding| {
+                let mut locator = self.reference(binding).locator();
+                locator.read_only = (!binding.is_mutable()).then(|| binding.is_strict());
+                locator
             })
     }
 
@@ -802,6 +845,10 @@ pub struct BindingLocator {
     binding_index: u32,
 
     unique_scope_id: u32,
+
+    /// Set for an immutable binding that was found at run time, to whether the binding is strict.
+    /// What the compiler finds does not say so: it emits no write of such a binding.
+    read_only: Option<bool>,
 }
 
 impl BindingLocator {
@@ -817,6 +864,7 @@ impl BindingLocator {
             scope: scope_index + 1,
             binding_index,
             unique_scope_id,
+            read_only: None,
         }
     }
 
@@ -827,7 +875,15 @@ impl BindingLocator {
             scope: 0,
             binding_index: 0,
             unique_scope_id: 0,
+            read_only: None,
         }
+    }
+
+    /// For an immutable binding that [`Scope::get_binding_at_run_time`] found, whether it is
+    /// strict: a write of it throws in sloppy code too.
+    #[must_use]
+    pub const fn read_only(&self) -> Option<bool> {
+        self.read_only
     }
 
     /// Returns the name of the binding.

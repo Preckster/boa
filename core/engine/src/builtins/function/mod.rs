@@ -1091,6 +1091,7 @@ pub(crate) fn function_call(
     let strict = code.strict();
     let has_binding_identifier = code.has_binding_identifier();
     let has_function_scope = code.has_function_scope();
+    let under_direct_eval = code.is_under_direct_eval();
 
     // The `this` value on the stack is made the right one below.
     let mut flags = CallFrameFlags::empty();
@@ -1128,6 +1129,10 @@ pub(crate) fn function_call(
             context.vm.frames.last().js_expect("frame must exist")?,
             this.into(),
         );
+    }
+
+    if under_direct_eval {
+        context.vm.frame().environments.spread_poison();
     }
 
     if !has_binding_identifier && !has_function_scope {
@@ -1272,6 +1277,10 @@ fn function_construct(
     context.vm.push_frame(frame);
 
     let mut last_env = 0;
+
+    if context.vm.frame().code_block().is_under_direct_eval() {
+        context.vm.frame().environments.spread_poison();
+    }
 
     let has_binding_identifier = context.vm.frame().code_block().has_binding_identifier();
     let has_function_scope = context.vm.frame().code_block().has_function_scope();

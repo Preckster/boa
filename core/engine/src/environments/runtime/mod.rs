@@ -468,6 +468,24 @@ impl EnvironmentStack {
         global.poison();
     }
 
+    /// Marks every environment inside one that may have added bindings. A new environment takes
+    /// that over from the one around it, but an `eval` cannot reach those that are not on the stack
+    /// then: of a block that a closure keeps, or of a suspended generator or async function.
+    pub(crate) fn spread_poison(&self) {
+        let oldest = self
+            .iter_from_tip()
+            .enumerate()
+            .filter(|(_, env)| env.as_declarative().is_some_and(|env| env.poisoned()))
+            .last();
+        if let Some((oldest, _)) = oldest {
+            for env in self.iter_from_tip().take(oldest) {
+                if let Some(env) = env.as_declarative() {
+                    env.poison();
+                }
+            }
+        }
+    }
+
     /// Set the value of a lexical binding.
     ///
     /// # Panics
@@ -609,25 +627,38 @@ impl Context {
             return Ok(());
         }
 
-        let min_index = match locator.scope() {
+        // A variable of an `eval` that is not there: the name stands for what is around the
+        // function that would have it. A `let` or a parameter there is only known to the scopes.
+        let outward = match locator.scope() {
+            BindingLocatorScope::Stack(index) if deleted_binding => {
+                Some(self.binding_outside_function(index, locator))
+            }
+            _ => None,
+        };
+        let min_index = match outward.as_ref().unwrap_or(locator).scope() {
             BindingLocatorScope::GlobalObject | BindingLocatorScope::GlobalDeclarative => 0,
-            BindingLocatorScope::Stack(_) if deleted_binding => 0,
             BindingLocatorScope::Stack(index) => index,
         };
         let max_index = self.vm.frame().environments.len() as u32;
 
         for index in (min_index..max_index).rev() {
+            if outward
+                .as_ref()
+                .is_some_and(|b| b.scope() == BindingLocatorScope::Stack(index))
+            {
+                break;
+            }
             match self.environment_expect(index) {
                 EnvironmentRef::Declarative(env) => {
                     if env.poisoned() || deleted_binding {
                         if let Some(function) = env.kind().as_function()
-                            && let Some(b) = function.compile().get_binding(locator.name())
+                            && let Some(b) =
+                                function.compile().get_binding_at_run_time(locator.name())
                         {
                             if env.is_deleted_binding(b.binding_index()) {
                                 continue;
                             }
-                            locator.set_scope(b.scope());
-                            locator.set_binding_index(b.binding_index());
+                            *locator = b;
                             return Ok(());
                         }
                     } else if !env.with() {
@@ -650,27 +681,37 @@ impl Context {
             }
         }
 
-        if deleted_binding
-            && let BindingLocatorScope::Stack(index) = locator.scope()
-            && let EnvironmentRef::Declarative(env) = self.environment_expect(index)
-            && let Some(function_env) = env.kind().as_function()
-        {
-            let mut scope = function_env.compile().outer();
-            while let Some(current_scope) = scope {
-                if let Some(binding) = current_scope.get_binding(locator.name()) {
-                    locator.set_scope(binding.scope());
-                    locator.set_binding_index(binding.binding_index());
-                    return Ok(());
-                }
-                scope = current_scope.outer();
-            }
-
-            locator.set_scope(BindingLocatorScope::GlobalObject);
-            locator.set_binding_index(0);
-            return Ok(());
+        if let Some(outward) = outward {
+            *locator = outward;
         }
 
         Ok(())
+    }
+
+    /// The nearest binding of the name of `locator` that the scopes around the function
+    /// environment at `index` have. A name of the global scope is given as one of the global
+    /// object, and is looked up among the declared names by [`Context::find_runtime_name`].
+    fn binding_outside_function(&self, index: u32, locator: &BindingLocator) -> BindingLocator {
+        let name = locator.name();
+        let EnvironmentRef::Declarative(env) = self.environment_expect(index) else {
+            unreachable!("only a declarative environment has deleted bindings")
+        };
+        let mut scope = env.kind().as_function().and_then(|f| f.compile().outer());
+        while let Some(current) = scope.filter(|scope| !scope.is_global()) {
+            // A variable of an `eval` in a function further out may not be there either.
+            if let Some(binding) = current.get_binding_at_run_time(name)
+                && !matches!(binding.scope(), BindingLocatorScope::Stack(index)
+                    if matches!(self.environment_expect(index), EnvironmentRef::Declarative(env)
+                        if env.is_deleted_binding(binding.binding_index())))
+            {
+                return binding;
+            }
+            scope = current.outer();
+        }
+        let mut global = locator.clone();
+        global.set_scope(BindingLocatorScope::GlobalObject);
+        global.set_binding_index(0);
+        global
     }
 
     /// The environment and the index in it of the binding at `index` in the running code block, if it is a

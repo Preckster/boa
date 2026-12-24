@@ -72,16 +72,12 @@ impl SetName {
         let strict = code_block.strict();
 
         // The compiler leaves a name to be looked up here if it is a global `const` or was not found.
-        if binding_locator.is_global() {
-            context.find_runtime_name(&mut binding_locator, index.into())?;
-            verify_initialized(&mut binding_locator, context)?;
-            verify_mutable(&binding_locator, context)?;
-        } else {
-            context.find_runtime_binding(&mut binding_locator)?;
-            verify_initialized(&mut binding_locator, context)?;
+        // A variable of an `eval` that is not there can stand for a `const` too.
+        context.find_runtime_name(&mut binding_locator, index.into())?;
+        verify_initialized(&mut binding_locator, context)?;
+        if verify_mutable(&binding_locator, context)? {
+            context.set_binding(&binding_locator, value, strict)?;
         }
-
-        context.set_binding(&binding_locator, value, strict)?;
 
         Ok(())
     }
@@ -116,9 +112,9 @@ impl SetNameByLocator {
         }
 
         verify_initialized(&mut binding_locator, context)?;
-        verify_mutable(&binding_locator, context)?;
-
-        context.set_binding(&binding_locator, value.clone(), strict)?;
+        if verify_mutable(&binding_locator, context)? {
+            context.set_binding(&binding_locator, value.clone(), strict)?;
+        }
 
         Ok(())
     }
@@ -196,10 +192,19 @@ impl Operation for PopLocator {
     const COST: u8 = 1;
 }
 
-/// Checks that the binding pointed by `locator` is not a global `const`.
+/// Whether the binding pointed by `locator` is to be written: not the name of a function
+/// expression, which sloppy code leaves as it is. A global `const` and any other immutable
+/// binding is an error.
 ///
-/// The compiler knows all others.
-pub(crate) fn verify_mutable(locator: &BindingLocator, context: &Context) -> JsResult<()> {
+/// The compiler knows all immutable bindings but the global ones and those that a name can come to
+/// stand for when a variable of an `eval` is not there.
+pub(crate) fn verify_mutable(locator: &BindingLocator, context: &Context) -> JsResult<bool> {
+    if let Some(strict_binding) = locator.read_only() {
+        if strict_binding || context.vm.frame().code_block.strict() {
+            return Err(mutate_immutable_error(locator.name()));
+        }
+        return Ok(false);
+    }
     if locator.scope() == BindingLocatorScope::GlobalDeclarative
         && context
             .realm()
@@ -208,7 +213,7 @@ pub(crate) fn verify_mutable(locator: &BindingLocator, context: &Context) -> JsR
     {
         return Err(mutate_immutable_error(locator.name()));
     }
-    Ok(())
+    Ok(true)
 }
 
 /// Checks that the binding pointed by `locator` exists and is initialized.
