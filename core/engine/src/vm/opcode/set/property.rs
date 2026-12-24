@@ -68,6 +68,11 @@ fn set_by_name(
 
     let name: PropertyKey = ic.name.clone().into();
 
+    // A setter runs inside `__set__` and can move the properties of `object`, so a slot that was found before
+    // it need not fit the shape that the object has after it. The shape itself is kept, not only its address,
+    // which a new shape could get. A megamorphic cache takes no entry, so it needs none.
+    let shape_before = (!ic.megamorphic.get()).then(|| object.borrow().shape().clone());
+
     let context = &mut InternalMethodPropertyContext::new(context);
     let succeeded = object.__set__(name.clone(), value.clone(), receiver.clone(), context)?;
     if !succeeded && context.vm.frame().code_block.strict() {
@@ -85,7 +90,12 @@ fn set_by_name(
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         let shape = object_borrowed.shape();
-        ic.set(shape, slot);
+        // Only a setter runs script here, so the slot of a data property fits in any case.
+        if !slot.attributes.is_accessor_descriptor()
+            || shape_before.is_some_and(|before| before.to_addr_usize() == shape.to_addr_usize())
+        {
+            ic.set(shape, slot);
+        }
     }
 
     Ok(())
