@@ -168,6 +168,17 @@ pub trait ReadChar {
         None
     }
 
+    /// Takes the UTF-16 code units that come next, up to the first for which `wanted` is false. Takes
+    /// nothing if this input cannot: then [`Self::next_char`] has to read them.
+    ///
+    /// `wanted` has to be false for the halves of surrogate pairs and for line terminators.
+    fn take_run(&mut self, _wanted: impl Fn(u16) -> bool) -> &[u16]
+    where
+        Self: Sized,
+    {
+        &[]
+    }
+
     /// Appends all that is left, as UTF-16 code units.
     ///
     /// # Errors

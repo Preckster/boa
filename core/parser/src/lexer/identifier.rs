@@ -137,6 +137,14 @@ impl Identifier {
         }
 
         loop {
+            // Nearly every name is ASCII to its end.
+            let run = cursor.take_run(|unit| {
+                u8::try_from(unit)
+                    .is_ok_and(|unit| unit.is_ascii_alphanumeric() || matches!(unit, b'$' | b'_'))
+            });
+            #[allow(clippy::cast_possible_truncation)]
+            identifier_name.extend(run.iter().map(|&unit| char::from(unit as u8)));
+
             let ch = match cursor.peek_char()? {
                 Some(0x005C /* \ */) if cursor.peek_n(2)?[1] == Some(0x75) /* u */ => {
                     let pos = cursor.pos();
@@ -168,6 +176,74 @@ impl Identifier {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn names_and_strings_are_the_same_for_every_input() {
+        use crate::{lexer::Lexer, source::UTF16Input};
+
+        // `UTF16Input` gives runs of characters at once, `UTF8Input` gives one after the other.
+        for name in [
+            "a",
+            "aZ09_$",
+            "$",
+            "_",
+            "a\u{e9}b",
+            "\u{e9}ab",
+            "a\\u0062c",
+            "a\\u{62}c",
+            "\\u0061bc",
+            "a\u{1D49C}b",
+            "ab\u{200D}c",
+            "'abc'",
+            "\"it's\"",
+            "'a\\'b'",
+            "'a\\nb'",
+            // The end of `\0` is found by a look at the character after it.
+            "'\\0abc'",
+            "'\\07abc'",
+            "'a\u{2028}b'",
+            "'\u{1F600}x'",
+            "'a\nb'",
+            "'a\r\nb'",
+            "'\\\r\nb'",
+            "'a",
+        ] {
+            for after in [
+                "",
+                " b",
+                "+b",
+                "\n",
+                "\\",
+                "\u{2028}b",
+                "@",
+                "\u{7f}",
+                "\u{1F600}",
+            ] {
+                let text = format!("  {name}{after}");
+                let units: Vec<u16> = text.encode_utf16().collect();
+                let read = |token: Result<Option<Token>, Error>| format!("{token:?}");
+                let (mut one, mut two) = (Interner::default(), Interner::default());
+                let mut bytes = Lexer::from(text.as_bytes());
+                let mut at_once = Lexer::new(UTF16Input::new(&units));
+                for _ in 0..3 {
+                    assert_eq!(
+                        read(at_once.next(&mut one)),
+                        read(bytes.next(&mut two)),
+                        "{text:?}"
+                    );
+                }
+                assert_eq!(
+                    at_once
+                        .take_source()
+                        .get_code_points_from_pos(boa_ast::LinearPosition::new(0)),
+                    bytes
+                        .take_source()
+                        .get_code_points_from_pos(boa_ast::LinearPosition::new(0)),
+                    "{text:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn the_ascii_answers_are_those_of_unicode() {
