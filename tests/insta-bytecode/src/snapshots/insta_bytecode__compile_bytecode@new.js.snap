@@ -17,16 +17,16 @@ Location     Handler      Opcode                            Operands
   00003d                    StoreNewArray                     dst:r02
   000042                    GetNameGlobal                     dst:r06, binding_index:2, ic_index:0
   00004f                    PushFromRegister                  src:r00
-  000054                    PushFromRegister                  src:r06
+  000054                    PushTemporary                     src:r06
   000059                    StoreInt32                        value:100000, dst:r06
-  000062                    PushFromRegister                  src:r06
+  000062                    PushTemporary                     src:r06
   000067                    New                               argument_count:1
   00006c                    PopIntoRegister                   dst:r04
   000071                    GetPropertyByName                 dst:r05, value:r04, ic:(name:map entries:())
-  00007e                    PushFromRegister                  src:r04
-  000083                    PushFromRegister                  src:r05
+  00007e                    PushTemporary                     src:r04
+  000083                    PushTemporary                     src:r05
   000088                    GetFunction                       index:4, dst:r04
-  000091                    PushFromRegister                  src:r04
+  000091                    PushTemporary                     src:r04
   000096                    Call                              argument_count:1
   00009b                    PopIntoRegister                   dst:r03
   0000a0                    GetIterator                       src:r03
@@ -50,8 +50,10 @@ Bindings:
     0002: Array, scope: GlobalObject
 Handlers: <empty>
 Source Map:
-    0000: 61..89: (3, 52)
-    0001: 89..113: (3, 5)
-    0002: 113..136: (3, 52)
-    0003: 136..160: (3, 27)
-    0004: 160..183: (3, 52)
+    0000: 61..66: (3, 52)
+    0001: 66..79: (3, 9)
+    0002: 79..89: (3, 52)
+    0003: 89..113: (3, 5)
+    0004: 113..136: (3, 52)
+    0005: 136..160: (3, 27)
+    0006: 160..183: (3, 52)
