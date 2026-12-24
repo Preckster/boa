@@ -895,3 +895,135 @@ fn the_scopes_in_a_computed_name_of_a_class_method_have_their_places() {
         ),
     ]);
 }
+
+// A later call's `eval` adds a variable to the scope that all calls of the function share, and the
+// environment of an earlier call has no place for it.
+
+#[test]
+fn a_closure_of_an_earlier_call_reads_past_a_later_evals_variable() {
+    // Without the change these panic, or give the wrong answer.
+    assert_each_gives(&[
+        (
+            r#"var F = [], b = 7; function g(x) { F.push(() => b); if (x) eval(x) } g("1"); g("var b = 1"); F[0]()"#,
+            "7",
+        ),
+        (
+            r#"var F = [], b = 7; function g(x) { F.push(() => typeof b); if (x) eval(x) } g("1"); g("var b = 1"); F[0]()"#,
+            "number",
+        ),
+        (
+            r#"var F = []; function g(x) { F.push(() => typeof c); eval(x) } g("1"); g("var c = 1"); F[0]()"#,
+            "undefined",
+        ),
+        (
+            r#"var F = []; function g(x) { F.push(() => c); eval(x) } g("1"); g("var c = 1"); try { F[0]() } catch (e) { e.name }"#,
+            "ReferenceError",
+        ),
+    ]);
+}
+
+#[test]
+fn a_closure_of_an_earlier_call_writes_past_a_later_evals_variable() {
+    // Without the change these panic, or give the wrong answer.
+    assert_each_gives(&[
+        (
+            r#"var F = [], b = 7; function g(x) { F.push(v => { b = v }); if (x) eval(x) } g("1"); g("var b = 1"); F[0](3); b"#,
+            "3",
+        ),
+        (
+            r#"var F = [], b = 7; function g(x) { F.push(() => b += 1); if (x) eval(x) } g("1"); g("var b = 1"); [F[0](), b].join()"#,
+            "8,8",
+        ),
+        (
+            r#"var F = [], b = 7; function g(x) { F.push(() => b++); if (x) eval(x) } g("1"); g("var b = 1"); [F[0](), b].join()"#,
+            "7,8",
+        ),
+        (
+            r#"var F = [], b = 7; function g(x) { F.push(() => b &&= 9); if (x) eval(x) } g("1"); g("var b = 1"); [F[0](), b].join()"#,
+            "9,9",
+        ),
+        (
+            r#"var F = [], b = 7; function g(x) { F.push(v => { [b] = [v] }); if (x) eval(x) } g("1"); g("var b = 1"); F[0](3); b"#,
+            "3",
+        ),
+        (
+            r#"var F = [], b = 7; function g(x) { F.push(v => { for (b of [v]); }); if (x) eval(x) } g("1"); g("var b = 1"); F[0](3); b"#,
+            "3",
+        ),
+        (
+            r#"var F = []; globalThis.c = 1; function g(x) { F.push(() => delete c); eval(x) } g("1"); g("var c = 2"); [F[0](), typeof c].join()"#,
+            "true,undefined",
+        ),
+        (
+            r#"var F = [], b = 7; (function () { var b = 5; function g(x) { F.push(() => b++); eval(x) } g("1"); g("var b = 1"); return [F[0](), b, F[0]()].join() })() + " " + b"#,
+            "5,6,6 7",
+        ),
+    ]);
+}
+
+#[test]
+fn an_eval_in_an_earlier_call_does_not_see_a_later_evals_variable() {
+    // Without the change these panic, or give the wrong answer.
+    assert_each_gives(&[
+        (
+            r#"var F = [], b = 7; function g(x) { F.push(s => eval(s)); if (x) eval(x) } g("1"); g("var b = 1"); [F[0]("b"), F[0]("typeof b"), F[0]("b = 3"), b].join()"#,
+            "7,number,3,3",
+        ),
+        (
+            r#"var F = [], b = 7; function g(x) { F.push(s => eval(s)); if (x) eval(x) } g(); g("var b = 1"); [F[0]("b"), F[0]("typeof b"), F[0]("b += 1"), b].join()"#,
+            "7,number,8,8",
+        ),
+        (
+            r#"var F = [], b = 7; function* g(x) { F.push(() => b); eval(x); yield; eval("var b = 2"); yield } var one = g("1"); one.next(); g("var b = 1").next(); var before = F[0](); one.next(); [before, F[0](), b].join()"#,
+            "7,2,7",
+        ),
+    ]);
+}
+
+#[test]
+fn a_call_skips_a_variable_that_is_not_there_on_the_way_to_with() {
+    // Without the change these panic, or give the wrong answer.
+    assert_each_gives(&[
+        (
+            r#"var o = { f() { return this === o } }, F = []; with (o) { var g = function (x) { F.push(() => f()); eval(x) } } g("1"); g("var f = 1"); F[0]()"#,
+            "true",
+        ),
+        (
+            r#"var o = { f() { return this === o } }; with (o) { var r = (function () { eval("var f = 1"); delete f; return f() })() } r"#,
+            "true",
+        ),
+    ]);
+}
+
+#[test]
+fn a_variable_that_only_a_later_call_has_is_not_found_by_an_earlier_one() {
+    // There is no variable of that name further out either. Without the change these panic.
+    assert_each_gives(&[
+        (
+            r#"var f = function (s) { eval(s); return () => c }; var a = f(''); f('var c = 2'); try { a() } catch (e) { e.name }"#,
+            "ReferenceError",
+        ),
+        (
+            r#"var f = function (s) { eval(s); return () => eval('typeof c') }; var a = f(''); f('var c = 2'); a()"#,
+            "undefined",
+        ),
+        (
+            r#"var f = function (s) { eval(s); return () => { c = 21; return c } }; var a = f(''); f('var c = 2'); [a(), globalThis.c].join()"#,
+            "21,21",
+        ),
+        (
+            r#"var f = function (s) { eval(s); return () => c }; var a = f(''); f('function c() {}'); try { a() } catch (e) { e.name }"#,
+            "ReferenceError",
+        ),
+    ]);
+}
+
+#[test]
+fn an_earlier_call_reads_its_parameter_past_a_later_evals_variable() {
+    // The `var` of the `eval` is a new one of the body, not the parameter. Without the change this
+    // panics.
+    assert_each_gives(&[(
+        "var f = function (s, p = 1, c = 7) { eval(s); return () => c }; var a = f(''); f('var c = 2'); a()",
+        "7",
+    )]);
+}

@@ -1144,7 +1144,7 @@ impl<'a> Checker<'a> {
             .parse()
             .ok()?;
         let pattern: Vec<u32> = pattern_text.chars().map(u32::from).collect();
-        let parse_flags = flags.into();
+        let parse_flags = flags.for_check();
         crate::lexer::regex_stack::with_stack_for(&pattern, || {
             regress::backends::try_parse(pattern.iter().copied(), parse_flags)
                 .map(drop)
@@ -3504,7 +3504,6 @@ mod tests {
         "await/1",
         "x=function let(){}",
         "async let=>1",
-        "class a extends b{'c\\u006fnstructor'(){super()}}",
         "({__proto__:a,__proto__:b})=>1",
         "[{__proto__:a,__proto__:b}]=1",
         "({a:{__proto__:a,__proto__:b}}=1)",
@@ -3512,6 +3511,7 @@ mod tests {
 
     /// Right, and the check refuses them although the parser takes them. Rare, and it costs only time.
     const TOO_CAREFUL: &[&str] = &[
+        "class a extends b{'c\\u006fnstructor'(){super()}}",
         "class a{'c\\u006fnstructor'(){}}",
         "async\n(a)",
         "let=1;let.a",
@@ -3771,15 +3771,6 @@ mod tests {
         "class a{m(){class c{#b}this.#b}}",
     ];
 
-    /// Boa's parser takes these, though the specification does not.
-    const PARSER_TAKES: &[&str] = &[
-        "class a{'c\\u{6f}nstructor'(){}constructor(){}}",
-        "class a{set b(c,){}}",
-        "let[a]",
-        "new a?.b",
-        "class a{#b;c(){delete((this?.a.#b))}}",
-    ];
-
     fn parser_takes(text: &str) -> bool {
         Parser::new(Source::from_bytes(text))
             .parse_script(&Scope::new_global(), &mut Interner::default())
@@ -3833,17 +3824,10 @@ mod tests {
 
     #[test]
     fn errors_are_found() {
-        let mut taken = Vec::new();
         for text in WRONG {
             assert!(!good(text), "{text}");
-            if parser_takes(text) {
-                taken.push(*text);
-            }
+            assert!(!parser_takes(text), "{text}");
         }
-        taken.sort_unstable();
-        let mut wanted = PARSER_TAKES.to_vec();
-        wanted.sort_unstable();
-        assert_eq!(taken, wanted);
     }
 
     /// What the check accepts the parser accepts too: otherwise an error would come at a call and not

@@ -147,6 +147,16 @@ where
                             Arguments::new(self.allow_yield, self.allow_await)
                                 .parse(cursor, interner)?
                         }
+                        // `new a?.b` is no chain on `new a`: the grammar has no such thing.
+                        Some(next)
+                            if next.kind() == &TokenKind::Punctuator(Punctuator::Optional) =>
+                        {
+                            return Err(Error::unexpected(
+                                next.to_string(interner),
+                                next.span(),
+                                "new expression",
+                            ));
+                        }
                         _ => (Box::default(), lhs_inner.span()),
                     };
                     let call_node = Call::new(
