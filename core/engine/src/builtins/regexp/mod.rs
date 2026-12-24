@@ -18,7 +18,7 @@ use crate::{
     object::{CONSTRUCTOR, JsObject, internal_methods::get_prototype_from_constructor},
     property::Attribute,
     realm::Realm,
-    string::{self, CodePoint, JsStrVariant, StaticJsStrings, StringBuf},
+    string::{CodePoint, JsStrVariant, StaticJsStrings, StringBuf},
     symbol::JsSymbol,
     value::JsValue,
 };
@@ -1544,7 +1544,7 @@ impl RegExp {
 
         // 5. Let result be the string-concatenation of "/", pattern, "/", and flags.
         // 6. Return result.
-        Ok(string::concat(&[
+        Ok(crate::string::concat(&[
             js_str!("/"),
             pattern.as_str(),
             js_str!("/"),
@@ -1961,7 +1961,7 @@ impl RegExp {
         let new_flags = if flags.contains(b'y') {
             flags
         } else {
-            string::concat(&[flags.as_str(), js_str!("y")])?
+            crate::string::concat(&[flags.as_str(), js_str!("y")])?
         };
 
         // 10. Let splitter be ? Construct(C, « rx, newFlags »).

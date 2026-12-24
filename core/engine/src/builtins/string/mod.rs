@@ -1717,11 +1717,12 @@ impl String {
         if string.len() > JsString::MAX_LEN / 3 {
             let mut len = 0_usize;
             for code_point in string.code_points() {
-                len += match code_point {
+                let units: usize = match code_point {
                     CodePoint::Unicode(c) if UPPER => c.to_uppercase().map(char::len_utf16).sum(),
                     CodePoint::Unicode(c) => c.to_lowercase().map(char::len_utf16).sum(),
                     CodePoint::UnpairedSurrogate(_) => 1,
                 };
+                len += units;
                 string::check_len(len)?;
             }
         }
@@ -2198,25 +2199,27 @@ impl String {
         if s.len() > JsString::MAX_LEN / 18 {
             let chars =
                 || char::decode_utf16(s.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}'));
-            let longer = |normalized: &mut dyn Iterator<Item = char>| {
+            fn longer(normalized: impl Iterator<Item = char>) -> bool {
                 let mut len = 0;
-                normalized.any(|c| {
-                    len += c.len_utf16();
-                    len > JsString::MAX_LEN
-                })
-            };
+                normalized
+                    .map(char::len_utf16)
+                    .any(|units| {
+                        len += units;
+                        len > JsString::MAX_LEN
+                    })
+            }
             let too_long = match normalization {
                 Normalization::Nfc => {
-                    longer(&mut normalizers.nfc.as_borrowed().normalize_iter(chars()))
+                    longer(normalizers.nfc.as_borrowed().normalize_iter(chars()))
                 }
                 Normalization::Nfd => {
-                    longer(&mut normalizers.nfd.as_borrowed().normalize_iter(chars()))
+                    longer(normalizers.nfd.as_borrowed().normalize_iter(chars()))
                 }
                 Normalization::Nfkc => {
-                    longer(&mut normalizers.nfkc.as_borrowed().normalize_iter(chars()))
+                    longer(normalizers.nfkc.as_borrowed().normalize_iter(chars()))
                 }
                 Normalization::Nfkd => {
-                    longer(&mut normalizers.nfkd.as_borrowed().normalize_iter(chars()))
+                    longer(normalizers.nfkd.as_borrowed().normalize_iter(chars()))
                 }
             };
             if too_long {
