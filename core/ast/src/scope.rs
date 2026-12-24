@@ -100,9 +100,12 @@ struct Bindings {
     /// Where each name is in `list`, once there are more than [`Bindings::LINEAR`]. The outer function
     /// of a bundle has thousands of bindings, and every use of a name in it looks here.
     positions: HashTable<usize>,
+    /// How many bindings escape, once somebody has asked. Every call of a function asks. Whatever can change a
+    /// binding forgets it.
+    escaping: Cell<Option<u32>>,
 }
 
-/// `positions` follows from `list`.
+/// `positions` and `escaping` follow from `list`.
 impl PartialEq for Bindings {
     fn eq(&self, other: &Self) -> bool {
         self.list == other.list
@@ -127,11 +130,13 @@ impl Bindings {
     }
 
     fn find_mut(&mut self, key: Key<'_>) -> Option<&mut Binding> {
+        self.escaping.set(None);
         self.position(key).map(|position| &mut self.list[position])
     }
 
     /// Adds a binding whose name is not there yet.
     fn push(&mut self, binding: Binding) {
+        self.escaping.set(None);
         self.list.push(binding);
         // The table gets all of them when the list has become too long, and from then on each new one.
         let first = match self.list.len() {
@@ -153,7 +158,20 @@ impl Bindings {
     }
 
     fn iter_mut(&mut self) -> std::slice::IterMut<'_, Binding> {
+        self.escaping.set(None);
         self.list.iter_mut()
+    }
+
+    /// How many bindings escape.
+    #[inline]
+    #[allow(clippy::cast_possible_truncation)]
+    fn escaping(&self) -> u32 {
+        if let Some(count) = self.escaping.get() {
+            return count;
+        }
+        let count = self.list.iter().filter(|binding| binding.escapes()).count() as u32;
+        self.escaping.set(Some(count));
+        count
     }
 
     fn first(&self) -> Option<&Binding> {
@@ -481,14 +499,9 @@ impl Scope {
 
     /// Returns the number of bindings in this scope that are not local.
     #[must_use]
-    #[allow(clippy::cast_possible_truncation)]
+    #[inline]
     pub fn num_bindings_non_local(&self) -> u32 {
-        self.inner
-            .bindings
-            .borrow()
-            .iter()
-            .filter(|binding| binding.escapes())
-            .count() as u32
+        self.inner.bindings.borrow().escaping()
     }
 
     /// Adjust the binding indices to exclude local bindings.
@@ -1127,6 +1140,31 @@ mod tests {
                 assert_eq!(found.index as usize, at);
             }
         }
+    }
+
+    #[test]
+    fn the_number_of_escaping_bindings_follows_every_change() {
+        let outer = Scope::new(Scope::new_global(), true);
+        let inner = Scope::new(outer.clone(), true);
+        let names = ["a", "b", "c"].map(JsString::from);
+        for name in &names {
+            let _ = outer.create_mutable_binding(name.clone(), false);
+        }
+        assert_eq!(outer.num_bindings_non_local(), 0);
+        inner.access_binding(&names[1], false);
+        assert_eq!(outer.num_bindings_non_local(), 1);
+        outer.access_binding(&names[0], false);
+        assert_eq!(outer.num_bindings_non_local(), 1);
+        outer.escape_all_bindings();
+        assert_eq!(outer.num_bindings_non_local(), 3);
+
+        // All bindings of the global scope escape.
+        let global = Scope::new_global();
+        assert_eq!(global.num_bindings_non_local(), 0);
+        let _ = global.create_mutable_binding(names[0].clone(), false);
+        assert_eq!(global.num_bindings_non_local(), 1);
+        global.create_immutable_binding(names[1].clone(), true);
+        assert_eq!(global.num_bindings_non_local(), 2);
     }
 
     #[test]

@@ -464,6 +464,9 @@ fn functions_in_strict_code_are_analysed_as_strict() {
     run_test_actions(actions);
 }
 
+// One of the probes declares a function in a block, which is seen outside the
+// block with the feature only.
+#[cfg(feature = "annex-b")]
 #[test]
 fn a_function_next_to_strict_code_is_not_strict() {
     // Each kind of strict code, then code that is not strict: beside it and in the same function.
@@ -1229,6 +1232,39 @@ fn an_earlier_call_reads_its_parameter_past_a_later_evals_variable() {
         "var f = function (s, p = 1, c = 7) { eval(s); return () => c }; var a = f(''); f('var c = 2'); a()",
         "7",
     )]);
+}
+
+#[cfg(feature = "annex-b")]
+#[test]
+fn a_made_function_is_not_strict_because_the_context_is() {
+    // The analysis of the scopes took the strictness of the context and the compiler did not, so
+    // the second binding of a function in a block was missing: a panic.
+    let mut actions = vec![TestAction::inspect_context(|context| context.strict(true))];
+    for body in [
+        "{ function g() {} } return typeof g;",
+        "if (true) function g() {} return typeof g;",
+        "function f() { { function g() {} } return typeof g; } return f();",
+        "return (() => { { function g() {} } return typeof g; })();",
+    ] {
+        actions.push(TestAction::assert_eq(
+            format!("Function('{body}')()"),
+            js_str!("function"),
+        ));
+    }
+    for kind in [
+        "function* () {}",
+        "async function () {}",
+        "async function* () {}",
+    ] {
+        actions.push(TestAction::run(format!(
+            "Object.getPrototypeOf({kind}).constructor('{{ function g() {{}} }}')();"
+        )));
+    }
+    actions.push(TestAction::assert_eq(
+        "Function('\"use strict\"; { function g() {} } return typeof g;')()",
+        js_str!("undefined"),
+    ));
+    run_test_actions(actions);
 }
 
 /// The lists of declared names have a set beside them from the 17th name on. The same rules hold for

@@ -1,6 +1,8 @@
 //! A text that is cut from the text before it, again and again, must not build a
 //! chain that overflows the stack when it is dropped.
 
+// `substr` is there with the feature only.
+#![cfg(feature = "annex-b")]
 #![allow(unused_crate_dependencies)]
 
 use boa_engine::{Context, Source};

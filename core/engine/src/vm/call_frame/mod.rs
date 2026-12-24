@@ -77,6 +77,11 @@ pub struct CallFrame {
     /// \[\[Realm\]\]
     pub(crate) realm: Realm,
 
+    /// The realm that the code of this call was made for, kept once `realm` has been another one: a native
+    /// function of another realm, and [`Context::enter_realm`](crate::Context::enter_realm), put theirs there
+    /// for a while. `None` as long as `realm` has never been replaced.
+    pub(crate) own_realm: Option<Realm>,
+
     // SAFETY: Nothing in `CallFrameFlags` requires tracing, so this is safe.
     #[unsafe_ignore_trace]
     pub(crate) flags: CallFrameFlags,
@@ -176,6 +181,7 @@ impl CallFrame {
             active_runnable,
             environments,
             realm,
+            own_realm: None,
             flags: CallFrameFlags::empty(),
         }
     }
@@ -196,6 +202,7 @@ impl CallFrame {
             active_runnable: self.active_runnable.clone(),
             environments: self.environments.close().clone().into(),
             realm: self.realm.clone(),
+            own_realm: self.own_realm.clone(),
             flags: self.flags,
         }
     }

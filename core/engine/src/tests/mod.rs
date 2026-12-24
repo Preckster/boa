@@ -21,12 +21,14 @@ mod open_environments;
 mod operators;
 mod own_write;
 mod promise;
+mod prototype_caches;
 mod random_programs;
 mod shadowed_const;
 mod simple_opcodes;
 mod spread;
 mod stack_height;
 mod stacks_after_errors;
+mod super_write;
 mod to_string;
 
 use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};
