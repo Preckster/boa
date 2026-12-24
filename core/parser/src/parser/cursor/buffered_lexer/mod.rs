@@ -131,6 +131,18 @@ where
         self.lexer.set_strict(strict);
     }
 
+    pub(super) const fn keep_strict_around(&mut self) -> bool {
+        self.lexer.keep_strict_around()
+    }
+
+    pub(super) const fn set_strict_around(&mut self, strict_around: bool) {
+        self.lexer.set_strict_around(strict_around);
+    }
+
+    pub(super) const fn legacy_number(&self) -> Option<boa_ast::Position> {
+        self.lexer.legacy_number()
+    }
+
     pub(super) const fn module(&self) -> bool {
         self.lexer.module()
     }

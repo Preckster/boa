@@ -318,6 +318,7 @@ impl SharedShape {
     /// Returns the shape before the insertion and, if it sees a prototype transition on the way,
     /// the latest prototype. The returned shape has the properties that were inserted before
     /// `key`, with the attributes that they had then: a later change of attributes is not in it.
+    /// The last value says whether there is such a change on the way.
     //
     // For example with the following chain:
     //
@@ -330,8 +331,9 @@ impl SharedShape {
     // { }  ------------>  { x }  ------------>  { x, y }  ------------>  { x, y, z }
     //                       ^
     //                       \--- base
-    fn rollback_before(&self, key: &PropertyKey) -> (Self, Option<JsPrototype>) {
+    fn rollback_before(&self, key: &PropertyKey) -> (Self, Option<JsPrototype>, bool) {
         let mut prototype = None;
+        let mut attributes_changed = false;
 
         let mut current = Some(self);
         let base = loop {
@@ -344,24 +346,26 @@ impl SharedShape {
                 if prototype.is_none() {
                     prototype = Some(current_shape.prototype().clone());
                 }
-            } else if current_shape.flags().is_insert_transition_type()
-                && &current_shape.property().0 == key
-            {
+            } else if current_shape.flags().is_insert_transition_type() {
                 // Only an insert transition adds the last property of its shape: a change of
                 // attributes can be of any property.
-                break current_shape.previous().unwrap_or(current_shape).clone();
+                if &current_shape.property().0 == key {
+                    break current_shape.previous().unwrap_or(current_shape).clone();
+                }
+            } else {
+                attributes_changed = true;
             }
 
             current = current_shape.previous();
         };
 
-        (base, prototype)
+        (base, prototype, attributes_changed)
     }
 
     /// Build the shape again from before the insertion of `key`: with `attributes` for `key`,
     /// or without it if they are [`None`]. All else stays as it is in this shape.
     fn rebuild(&self, key: &PropertyKey, attributes: Option<SlotAttributes>) -> Self {
-        let (mut base, prototype) = self.rollback_before(key);
+        let (mut base, prototype, attributes_changed) = self.rollback_before(key);
 
         // Apply prototype transition, if it was found.
         if let Some(prototype) = prototype {
@@ -369,9 +373,18 @@ impl SharedShape {
         }
 
         // This shape's table has the properties in the order of their insertion, with the
-        // attributes that they have now. Copied, because a transition may write to the table.
-        let properties =
-            self.property_table().inner().borrow().keys[..self.property_count() as usize].to_vec();
+        // attributes that they have now. Those before `key` are in `base` already, unless a
+        // change of attributes lies on the way: looking at each costs time in proportion to
+        // their number. Copied, because a transition may write to the table.
+        let properties = {
+            let table = self.property_table().inner().borrow();
+            let first = if attributes_changed {
+                0
+            } else {
+                table.map[key].0 as usize
+            };
+            table.keys[first..self.property_count() as usize].to_vec()
+        };
 
         for (property_key, slot) in properties {
             let is_key = &property_key == key;
