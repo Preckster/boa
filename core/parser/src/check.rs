@@ -328,6 +328,8 @@ struct Checker<'a> {
     // The names: an open table of numbers, and for each number the name.
     table: Vec<u32>,
     names: Vec<Name>,
+    /// The numbers of the names that are one ASCII letter, by the letter.
+    letters: [u32; 128],
     escaped: Vec<Box<[u8]>>,
     /// For each name its last declaration.
     last: Vec<u32>,
@@ -482,6 +484,7 @@ impl<'a> Checker<'a> {
             arrow_at: usize::MAX,
             table: vec![NONE; 1024],
             names: Vec::new(),
+            letters: [NONE; 128],
             escaped: Vec::new(),
             last: Vec::new(),
             used_in: Vec::new(),
@@ -713,6 +716,23 @@ impl<'a> Checker<'a> {
 
     fn name(&mut self, tok: Tok) {
         let start = self.t.start;
+        // Nearly half of the names of a minified script are one letter long.
+        let (letter, after) = (self.byte(start), self.byte(start + 1));
+        if is_part(letter) && after < 0x80 && after != b'\\' && !is_part(after) {
+            let mut id = self.letters[usize::from(letter)];
+            if id == NONE {
+                id = self.intern(key(&[letter]), start as u32, 1, false);
+                self.letters[usize::from(letter)] = id;
+                self.many_steps();
+            }
+            self.at = start + 1;
+            self.t.end = start + 1;
+            self.t.tok = tok;
+            self.t.id = id;
+            // No word of the grammar is that short.
+            self.t.word = Word::Plain;
+            return;
+        }
         let mut at = start;
         loop {
             while self.text.get(at).is_some_and(|&byte| is_part(byte)) {
@@ -4172,6 +4192,23 @@ mod tests {
             checker.t.id
         });
         assert_eq!(ids, [0, 0, 1, 1, 2]);
+        // One letter, with something after it that belongs to the name or does not.
+        let mut checker = Checker::new(b"a #a \\u0061 a\\u0062 ab a1 a.a");
+        let ids = [0; 9].map(|_| {
+            checker.next();
+            (checker.t.tok == super::Tok::Private, checker.t.id)
+        });
+        let names = [
+            (false, 0),
+            (true, 0),
+            (false, 0),
+            (false, 1),
+            (false, 1),
+            (false, 2),
+            (false, 0),
+        ];
+        assert_eq!(ids[..7], names);
+        assert_eq!(ids[8], (false, 0));
     }
 
     /// Names that differ in one place only, wherever it is, do not fall on few places of the table.
