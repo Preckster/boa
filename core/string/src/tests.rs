@@ -133,7 +133,11 @@ fn repeat() {
             );
         }
     }
-    assert!(JsString::from("ab").repeat(JsString::MAX_LEN / 2 + 1).is_none());
+    assert!(
+        JsString::from("ab")
+            .repeat(JsString::MAX_LEN / 2 + 1)
+            .is_none()
+    );
     assert!(JsString::from("ab").repeat(usize::MAX).is_none());
 }
 

@@ -1003,9 +1003,7 @@ pub(crate) fn set_function_name(
             // b. If description is undefined, set name to the empty String.
             // c. Else, set name to the string-concatenation of "[", description, and "]".
             match sym.description() {
-                Some(desc) => {
-                    crate::string::concat(&[js_str!("["), desc.as_str(), js_str!("]")])?
-                }
+                Some(desc) => crate::string::concat(&[js_str!("["), desc.as_str(), js_str!("]")])?,
                 None => js_string!(),
             }
         }

@@ -1544,13 +1544,10 @@ impl RegExp {
 
         // 5. Let result be the string-concatenation of "/", pattern, "/", and flags.
         // 6. Return result.
-        Ok(crate::string::concat(&[
-            js_str!("/"),
-            pattern.as_str(),
-            js_str!("/"),
-            flags.as_str(),
-        ])?
-        .into())
+        Ok(
+            crate::string::concat(&[js_str!("/"), pattern.as_str(), js_str!("/"), flags.as_str()])?
+                .into(),
+        )
     }
 
     /// `RegExp.prototype[ @@matchAll ]( string )`

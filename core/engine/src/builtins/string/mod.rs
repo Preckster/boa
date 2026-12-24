@@ -1094,9 +1094,7 @@ impl String {
         Ok(string::concat(&[
             preserved.as_str(),
             replacement.as_str(),
-            string
-                .get_expect(position + search_length..)
-                .as_str(),
+            string.get_expect(position + search_length..).as_str(),
         ])?
         .into())
     }
@@ -2197,24 +2195,17 @@ impl String {
         // A normalized text can be up to 18 times as long (U+FDFA in NFKC). Its
         // length is counted before it takes any memory.
         if s.len() > JsString::MAX_LEN / 18 {
-            let chars =
-                || char::decode_utf16(s.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}'));
+            let chars = || char::decode_utf16(s.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}'));
             fn longer(normalized: impl Iterator<Item = char>) -> bool {
                 let mut len = 0;
-                normalized
-                    .map(char::len_utf16)
-                    .any(|units| {
-                        len += units;
-                        len > JsString::MAX_LEN
-                    })
+                normalized.map(char::len_utf16).any(|units| {
+                    len += units;
+                    len > JsString::MAX_LEN
+                })
             }
             let too_long = match normalization {
-                Normalization::Nfc => {
-                    longer(normalizers.nfc.as_borrowed().normalize_iter(chars()))
-                }
-                Normalization::Nfd => {
-                    longer(normalizers.nfd.as_borrowed().normalize_iter(chars()))
-                }
+                Normalization::Nfc => longer(normalizers.nfc.as_borrowed().normalize_iter(chars())),
+                Normalization::Nfd => longer(normalizers.nfd.as_borrowed().normalize_iter(chars())),
                 Normalization::Nfkc => {
                     longer(normalizers.nfkc.as_borrowed().normalize_iter(chars()))
                 }
