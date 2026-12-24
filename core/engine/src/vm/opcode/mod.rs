@@ -43,6 +43,8 @@ mod pop;
 mod push;
 mod rest_parameter;
 mod set;
+#[cfg(not(any(feature = "trace", feature = "fuzz")))]
+mod simple;
 mod switch;
 mod templates;
 mod to;
@@ -2164,6 +2166,19 @@ generate_opcodes! {
     ///   - Output: dst
     CreateUnmappedArgumentsObject { dst: RegisterOperand },
 
+    /// Assigns a value to the binding pointed by the top of the `bindings_stack`, unless that is the
+    /// immutable binding at `binding_index`.
+    ///
+    /// - Operands:
+    ///   - binding_index: `IndexOperand`
+    ///   - throws: `IndexOperand`, not zero if a write to the immutable binding throws
+    /// - Registers:
+    ///   - Input: src
+    SetNameUnlessImmutable { src: RegisterOperand, binding_index: IndexOperand, throws: IndexOperand },
+
+    /// Drops the top of the `bindings_stack`.
+    PopLocator,
+
     /// Finds the dispose method of the resource of a `using` declaration.
     ///
     /// - Operands:
@@ -2180,10 +2195,6 @@ generate_opcodes! {
     ///   - Output: suppressed
     CreateSuppressedError { suppressed: RegisterOperand, error: RegisterOperand },
 
-    /// Reserved [`Opcode`].
-    Reserved3 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved4 => Reserved,
     /// Reserved [`Opcode`].
     Reserved5 => Reserved,
     /// Reserved [`Opcode`].

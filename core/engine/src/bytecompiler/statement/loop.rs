@@ -365,15 +365,20 @@ impl ByteCompiler<'_> {
                 for_of_loop.initializer(),
                 IterableLoopInitializer::AwaitUsing(_)
             );
+            // Before the handler: a failing `IteratorValue` has already dropped the iterator,
+            // so the handler would close the one of an outer loop.
+            let value = self.register_allocator.alloc();
+            self.bytecode.emit_iterator_value(value.variable());
             let handler_index = self.push_handler();
             self.compile_disposal_scope(1, r#await, use_expr, |compiler, resources| {
                 let resource = &resources[0];
                 compiler
                     .bytecode
-                    .emit_iterator_value(resource.value.variable());
+                    .emit_move(resource.value.variable(), value.variable());
                 compiler.compile_using_binding(binding, resource, r#await);
                 compiler.compile_stmt(for_of_loop.body(), use_expr, true);
             });
+            self.register_allocator.dealloc(value);
             handler_index
         } else if let IterableLoopInitializer::Let(Binding::Identifier(ident))
         | IterableLoopInitializer::Const(Binding::Identifier(ident)) =

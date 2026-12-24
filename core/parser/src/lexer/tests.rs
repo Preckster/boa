@@ -707,6 +707,117 @@ fn regex_literal_flags() {
     expect_tokens(&mut lexer, &expected, interner);
 }
 
+/// The lexer and the check leave `i` out when they test a pattern. That must not change which patterns
+/// are right: all rows of up to three of these pieces, with every kind of grammar.
+#[test]
+fn a_pattern_is_as_right_without_ignoring_case() {
+    use crate::lexer::regex::RegExpFlags;
+
+    const PIECES: &[&str] = &[
+        "a",
+        "K",
+        "\u{17f}",
+        "\u{1f600}",
+        "1",
+        "-",
+        "^",
+        "$",
+        ".",
+        "|",
+        "(",
+        ")",
+        "(?:",
+        "(?=",
+        "(?<!",
+        "(?<n>",
+        "(?i:",
+        "(?-i:",
+        "(?i-i:",
+        "(?ii:",
+        "[",
+        "[^",
+        "]",
+        "[a-z]",
+        "[z-a]",
+        "[k--K]",
+        "[a&&A]",
+        "[\\q{ab|K}]",
+        "[^\\q{ab}]",
+        "{",
+        "}",
+        "{2}",
+        "{2,1}",
+        "*",
+        "+?",
+        "\\",
+        "\\b",
+        "\\B",
+        "\\1",
+        "\\2",
+        "\\k<n>",
+        "\\k",
+        "\\w",
+        "\\W",
+        "\\d",
+        "\\s",
+        "\\u{4b}",
+        "\\u004b",
+        "\\u",
+        "\\x4b",
+        "\\x",
+        "\\cK",
+        "\\c",
+        "\\p{Lu}",
+        "\\P{Lu}",
+        "\\p{RGI_Emoji}",
+        "\\P{RGI_Emoji}",
+        "\\p{x}",
+        "\\-",
+        "\\K",
+    ];
+
+    let right = |pattern: &[u32], flags: regress::Flags| {
+        regress::backends::try_parse(pattern.iter().copied(), flags).is_ok()
+    };
+    let (mut yes, mut no) = (0, 0);
+    let mut test = |pattern: &str| {
+        let pattern: Vec<u32> = pattern.chars().map(u32::from).collect();
+        for flags in ["i", "iu", "iv"] {
+            let flags: RegExpFlags = flags.parse().unwrap();
+            let expected = right(&pattern, flags.into());
+            assert_eq!(
+                right(&pattern, flags.for_check()),
+                expected,
+                "{pattern:?} {flags}"
+            );
+            if expected {
+                yes += 1;
+            } else {
+                no += 1;
+            }
+        }
+    };
+    for a in PIECES {
+        test(a);
+        for b in PIECES {
+            test(&format!("{a}{b}"));
+            // Every third row of three pieces, or the test takes too long in a debug build.
+            for c in PIECES.iter().step_by(3) {
+                test(&format!("{a}{b}{c}"));
+            }
+        }
+    }
+    assert!(yes > 10_000 && no > 10_000, "{yes} right, {no} wrong");
+}
+
+#[test]
+fn a_wrong_pattern_that_ignores_case_is_refused() {
+    for script in ["/(/i", "/a**/i", "/[z-a]/i", "/\\u/iu", "/[a&&&b]/iv"] {
+        let mut lexer = Lexer::from(script.as_bytes());
+        lexer.next(&mut Interner::default()).expect_err(script);
+    }
+}
+
 #[test]
 fn regex_literal_flags_err() {
     let mut lexer = Lexer::from(&br"/\/[^\/]*\/*/gmip"[..]);

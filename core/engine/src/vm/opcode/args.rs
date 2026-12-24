@@ -24,6 +24,7 @@ unsafe impl Readable for i32 {}
 unsafe impl Readable for u64 {}
 unsafe impl Readable for f32 {}
 unsafe impl Readable for f64 {}
+unsafe impl<const N: usize> Readable for [u32; N] {}
 unsafe impl Readable for (u8, u8) {}
 unsafe impl Readable for (u8, i8) {}
 unsafe impl Readable for (u16, u16) {}

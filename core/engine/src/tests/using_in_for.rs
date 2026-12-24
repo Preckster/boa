@@ -161,6 +161,31 @@ fn a_for_of_loop_disposes_at_the_end_of_each_round() {
 }
 
 #[test]
+fn a_value_that_cannot_be_read_leaves_the_outer_iterator_alone() {
+    // A failing `IteratorValue` closes no iterator, and the outer loop goes on.
+    let mut actions = vec![TestAction::run(HARNESS)];
+    for script in [
+        "for (const o of items(1, 2)) { try { for (using x of bad()) log.push('body'); } catch (e) { log.push(o + e); } }",
+        "(async () => { for (const o of items(1, 2)) { try { for (await using x of bad()) log.push('body'); } catch (e) { log.push(o + e); } } })();",
+    ] {
+        actions.push(TestAction::run(format!(
+            "take();
+             var bad = () => ({{
+                 [Symbol.iterator]() {{ return this; }},
+                 next() {{ return {{ done: false, get value() {{ throw 'V'; }} }}; }},
+                 return() {{ log.push('closed bad'); return {{}}; }},
+             }});
+             {script}"
+        )));
+        actions.push(TestAction::inspect_context(|context| {
+            context.run_jobs().expect("the jobs run");
+        }));
+        actions.push(TestAction::assert("take() === '1V 2V'"));
+    }
+    run_test_actions(actions);
+}
+
+#[test]
 fn errors_of_a_disposal_suppress_the_error_before_them() {
     run([
         (
