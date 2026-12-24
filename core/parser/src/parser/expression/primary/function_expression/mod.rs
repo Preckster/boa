@@ -26,7 +26,7 @@ use boa_ast::{
     function::FunctionExpression as FunctionExpressionNode,
     operations::{ContainsSymbol, bound_names, contains, lexically_declared_names},
 };
-use boa_interner::{Interner, Sym};
+use boa_interner::Interner;
 
 /// Function expression parsing.
 ///

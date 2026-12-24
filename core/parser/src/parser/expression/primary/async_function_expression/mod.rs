@@ -17,7 +17,7 @@ use boa_ast::{
     function::AsyncFunctionExpression as AsyncFunctionExpressionNode,
     operations::{ContainsSymbol, bound_names, contains, lexically_declared_names},
 };
-use boa_interner::{Interner, Sym};
+use boa_interner::Interner;
 
 /// Async Function expression parsing.
 ///

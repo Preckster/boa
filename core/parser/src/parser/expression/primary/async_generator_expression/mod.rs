@@ -26,7 +26,7 @@ use boa_ast::{
     function::AsyncGeneratorExpression as AsyncGeneratorExpressionNode,
     operations::{ContainsSymbol, bound_names, contains, lexically_declared_names},
 };
-use boa_interner::{Interner, Sym};
+use boa_interner::Interner;
 
 /// Async Generator Expression Parsing
 ///
