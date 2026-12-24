@@ -29,7 +29,7 @@ use crate::{
             is_one_token,
             primary::PrimaryExpression,
         },
-        name_in_lexically_declared_names,
+        name_in_lexically_declared_names, refuse_names_reserved_in_strict,
     },
     source::ReadChar,
 };

@@ -270,7 +270,7 @@ where
         self.buffered_lexer.set_strict_around(strict_around);
     }
 
-    pub(super) const fn legacy_number(&self) -> Option<boa_ast::Position> {
+    pub(super) const fn legacy_number(&self) -> Option<Position> {
         self.buffered_lexer.legacy_number()
     }
 
