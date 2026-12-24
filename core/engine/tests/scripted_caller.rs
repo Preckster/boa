@@ -57,7 +57,10 @@ fn run(context: &mut Context, source: &str) -> String {
 #[test]
 fn the_caller_is_the_code_that_runs() {
     let (mut context, _b) = two_realms();
-    b_eval(&mut context, "function f() { return who() } function g() { return a.who() }");
+    b_eval(
+        &mut context,
+        "function f() { return who() } function g() { return a.who() }",
+    );
 
     assert_eq!(run(&mut context, "who()"), "a");
     // A native function of another realm does not change who calls it.
@@ -70,7 +73,13 @@ fn the_caller_is_the_code_that_runs() {
     assert_eq!(run(&mut context, "b.Function('return a.who()')()"), "b");
     // Built-in functions of another realm between the code and the native function.
     assert_eq!(run(&mut context, "b.Reflect.apply(b.who, null, [])"), "a");
-    assert_eq!(run(&mut context, "b.Array.prototype.map.call([0], () => b.who())[0]"), "a");
+    assert_eq!(
+        run(
+            &mut context,
+            "b.Array.prototype.map.call([0], () => b.who())[0]"
+        ),
+        "a"
+    );
     // After the native function of another realm has returned, the code is its own again.
     assert_eq!(run(&mut context, "b.who(); who()"), "a");
 }
@@ -78,16 +87,28 @@ fn the_caller_is_the_code_that_runs() {
 #[test]
 fn a_job_has_a_caller_only_in_code() {
     let (mut context, _b) = two_realms();
-    b_eval(&mut context, "async function f() { await 0; return a.who() }");
+    b_eval(
+        &mut context,
+        "async function f() { await 0; return a.who() }",
+    );
 
     assert_eq!(
-        run(&mut context, "var seen; Promise.resolve().then(() => { seen = b.who() })"),
+        run(
+            &mut context,
+            "var seen; Promise.resolve().then(() => { seen = b.who() })"
+        ),
         "a"
     );
-    assert_eq!(run(&mut context, "var seen; b.f().then(v => { seen = v })"), "b");
+    assert_eq!(
+        run(&mut context, "var seen; b.f().then(v => { seen = v })"),
+        "b"
+    );
     // A native function that the engine calls as a job has no scripted caller.
     assert_eq!(
-        run(&mut context, "var seen; Promise.resolve(0).then(who).then(v => { seen = v })"),
+        run(
+            &mut context,
+            "var seen; Promise.resolve(0).then(who).then(v => { seen = v })"
+        ),
         "none"
     );
 }

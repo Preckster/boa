@@ -201,3 +201,44 @@ fn class_boolean_literal_getter_setter_names() {
         TestAction::assert_eq("c.false", 84),
     ]);
 }
+
+/// 15.7.14 `ClassDefinitionEvaluation`: the name of a class is bound before the heritage and the
+/// computed element names are evaluated, and has no value until after them.
+#[test]
+fn class_name_has_no_value_in_heritage_and_computed_names() {
+    let early = [
+        "class A extends A {}",
+        "class A extends (A, Object) {}",
+        "class A { [A.name]() {} }",
+        "class A { static [A.name]() {} }",
+        "class A { get [A.name]() { return 1; } }",
+        "class A { static set [A.name](v) {} }",
+        "class A { [A] = 1; }",
+        "class A { static [A] = 1; }",
+        "class A { [(() => A.name)()]() {} }",
+        "(class A { [A.name]() {} })",
+        "(class A { static [A] = 1; })",
+        "(function () { class A { [A.name]() {} } })()",
+        "(function () { (class A extends A {}); })()",
+    ];
+    run_test_actions(early.map(|source| {
+        TestAction::assert(format!(
+            "try {{ {source}; false }} catch (e) {{ e instanceof ReferenceError }}"
+        ))
+    }));
+}
+
+#[test]
+fn class_name_has_its_value_in_static_elements_and_later() {
+    run_test_actions([
+        TestAction::assert("class A { static x = A.name; } A.x === 'A'"),
+        TestAction::assert("let n; class B { static { n = B.name; } } n === 'B'"),
+        TestAction::assert("class C { static [`x`] = C; static { this.y = C.x; } } C.y === C"),
+        TestAction::assert(
+            "(function () { let f; class D { [(f = () => D, 'm')]() {} } return f() === D; })()",
+        ),
+        TestAction::assert(
+            "(function () { class E { m() { return E; } } return new E().m() === E; })()",
+        ),
+    ]);
+}

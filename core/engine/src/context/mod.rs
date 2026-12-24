@@ -26,7 +26,7 @@ use crate::{
     job::{JobExecutor, SimpleJobExecutor},
     js_string,
     module::{IdleModuleLoader, ModuleLoader, SimpleModuleLoader},
-    native_function::NativeFunction,
+    native_function::{NativeFunction, NativeFunctionObject},
     object::{FunctionObjectBuilder, JsObject, shape::RootShape},
     optimizer::{Optimizer, OptimizerOptions, OptimizerStatistics},
     property::{Attribute, PropertyDescriptor, PropertyKey},
@@ -457,6 +457,26 @@ impl Context {
         let realm = &self.vm.frame().realm;
         match receiver.as_object() {
             Some(object) if JsObject::equals(&object, realm.global_object()) => {
+                realm.global_this().clone().into()
+            }
+            _ => receiver,
+        }
+    }
+
+    /// `receiver` as the getter or setter `accessor` is to get it: as [`Self::script_receiver`] gives it, but for
+    /// a function that the embedder made to take the global object (`FunctionObjectBuilder::takes_global_object`),
+    /// which gets `receiver` as it is.
+    pub(crate) fn accessor_receiver(&self, accessor: &JsValue, receiver: JsValue) -> JsValue {
+        let realm = &self.vm.frame().realm;
+        match receiver.as_object() {
+            Some(object)
+                if JsObject::equals(&object, realm.global_object())
+                    && !accessor.as_object().is_some_and(|accessor| {
+                        accessor
+                            .downcast_ref::<NativeFunctionObject>()
+                            .is_some_and(|function| function.takes_global_object)
+                    }) =>
+            {
                 realm.global_this().clone().into()
             }
             _ => receiver,
