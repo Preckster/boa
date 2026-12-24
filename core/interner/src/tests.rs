@@ -1,5 +1,6 @@
 use crate::{COMMON_STRINGS_UTF8, COMMON_STRINGS_UTF16, Interner, LONGEST_KEPT, Sym};
 use alloc::vec::Vec;
+use boa_string::JsString;
 use boa_macros::utf16;
 
 #[track_caller]
@@ -193,8 +194,8 @@ fn a_js_string_is_made_once_and_is_the_text() {
     for (symbol, text) in symbols.into_iter().zip(texts).rev() {
         let first = interner.js_string(symbol);
         let second = interner.js_string(symbol);
-        assert_eq!(first, text);
-        assert_eq!(second, text);
+        assert_eq!(first, JsString::from(text));
+        assert_eq!(second, first);
         // The interner, `first` and `second` hold one string.
         assert_eq!(first.refcount(), Some(3));
     }

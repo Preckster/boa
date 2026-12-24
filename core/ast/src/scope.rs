@@ -1085,7 +1085,7 @@ mod tests {
         let inner = Scope::new(outer.clone(), true);
         let names = ["a", "b", "c"].map(JsString::from);
         for name in &names {
-            let _ = outer.create_mutable_binding(name.clone(), false);
+            drop(outer.create_mutable_binding(name.clone(), false));
         }
         assert_eq!(outer.num_bindings_non_local(), 0);
         inner.access_binding(&names[1], false);
@@ -1098,7 +1098,7 @@ mod tests {
         // All bindings of the global scope escape.
         let global = Scope::new_global();
         assert_eq!(global.num_bindings_non_local(), 0);
-        let _ = global.create_mutable_binding(names[0].clone(), false);
+        drop(global.create_mutable_binding(names[0].clone(), false));
         assert_eq!(global.num_bindings_non_local(), 1);
         global.create_immutable_binding(names[1].clone(), true);
         assert_eq!(global.num_bindings_non_local(), 2);
