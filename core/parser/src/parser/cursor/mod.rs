@@ -68,6 +68,9 @@ pub(super) struct Cursor<R> {
 
     /// The function that is parsed now because it is called.
     called: Option<LinearPosition>,
+
+    /// Whether a `CoverInitializedName` was parsed, as in `{a = 1}`.
+    cover_initialized: bool,
 }
 
 impl<R> Cursor<R>
@@ -89,6 +92,7 @@ where
             deepest: 0,
             functions: None,
             called: None,
+            cover_initialized: false,
         }
     }
 
@@ -133,6 +137,17 @@ where
             return Err(too_deep());
         }
         Ok(())
+    }
+
+    /// Notes that a `CoverInitializedName` was parsed.
+    pub(super) fn set_cover_initialized(&mut self) {
+        self.cover_initialized = true;
+    }
+
+    /// Whether the tree can hold a `CoverInitializedName`. Hardly any script has one, and without one nobody
+    /// has to look through the tree for it.
+    pub(super) const fn cover_initialized(&self) -> bool {
+        self.cover_initialized
     }
 
     /// Leaves the functions in this table that can wait until they are called.
