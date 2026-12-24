@@ -116,8 +116,7 @@ impl ByteCompiler<'_> {
             let _ = compiler.push_scope(expr.scopes().function_scope());
 
             compiler.length = expr.parameters().length();
-            compiler.params = expr.parameters().clone();
-            compiler.parameter_scope = expr.scopes().parameter_scope();
+            compiler.parameter_length = expr.parameters().as_ref().len() as u32;
 
             compiler.function_declaration_instantiation(
                 expr.body(),

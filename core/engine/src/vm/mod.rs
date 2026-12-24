@@ -6,7 +6,10 @@
 
 use crate::{
     Context, JsError, JsExpect, JsNativeError, JsObject, JsResult, JsString, JsValue, Module,
-    builtins::promise::{PromiseCapability, ResolvingFunctions},
+    builtins::{
+        array::Array,
+        promise::{PromiseCapability, ResolvingFunctions},
+    },
     environments::{EnvironmentStack, SpareEnvironments},
     object::JsFunction,
     realm::Realm,
@@ -156,6 +159,16 @@ pub(crate) enum Arguments {
     /// They are in this value itself: most calls have few, and need no block from the allocator.
     Few(ArrayVec<JsValue, FEW_ARGUMENTS>),
     Many(Vec<JsValue>),
+}
+
+impl Arguments {
+    /// An array with the arguments, for the trap of a proxy.
+    pub(crate) fn into_array(self, context: &Context) -> JsObject {
+        match self {
+            Self::Few(values) => Array::create_array_from_list(values, context),
+            Self::Many(values) => Array::create_array_from_list(values, context),
+        }
+    }
 }
 
 impl std::ops::Deref for Arguments {

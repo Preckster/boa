@@ -16,7 +16,7 @@ use crate::object::internal_methods::InternalMethodCallContext;
 use crate::value::JsVariant;
 use crate::{
     Context, JsArgs, JsResult, JsString, JsValue,
-    builtins::{BuiltInObject, array},
+    builtins::BuiltInObject,
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
     js_string,
@@ -1282,13 +1282,10 @@ fn proxy_exotic_call_unchecked(
         return Ok(target.__call__(argument_count));
     };
 
-    let args = context
-        .vm
-        .stack
-        .calling_convention_pop_arguments(argument_count);
+    let args = context.vm.stack.pop_arguments(argument_count);
 
     // 7. Let argArray be ! CreateArrayFromList(argumentsList).
-    let arg_array = array::Array::create_array_from_list(args, context);
+    let arg_array = args.into_array(context);
 
     // 8. Return ? Call(trap, handler, « target, thisArgument, argArray »).
     let _func = context.vm.stack.pop();
@@ -1343,15 +1340,12 @@ fn proxy_exotic_construct_unchecked(
     };
 
     let new_target = context.vm.stack.pop();
-    let args = context
-        .vm
-        .stack
-        .calling_convention_pop_arguments(argument_count);
+    let args = context.vm.stack.pop_arguments(argument_count);
     let _func = context.vm.stack.pop();
     let _this = context.vm.stack.pop();
 
     // 8. Let argArray be ! CreateArrayFromList(argumentsList).
-    let arg_array = array::Array::create_array_from_list(args, context);
+    let arg_array = args.into_array(context);
 
     // 9. Let newObj be ? Call(trap, handler, « target, argArray, newTarget »).
     let new_obj = trap.call(

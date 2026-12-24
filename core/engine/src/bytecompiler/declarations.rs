@@ -1,6 +1,7 @@
 use super::{BindingAccessOpcode, ToJsString};
 use crate::{
     Context, JsNativeError, JsResult, SpannedSourceText,
+    builtins::function::arguments::MappedArguments,
     bytecompiler::{ByteCompiler, FunctionCompiler, FunctionSpec, NodeKind},
     vm::{CallFrame, GlobalFunctionBinding, opcode::BindingOpcode},
 };
@@ -1019,7 +1020,11 @@ impl ByteCompiler<'_> {
                 // ii. Let ao be CreateMappedArgumentsObject(func, formals, argumentsList, env).
                 self.bytecode
                     .emit_create_mapped_arguments_object(value.variable());
-                self.emitted_mapped_arguments_object_opcode = true;
+                self.mapped_arguments_binding_indices = MappedArguments::binding_indices(
+                    formals,
+                    &scopes.parameter_scope(),
+                    self.interner,
+                );
             }
 
             // e. Perform ! env.InitializeBinding("arguments", ao).
