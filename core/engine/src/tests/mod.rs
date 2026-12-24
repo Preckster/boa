@@ -10,6 +10,7 @@ mod class;
 mod control_flow;
 mod downcast;
 mod env;
+mod few_arguments;
 mod function;
 mod generators;
 mod intl_host;

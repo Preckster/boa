@@ -52,10 +52,7 @@ fn is_html_dda_call(
     context: &mut InternalMethodCallContext<'_>,
 ) -> JsResult<CallValue> {
     // Pop the arguments, function, and this from the stack.
-    let _args = context
-        .vm
-        .stack
-        .calling_convention_pop_arguments(argument_count);
+    let _args = context.vm.stack.pop_arguments(argument_count);
     let _func = context.vm.stack.pop();
     let _this = context.vm.stack.pop();
 

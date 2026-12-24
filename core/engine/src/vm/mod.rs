@@ -14,6 +14,7 @@ use crate::{
     vm::opcode::{OPCODE_HANDLERS, OPCODE_HANDLERS_BUDGET},
     vm::shadow_stack::ErrorStack,
 };
+use arrayvec::ArrayVec;
 use boa_gc::{Finalize, Gc, Trace, custom_trace};
 use shadow_stack::ShadowStack;
 use std::{
@@ -146,6 +147,29 @@ pub(crate) struct Stack {
     stack: Vec<JsValue>,
 }
 
+/// Up to this many arguments are kept without memory of their own.
+const FEW_ARGUMENTS: usize = 4;
+
+/// The arguments of one call of a native function, taken from the stack.
+#[derive(Debug)]
+pub(crate) enum Arguments {
+    /// They are in this value itself: most calls have few, and need no block from the allocator.
+    Few(ArrayVec<JsValue, FEW_ARGUMENTS>),
+    Many(Vec<JsValue>),
+}
+
+impl std::ops::Deref for Arguments {
+    type Target = [JsValue];
+
+    #[inline]
+    fn deref(&self) -> &[JsValue] {
+        match self {
+            Self::Few(values) => values,
+            Self::Many(values) => values,
+        }
+    }
+}
+
 impl Stack {
     /// Creates a new stack with the given capacity.
     fn new(capacity: usize) -> Self {
@@ -264,6 +288,18 @@ impl Stack {
     ) -> Vec<JsValue> {
         let index = self.stack.len() - argument_count;
         self.stack.split_off(index)
+    }
+
+    /// Pop the function arguments according to the calling convention, for a function that only reads them.
+    /// This will pop the last `argument_count` values from the stack.
+    #[inline]
+    pub(crate) fn pop_arguments(&mut self, argument_count: usize) -> Arguments {
+        if argument_count <= FEW_ARGUMENTS {
+            let index = self.stack.len() - argument_count;
+            Arguments::Few(self.stack.drain(index..).collect())
+        } else {
+            Arguments::Many(self.calling_convention_pop_arguments(argument_count))
+        }
     }
 
     /// Push the function arguments according to the calling convention.
