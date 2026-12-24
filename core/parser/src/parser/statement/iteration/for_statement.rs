@@ -35,10 +35,11 @@ use boa_ast::{
 use boa_interner::{Interner, Sym};
 use rustc_hash::FxHashSet;
 
-/// Whether the head of a `for (;;)` starts with `using name =`, or with `await using name =` if
+/// Whether the head of a `for` starts with a `using` declaration, or with an `await using` one if
 /// `await_tokens` is 1.
 ///
-/// `for (using x of y)` is not parsed: there `using` stays an ordinary name.
+/// In `for (using of x)` the word `using` is a name, and so it is in `for (using of of)`: a
+/// `for`-`of` loop cannot declare a `using` named `of`. A `for (;;)` can (`using of = a`).
 fn using_in_for_head<R: ReadChar>(
     cursor: &mut Cursor<R>,
     await_tokens: usize,
@@ -50,9 +51,18 @@ fn using_in_for_head<R: ReadChar>(
             .peek_is_line_terminator(0, interner)?
             .unwrap_or(false),
     );
-    Ok(using_declares(cursor, line_break + await_tokens, interner)?
-        && cursor
-            .peek(await_tokens + 2, interner)?
+    if !using_declares(cursor, line_break + await_tokens, interner)? {
+        return Ok(false);
+    }
+    if await_tokens == 1 {
+        return Ok(true);
+    }
+    let named_of = cursor.peek(1, interner)?.is_some_and(|token| {
+        matches!(token.kind(), TokenKind::Keyword((Keyword::Of, _)))
+    });
+    Ok(!named_of
+        || cursor
+            .peek(2, interner)?
             .is_some_and(|token| token.kind() == &TokenKind::Punctuator(Punctuator::Assign)))
 }
 
@@ -207,6 +217,18 @@ where
                     position,
                 ));
             }
+            (Some(ForLoopInitializer::Lexical(initializer)), TokenKind::Keyword((Keyword::In, false)))
+                if matches!(
+                    initializer.declaration(),
+                    ast::declaration::LexicalDeclaration::Using(_)
+                        | ast::declaration::LexicalDeclaration::AwaitUsing(_)
+                ) =>
+            {
+                return Err(Error::general(
+                    "`using` declarations are not allowed in a for-in loop",
+                    position,
+                ));
+            }
             (Some(init), TokenKind::Keyword((kw @ (Keyword::In | Keyword::Of), false))) => {
                 if kw == &Keyword::Of
                     && let ForLoopInitializer::Expression(ast::Expression::Identifier(ident)) = init
@@ -260,7 +282,10 @@ where
                 // Checks are only applicable to lexical bindings.
                 if matches!(
                     &init,
-                    IterableLoopInitializer::Const(_) | IterableLoopInitializer::Let(_)
+                    IterableLoopInitializer::Const(_)
+                        | IterableLoopInitializer::Let(_)
+                        | IterableLoopInitializer::Using(_)
+                        | IterableLoopInitializer::AwaitUsing(_)
                 ) {
                     // It is a Syntax Error if the BoundNames of ForDeclaration contains "let".
                     // It is a Syntax Error if any element of the BoundNames of ForDeclaration also occurs in the VarDeclaredNames of Statement.
@@ -431,10 +456,14 @@ fn initializer_to_iterable_loop_initializer(
                         ast::declaration::LexicalDeclaration::Const(_) => {
                             IterableLoopInitializer::Const(decl.binding().clone())
                         }
-                        ast::declaration::LexicalDeclaration::Let(_)
-                        | ast::declaration::LexicalDeclaration::Using(_)
-                        | ast::declaration::LexicalDeclaration::AwaitUsing(_) => {
+                        ast::declaration::LexicalDeclaration::Let(_) => {
                             IterableLoopInitializer::Let(decl.binding().clone())
+                        }
+                        ast::declaration::LexicalDeclaration::Using(_) => {
+                            IterableLoopInitializer::Using(decl.binding().clone())
+                        }
+                        ast::declaration::LexicalDeclaration::AwaitUsing(_) => {
+                            IterableLoopInitializer::AwaitUsing(decl.binding().clone())
                         }
                     })
                 }

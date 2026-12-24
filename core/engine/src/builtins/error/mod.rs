@@ -31,6 +31,7 @@ use boa_gc::{Finalize, Trace};
 use boa_macros::js_str;
 
 pub(crate) mod aggregate;
+pub(crate) mod suppressed;
 pub(crate) mod eval;
 pub(crate) mod range;
 pub(crate) mod reference;
@@ -42,6 +43,7 @@ pub(crate) mod uri;
 mod tests;
 
 pub(crate) use self::aggregate::AggregateError;
+pub(crate) use self::suppressed::SuppressedError;
 pub(crate) use self::eval::EvalError;
 pub(crate) use self::range::RangeError;
 pub(crate) use self::reference::ReferenceError;

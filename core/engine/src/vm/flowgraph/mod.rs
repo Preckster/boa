@@ -319,6 +319,8 @@ impl CodeBlock {
                 | Instruction::DeletePropertyByValue { .. }
                 | Instruction::DeleteSuperThrow
                 | Instruction::GetMethod { .. }
+                | Instruction::AddDisposableResource { .. }
+                | Instruction::CreateSuppressedError { .. }
                 | Instruction::ToPropertyKey { .. }
                 | Instruction::This { .. }
                 | Instruction::ThisForObjectEnvironmentName { .. }
@@ -376,9 +378,7 @@ impl CodeBlock {
                 Instruction::Return => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Reserved1
-                | Instruction::Reserved2
-                | Instruction::Reserved3
+                Instruction::Reserved3
                 | Instruction::Reserved4
                 | Instruction::Reserved5
                 | Instruction::Reserved6

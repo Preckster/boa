@@ -47,6 +47,7 @@ mod switch;
 mod templates;
 mod to;
 mod unary_ops;
+mod using;
 mod value;
 
 // Operation structs
@@ -102,6 +103,8 @@ pub(crate) use templates::*;
 pub(crate) use to::*;
 #[doc(inline)]
 pub(crate) use unary_ops::*;
+#[doc(inline)]
+pub(crate) use using::*;
 #[doc(inline)]
 pub(crate) use value::*;
 
@@ -2161,10 +2164,22 @@ generate_opcodes! {
     ///   - Output: dst
     CreateUnmappedArgumentsObject { dst: RegisterOperand },
 
-    /// Reserved [`Opcode`].
-    Reserved1 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved2 => Reserved,
+    /// Finds the dispose method of the resource of a `using` declaration.
+    ///
+    /// - Operands:
+    ///   - hint: `u32`, 0 for `using` and 1 for `await using`.
+    /// - Registers:
+    ///   - Input: value
+    ///   - Output: method
+    AddDisposableResource { value: RegisterOperand, method: RegisterOperand, hint: IndexOperand },
+
+    /// Makes a `SuppressedError`.
+    ///
+    /// - Registers:
+    ///   - Input: suppressed, error
+    ///   - Output: suppressed
+    CreateSuppressedError { suppressed: RegisterOperand, error: RegisterOperand },
+
     /// Reserved [`Opcode`].
     Reserved3 => Reserved,
     /// Reserved [`Opcode`].

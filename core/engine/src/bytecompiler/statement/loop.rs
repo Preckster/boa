@@ -1,5 +1,5 @@
 use boa_ast::{
-    declaration::Binding,
+    declaration::{Binding, LexicalDeclaration},
     operations::bound_names,
     statement::{
         DoWhileLoop, ForInLoop, ForLoop, ForOfLoop, WhileLoop,
@@ -9,7 +9,9 @@ use boa_ast::{
 use boa_interner::Sym;
 
 use crate::{
-    bytecompiler::{Access, BindingAccessOpcode, ByteCompiler, ToJsString},
+    bytecompiler::{
+        Access, BindingAccessOpcode, ByteCompiler, ToJsString, statement::using::DisposableResource,
+    },
     vm::opcode::BindingOpcode,
 };
 
@@ -19,6 +21,33 @@ impl ByteCompiler<'_> {
         for_loop: &ForLoop,
         label: Option<Sym>,
         use_expr: bool,
+    ) {
+        if let Some(ForLoopInitializer::Lexical(decl)) = for_loop.init()
+            && let LexicalDeclaration::Using(list) | LexicalDeclaration::AwaitUsing(list) =
+                decl.declaration()
+        {
+            let r#await = matches!(decl.declaration(), LexicalDeclaration::AwaitUsing(_));
+            self.compile_disposal_scope(
+                list.as_ref().len(),
+                r#await,
+                use_expr,
+                |compiler, resources| {
+                    compiler.compile_for_loop_with(for_loop, label, use_expr, resources);
+                },
+            );
+        } else {
+            self.compile_for_loop_with(for_loop, label, use_expr, &[]);
+        }
+    }
+
+    /// [`Self::compile_for_loop`], with the registers for the resources if the head is a `using`
+    /// declaration.
+    fn compile_for_loop_with(
+        &mut self,
+        for_loop: &ForLoop,
+        label: Option<Sym>,
+        use_expr: bool,
+        resources: &[DisposableResource],
     ) {
         let mut let_binding_indices = None;
         let mut outer_scope_local = None;
@@ -61,7 +90,20 @@ impl ByteCompiler<'_> {
                         }
                         let_binding_indices = Some((indices, scope_index));
                     }
-                    self.compile_lexical_decl(decl.declaration());
+                    match decl.declaration() {
+                        LexicalDeclaration::Using(list)
+                        | LexicalDeclaration::AwaitUsing(list) => {
+                            let r#await =
+                                matches!(decl.declaration(), LexicalDeclaration::AwaitUsing(_));
+                            for (variable, resource) in list.as_ref().iter().zip(resources) {
+                                if let Some(init) = variable.init() {
+                                    self.compile_expr(init, &resource.value);
+                                }
+                                self.compile_using_binding(variable.binding(), resource, r#await);
+                            }
+                        }
+                        declaration => self.compile_lexical_decl(declaration),
+                    }
                 }
             }
         }
@@ -242,6 +284,9 @@ impl ByteCompiler<'_> {
                 IterableLoopInitializer::Pattern(pattern) => {
                     self.compile_declaration_pattern(pattern, BindingOpcode::SetName, &value);
                 }
+                IterableLoopInitializer::Using(_) | IterableLoopInitializer::AwaitUsing(_) => {
+                    unreachable!("the parser refuses `using` in a for-in loop")
+                }
             }
 
             self.register_allocator.dealloc(value);
@@ -311,7 +356,27 @@ impl ByteCompiler<'_> {
 
         // For let/const with a local identifier binding, emit iterator_value
         // directly into the binding's persistent register to avoid a Move.
-        let handler_index = if let IterableLoopInitializer::Let(Binding::Identifier(ident))
+        let handler_index = if let IterableLoopInitializer::Using(binding)
+        | IterableLoopInitializer::AwaitUsing(binding) =
+            for_of_loop.initializer()
+        {
+            // The value of each round is disposed of before the next one is asked for. An
+            // error in that closes the iterator, like an error in the body.
+            let r#await = matches!(
+                for_of_loop.initializer(),
+                IterableLoopInitializer::AwaitUsing(_)
+            );
+            let handler_index = self.push_handler();
+            self.compile_disposal_scope(1, r#await, use_expr, |compiler, resources| {
+                let resource = &resources[0];
+                compiler
+                    .bytecode
+                    .emit_iterator_value(resource.value.variable());
+                compiler.compile_using_binding(binding, resource, r#await);
+                compiler.compile_stmt(for_of_loop.body(), use_expr, true);
+            });
+            handler_index
+        } else if let IterableLoopInitializer::Let(Binding::Identifier(ident))
         | IterableLoopInitializer::Const(Binding::Identifier(ident)) =
             for_of_loop.initializer()
             && let ident = ident.to_js_string(self.interner())
@@ -369,13 +434,21 @@ impl ByteCompiler<'_> {
                 IterableLoopInitializer::Pattern(pattern) => {
                     self.compile_declaration_pattern(pattern, BindingOpcode::SetName, &value);
                 }
+                IterableLoopInitializer::Using(_) | IterableLoopInitializer::AwaitUsing(_) => {
+                    unreachable!("compiled with its disposal scope")
+                }
             }
 
             self.register_allocator.dealloc(value);
             handler_index
         };
 
-        self.compile_stmt(for_of_loop.body(), use_expr, true);
+        if !matches!(
+            for_of_loop.initializer(),
+            IterableLoopInitializer::Using(_) | IterableLoopInitializer::AwaitUsing(_)
+        ) {
+            self.compile_stmt(for_of_loop.body(), use_expr, true);
+        }
 
         {
             let exit = self.jump();
@@ -401,6 +474,25 @@ impl ByteCompiler<'_> {
         self.pop_loop_control_info();
 
         self.iterator_close(for_of_loop.r#await());
+    }
+
+    /// Takes the dispose method of the value in `resource` and binds the value to the name.
+    fn compile_using_binding(
+        &mut self,
+        binding: &Binding,
+        resource: &DisposableResource,
+        r#await: bool,
+    ) {
+        let Binding::Identifier(ident) = binding else {
+            unreachable!("the parser refuses a pattern in a `using` declaration")
+        };
+        self.bytecode.emit_add_disposable_resource(
+            resource.value.variable(),
+            resource.method.variable(),
+            u32::from(r#await).into(),
+        );
+        let ident = ident.to_js_string(self.interner());
+        self.emit_binding(BindingOpcode::InitLexical, ident, &resource.value);
     }
 
     pub(crate) fn compile_while_loop(

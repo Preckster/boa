@@ -23,6 +23,7 @@ mod random_programs;
 mod spread;
 mod stack_height;
 mod to_string;
+mod using_in_for;
 
 use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};
 

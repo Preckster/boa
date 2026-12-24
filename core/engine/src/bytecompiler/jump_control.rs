@@ -242,6 +242,8 @@ pub(crate) struct JumpControlInfo {
     pub(crate) finally_throw: Option<(u32, u32)>,
     /// The register for the value of a `return` while the `finally` block runs.
     pub(crate) finally_return_value: Option<u32>,
+    /// Whether this is the disposal scope of a `using` and not a `try` of the script.
+    pub(crate) disposal: bool,
 }
 
 bitflags! {
@@ -281,6 +283,7 @@ impl JumpControlInfo {
             current_open_environments_count,
             finally_throw: None,
             finally_return_value: None,
+            disposal: false,
         }
     }
 
