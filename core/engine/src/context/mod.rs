@@ -595,8 +595,27 @@ impl Context {
 
     /// Replaces the currently active realm with `realm`, and returns the old realm.
     #[inline]
-    pub fn enter_realm(&mut self, realm: Realm) -> Realm {
-        std::mem::replace(&mut self.vm.frame_mut().realm, realm)
+    pub fn enter_realm(&mut self, mut realm: Realm) -> Realm {
+        self.swap_realm(&mut realm);
+        realm
+    }
+
+    /// The global object of the realm of the code that is running: that of the innermost call of code that was
+    /// compiled, not of a native function that it has called, and whatever realm has been entered since. HTML
+    /// asks for it to find the incumbent settings object.
+    ///
+    /// The host can hide the calls that are running now from a later question, as HTML's "prepare to run a
+    /// callback" does: `hidden` is how many there were ([`Context::stack_trace`] counts them) at that time.
+    /// `None` if there is no call above those.
+    #[must_use]
+    pub fn scripted_caller_global(&self, hidden: usize) -> Option<JsObject> {
+        // The first frame is the dummy frame, which `stack_trace` leaves out too.
+        if self.vm.frames.len() <= hidden.saturating_add(1) {
+            return None;
+        }
+        let frame = self.vm.frame();
+        let realm = frame.own_realm.as_ref().unwrap_or(&frame.realm);
+        Some(realm.global_object().clone())
     }
 
     /// Create a new Realm with the default global bindings.
@@ -720,7 +739,11 @@ impl Context {
 
     /// Swaps the currently active realm with `realm`.
     pub(crate) fn swap_realm(&mut self, realm: &mut Realm) {
-        std::mem::swap(&mut self.vm.frame_mut().realm, realm);
+        let frame = self.vm.frame_mut();
+        if frame.own_realm.is_none() && frame.realm != *realm {
+            frame.own_realm = Some(frame.realm.clone());
+        }
+        std::mem::swap(&mut frame.realm, realm);
     }
 
     /// Increment and get the parser identifier.
