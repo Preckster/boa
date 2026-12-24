@@ -878,8 +878,17 @@ fn a_direct_eval_needs_the_arguments_object_of_its_own_function_only() {
 #[test]
 fn an_arrow_function_ends_at_its_last_token() {
     for source in [
-        "a => 1", "a => 1.5", "a => 1n", "a => 'b'", "a => null", "a => true", "a => b",
-        "a => 1 + 2", "a => b + 'c'", "a => this", "a => `b`",
+        "a => 1",
+        "a => 1.5",
+        "a => 1n",
+        "a => 'b'",
+        "a => null",
+        "a => true",
+        "a => b",
+        "a => 1 + 2",
+        "a => b + 'c'",
+        "a => this",
+        "a => `b`",
     ] {
         let script = Parser::new(Source::from_bytes(&format!("{source}  ;")))
             .parse_script(&Scope::new_global(), &mut Interner::default())
@@ -905,6 +914,9 @@ fn a_reserved_name_is_the_first_of_two_errors() {
             .parse_script(&Scope::new_global(), &mut Interner::default())
             .expect_err("it is wrong")
             .to_string();
-        assert!(error.contains("strict reserved word"), "{source:?}: {error}");
+        assert!(
+            error.contains("strict reserved word"),
+            "{source:?}: {error}"
+        );
     }
 }
