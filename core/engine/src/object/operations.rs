@@ -437,6 +437,9 @@ impl JsObject {
         // NOTE(HalidOdat): For object's that are not callable we implement a special __call__ internal method
         //                  that throws on call.
 
+        // An error before a frame is pushed can leave what is pushed here, and a caller in Rust that
+        // handles the error has no handler that drops it.
+        let stack_height = context.vm.stack.height();
         context.vm.stack.push(this.clone()); // this
         context.vm.stack.push(self.clone()); // func
         let argument_count = args.len();
@@ -444,7 +447,11 @@ impl JsObject {
 
         // 3. Return ? F.[[Call]](V, argumentsList).
         let frame_index = context.vm.frames.len();
-        if self.__call__(argument_count).resolve(context)? {
+        if self
+            .__call__(argument_count)
+            .resolve(context)
+            .inspect_err(|_| context.vm.stack.truncate(stack_height))?
+        {
             return Ok(context.vm.stack.pop());
         }
 
@@ -486,6 +493,8 @@ impl JsObject {
         // 1. If newTarget is not present, set newTarget to F.
         let new_target = new_target.unwrap_or(self);
 
+        // As in `call`.
+        let stack_height = context.vm.stack.height();
         context.vm.stack.push(JsValue::undefined());
         context.vm.stack.push(self.clone()); // func
         let argument_count = args.len();
@@ -496,7 +505,11 @@ impl JsObject {
         // 3. Return ? F.[[Construct]](argumentsList, newTarget).
         let frame_index = context.vm.frames.len();
 
-        if self.__construct__(argument_count).resolve(context)? {
+        if self
+            .__construct__(argument_count)
+            .resolve(context)
+            .inspect_err(|_| context.vm.stack.truncate(stack_height))?
+        {
             let result = context.vm.stack.pop();
             return Ok(result
                 .as_object()
@@ -1027,8 +1040,7 @@ impl JsObject {
 
         // 5. Append PrivateElement { [[Key]]: P, [[Kind]]: field, [[Value]]: value } to O.[[PrivateElements]].
         self.borrow_mut()
-            .private_elements
-            .push((name.clone(), PrivateElement::Field(value)));
+            .append_private_element(name.clone(), PrivateElement::Field(value));
 
         // 5. Return unused.
         Ok(())

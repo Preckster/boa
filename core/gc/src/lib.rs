@@ -55,24 +55,31 @@ thread_local!(static BOA_GC: RefCell<BoaGc> = RefCell::new( BoaGc {
     weak_maps: Vec::default(),
 }));
 
+/// The first threshold, and the lowest one that the growth rule sets, in bytes.
+const FLOOR: usize = 16 << 20;
+/// The growth rule puts the threshold at this many times what a collection left alive ...
+const FACTOR: usize = 3;
+/// ... but no more than this many bytes above it.
+const MOST_GARBAGE: usize = 64 << 20;
+
+/// The growth rule: the threshold after a collection that left `alive` bytes. It is always above
+/// `alive`, and at most `max(FLOOR, alive + MOST_GARBAGE)`.
+fn next_threshold(alive: usize) -> usize {
+    alive
+        .saturating_mul(FACTOR)
+        .min(alive.saturating_add(MOST_GARBAGE))
+        .max(FLOOR)
+}
+
 #[derive(Debug, Clone, Copy)]
 struct GcConfig {
     /// The threshold at which the garbage collector will trigger a collection.
     threshold: usize,
-    /// The percentage of used space at which the garbage collector will trigger a collection.
-    used_space_percentage: usize,
 }
 
-// Setting the defaults to an arbitrary value currently.
-//
-// TODO: Add a configure later
 impl Default for GcConfig {
     fn default() -> Self {
-        Self {
-            // Start at 1MB, the nursary size for V8 is ~1-8MB and SM can be up to 16MB
-            threshold: 1_048_576,
-            used_space_percentage: 70,
-        }
+        Self { threshold: FLOOR }
     }
 }
 
@@ -80,6 +87,8 @@ impl Default for GcConfig {
 struct GcRuntimeData {
     collections: usize,
     bytes_allocated: usize,
+    /// What `external_memory::outside_total` said at the end of the last collection.
+    outside_at_collection: usize,
 }
 
 #[derive(Debug)]
@@ -191,17 +200,21 @@ impl Allocator {
     }
 
     fn manage_state(gc: &mut BoaGc) {
-        if gc.runtime.bytes_allocated > gc.config.threshold {
+        // What was allocated outside the heap since the last collection counts towards the next
+        // one, so that garbage which keeps much behind a small box is found in time. It is not
+        // part of the count of the heap: with the growth rule off, the threshold means what it
+        // meant before.
+        let outside =
+            external_memory::outside_total().wrapping_sub(gc.runtime.outside_at_collection);
+        if gc.runtime.bytes_allocated.saturating_add(outside) > gc.config.threshold
+            && (gc.runtime.bytes_allocated > gc.config.threshold || control::growth())
+        {
             Collector::collect(gc);
 
-            // Post collection check
-            // If the allocated bytes are still above the threshold, increase the threshold.
-            if gc.runtime.bytes_allocated
-                > gc.config.threshold / 100 * gc.config.used_space_percentage
-                && control::growth()
-            {
-                gc.config.threshold =
-                    gc.runtime.bytes_allocated / gc.config.used_space_percentage * 100;
+            // The next collection is some way off from what this one left, further or nearer
+            // than the last one was.
+            if control::growth() {
+                gc.config.threshold = next_threshold(gc.runtime.bytes_allocated);
             }
         }
     }
@@ -282,6 +295,7 @@ impl Collector {
         gc.weaks.shrink_to(gc.weaks.len() >> 2);
         gc.weak_maps.shrink_to(gc.weak_maps.len() >> 2);
         external_memory::count_after_collection(gc);
+        gc.runtime.outside_at_collection = external_memory::outside_total();
     }
 
     fn trace_non_roots(gc: &BoaGc) {
