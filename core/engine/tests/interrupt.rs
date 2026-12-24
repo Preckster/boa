@@ -118,6 +118,11 @@ fn regular_expressions() {
     stops("var a = 'a'.repeat(64) + 'b';", "/^(a|a)*$/.test(a)");
     stops("var a = 'a'.repeat(64) + 'b';", "/(?=^(a|a)*$)/.test(a)");
     stops("var a = 'a'.repeat(64) + 'b';", "/^(?!(a|a)*$)x/.test(a)");
+    // Exponential without a loop inside the pattern: only the backtracking counts steps.
+    stops(
+        "var a = 'a'.repeat(40);",
+        "new RegExp('^' + '(a|a)'.repeat(40) + 'b').test(a)",
+    );
     // A loop of empty matches never backtracks.
     stops("", "/(?:^){4000000000}/.test('')");
     stops(long, "long.replace(/(?:a|b)*c/g, '')");
@@ -212,12 +217,18 @@ fn built_ins_notice_by_themselves() {
     let setup = "var numbers = Array.from({ length: 5000 }, (_, i) => i);
         var sortable = numbers.slice();
         Object.defineProperty(sortable, 4999, { get: stop, set() {} });
-        var text = '[' + '1,'.repeat(5000) + '1]';";
+        var text = '[' + '1,'.repeat(5000) + '1]';
+        var armed = false;
+        var keys = Array.prototype.keys.call({ get length() { if (armed) stop(); return 5000 } });
+        for (let i = 0; i < 1023; i++) keys.next();";
     for script in [
         "numbers.indexOf(-1, { valueOf: stop })",
         "numbers.join({ toString: stop })",
         // The last element is read after the last check of the loop that reads them.
-        "sortable.sort()",
+        // `toSorted` and not `sort`, whose writing back would call the setter and notice there.
+        "sortable.toSorted()",
+        // The length is read after the check of the call to `next`; keys need no other call.
+        "armed = true; keys.next()",
         "new Int32Array(5000).indexOf(1, { valueOf: stop })",
         "JSON.parse({ toString() { stop(); return text } })",
         "'x'.repeat({ valueOf() { stop(); return 5000 } })",
