@@ -30,11 +30,42 @@ use boa_string::JsString;
 use crate::lexer::{identifier::Identifier, regex::RegExpFlags};
 use crate::source::is_high_surrogate;
 
+/// What the check found out about a script, in a form that another thread can make: the names of a
+/// [`FunctionTable`] are counted references of one thread.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Checked {
+    functions: Box<[CheckedFunction]>,
+    uses: Box<[u32]>,
+    /// The names, one after the other, and where each ends.
+    names: String,
+    ends: Box<[usize]>,
+}
+
+impl Checked {
+    /// The functions for the parser.
+    #[must_use]
+    pub fn into_table(self) -> FunctionTable {
+        let mut start = 0;
+        let names = self
+            .ends
+            .iter()
+            .map(|&end| JsString::from(&self.names[std::mem::replace(&mut start, end)..end]))
+            .collect();
+        FunctionTable::new(self.functions, self.uses, names)
+    }
+}
+
 /// Checks a script. Gives its functions, or `None` if the parser has to decide.
 ///
 /// Functions with a body of less than `least` bytes are left out of the table.
 #[must_use]
 pub fn functions(units: &[u16], strict: bool, least: u32) -> Option<FunctionTable> {
+    check(units, strict, least).map(Checked::into_table)
+}
+
+/// Like [`functions`], for a thread that is not the one of the parser.
+#[must_use]
+pub fn check(units: &[u16], strict: bool, least: u32) -> Option<Checked> {
     // The check knows only the grammar with annex B. Positions are 32 bits wide here.
     if !cfg!(feature = "annex-b") || units.len() > (u32::MAX / 4) as usize {
         return None;
@@ -1364,10 +1395,11 @@ impl<'a> Checker<'a> {
     }
 
     /// The functions for the parser, with places in UTF-16 code units.
-    fn table(&self, text: &str, ascii: bool, least: u32) -> FunctionTable {
+    fn table(&self, text: &str, ascii: bool, least: u32) -> Checked {
         // The names that functions take from outside, numbered in the order in which they come.
         let mut numbers = vec![NONE; self.names.len()];
-        let mut names = Vec::new();
+        let mut names = String::new();
+        let mut ends_of_names = Vec::new();
         let mut uses = Vec::new();
         let mut functions = Vec::with_capacity(self.records.len());
         // The places of the bodies in the order of the text, because each step goes on from the last one.
@@ -1402,9 +1434,10 @@ impl<'a> Checker<'a> {
             for id in &self.lists[from as usize..(from + count) as usize] {
                 let number = &mut numbers[*id as usize];
                 if *number == NONE {
-                    *number = names.len() as u32;
+                    *number = ends_of_names.len() as u32;
                     let name = self.name_text(&self.names[*id as usize]);
-                    names.push(JsString::from(&*String::from_utf8_lossy(name)));
+                    names.push_str(&String::from_utf8_lossy(name));
+                    ends_of_names.push(names.len());
                 }
                 uses.push(*number);
             }
@@ -1419,11 +1452,12 @@ impl<'a> Checker<'a> {
         while let Some((end, index)) = ends.pop() {
             functions[index].end = unit(end);
         }
-        FunctionTable::new(
-            functions.into_boxed_slice(),
-            uses.into_boxed_slice(),
-            names.into_boxed_slice(),
-        )
+        Checked {
+            functions: functions.into_boxed_slice(),
+            uses: uses.into_boxed_slice(),
+            names,
+            ends: ends_of_names.into_boxed_slice(),
+        }
     }
 
     // Scopes.

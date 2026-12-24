@@ -2,6 +2,7 @@
 
 use crate::{
     Context, JsNativeErrorKind, JsValue, Script, Source, bytecompiler::COMPILED, js_string,
+    script::CheckedText,
 };
 
 fn late_context() -> Context {
@@ -375,4 +376,81 @@ fn a_late_function_and_a_script_that_is_parsed_and_has_not_run() {
         }
     }
     assert!(wrong.is_empty(), "WRONG:\n{}", wrong.join("\n"));
+}
+
+/// Checks the text on another thread, then parses and runs it here.
+fn run_checked(text: &str, strict: bool, context: &mut Context) -> Result<String, String> {
+    let units: Vec<u16> = text.encode_utf16().collect();
+    let text = std::thread::spawn(move || CheckedText::new(units, strict))
+        .join()
+        .expect("the check does not panic");
+    Script::parse_checked(text, None, None, context)
+        .and_then(|script| script.evaluate(context))
+        .map(|value| value.display().to_string())
+        .map_err(|error| error.to_string())
+}
+
+#[test]
+fn a_text_that_was_checked_on_another_thread_is_the_same_script() {
+    for (script, wanted) in [
+        (
+            "function f() { return 1; } function g() { return 2; } f()",
+            1,
+        ),
+        // Names from outside, one of them not ASCII and one that is in two functions.
+        (
+            "(function () { let a = 1, \u{e4}b = 2, c = 3; function f() { return a + \u{e4}b; } \
+             function g() { return a + c; } return f() * 10 + g(); })()",
+            2,
+        ),
+        // The text before the function is longer in UTF-8 than in UTF-16.
+        (
+            "'\u{4e00}\u{1f600}'; function f() { return '\u{4e00}'; } f()",
+            1,
+        ),
+        // Wrong scripts, and one that the check refuses.
+        ("function f() { return 1 1; }", 0),
+        ("function f() { let a; let a; }", 0),
+        ("var let = 1; let; function f() { return 1; } f()", 0),
+        ("function f() { missing; } f()", 1),
+    ] {
+        let mut context = late_context();
+        let plain = context
+            .eval(Source::from_bytes(script))
+            .map(|value| value.display().to_string())
+            .map_err(|error| error.to_string());
+        let before = COMPILED.get();
+        let checked = run_checked(script, false, &mut late_context());
+        assert_eq!(checked, plain, "{script}");
+        assert_eq!(COMPILED.get() - before, wanted, "{script}");
+    }
+}
+
+#[test]
+fn a_checked_text_without_late_functions_is_parsed_at_once() {
+    let mut context = Context::default();
+    context.set_late_functions(false);
+    let before = COMPILED.get();
+    let script = "function f() { return 1; } f()";
+    assert_eq!(run_checked(script, false, &mut context), Ok("1".into()));
+    assert_eq!(COMPILED.get(), before);
+}
+
+/// `with` is an error in strict code, and it has to come before the script runs.
+#[test]
+fn a_text_that_was_checked_for_other_code_is_checked_again() {
+    let script = "ran = 1; function f() { with ({}) {} }";
+    let mut context = late_context();
+    context.strict(true);
+    let error = run_checked(script, false, &mut context).unwrap_err();
+    assert!(error.starts_with("SyntaxError"), "{error}");
+
+    // Checked as strict code it is refused, which must not make the parser read all functions.
+    let before = COMPILED.get();
+    let script = "function f() { with ({ a: 1 }) { return a; } } f()";
+    assert_eq!(
+        run_checked(script, true, &mut late_context()),
+        Ok("1".into())
+    );
+    assert_eq!(COMPILED.get() - before, 1);
 }
