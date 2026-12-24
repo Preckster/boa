@@ -962,6 +962,57 @@ fn a_var_that_only_an_earlier_call_declared_does_not_hide_a_name() {
 }
 
 #[test]
+fn a_var_that_only_an_earlier_call_declared_does_not_hide_a_global_let_of_another_script() {
+    run_test_actions([
+        TestAction::run("let x = 'global'; let y = 'global'; const z = 'global'"),
+        // Read.
+        TestAction::assert_eq(
+            "var R = []; function f() { R.push(eval('x')); eval('var x') } f(); f(); R.join()",
+            js_str!("global,global"),
+        ),
+        // Written.
+        TestAction::assert_eq(
+            "function g(s) { eval(s); return eval('y = y + 1') } g('var y = 1'); g(''); y",
+            js_str!("global1"),
+        ),
+        // A `const` is not written.
+        TestAction::assert_eq(
+            "function h(s) { eval(s); try { eval('z = 1') } catch (e) { return e.name } return 'written' }
+            [h('var z = 0'), h(''), z].join()",
+            js_str!("written,TypeError,global"),
+        ),
+    ]);
+}
+
+#[test]
+fn what_else_was_made_before_an_eval_sees_its_var() {
+    each_gives(&[
+        // A constructor, and the initializer of a class field.
+        (
+            "var x = 1; var r = (function (s) {
+                var h; { let q = 0; (() => q); h = function () { this.v = q + x }; }
+                eval(s); return new h().v;
+            })('var x = 5'); [r, x].join()",
+            "5,1",
+        ),
+        (
+            "var x = 1; var r = (function (s) {
+                var C; { let q = 0; (() => q); C = class { v = q + x }; }
+                eval(s); return new C().v;
+            })('var x = 5'); [r, x].join()",
+            "5,1",
+        ),
+        // Inside a `with`.
+        (
+            "var R = [], o = {};
+            with (o) { { let a = 1; var g = function () { R.push(eval('a')); eval('var a') } } }
+            g(); g(); R.join()",
+            "1,1",
+        ),
+    ]);
+}
+
+#[test]
 fn a_call_after_an_eval_var_takes_the_with_object_as_this() {
     each_gives(&[(
         "var o = { c: function () { return this === o ? 'o' : 'other' } };
@@ -1178,4 +1229,77 @@ fn an_earlier_call_reads_its_parameter_past_a_later_evals_variable() {
         "var f = function (s, p = 1, c = 7) { eval(s); return () => c }; var a = f(''); f('var c = 2'); a()",
         "7",
     )]);
+}
+
+/// The lists of declared names have a set beside them from the 17th name on. The same rules hold for
+/// short and long ones: a name that is declared twice is one variable, a function wins over a `var`, a
+/// parameter keeps its value, and a function in a block does not become a `var` over a `let`.
+#[test]
+fn many_declared_names_follow_the_rules_of_few() {
+    for count in [0, 1, 14, 15, 16, 17, 18, 40, 300] {
+        let filler = |kind: &str| -> String {
+            (0..count)
+                .map(|i| format!("{kind}{i}"))
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let vars = if count == 0 {
+            String::new()
+        } else {
+            format!("var {};", filler("v"))
+        };
+        let lets = if count == 0 {
+            String::new()
+        } else {
+            format!("let {};", filler("l"))
+        };
+        let functions = (0..count)
+            .map(|i| format!("function f{i}() {{ return {i} }}"))
+            .collect::<Vec<_>>()
+            .concat();
+        let parameters = (0..count)
+            .map(|i| format!("p{i}, "))
+            .collect::<Vec<_>>()
+            .concat();
+        let last = count.max(1) - 1;
+        let body = format!(
+            "{vars} {functions} {lets}
+             var twice = 1; var twice;
+             function g() {{ return 'first' }} var g; function g() {{ return 'last' }}
+             let own = 'let';
+             {{ function own() {{}} }}
+             {{ function block() {{ return 'block' }} }}
+             var kept;
+             var all = [twice, g(), own, block(), typeof v{last}, typeof f{last}, typeof kept];"
+        );
+        let v = "undefined";
+        let f = if count == 0 { "undefined" } else { "function" };
+        let expected = |kept: &str| format!("1,last,let,block,{v},{f},{kept}");
+
+        let function = format!("(function ({parameters}kept) {{ {body} return String(all) }})");
+        let undefined: String = (0..count).map(|_| "0, ").collect();
+        let with_expressions =
+            format!("(function ({parameters}kept, more = 1) {{ {body} return String(all) }})");
+        // `eval` is indirect: a script of its own, or a direct one in a function.
+        let script = format!("{body} String(all)");
+        assert_each_gives(&[
+            (
+                format!("{function}({undefined}'x')").as_str(),
+                expected("string").as_str(),
+            ),
+            (
+                format!("{with_expressions}({undefined}'x')").as_str(),
+                expected("string").as_str(),
+            ),
+            (script.as_str(), expected("undefined").as_str()),
+            (
+                format!("(function () {{ return eval({script:?}) }})()").as_str(),
+                expected("undefined").as_str(),
+            ),
+        ]);
+        run_test_actions([
+            TestAction::run(body),
+            TestAction::assert(format!("String(all) === {:?}", expected("undefined"))),
+        ]);
+    }
 }
