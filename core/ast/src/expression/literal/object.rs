@@ -121,7 +121,7 @@ impl ObjectLiteral {
             for (i, property) in self.properties.iter().enumerate() {
                 match property {
                     PropertyDefinition::IdentifierReference(ident)
-                        if strict && *ident == Sym::EVAL =>
+                        if strict && (*ident == Sym::EVAL || *ident == Sym::ARGUMENTS) =>
                     {
                         return None;
                     }
@@ -137,6 +137,12 @@ impl ObjectLiteral {
                         });
                     }
                     PropertyDefinition::Property(name, expr) => {
+                        if strict
+                            && matches!(expr.in_pattern(strict, assignment), Expression::Identifier(ident)
+                                if *ident == Sym::EVAL || *ident == Sym::ARGUMENTS)
+                        {
+                            return None;
+                        }
                         match (name, expr.in_pattern(strict, assignment)) {
                             (PropertyName::Literal(name), Expression::Identifier(ident))
                                 if name.sym() == ident.sym() =>
@@ -244,6 +250,12 @@ impl ObjectLiteral {
                     }
                     PropertyDefinition::SpreadObject(spread) => {
                         match spread.in_pattern(strict, assignment) {
+                            Expression::Identifier(ident)
+                                if strict
+                                    && (*ident == Sym::EVAL || *ident == Sym::ARGUMENTS) =>
+                            {
+                                return None;
+                            }
                             Expression::Identifier(ident) => {
                                 bindings.push(ObjectPatternElement::RestProperty { ident: *ident });
                             }

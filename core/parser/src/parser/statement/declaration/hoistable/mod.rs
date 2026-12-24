@@ -210,21 +210,14 @@ fn parse_callable_declaration<R: ReadChar, C: CallableDeclaration>(
 
     // Early Error: If BindingIdentifier is present and the source code matching BindingIdentifier is strict mode code,
     // it is a Syntax Error if the StringValue of BindingIdentifier is "eval" or "arguments".
-    if (cursor.strict() || body.strict()) && [Sym::EVAL, Sym::ARGUMENTS].contains(&name.sym()) {
+    if (cursor.strict() || body.strict()) && crate::parser::is_reserved_in_strict(name.sym()) {
         return Err(Error::lex(LexError::Syntax(
             "unexpected identifier 'eval' or 'arguments' in strict mode".into(),
             name_span.start(),
         )));
     }
 
-    // Early Error for BindingIdentifier, because the strictness of the functions body is also
-    // relevant for the function parameters.
-    if body.strict() && contains(&params, ContainsSymbol::EvalOrArguments) {
-        return Err(Error::lex(LexError::Syntax(
-            "unexpected identifier 'eval' or 'arguments' in strict mode".into(),
-            params_start_position,
-        )));
-    }
+    refuse_names_reserved_in_strict(&bound_names(&params), body.strict(), params_start_position)?;
 
     // It is a Syntax Error if any element of the BoundNames of FormalParameters
     // also occurs in the LexicallyDeclaredNames of FunctionBody.

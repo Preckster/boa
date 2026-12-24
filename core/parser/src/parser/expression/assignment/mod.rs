@@ -268,6 +268,12 @@ impl AssignmentExpression {
                     )));
                 }
 
+                refuse_names_reserved_in_strict(
+                    &bound_names(&parameters),
+                    body.strict(),
+                    position,
+                )?;
+
                 // It is a Syntax Error if any element of the BoundNames of ArrowParameters
                 // also occurs in the LexicallyDeclaredNames of ConciseBody.
                 // https://tc39.es/ecma262/#sec-arrow-function-definitions-static-semantics-early-errors

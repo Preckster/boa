@@ -81,7 +81,7 @@ impl<R> Tokenizer<R> for StringLiteral {
             cursor,
             start_pos.position(),
             self.terminator,
-            cursor.strict(),
+            cursor.strict_literals(),
             &mut lit,
         )?;
         let sym = interner.get_or_intern(&lit[..]);

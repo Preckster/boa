@@ -153,14 +153,7 @@ where
             )));
         }
 
-        // Catch early error for BindingIdentifier, because strictness of the functions body is also
-        // relevant for the function parameters.
-        if body.strict() && contains(&params, ContainsSymbol::EvalOrArguments) {
-            return Err(Error::lex(LexError::Syntax(
-                "unexpected identifier 'eval' or 'arguments' in strict mode".into(),
-                params_start_position,
-            )));
-        }
+        refuse_names_reserved_in_strict(&bound_names(&params), body.strict(), params_start_position)?;
 
         // It is a Syntax Error if any element of the BoundNames of FormalParameters
         // also occurs in the LexicallyDeclaredNames of FunctionBody.

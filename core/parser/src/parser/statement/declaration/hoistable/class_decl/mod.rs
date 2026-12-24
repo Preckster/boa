@@ -158,6 +158,19 @@ where
     );
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let outer = cursor.keep_strict_around();
+        let parsed = self.parse_in_class(cursor, interner);
+        cursor.set_strict_around(outer);
+        parsed
+    }
+}
+
+impl ClassTail {
+    fn parse_in_class<R: ReadChar>(
+        self,
+        cursor: &mut Cursor<R>,
+        interner: &mut Interner,
+    ) -> ParseResult<<Self as TokenParser<R>>::Output> {
         let token = cursor.peek(0, interner).or_abrupt()?;
         let super_ref = match token.kind() {
             TokenKind::Keyword((Keyword::Extends, true)) => {
@@ -1376,7 +1389,16 @@ fn field_value<R: ReadChar>(
 ) -> ParseResult<Expression> {
     let value = AssignmentExpression::new(true, false, false);
     if is_static {
-        value.parse(cursor, interner)
+        let position = cursor.peek(0, interner).or_abrupt()?.span().start();
+        let await_names = cursor.await_names();
+        let parsed = value.parse(cursor, interner)?;
+        if cursor.await_names() != await_names {
+            return Err(Error::general(
+                "`await` cannot be a name in the initializer of a static field",
+                position,
+            ));
+        }
+        Ok(parsed)
     } else {
         cursor.with_own_await(|cursor| value.parse(cursor, interner))
     }
