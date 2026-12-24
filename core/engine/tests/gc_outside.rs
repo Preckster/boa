@@ -171,16 +171,15 @@ fn big_integers_are_reported() {
     );
 }
 
+/// The texts that `text` makes of the numbers below `count`, one after the other.
+fn numbered(count: u32, text: impl Fn(u32) -> String) -> String {
+    (0..count).map(text).collect()
+}
+
 /// 1,000 bindings that a closure keeps, declared where `open` and `close` put them.
 fn bindings(kind: &str, open: &str, close: &str) -> String {
-    let declarations: String = (0..1000)
-        .map(|i| format!("{kind} a{i}; "))
-        .collect::<Vec<_>>()
-        .concat();
-    let reads: String = (0..1000)
-        .map(|i| format!("a{i}, "))
-        .collect::<Vec<_>>()
-        .concat();
+    let declarations = numbered(1000, |i| format!("{kind} a{i}; "));
+    let reads = numbered(1000, |i| format!("a{i}, "));
     format!(
         "function f() {{ {open} {declarations} return () => [{reads}]; {close} }} \
          for (let i = 0; i < 10000; i++) {{ f(); }}"
@@ -201,7 +200,7 @@ fn bindings_of_block_environments_are_reported() {
 /// The memory of environments that nothing keeps is used again, and is not reported each time.
 #[test]
 fn bindings_in_memory_that_is_used_again_are_not_reported() {
-    let names = |letter: char| -> String { (0..30).map(|i| format!("{letter}{i}, ")).collect() };
+    let names = |letter: char| numbered(30, |i| format!("{letter}{i}, "));
     let (a, b) = (names('a'), names('b'));
     // The closures are never made, but the variables need environments for them. An object now and then
     // lets the collector look at its count.
@@ -214,10 +213,7 @@ fn bindings_in_memory_that_is_used_again_are_not_reported() {
 
 #[test]
 fn private_elements_are_reported() {
-    let fields: String = (0..200)
-        .map(|i| format!("#a{i}; "))
-        .collect::<Vec<_>>()
-        .concat();
+    let fields = numbered(200, |i| format!("#a{i}; "));
     assert_collected(&format!(
         "class C {{ {fields} }} for (let i = 0; i < 5000; i++) {{ new C(); }}"
     ));
