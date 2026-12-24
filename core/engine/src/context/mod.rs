@@ -542,7 +542,7 @@ impl Context {
     }
 
     /// Sets whether the functions of the scripts that are parsed from now on are only checked, and
-    /// parsed and compiled when they are first called. It is off by default.
+    /// parsed and compiled when they are first called. It is on by default.
     ///
     /// What a script does is the same with and without it, and errors of the syntax come before the
     /// script runs in both cases, with two exceptions:
@@ -1464,7 +1464,7 @@ impl ContextBuilder {
             job_executor,
             module_loader,
             optimizer_options: OptimizerOptions::OPTIMIZE_ALL,
-            late_functions: false,
+            late_functions: true,
             fallback_script_or_module: None,
             root_shape,
             parser_identifier: 0,

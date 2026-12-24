@@ -2906,6 +2906,11 @@ impl<'a> Checker<'a> {
         if e & (INIT | ARROW) != 0 {
             return None;
         }
+        // `new eval(x)` is no direct `eval`, but the tree holds it as a call of `eval`, and the
+        // analysis of the scopes takes it for one.
+        if e & EVAL != 0 {
+            self.direct_eval();
+        }
         loop {
             match self.t.tok {
                 Tok::Dot | Tok::BracketOpen => {
