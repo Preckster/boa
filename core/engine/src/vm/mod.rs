@@ -71,6 +71,10 @@ pub struct Vm {
 
     pub(crate) return_value: JsValue,
 
+    /// How the run ends, set by the handler that ends it. Not in the result of every handler: that would be a
+    /// place in memory which each of them has to write and the loop to read.
+    completion: Option<CompletionRecord>,
+
     /// When an error is thrown, the pending exception is set.
     ///
     /// If we throw an empty exception ([`None`]), this means that `return()` was called on a generator,
@@ -140,6 +144,16 @@ impl Stack {
     /// Set a register value by index, relative to the given frame's `rp`.
     pub(crate) fn set_register(&mut self, frame: &CallFrame, index: usize, value: JsValue) {
         self.stack[frame.rp as usize + index] = value;
+    }
+
+    /// The number of values on the stack.
+    pub(crate) fn height(&self) -> usize {
+        self.stack.len()
+    }
+
+    /// Drops the values above the given height.
+    pub(crate) fn truncate(&mut self, height: usize) {
+        self.stack.truncate(height);
     }
 
     /// Truncate the stack to the given frame.
@@ -415,6 +429,7 @@ impl Vm {
             frames,
             stack: Stack::new(1024),
             return_value: JsValue::undefined(),
+            completion: None,
             pending_exception: None,
             runtime_limits: RuntimeLimits::default(),
             native_active_function: None,
@@ -440,7 +455,7 @@ impl Vm {
         // guaranteed to be within the register bounds for well-formed bytecode. The
         // debug_assert above catches any compiler bugs during development.
         unsafe {
-            *self.stack.stack.get_unchecked_mut(rp + index) = value;
+            std::mem::replace(self.stack.stack.get_unchecked_mut(rp + index), value).drop_here();
         }
     }
 
@@ -650,6 +665,10 @@ impl Vm {
 
         let catch_address = handler.handler();
         let environment_sp = frame.env_fp + handler.environment_count;
+        // No handler returns into an expression, so nothing above the registers is used again: the
+        // values of a call that was not made are dropped. A `try` statement begins with none. The
+        // handler of an array pattern can begin inside of a call, but it always throws on.
+        let stack_height = frame.rp + frame.code_block().register_count;
 
         // Go to handler location.
         frame.pc = u32::from(catch_address);
@@ -657,6 +676,7 @@ impl Vm {
         self.frame_mut()
             .environments
             .truncate(environment_sp as usize);
+        self.stack.truncate(stack_height as usize);
 
         true
     }
@@ -719,13 +739,9 @@ impl Context {
         );
     }
 
-    fn trace_execute_instruction<F>(
-        &mut self,
-        f: F,
-        opcode: Opcode,
-    ) -> ControlFlow<CompletionRecord>
+    fn trace_execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         if self.vm.current_frame != Some(self.vm.frame()) {
             println!();
@@ -766,22 +782,37 @@ impl Context {
 }
 
 impl Context {
-    fn execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<CompletionRecord>
+    fn execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         f(self, opcode)
     }
 
-    fn execute_one<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<CompletionRecord>
+    /// Ends the run with this. The loop takes it out again at once.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn end_run(&mut self, completion: CompletionRecord) -> ControlFlow<()> {
+        self.vm.completion = Some(completion);
+        ControlFlow::Break(())
+    }
+
+    fn take_completion(&mut self) -> CompletionRecord {
+        self.vm
+            .completion
+            .take()
+            .expect("a handler that ends the run says how")
+    }
+
+    fn execute_one<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         #[cfg(feature = "fuzz")]
         {
             use crate::error::EngineError;
             if self.instructions_remaining == 0 {
-                return ControlFlow::Break(CompletionRecord::Throw(
+                return self.end_run(CompletionRecord::Throw(
                     EngineError::NoInstructionsRemain.into(),
                 ));
             }
@@ -923,9 +954,8 @@ impl Context {
             let pc = self.vm.frame().pc;
             let exit_early = self.vm.frame().exit_early();
 
+            // This also drops the values of the frames that the exception passed through.
             if self.vm.handle_exception_at(pc) {
-                // The frames that the exception passed through are gone, and so are their values.
-                self.vm.stack.truncate_to_frame(&frame);
                 return ControlFlow::Continue(());
             }
 
@@ -974,7 +1004,7 @@ impl Context {
                 opcode,
             ) {
                 ControlFlow::Continue(()) => {}
-                ControlFlow::Break(value) => return value,
+                ControlFlow::Break(()) => return self.take_completion(),
             }
 
             if runtime_budget == 0 {
@@ -1007,7 +1037,7 @@ impl Context {
                 opcode,
             ) {
                 ControlFlow::Continue(()) => {}
-                ControlFlow::Break(value) => return value,
+                ControlFlow::Break(()) => return self.take_completion(),
             }
         }
 

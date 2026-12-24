@@ -319,6 +319,54 @@ fn placed_using(r: &mut Rng, d: &str) -> String {
     format!("try {{ eval('{code}'); }} catch (e) {{ L.push(e.name); }}")
 }
 
+/// Parameter lists with expressions: the function then keeps its `var`s apart from its parameters.
+const PARAMETER_EXPRESSIONS: &[&str] = &[
+    "a = 1",
+    "a, b = () => a",
+    "b, a = () => typeof b",
+    "{a} = {a: 1}",
+    "[a, b = () => typeof v3] = []",
+    "a = eval('var caf\u{e9} = 5'), b = () => typeof caf\u{e9}",
+    "a, b = eval('var v3')",
+    "caf\u{e9} = 1, a = () => typeof caf\u{e9}",
+    "a = () => typeof arguments",
+    "arguments = 1",
+];
+
+/// A function with parameter expressions: a function in a block, a `var` of an `eval`, and a
+/// computed name of a class method that only an `eval` reads.
+#[allow(clippy::many_single_char_names)]
+fn with_parameter_expressions(
+    r: &mut Rng,
+    strict: bool,
+    d: &str,
+    q: &str,
+    n: &str,
+    k: usize,
+    code: &str,
+) -> String {
+    let (mut params, form) = (r.pick(PARAMETER_EXPRESSIONS), r.below(5));
+    // Strict code cannot bind `arguments`: the script would not parse.
+    if strict && params == "arguments = 1" {
+        params = "a = 1";
+    }
+    let body = format!(
+        "G(); try {{ L.push(typeof {n}); }} catch (e) {{ L.push(e.name); }} {code} {{ function {d}() {{ return {k}; }} }} \
+         try {{ eval('var {q}'); L.push(typeof {q}); }} catch (e) {{ L.push(e.name); }} \
+         try {{ eval('var {q} = {k}'); F.push(() => {n}); }} catch (e) {{ L.push(e.name); }} \
+         try {{ L.push(typeof (class {{ static [eval('typeof arguments')]() {{}} }}).object); }} catch (e) {{ L.push(e.name); }} \
+         try {{ L.push(typeof {n}); }} catch (e) {{ L.push(e.name); }}"
+    );
+    let call = match form {
+        0 => format!("(function ({params}) {{ {body} }})()"),
+        1 => format!("(({params}) => {{ {body} }})()"),
+        2 => format!("(function* ({params}) {{ {body} }})().next()"),
+        3 => format!("({{ m({params}) {{ {body} }} }}).m()"),
+        _ => format!("(function {d}({params}) {{ {body} }})({k})"),
+    };
+    format!("try {{ {call}; }} catch (e) {{ L.push(e.name); }} L.push(typeof {n});")
+}
+
 #[allow(clippy::many_single_char_names, clippy::too_many_lines)]
 fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
     let k = r.below(100);
@@ -342,7 +390,7 @@ fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
         s
     };
     let inner = |r: &mut Rng| code(r, strict);
-    let kind = match r.below(34) {
+    let kind = match r.below(35) {
         // Neither `with` nor `delete` of a name parses in strict code.
         18 | 24 if strict => 8,
         kind => kind,
@@ -445,6 +493,10 @@ fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
             code(r, true)
         ),
         32 => placed_using(r, d),
+        33 => {
+            let code = code(r, strict);
+            with_parameter_expressions(r, strict, d, &d.cow_replace("\\", "\\\\"), n, k, &code)
+        }
         _ => format!(
             "try {{ (class {d} {{ static x = {n}; static m() {{ {} }} }}).m(); }} catch (e) {{ L.push(e.name); }}",
             code(r, true)

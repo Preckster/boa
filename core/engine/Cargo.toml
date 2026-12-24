@@ -227,3 +227,8 @@ workspace = true
 
 [package.metadata.docs.rs]
 all-features = true
+
+[[test]]
+name = "stack_is_known"
+# Without the harness, which would run the test on a thread of its own: the main thread is asked too.
+harness = false

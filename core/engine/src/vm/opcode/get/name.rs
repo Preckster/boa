@@ -19,6 +19,13 @@ impl GetName {
         (value, index): (RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
+        if let Some((env, binding)) = context.unchanged_binding(index.into())
+            && let Some(result) = env.get(binding)
+        {
+            context.vm.set_register(value.into(), result);
+            return Ok(());
+        }
+
         let mut binding_locator =
             context.vm.frame().code_block.bindings[usize::from(index)].clone();
         // The compiler found this name: the others are read by `GetNameGlobal`.

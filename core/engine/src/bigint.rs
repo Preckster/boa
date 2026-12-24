@@ -18,6 +18,21 @@ pub type RawBigInt = num_bigint::BigInt;
 #[cfg(feature = "deser")]
 use serde::{Deserialize, Serialize};
 
+/// Shares a new big integer, and tells the collector about its digits (topic `gc-growth`).
+#[inline]
+fn counted(value: RawBigInt) -> Rc<RawBigInt> {
+    report(&value);
+    Rc::new(value)
+}
+
+/// What a shared big integer keeps outside the collector's heap: itself, the two counts of the
+/// `Rc`, and its digits.
+#[inline]
+fn report(value: &RawBigInt) {
+    let digits = usize::try_from(value.bits() / 8).unwrap_or(usize::MAX / 2);
+    boa_gc::external_memory::allocated(size_of::<RawBigInt>() + 2 * size_of::<usize>() + digits);
+}
+
 /// JavaScript bigint primitive rust type.
 #[allow(
     clippy::unsafe_derive_deserialize,
@@ -43,7 +58,7 @@ impl JsBigInt {
     #[must_use]
     pub fn zero() -> Self {
         Self {
-            inner: Rc::new(RawBigInt::zero()),
+            inner: counted(RawBigInt::zero()),
         }
     }
 
@@ -59,7 +74,7 @@ impl JsBigInt {
     #[must_use]
     pub fn one() -> Self {
         Self {
-            inner: Rc::new(RawBigInt::one()),
+            inner: counted(RawBigInt::one()),
         }
     }
 
@@ -100,7 +115,7 @@ impl JsBigInt {
     #[must_use]
     pub fn from_string_radix(buf: &str, radix: u32) -> Option<Self> {
         Some(Self {
-            inner: Rc::new(RawBigInt::parse_bytes(buf.as_bytes(), radix)?),
+            inner: counted(RawBigInt::parse_bytes(buf.as_bytes(), radix)?),
         })
     }
 
@@ -396,7 +411,7 @@ impl From<RawBigInt> for JsBigInt {
     #[inline]
     fn from(value: RawBigInt) -> Self {
         Self {
-            inner: Rc::new(value),
+            inner: counted(value),
         }
     }
 }
@@ -404,6 +419,7 @@ impl From<RawBigInt> for JsBigInt {
 impl From<Box<RawBigInt>> for JsBigInt {
     #[inline]
     fn from(value: Box<RawBigInt>) -> Self {
+        report(&value);
         Self {
             inner: value.into(),
         }
@@ -414,7 +430,7 @@ impl From<i8> for JsBigInt {
     #[inline]
     fn from(value: i8) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -423,7 +439,7 @@ impl From<u8> for JsBigInt {
     #[inline]
     fn from(value: u8) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -432,7 +448,7 @@ impl From<i16> for JsBigInt {
     #[inline]
     fn from(value: i16) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -441,7 +457,7 @@ impl From<u16> for JsBigInt {
     #[inline]
     fn from(value: u16) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -450,7 +466,7 @@ impl From<i32> for JsBigInt {
     #[inline]
     fn from(value: i32) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -459,7 +475,7 @@ impl From<u32> for JsBigInt {
     #[inline]
     fn from(value: u32) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -468,7 +484,7 @@ impl From<i64> for JsBigInt {
     #[inline]
     fn from(value: i64) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -477,7 +493,7 @@ impl From<u64> for JsBigInt {
     #[inline]
     fn from(value: u64) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -486,7 +502,7 @@ impl From<i128> for JsBigInt {
     #[inline]
     fn from(value: i128) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -495,7 +511,7 @@ impl From<u128> for JsBigInt {
     #[inline]
     fn from(value: u128) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -504,7 +520,7 @@ impl From<isize> for JsBigInt {
     #[inline]
     fn from(value: isize) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }
@@ -513,7 +529,7 @@ impl From<usize> for JsBigInt {
     #[inline]
     fn from(value: usize) -> Self {
         Self {
-            inner: Rc::new(RawBigInt::from(value)),
+            inner: counted(RawBigInt::from(value)),
         }
     }
 }

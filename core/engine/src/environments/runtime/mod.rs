@@ -350,6 +350,31 @@ impl EnvironmentStack {
         ));
     }
 
+    /// Push the environment of the `var`s of a function with parameter expressions and a direct
+    /// `eval`. To the text of the `eval` it is what a function environment is elsewhere: new `var`s
+    /// go there. It has no `this` of its own.
+    ///
+    /// # Panics
+    ///
+    /// Panics if there is no function environment around it.
+    pub(crate) fn push_parameter_var(&mut self, scope: Scope, global: &Gc<DeclarativeEnvironment>) {
+        let (function, _) = self
+            .outer_function_environment()
+            .expect("parameter expressions belong to a function");
+        let function_object = function
+            .kind()
+            .as_function()
+            .expect("must be a function environment")
+            .slots()
+            .function_object()
+            .clone();
+        self.push_function(
+            scope,
+            FunctionSlots::new(ThisBindingStatus::Lexical, function_object, None),
+            global,
+        );
+    }
+
     /// Push a module environment on the environments stack.
     pub(crate) fn push_module(&mut self, scope: Scope) {
         let num_bindings = scope.num_bindings_non_local();
@@ -391,6 +416,19 @@ impl EnvironmentStack {
         } else {
             Some(global)
         }
+    }
+
+    /// Get the environment at the given index if it is where the compiler put it: no `with` and no variable
+    /// that an `eval` added can come before it, and none of its variables can be deleted.
+    #[inline]
+    fn get_unchanged(&self, index: usize) -> Option<&DeclarativeEnvironment> {
+        let innermost = self.last()?.as_declarative()?;
+        if innermost.with() || innermost.poisoned() {
+            return None;
+        }
+        self.get(index)?
+            .as_declarative()
+            .filter(|env| !env.poisoned())
     }
 
     /// Get the innermost environment for something that keeps it, or `None` if it is an object
@@ -624,6 +662,20 @@ impl Context {
         }
 
         Ok(())
+    }
+
+    /// The environment and the index in it of the binding at `index` in the running code block, if it is a
+    /// variable that is where the compiler put it. [`Context::find_runtime_binding`] would not change its
+    /// locator. This is nearly every variable, and does without a copy of the locator.
+    #[inline]
+    pub(crate) fn unchanged_binding(&self, index: usize) -> Option<(&DeclarativeEnvironment, u32)> {
+        let frame = self.vm.frame();
+        let locator = &frame.code_block.bindings[index];
+        let BindingLocatorScope::Stack(scope) = locator.scope() else {
+            return None;
+        };
+        let env = frame.environments.get_unchanged(scope as usize)?;
+        Some((env, locator.binding_index()))
     }
 
     /// Like [`Context::find_runtime_binding`], for the binding at `index` in the running code block. A
