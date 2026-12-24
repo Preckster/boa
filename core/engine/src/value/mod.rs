@@ -120,6 +120,21 @@ pub use boa_macros::js_value;
 pub struct JsValue(inner::InnerValue);
 
 impl JsValue {
+    /// Drops the value. The same as `drop`, but the case of an object is put into the caller: only for places
+    /// that are run very often.
+    #[inline(always)]
+    #[allow(clippy::inline_always)]
+    pub(crate) fn drop_here(self) {
+        #[cfg(not(feature = "jsvalue-enum"))]
+        {
+            let this = std::mem::ManuallyDrop::new(self);
+            // SAFETY: `this` is not used afterwards, and it is not dropped.
+            unsafe { std::ptr::read(&raw const this.0) }.drop_here();
+        }
+        #[cfg(feature = "jsvalue-enum")]
+        drop(self);
+    }
+
     /// Create a new [`JsValue`] from an inner value.
     #[inline]
     const fn from_inner(inner: inner::InnerValue) -> Self {

@@ -13,6 +13,7 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
+use boa_ast::stack::DeepTree;
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source, source::ReadChar};
 
@@ -46,7 +47,7 @@ impl std::fmt::Debug for Script {
 
 #[derive(Trace, Debug, Finalize)]
 enum ScriptPhase {
-    Ast(#[unsafe_ignore_trace] boa_ast::Script),
+    Ast(#[unsafe_ignore_trace] DeepTree<boa_ast::Script>),
     Codeblock(Gc<CodeBlock>),
 }
 
@@ -127,7 +128,7 @@ impl Script {
         Ok(Self {
             inner: Gc::new(Inner {
                 realm,
-                phase: GcRefCell::new(ScriptPhase::Ast(code)),
+                phase: GcRefCell::new(ScriptPhase::Ast(DeepTree::new(code))),
                 source_text,
                 loaded_modules: GcRefCell::default(),
                 host_defined: HostDefined::default(),
@@ -256,7 +257,7 @@ impl Script {
         context
             .global_declaration_instantiation(&codeblock)
             .inspect_err(|_| {
-                context.vm.pop_frame();
+                context.vm.discard_frame();
             })?;
 
         Ok(())

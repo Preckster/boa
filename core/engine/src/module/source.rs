@@ -17,6 +17,7 @@ use boa_ast::{
         lexically_scoped_declarations, var_scoped_declarations,
     },
     scope::BindingLocator,
+    stack::DeepTree,
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_interner::Interner;
@@ -58,12 +59,12 @@ use super::{
 enum ModuleStatus {
     Unlinked {
         #[unsafe_ignore_trace]
-        source: boa_ast::Module,
+        source: DeepTree<boa_ast::Module>,
         source_text: SourceText,
     },
     Linking {
         #[unsafe_ignore_trace]
-        source: boa_ast::Module,
+        source: DeepTree<boa_ast::Module>,
         source_text: SourceText,
         ancestor_index: usize,
     },
@@ -111,7 +112,7 @@ impl ModuleStatus {
         *self = f(std::mem::replace(
             self,
             ModuleStatus::Unlinked {
-                source: boa_ast::Module::default(),
+                source: DeepTree::default(),
                 source_text: SourceText::default(),
             },
         ));
@@ -469,7 +470,7 @@ impl SourceTextModule {
         // Most of this can be ignored, since `Status` takes care of the remaining state.
         Self {
             status: GcRefCell::new(ModuleStatus::Unlinked {
-                source,
+                source: DeepTree::new(source),
                 source_text,
             }),
             loaded_modules: GcRefCell::default(),
@@ -1924,6 +1925,7 @@ impl SourceTextModule {
             .vm
             .pop_frame()
             .js_expect("There should be a call frame")?;
+        context.vm.stack.truncate_to_frame(&frame);
 
         let env = frame
             .environments

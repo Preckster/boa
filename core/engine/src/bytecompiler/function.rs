@@ -6,6 +6,7 @@ use crate::{
     js_string,
     vm::{CodeBlock, CodeBlockFlags, source_info::SourcePath},
 };
+use boa_ast::stack::DeepTree;
 use boa_ast::{
     function::{FormalParameterList, FunctionBody},
     scope::{FunctionScopes, Scope},
@@ -115,6 +116,31 @@ impl FunctionCompiler {
     /// Compile a function statement list and it's parameters into bytecode.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn compile(
+        self,
+        parameters: &FormalParameterList,
+        body: &FunctionBody,
+        variable_environment: Scope,
+        lexical_environment: Scope,
+        scopes: &FunctionScopes,
+        contains_direct_eval: bool,
+        interner: &mut Interner,
+    ) -> Gc<CodeBlock> {
+        // A function in a function comes back here.
+        boa_ast::stack::with_room(|| {
+            self.compile_unchecked(
+                parameters,
+                body,
+                variable_environment,
+                lexical_environment,
+                scopes,
+                contains_direct_eval,
+                interner,
+            )
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn compile_unchecked(
         mut self,
         parameters: &FormalParameterList,
         body: &FunctionBody,
@@ -127,7 +153,7 @@ impl FunctionCompiler {
         let late = body.late().map(|late| {
             Box::new(LateFunction {
                 compiler: self.clone(),
-                parameters: parameters.clone(),
+                parameters: DeepTree::new(parameters.clone()),
                 body: late.clone(),
                 variable_scope: variable_environment.clone(),
                 lexical_scope: lexical_environment.clone(),

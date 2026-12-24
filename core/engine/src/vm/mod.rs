@@ -7,7 +7,7 @@
 use crate::{
     Context, JsError, JsExpect, JsNativeError, JsObject, JsResult, JsString, JsValue, Module,
     builtins::promise::{PromiseCapability, ResolvingFunctions},
-    environments::EnvironmentStack,
+    environments::{EnvironmentStack, SpareEnvironments},
     object::JsFunction,
     realm::Realm,
     script::Script,
@@ -69,7 +69,13 @@ pub struct Vm {
 
     pub(crate) stack: Stack,
 
+    pub(crate) spare_environments: SpareEnvironments,
+
     pub(crate) return_value: JsValue,
+
+    /// How the run ends, set by the handler that ends it. Not in the result of every handler: that would be a
+    /// place in memory which each of them has to write and the loop to read.
+    completion: Option<CompletionRecord>,
 
     /// When an error is thrown, the pending exception is set.
     ///
@@ -168,6 +174,11 @@ impl Stack {
     /// Get the `this` value of the given frame.
     pub(crate) fn get_this(&self, frame: &CallFrame) -> JsValue {
         self.stack[frame.this_index()].clone()
+    }
+
+    /// Borrow the `this` value of the given frame.
+    pub(crate) fn this_ref(&self, frame: &CallFrame) -> &JsValue {
+        &self.stack[frame.this_index()]
     }
 
     /// Set the `this` value of the given frame.
@@ -424,7 +435,9 @@ impl Vm {
         Self {
             frames,
             stack: Stack::new(1024),
+            spare_environments: SpareEnvironments::default(),
             return_value: JsValue::undefined(),
+            completion: None,
             pending_exception: None,
             runtime_limits: RuntimeLimits::default(),
             native_active_function: None,
@@ -450,7 +463,7 @@ impl Vm {
         // guaranteed to be within the register bounds for well-formed bytecode. The
         // debug_assert above catches any compiler bugs during development.
         unsafe {
-            *self.stack.stack.get_unchecked_mut(rp + index) = value;
+            std::mem::replace(self.stack.stack.get_unchecked_mut(rp + index), value).drop_here();
         }
     }
 
@@ -486,6 +499,13 @@ impl Vm {
         // guaranteed to be within the register bounds for well-formed bytecode. The
         // debug_assert above catches any compiler bugs during development.
         unsafe { std::mem::take(self.stack.stack.get_unchecked_mut(rp + index)) }
+    }
+
+    /// The current frame, and the memory for its next environment.
+    #[inline]
+    pub(crate) fn frame_and_spare(&mut self) -> (&mut CallFrame, &mut SpareEnvironments) {
+        let frame = self.frames.last_mut().expect("frame must exist");
+        (frame, &mut self.spare_environments)
     }
 
     /// Set the promise capability for the current frame.
@@ -607,10 +627,9 @@ impl Vm {
 
             let register_count = frame.code_block.register_count as usize;
             frame.rp = self.stack.stack.len() as u32;
-            self.stack.stack.resize(
-                self.stack.stack.len() + register_count,
-                JsValue::undefined(),
-            );
+            self.stack
+                .stack
+                .resize_with(self.stack.stack.len() + register_count, JsValue::undefined);
         }
 
         // Keep carrying the last active runnable in case the current callframe
@@ -646,6 +665,23 @@ impl Vm {
         }
         self.shadow_stack.pop();
         self.frames.pop()
+    }
+
+    /// Like [`Vm::pop_frame`] for a frame that nobody needs any more: it is dropped where it is.
+    fn drop_frame(&mut self) {
+        // Don't drop the dummy frame (index 0).
+        assert!(self.frames.len() > 1, "frame must exist");
+        self.shadow_stack.pop();
+        let (frame, spare) = self.frame_and_spare();
+        frame.environments.recycle(spare);
+        self.frames.truncate(self.frames.len() - 1);
+    }
+
+    /// Pops a frame that ends without a `return` or a `throw` of its code, and drops its values.
+    pub(crate) fn discard_frame(&mut self) {
+        if let Some(frame) = self.pop_frame() {
+            self.stack.truncate_to_frame(&frame);
+        }
     }
 
     /// Handles an exception thrown at position `pc`.
@@ -734,13 +770,9 @@ impl Context {
         );
     }
 
-    fn trace_execute_instruction<F>(
-        &mut self,
-        f: F,
-        opcode: Opcode,
-    ) -> ControlFlow<CompletionRecord>
+    fn trace_execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         if self.vm.current_frame != Some(self.vm.frame()) {
             println!();
@@ -781,22 +813,37 @@ impl Context {
 }
 
 impl Context {
-    fn execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<CompletionRecord>
+    fn execute_instruction<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         f(self, opcode)
     }
 
-    fn execute_one<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<CompletionRecord>
+    /// Ends the run with this. The loop takes it out again at once.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn end_run(&mut self, completion: CompletionRecord) -> ControlFlow<()> {
+        self.vm.completion = Some(completion);
+        ControlFlow::Break(())
+    }
+
+    fn take_completion(&mut self) -> CompletionRecord {
+        self.vm
+            .completion
+            .take()
+            .expect("a handler that ends the run says how")
+    }
+
+    fn execute_one<F>(&mut self, f: F, opcode: Opcode) -> ControlFlow<()>
     where
-        F: FnOnce(&mut Context, Opcode) -> ControlFlow<CompletionRecord>,
+        F: FnOnce(&mut Context, Opcode) -> ControlFlow<()>,
     {
         #[cfg(feature = "fuzz")]
         {
             use crate::error::EngineError;
             if self.instructions_remaining == 0 {
-                return ControlFlow::Break(CompletionRecord::Throw(
+                return self.end_run(CompletionRecord::Throw(
                     EngineError::NoInstructionsRemain.into(),
                 ));
             }
@@ -833,6 +880,8 @@ impl Context {
             let mut env_fp = self.vm.frame().environments.len();
             loop {
                 if self.vm.frame().exit_early() {
+                    let current = self.vm.frames.last().expect("frame must exist");
+                    self.vm.stack.truncate_to_frame(current);
                     break;
                 }
 
@@ -886,7 +935,7 @@ impl Context {
         }
 
         self.vm.stack.push(result);
-        self.vm.pop_frame().expect("frame must exist");
+        self.vm.drop_frame();
         ControlFlow::Continue(())
     }
 
@@ -944,6 +993,10 @@ impl Context {
             }
 
             if exit_early {
+                // The caller in Rust pops this frame, but does not drop its values: they go here,
+                // as in the branch above the loop.
+                let current = self.vm.frames.last().expect("frame must exist");
+                self.vm.stack.truncate_to_frame(current);
                 return ControlFlow::Break(CompletionRecord::Throw(
                     self.vm
                         .pending_exception
@@ -988,7 +1041,7 @@ impl Context {
                 opcode,
             ) {
                 ControlFlow::Continue(()) => {}
-                ControlFlow::Break(value) => return value,
+                ControlFlow::Break(()) => return self.take_completion(),
             }
 
             if runtime_budget == 0 {
@@ -1021,7 +1074,7 @@ impl Context {
                 opcode,
             ) {
                 ControlFlow::Continue(()) => {}
-                ControlFlow::Break(value) => return value,
+                ControlFlow::Break(()) => return self.take_completion(),
             }
         }
 
