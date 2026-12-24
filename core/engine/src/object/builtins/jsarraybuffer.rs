@@ -120,6 +120,7 @@ impl JsArrayBuffer {
         // NOTE: We skip step 2. because we already have the block
         // that is passed to us as a function argument.
         let block = byte_block;
+        boa_gc::external_memory::allocated(block.capacity());
 
         // 3. Set obj.[[ArrayBufferData]] to block.
         // 4. Set obj.[[ArrayBufferByteLength]] to byteLength.

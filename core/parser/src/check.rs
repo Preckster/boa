@@ -322,9 +322,9 @@ struct Checker<'a> {
     functions: u32,
     /// Where an arrow function may start.
     arrow_at: usize,
-    // The names: an open table of numbers, and for each number its hash and its place in the text.
+    // The names: an open table of numbers, and for each number the name.
     table: Vec<u32>,
-    names: Vec<(u32, u32, u32)>,
+    names: Vec<Name>,
     escaped: Vec<Box<[u8]>>,
     /// For each name its last declaration.
     last: Vec<u32>,
@@ -389,7 +389,57 @@ fn is_letter(c: char, first: bool) -> bool {
 }
 
 fn is_part(byte: u8) -> bool {
-    byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$')
+    const PART: [bool; 256] = {
+        let mut part = [false; 256];
+        let mut byte = 0;
+        while byte < 128 {
+            part[byte] = (byte as u8).is_ascii_alphanumeric() || matches!(byte as u8, b'_' | b'$');
+            byte += 1;
+        }
+        part
+    };
+    PART[byte as usize]
+}
+
+/// A name, as it is known in the table.
+#[derive(Clone, Copy)]
+struct Name {
+    key: u64,
+    /// Where it is in the text, or its number among those with an escape.
+    start: u32,
+    /// How many bytes it has.
+    size: u32,
+    escaped: bool,
+    word: Word,
+}
+
+const FACTOR: u64 = 0x9E37_79B9_7F4A_7C15;
+
+/// A number for a name. Two names of the same size with at most 8 bytes are the same if their keys are.
+fn key(name: &[u8]) -> u64 {
+    let half = |bytes: &[u8; 4]| u64::from(u32::from_le_bytes(*bytes));
+    if let (Some(first), Some(last)) = (name.first_chunk::<8>(), name.last_chunk::<8>()) {
+        let mut key = u64::from_le_bytes(*first);
+        if name.len() == 8 {
+            return key;
+        }
+        for part in name[8..].as_chunks::<8>().0 {
+            key = key.wrapping_mul(FACTOR).rotate_left(29) ^ u64::from_le_bytes(*part);
+        }
+        key.wrapping_mul(FACTOR).rotate_left(29) ^ u64::from_le_bytes(*last)
+    } else if let (Some(first), Some(last)) = (name.first_chunk::<4>(), name.last_chunk::<4>()) {
+        half(first) | half(last) << 32
+    } else if let (Some(first), Some(last)) = (name.first(), name.last()) {
+        u64::from(*first) | u64::from(name[name.len() / 2]) << 8 | u64::from(*last) << 16
+    } else {
+        0
+    }
+}
+
+/// Where the search for a name starts in a table of `mask + 1` places.
+fn first_slot(key: u64, mask: usize) -> usize {
+    // Only the highest bits of the product depend on every byte of the name.
+    (key.wrapping_mul(FACTOR) >> mask.leading_zeros()) as usize
 }
 
 impl<'a> Checker<'a> {
@@ -661,35 +711,27 @@ impl<'a> Checker<'a> {
     fn name(&mut self, tok: Tok) {
         let start = self.t.start;
         let mut at = start;
-        let mut hash = 0x811C_9DC5_u32;
-        while let Some(&byte) = self.text.get(at) {
-            if !is_part(byte) {
-                if byte == b'\\' {
-                    return self.escaped_name(tok);
-                }
-                if byte < 0x80 {
-                    break;
-                }
-                let Some(c) = self.character(at) else {
-                    self.at = at;
-                    return self.bad();
-                };
-                if c.is_whitespace() || matches!(c, '\u{FEFF}' | '\u{2028}' | '\u{2029}') {
-                    break;
-                }
-                if !is_letter(c, at == start) {
-                    self.at = at;
-                    return self.bad();
-                }
-                // The last byte is hashed below.
-                for _ in 1..c.len_utf8() {
-                    hash = (hash ^ u32::from(self.byte(at))).wrapping_mul(0x0100_0193);
-                    at += 1;
-                }
+        loop {
+            while self.text.get(at).is_some_and(|&byte| is_part(byte)) {
+                at += 1;
             }
-            let byte = self.byte(at);
-            hash = (hash ^ u32::from(byte)).wrapping_mul(0x0100_0193);
-            at += 1;
+            match self.byte(at) {
+                b'\\' => return self.escaped_name(tok),
+                0..0x80 => break,
+                _ => {}
+            }
+            let Some(c) = self.character(at) else {
+                self.at = at;
+                return self.bad();
+            };
+            if c.is_whitespace() || matches!(c, '\u{FEFF}' | '\u{2028}' | '\u{2029}') {
+                break;
+            }
+            if !is_letter(c, at == start) {
+                self.at = at;
+                return self.bad();
+            }
+            at += c.len_utf8();
         }
         self.at = at;
         if at == start {
@@ -697,15 +739,16 @@ impl<'a> Checker<'a> {
         }
         self.t.end = at;
         self.t.tok = tok;
-        self.t.word = word(&self.text[start..at]);
-        self.t.id = self.intern(hash, start as u32, (at - start) as u32);
+        let key = key(&self.text[start..at]);
+        self.t.id = self.intern(key, start as u32, (at - start) as u32, false);
+        self.t.word = self.names[self.t.id as usize].word;
         if self.t.word == Word::Arguments {
             self.arguments = self.t.id;
         }
         self.many_steps();
     }
 
-    /// Whoever knows the hash can write names that all fall on one place of the table, and each is then
+    /// Whoever knows how the key is made can write names that all fall on one place of the table, and each is then
     /// held against all the others. No other script comes near this limit.
     fn few_steps(&self) -> R {
         (self.steps <= self.text.len() * 2 + 1000).then_some(())
@@ -718,27 +761,39 @@ impl<'a> Checker<'a> {
         }
     }
 
-    fn name_text(&self, (_, start, length): (u32, u32, u32)) -> &[u8] {
-        if length == NONE {
-            &self.escaped[start as usize]
+    fn name_text(&self, name: &Name) -> &[u8] {
+        if name.escaped {
+            &self.escaped[name.start as usize]
         } else {
-            &self.text[start as usize..(start + length) as usize]
+            &self.text[name.start as usize..(name.start + name.size) as usize]
         }
     }
 
-    fn intern(&mut self, hash: u32, start: u32, length: u32) -> u32 {
-        let new = (hash, start, length);
+    /// The number of a name.
+    fn intern(&mut self, key: u64, start: u32, size: u32, escaped: bool) -> u32 {
+        let mut new = Name {
+            key,
+            start,
+            size,
+            escaped,
+            word: Word::Plain,
+        };
         let mask = self.table.len() - 1;
-        let mut slot = (hash ^ (hash >> 15)) as usize & mask;
+        let mut slot = first_slot(key, mask);
         while self.table[slot] != NONE {
             let id = self.table[slot];
-            let known = self.names[id as usize];
-            if known.0 == hash && self.name_text(known) == self.name_text(new) {
+            let known = &self.names[id as usize];
+            if known.key == key
+                && known.size == size
+                && (size <= 8 || self.name_text(known) == self.name_text(&new))
+            {
                 return id;
             }
             slot = (slot + 1) & mask;
             self.steps += 1;
         }
+        // One with an escape is never a word of the grammar: `escaped_name` refuses those.
+        new.word = word(self.name_text(&new));
         let id = self.names.len() as u32;
         self.table[slot] = id;
         self.names.push(new);
@@ -748,8 +803,8 @@ impl<'a> Checker<'a> {
         if self.names.len() * 2 > self.table.len() {
             let mask = self.table.len() * 2 - 1;
             self.table = vec![NONE; mask + 1];
-            for (id, (hash, ..)) in self.names.iter().enumerate() {
-                let mut slot = (hash ^ (hash >> 15)) as usize & mask;
+            for (id, name) in self.names.iter().enumerate() {
+                let mut slot = first_slot(name.key, mask);
                 while self.table[slot] != NONE {
                     slot = (slot + 1) & mask;
                 }
@@ -790,12 +845,9 @@ impl<'a> Checker<'a> {
         self.t.end = at;
         self.t.tok = tok;
         self.t.word = Word::Plain;
-        let mut hash = 0x811C_9DC5_u32;
-        for byte in &plain {
-            hash = (hash ^ u32::from(*byte)).wrapping_mul(0x0100_0193);
-        }
+        let (key, size) = (key(&plain), plain.len() as u32);
         self.escaped.push(plain.into());
-        self.t.id = self.intern(hash, self.escaped.len() as u32 - 1, NONE);
+        self.t.id = self.intern(key, self.escaped.len() as u32 - 1, size, true);
         self.many_steps();
     }
 
@@ -1346,7 +1398,7 @@ impl<'a> Checker<'a> {
                 let number = &mut numbers[*id as usize];
                 if *number == NONE {
                     *number = names.len() as u32;
-                    let name = self.name_text(self.names[*id as usize]);
+                    let name = self.name_text(&self.names[*id as usize]);
                     names.push(JsString::from(&*String::from_utf8_lossy(name)));
                 }
                 uses.push(*number);
@@ -2390,7 +2442,7 @@ impl<'a> Checker<'a> {
     fn is_named(&mut self, name: Property, known: &[u8]) -> bool {
         !name.computed
             && match name.token.tok {
-                Tok::Name => self.name_text(self.names[name.token.id as usize]) == known,
+                Tok::Name => self.name_text(&self.names[name.token.id as usize]) == known,
                 Tok::Text => self.is_text(name.token, known),
                 _ => false,
             }
@@ -4040,19 +4092,127 @@ mod tests {
         );
     }
 
-    /// Different names with one hash, as somebody who knows the hash can make them.
+    /// Every name of up to four letters from a small set, and longer ones that differ in one place, are
+    /// different names, and each is found again.
     #[test]
-    fn names_with_one_hash_are_refused() {
-        // Two pairs of letters `xy` that give the same hash from the same start would do; it is simpler to
-        // fill the table by hand.
+    fn different_names_have_different_numbers() {
+        let mut names = vec![String::new()];
+        let mut from = 0;
+        for _ in 0..4 {
+            let to = names.len();
+            for index in from..to {
+                for letter in ["a", "b", "$", "\u{e9}"] {
+                    names.push(format!("{}{letter}", names[index]));
+                }
+            }
+            from = to;
+        }
+        for size in 5..=40 {
+            for place in 0..size {
+                names.push(format!(
+                    "{}b{}",
+                    "a".repeat(place),
+                    "a".repeat(size - place - 1)
+                ));
+            }
+            names.push("a".repeat(size));
+        }
+        names.remove(0);
+        let text = names.join(" ");
+        let text = format!("{text} {text}");
+        let mut checker = Checker::new(text.as_bytes());
+        for round in 0..2 {
+            for (index, name) in names.iter().enumerate() {
+                checker.next();
+                assert!(checker.t.tok == super::Tok::Name);
+                assert_eq!(checker.t.id, index as u32, "{name}, round {round}");
+                let known = &checker.names[index];
+                assert_eq!(checker.name_text(known), name.as_bytes());
+            }
+        }
+        // The same name with an escape has the same number.
+        let mut checker = Checker::new(br"abcdefghij \u0061bcdefghij \u0062 b \u{61}bcdefghik");
+        let ids = [0; 5].map(|_| {
+            checker.next();
+            checker.t.id
+        });
+        assert_eq!(ids, [0, 0, 1, 1, 2]);
+    }
+
+    /// Names that differ in one place only, wherever it is, do not fall on few places of the table.
+    #[test]
+    fn like_names_have_different_places() {
+        for size in [3, 4, 7, 8, 9, 12, 16, 17, 30] {
+            for place in 0..size - 2 {
+                let mut text = String::new();
+                for number in 0..1000_u16 {
+                    let other: String = [number / 100, number / 10 % 10, number % 10]
+                        .iter()
+                        .map(|digit| char::from(b'k' + *digit as u8))
+                        .collect();
+                    text += &format!(
+                        "{}{other}{} ",
+                        "a".repeat(place),
+                        "a".repeat(size - place - 3)
+                    );
+                }
+                let mut checker = Checker::new(text.as_bytes());
+                while checker.at + 1 < text.len() {
+                    checker.next();
+                }
+                assert!(
+                    checker.steps < 2000,
+                    "{} steps for names of {size} with the difference at {place}",
+                    checker.steps
+                );
+            }
+        }
+    }
+
+    /// A word of the grammar is one each time it comes, and a name that only starts like one is not.
+    #[test]
+    fn words_are_known_each_time() {
+        use super::Word;
+        let mut checker =
+            Checker::new(b"constructor let constructor constructo let lets #let instanceof");
+        let words = [0; 8].map(|_| {
+            checker.next();
+            checker.t.word
+        });
+        assert_eq!(
+            words,
+            [
+                Word::Constructor,
+                Word::Let,
+                Word::Constructor,
+                Word::Plain,
+                Word::Let,
+                Word::Plain,
+                Word::Let,
+                Word::Instanceof,
+            ]
+        );
+    }
+
+    /// Different names with one key, as somebody who knows how it is made can write them.
+    #[test]
+    fn names_with_one_key_are_refused() {
+        // It is simpler to fill the table by hand than to look for such names.
         let text = "a;".repeat(2000);
         let mut checker = Checker::new(text.as_bytes());
         for start in 0..1000 {
-            // Each is a longer part of the text than the one before, with the same hash.
-            checker.intern(7, 0, start + 1);
+            // Each is a longer part of the text than the one before, with the same key.
+            checker.intern(7, 0, start + 1, false);
         }
         assert!(checker.steps > text.len() * 2 + 1000);
         assert!(checker.script().is_err());
+        // Names of one size with one key are still different names.
+        let mut checker = Checker::new(b"abcdefghijkl");
+        assert_ne!(
+            checker.intern(7, 0, 9, false),
+            checker.intern(7, 1, 9, false)
+        );
+        assert_eq!(checker.names.len(), 2);
         // The same where every name has an escape.
         let text = "\\u0061;".repeat(2000);
         let mut checker = Checker::new(text.as_bytes());

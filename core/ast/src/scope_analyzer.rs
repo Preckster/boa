@@ -13,7 +13,7 @@ use crate::{
     function::{
         ArrowFunction, AsyncArrowFunction, AsyncFunctionDeclaration, AsyncFunctionExpression,
         AsyncGeneratorDeclaration, AsyncGeneratorExpression, ClassDeclaration, ClassElement,
-        ClassExpression, FormalParameterList, FunctionBody, FunctionDeclaration,
+        ClassElementName, ClassExpression, FormalParameterList, FunctionBody, FunctionDeclaration,
         FunctionExpression, GeneratorDeclaration, GeneratorExpression, LateBody, LateFlags,
     },
     name_cache::{NameCache, ToCachedJsString},
@@ -462,12 +462,17 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         node: &'ast mut ClassElement,
     ) -> ControlFlow<Self::BreakTy> {
         match node {
-            ClassElement::MethodDefinition(node) => self.visit_function_like(
-                &mut node.parameters,
-                &mut node.body,
-                &mut node.scopes,
-                node.contains_direct_eval,
-            ),
+            ClassElement::MethodDefinition(node) => {
+                if let ClassElementName::PropertyName(name) = &mut node.name {
+                    self.visit_property_name_mut(name)?;
+                }
+                self.visit_function_like(
+                    &mut node.parameters,
+                    &mut node.body,
+                    &mut node.scopes,
+                    node.contains_direct_eval,
+                )
+            }
             ClassElement::FieldDefinition(field) | ClassElement::StaticFieldDefinition(field) => {
                 self.visit_property_name_mut(&mut field.name)?;
                 if let Some(e) = &mut field.initializer {
@@ -584,6 +589,9 @@ impl BindingEscapeAnalyzer<'_> {
         self.direct_eval = contains_direct_eval || self.direct_eval;
         if self.direct_eval {
             scopes.escape_all_bindings();
+        }
+        if contains_direct_eval && let Some(var_scope) = &scopes.parameters_scope {
+            var_scope.open_to_eval();
         }
         let mut scope = scopes.parameter_scope();
         std::mem::swap(&mut self.scope, &mut scope);
@@ -886,6 +894,9 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
     ) -> ControlFlow<Self::BreakTy> {
         match node {
             ClassElement::MethodDefinition(node) => {
+                if let ClassElementName::PropertyName(name) = &mut node.name {
+                    self.visit_property_name_mut(name)?;
+                }
                 let strict = node.body.strict();
                 self.visit_function_like(
                     &mut node.body,
@@ -1605,6 +1616,9 @@ impl<'ast> VisitorMut<'ast> for ScopeIndexVisitor {
     ) -> ControlFlow<Self::BreakTy> {
         match node {
             ClassElement::MethodDefinition(node) => {
+                if let ClassElementName::PropertyName(name) = &mut node.name {
+                    self.visit_property_name_mut(name)?;
+                }
                 let contains_direct_eval = node.contains_direct_eval();
                 self.visit_function_like(
                     &mut node.body,
@@ -1961,9 +1975,11 @@ where
     // 3. For each element d of declarations, do
     for d in &declarations {
         // i. If IsConstantDeclaration of d is true, then
-        if let LexicallyScopedDeclaration::LexicalDeclaration(LexicalDeclaration::Const(d)) = d {
+        if let LexicallyScopedDeclaration::LexicalDeclaration(d) = d
+            && d.is_const()
+        {
             // a. For each element dn of the BoundNames of d, do
-            for dn in bound_names::<'_, VariableList>(d) {
+            for dn in bound_names::<'_, VariableList>(d.variable_list()) {
                 // 1. Perform ! env.CreateImmutableBinding(dn, true).
                 let dn = dn.to_js_string(interner);
                 scope.create_immutable_binding(dn, true);
@@ -2183,7 +2199,7 @@ fn function_declaration_instantiation(
         //          expressions in the formal parameter list do not have
         //          visibility of declarations in the function body.
         // b. Let varEnv be NewDeclarativeEnvironment(env).
-        let var_env = Scope::new(env.clone(), false);
+        let var_env = Scope::new_parameter_var(env.clone());
         scopes.parameters_scope = Some(var_env.clone());
 
         // c. Set the VariableEnvironment of calleeContext to varEnv.
@@ -2245,8 +2261,11 @@ fn function_declaration_instantiation(
                 // 1. NOTE: A var binding for F is only instantiated here if it is neither a
                 //    VarDeclaredName, the name of a formal parameter, or another FunctionDeclaration.
 
-                // 2. If initializedBindings does not contain F and F is not "arguments", then
-                if !instantiated_var_names.contains(&f) && f != arguments {
+                // 2. If initializedBindings does not contain F, then
+                // NOTE: The specification also leaves out F = "arguments", and then creates the
+                //       binding when the function declaration is evaluated. It is created here.
+                //       With an arguments object, `parameterNames` has the name already.
+                if !instantiated_var_names.contains(&f) {
                     let f_string = f.to_js_string(interner);
 
                     // a. Perform ! varEnv.CreateMutableBinding(F, false).
@@ -2554,15 +2573,23 @@ pub(crate) fn eval_declaration_instantiation_scope(
                 let f = name.to_js_string(interner);
                 // i. Let bindingExists be ! varEnv.HasBinding(F).
                 // ii. If bindingExists is false, then
-                if !var_env.has_binding(&f) {
+                // A binding that an earlier `eval` added may not exist in this environment.
+                if !var_env.has_binding(&f) || var_env.is_eval_binding(&f) {
                     // i. Perform ! varEnv.CreateMutableBinding(F, true).
                     // ii. Perform ! varEnv.InitializeBinding(F, undefined).
-                    let binding = var_env.create_mutable_binding(f, true);
+                    let binding = if var_env.has_binding(&f) {
+                        var_env
+                            .get_binding_reference(&f)
+                            .expect("binding must exist")
+                            .locator()
+                    } else {
+                        var_env.create_mutable_binding(f, true)
+                    };
                     result
                         .new_annex_b_function_names
                         .push(IdentifierReference::new(
                             binding,
-                            !var_env.is_function(),
+                            !var_env.is_var_scope(),
                             true,
                         ));
                 }
@@ -2660,7 +2687,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
                 let binding = var_env.set_mutable_binding(n).expect("must not fail");
                 result.new_function_names.insert(
                     name,
-                    IdentifierReference::new(binding.locator(), !var_env.is_function(), true),
+                    IdentifierReference::new(binding.locator(), !var_env.is_var_scope(), true),
                 );
             } else {
                 // 1. NOTE: The following invocation cannot return an abrupt completion because of the validation preceding step 14.
@@ -2669,7 +2696,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
                 let binding = var_env.create_mutable_binding(n, !strict);
                 result.new_function_names.insert(
                     name,
-                    IdentifierReference::new(binding, !var_env.is_function(), true),
+                    IdentifierReference::new(binding, !var_env.is_var_scope(), true),
                 );
             }
         }
@@ -2698,7 +2725,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
                 .expect("binding must exist");
             result.declared_var_names.push(IdentifierReference::new(
                 binding.locator(),
-                !var_env.is_function(),
+                !var_env.is_var_scope(),
                 true,
             ));
         }

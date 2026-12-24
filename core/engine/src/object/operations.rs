@@ -1027,8 +1027,7 @@ impl JsObject {
 
         // 5. Append PrivateElement { [[Key]]: P, [[Kind]]: field, [[Value]]: value } to O.[[PrivateElements]].
         self.borrow_mut()
-            .private_elements
-            .push((name.clone(), PrivateElement::Field(value)));
+            .append_private_element(name.clone(), PrivateElement::Field(value));
 
         // 5. Return unused.
         Ok(())
