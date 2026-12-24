@@ -189,7 +189,8 @@ struct ModuleRepr {
     namespace: GcRefCell<Option<JsObject>>,
     kind: ModuleKind,
     host_defined: HostDefined,
-    path: Option<PathBuf>,
+    #[unsafe_ignore_trace]
+    path: Option<Rc<Path>>,
 }
 
 /// The kind of a [`Module`].
@@ -291,7 +292,7 @@ impl Module {
                 namespace: GcRefCell::default(),
                 kind: ModuleKind::SourceText(Box::new(src)),
                 host_defined: HostDefined::default(),
-                path,
+                path: path.map(Rc::from),
             }),
         })
     }
@@ -320,7 +321,7 @@ impl Module {
                 namespace: GcRefCell::default(),
                 kind: ModuleKind::Synthetic(Box::new(synth)),
                 host_defined: HostDefined::default(),
-                path,
+                path: path.map(Rc::from),
             }),
         }
     }
@@ -749,6 +750,10 @@ impl Module {
     #[must_use]
     pub fn path(&self) -> Option<&Path> {
         self.inner.path.as_deref()
+    }
+
+    pub(crate) fn shared_path(&self) -> Option<Rc<Path>> {
+        self.inner.path.clone()
     }
 }
 
