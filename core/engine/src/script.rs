@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 
 use boa_ast::stack::DeepTree;
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
-use boa_parser::{Parser, Source, source::ReadChar};
+use boa_parser::{Parser, Source, check::Checked, source::ReadChar};
 
 use crate::{
     Context, HostDefined, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
@@ -61,6 +61,34 @@ struct Inner {
     path: Option<PathBuf>,
 }
 
+/// The text of a script with what the check of its syntax found out (see [`boa_parser::check`]).
+///
+/// It needs no [`Context`] and can be sent to another thread, so a host can make it while the thread of
+/// the context does something else, and give it to [`Script::parse_checked`] there.
+///
+/// It is not known yet whether the script is right: where the check does not take it, the parser decides.
+#[derive(Debug, Clone)]
+pub struct CheckedText {
+    units: Vec<u16>,
+    strict: bool,
+    /// `None` if the parser has to read every function.
+    checked: Option<Checked>,
+}
+
+impl CheckedText {
+    /// Checks the text of a script, given as UTF-16 code units (see [`Source::into_code_units`]). `strict` says
+    /// whether the context that it is for makes all code strict (see [`Context::strict`]).
+    #[must_use]
+    pub fn new(units: Vec<u16>, strict: bool) -> Self {
+        let checked = boa_parser::check::check(&units, strict, 0);
+        Self {
+            units,
+            strict,
+            checked,
+        }
+    }
+}
+
 impl Script {
     /// Gets the realm of this script.
     #[must_use]
@@ -98,10 +126,33 @@ impl Script {
         let units = src
             .into_code_units()
             .map_err(|error| JsNativeError::syntax().with_message(error.to_string()))?;
-        let mut parser = Parser::new(Source::from_utf16(&units));
+        let text = CheckedText::new(units, context.is_strict());
+        Self::parse_checked(text, path, realm, context)
+    }
+
+    /// Like [`Script::parse`], for a text that was checked before, perhaps on another thread.
+    ///
+    /// # Errors
+    ///
+    /// The same as those of [`Script::parse`].
+    pub fn parse_checked(
+        text: CheckedText,
+        path: Option<PathBuf>,
+        realm: Option<Realm>,
+        context: &mut Context,
+    ) -> JsResult<Self> {
+        // What is right in sloppy code can be wrong in strict code, so it has to be checked again.
+        let text = if text.strict == context.is_strict() {
+            text
+        } else {
+            CheckedText::new(text.units, context.is_strict())
+        };
+        let mut parser = Parser::new(Source::from_utf16(&text.units));
         // Without a table the parser reads every function now.
-        if let Some(functions) = boa_parser::check::functions(&units, context.is_strict(), 0) {
-            parser.set_functions(Rc::new(functions));
+        if let Some(checked) = text.checked
+            && context.late_functions()
+        {
+            parser.set_functions(Rc::new(checked.into_table()));
         }
         Self::parse_with(parser, path, realm, context)
     }
