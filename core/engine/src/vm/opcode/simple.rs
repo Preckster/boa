@@ -8,7 +8,7 @@
 //! What an opcode may do here: read and write registers, the stack and the accumulator, and jump. It must not
 //! throw, run code of the script, allocate on the heap of the collector or change the frames.
 
-use super::{Opcode, PutLexicalValue, args::read};
+use super::{Opcode, args::read};
 use crate::{Context, JsValue, vm::CallFrame};
 
 impl Context {
@@ -26,13 +26,14 @@ impl Context {
         // SAFETY: The frame holds its code block, whose code does not change, and no opcode below changes the
         // frames.
         let code: &[u8] = unsafe { &*(&raw const *frame.code_block.bytecode.bytes) };
+        let vm = &mut self.vm;
 
         macro_rules! register {
             ($index:expr) => {{
                 let index = rp + $index as usize;
-                debug_assert!(index < self.vm.stack.stack.len());
+                debug_assert!(index < vm.stack.stack.len());
                 // SAFETY: As in `Vm::get_register`: the compiler gives only registers of the frame.
-                unsafe { self.vm.stack.stack.get_unchecked_mut(index) }
+                unsafe { vm.stack.stack.get_unchecked_mut(index) }
             }};
         }
         macro_rules! set {
@@ -113,32 +114,32 @@ impl Context {
                 Opcode::PushTemporary => {
                     let ([src], next) = read::<[u32; 1]>(code, pc + 1);
                     let value = std::mem::take(register!(src));
-                    self.vm.stack.stack.push(value);
+                    vm.stack.stack.push(value);
                     pc = next;
                 }
                 Opcode::PushFromRegister => {
                     let ([src], next) = read::<[u32; 1]>(code, pc + 1);
                     let value = register!(src).clone();
-                    self.vm.stack.stack.push(value);
+                    vm.stack.stack.push(value);
                     pc = next;
                 }
                 Opcode::PopIntoRegister => {
                     let ([dst], next) = read::<[u32; 1]>(code, pc + 1);
-                    let value = self.vm.stack.pop();
+                    let value = vm.stack.pop();
                     set!(dst, value);
                     pc = next;
                 }
                 Opcode::SetAccumulator => {
                     let ([src], next) = read::<[u32; 1]>(code, pc + 1);
                     let value = register!(src).clone();
-                    std::mem::replace(&mut self.vm.return_value, value).drop_here();
+                    std::mem::replace(&mut vm.return_value, value).drop_here();
                     pc = next;
                 }
                 Opcode::GetArgument => {
                     let ([index, dst], next) = read::<[u32; 2]>(code, pc + 1);
-                    let frame = self.vm.frame();
+                    let frame = vm.frame();
                     let value = if index < frame.argument_count {
-                        self.vm.stack.stack[(frame.fp + CallFrame::FUNCTION_PROLOGUE + index) as usize]
+                        vm.stack.stack[(frame.fp + CallFrame::FUNCTION_PROLOGUE + index) as usize]
                             .clone()
                     } else {
                         JsValue::undefined()
@@ -146,22 +147,8 @@ impl Context {
                     set!(dst, value);
                     pc = next;
                 }
-                Opcode::GetName => {
-                    let ([dst, index], next) = read::<[u32; 2]>(code, pc + 1);
-                    let found = self.unchanged_binding(index as usize);
-                    let Some(value) = found.and_then(|(env, binding)| env.get(binding)) else {
-                        return Some((opcode, pc));
-                    };
-                    set!(dst, value);
-                    pc = next;
-                }
-                Opcode::PutLexicalValue => {
-                    let ([value, index], next) = read::<[u32; 2]>(code, pc + 1);
-                    PutLexicalValue::operation((value.into(), index.into()), self);
-                    pc = next;
-                }
                 Opcode::CheckReturn => {
-                    if self.vm.frame().construct() {
+                    if vm.frame().construct() {
                         return Some((opcode, pc));
                     }
                     pc += 1;
