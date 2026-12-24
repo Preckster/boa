@@ -831,10 +831,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     /// For a `name` that may not be written where the compiler finds it, but that can stand for a
     /// variable nearer at run time: whether writing the binding that the compiler found throws.
     pub(crate) fn shadowable_immutable(&self, name: &JsString) -> Option<bool> {
-        let error = self
-            .lexical_scope
-            .set_mutable_binding(name.clone())
-            .err()?;
+        let error = self.lexical_scope.set_mutable_binding(name.clone()).err()?;
         let binding = self.lexical_scope.get_identifier_reference(name.clone());
         (!binding.local() && self.may_be_shadowed(name))
             .then_some(matches!(error, BindingLocatorError::MutateImmutable))

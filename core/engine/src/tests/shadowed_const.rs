@@ -2,6 +2,7 @@
 //! of a direct `eval` can stand in front of it (9.4.2, 13.15.2).
 
 use crate::{Context, JsNativeErrorKind, Script, Source, TestAction, run_test_actions};
+use cow_utils::CowUtils;
 
 /// Every form of write, and what `[inner, outer]` is after it.
 const WRITES: &[(&str, &str)] = &[
@@ -69,7 +70,7 @@ fn a_var_of_eval_shadows_the_name_of_a_function() {
                  typeof c] }})()"
             )
         },
-        |values| values.replace(",1", ",function"),
+        |values| values.cow_replace(",1", ",function").into_owned(),
     );
 }
 
@@ -165,6 +166,11 @@ fn a_loop_reads_the_variable_that_shadows_a_const_each_time() {
              with (o) while (3 > c) if (++n > 9) break; \
              return n })() === 0",
         ),
+        // The name is on the right here: a literal on the right is what is read once instead.
+        TestAction::assert(
+            "(() => { const c = 1; return (function () { eval('var c = 0'); let n = 0; \
+             for (; 3 > c; c++) if (++n > 9) break; return String([n, c]) })() })() === '3,3'",
+        ),
     ]);
 }
 
@@ -176,7 +182,9 @@ fn a_short_circuit_does_not_change_where_the_next_write_goes() {
             "(() => { let a = 0; const c = 1; with ({}) a = (c ||= 5); \
              return String([a, c]) })() === '1,1'",
         ),
-        TestAction::run("var a = 0; var v = 1; a = (v ||= 2); var w = 0; w = (v &&= 1) + (v ??= 7);"),
+        TestAction::run(
+            "var a = 0; var v = 1; a = (v ||= 2); var w = 0; w = (v &&= 1) + (v ??= 7);",
+        ),
         TestAction::assert("String([a, v, w]) === '1,1,2'"),
     ]);
 }
@@ -216,11 +224,20 @@ fn a_const_in_the_text_of_a_function_made_in_a_with_statement() {
 #[test]
 fn a_var_of_eval_that_the_value_deletes() {
     for write in ["c = (delete c, 3)", "c += (delete c, 3)"] {
-        run_test_actions([TestAction::assert_native_error(
+        // A `const` of the script, and one of a function: they are written by two instructions.
+        for script in [
             format!("const c = 1; (function () {{ eval('var c = 2'); {write} }})()"),
-            JsNativeErrorKind::Type,
-            "cannot mutate an immutable binding 'c'",
-        )]);
+            format!(
+                "(function () {{ const c = 1; (() => c); \
+                 (function () {{ eval('var c = 2'); {write} }})() }})()"
+            ),
+        ] {
+            run_test_actions([TestAction::assert_native_error(
+                script,
+                JsNativeErrorKind::Type,
+                "cannot mutate an immutable binding 'c'",
+            )]);
+        }
     }
 }
 
