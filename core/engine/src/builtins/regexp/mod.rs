@@ -18,7 +18,7 @@ use crate::{
     object::{CONSTRUCTOR, JsObject, internal_methods::get_prototype_from_constructor},
     property::Attribute,
     realm::Realm,
-    string::{CodePoint, CommonJsStringBuilder, JsStrVariant, StaticJsStrings},
+    string::{CodePoint, JsStrVariant, StaticJsStrings, StringBuf},
     symbol::JsSymbol,
     value::JsValue,
 };
@@ -800,10 +800,7 @@ impl RegExp {
                 // 5. Let src be R.[[OriginalSource]].
                 // 6. Let flags be R.[[OriginalFlags]].
                 // 7. Return EscapeRegExpPattern(src, flags).
-                Ok(Self::escape_pattern(
-                    &re.original_source,
-                    &re.original_flags,
-                ))
+                Self::escape_pattern(&re.original_source, &re.original_flags)
             }
         }
     }
@@ -814,25 +811,25 @@ impl RegExp {
     ///  - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-escaperegexppattern
-    fn escape_pattern(src: &JsString, _flags: &JsString) -> JsValue {
+    fn escape_pattern(src: &JsString, _flags: &JsString) -> JsResult<JsValue> {
         if src.is_empty() {
-            js_string!("(?:)").into()
+            Ok(js_string!("(?:)").into())
         } else {
-            let mut s = Vec::with_capacity(src.len());
+            let mut s = StringBuf::with_capacity(src.len());
             let mut buf = [0; 2];
             for c in src.code_points() {
                 match c {
-                    CodePoint::Unicode('/') => s.extend_from_slice(utf16!(r"\/")),
-                    CodePoint::Unicode('\n') => s.extend_from_slice(utf16!(r"\n")),
-                    CodePoint::Unicode('\r') => s.extend_from_slice(utf16!(r"\r")),
-                    CodePoint::Unicode('\u{2028}') => s.extend_from_slice(utf16!(r"\u2028")),
-                    CodePoint::Unicode('\u{2029}') => s.extend_from_slice(utf16!(r"\u2029")),
-                    CodePoint::Unicode(c) => s.extend_from_slice(c.encode_utf16(&mut buf)),
-                    CodePoint::UnpairedSurrogate(surr) => s.push(surr),
+                    CodePoint::Unicode('/') => s.push_units(utf16!(r"\/"))?,
+                    CodePoint::Unicode('\n') => s.push_units(utf16!(r"\n"))?,
+                    CodePoint::Unicode('\r') => s.push_units(utf16!(r"\r"))?,
+                    CodePoint::Unicode('\u{2028}') => s.push_units(utf16!(r"\u2028"))?,
+                    CodePoint::Unicode('\u{2029}') => s.push_units(utf16!(r"\u2029"))?,
+                    CodePoint::Unicode(c) => s.push_units(c.encode_utf16(&mut buf))?,
+                    CodePoint::UnpairedSurrogate(surr) => s.push(surr)?,
                 }
             }
 
-            JsValue::new(js_string!(&s[..]))
+            Ok(JsValue::new(s.build()))
         }
     }
 
@@ -890,7 +887,7 @@ impl RegExp {
         };
 
         // 2. Let escaped be the empty String.
-        let mut escaped = CommonJsStringBuilder::new();
+        let mut escaped = StringBuf::new();
 
         // 3. Let cpList be StringToCodePoints(S).
         // 4. For each code point c of cpList, do
@@ -904,7 +901,7 @@ impl RegExp {
             {
                 // 4.a.ii-v. Escape using \xXX format
                 let escape_seq = format!("\\x{code:02x}");
-                escaped.push(escape_seq.as_str());
+                escaped.push_text(escape_seq.as_str())?;
                 continue;
             }
 
@@ -929,20 +926,20 @@ impl RegExp {
                             | '|'
                             | '/'
                     ) {
-                        escaped.push('\\');
-                        escaped.push(ch);
+                        escaped.push_char('\\')?;
+                        escaped.push_char(ch)?;
                     }
                     // Step 2: ControlEscape characters (Table 64)
                     else if ch == '\x09' {
-                        escaped.push("\\t");
+                        escaped.push_text("\\t")?;
                     } else if ch == '\x0A' {
-                        escaped.push("\\n");
+                        escaped.push_text("\\n")?;
                     } else if ch == '\x0B' {
-                        escaped.push("\\v");
+                        escaped.push_text("\\v")?;
                     } else if ch == '\x0C' {
-                        escaped.push("\\f");
+                        escaped.push_text("\\f")?;
                     } else if ch == '\x0D' {
-                        escaped.push("\\r");
+                        escaped.push_text("\\r")?;
                     }
                     // Step 3-5: otherPunctuators or WhiteSpace or LineTerminator
                     else if matches!(
@@ -969,22 +966,22 @@ impl RegExp {
                         if code <= 0xFF {
                             // Use \xXX format
                             let escape_seq = format!("\\x{code:02x}");
-                            escaped.push(escape_seq.as_str());
+                            escaped.push_text(escape_seq.as_str())?;
                         } else {
                             // Use \uXXXX format
                             let escape_seq = format!("\\u{code:04x}");
-                            escaped.push(escape_seq.as_str());
+                            escaped.push_text(escape_seq.as_str())?;
                         }
                     }
                     // Step 6: All other Unicode characters
                     else {
-                        escaped.push(ch);
+                        escaped.push_char(ch)?;
                     }
                 }
                 CodePoint::UnpairedSurrogate(surr) => {
                     // Escape unpaired surrogates using \uXXXX format
                     let escape_seq = format!("\\u{surr:04x}");
-                    escaped.push(escape_seq.as_str());
+                    escaped.push_text(escape_seq.as_str())?;
                 }
             }
         }
@@ -1547,7 +1544,10 @@ impl RegExp {
 
         // 5. Let result be the string-concatenation of "/", pattern, "/", and flags.
         // 6. Return result.
-        Ok(js_string!(js_str!("/"), &pattern, js_str!("/"), &flags).into())
+        Ok(
+            crate::string::concat(&[js_str!("/"), pattern.as_str(), js_str!("/"), flags.as_str()])?
+                .into(),
+        )
     }
 
     /// `RegExp.prototype[ @@matchAll ]( string )`
@@ -1737,7 +1737,7 @@ impl RegExp {
         // 17. Return the string-concatenation of accumulatedResult and the substring of S from nextSourcePosition.
 
         // 13. Let accumulatedResult be the empty String.
-        let mut accumulated_result = vec![];
+        let mut accumulated_result = StringBuf::new();
 
         // 14. Let nextSourcePosition be 0.
         let mut next_source_position = 0;
@@ -1845,8 +1845,9 @@ impl RegExp {
                 //    In such cases, the corresponding substitution is ignored.
 
                 // ii. Set accumulatedResult to the string-concatenation of accumulatedResult, the substring of S from nextSourcePosition to position, and replacement.
-                accumulated_result.extend(s.get_expect(next_source_position..position).iter());
-                accumulated_result.extend(replacement.iter());
+                accumulated_result
+                    .push_str(s.get_expect(next_source_position..position).as_str())?;
+                accumulated_result.push_str(replacement.as_str())?;
 
                 // iii. Set nextSourcePosition to position + matchLength.
                 next_source_position = position + match_length;
@@ -1855,15 +1856,12 @@ impl RegExp {
 
         // 16. If nextSourcePosition ≥ lengthS, return accumulatedResult.
         if next_source_position >= length_s {
-            return Ok(js_string!(&accumulated_result[..]).into());
+            return Ok(accumulated_result.build().into());
         }
 
         // 17. Return the string-concatenation of accumulatedResult and the substring of S from nextSourcePosition.
-        Ok(js_string!(
-            &JsString::from(&accumulated_result[..]),
-            &s.get_expect(next_source_position..)
-        )
-        .into())
+        accumulated_result.push_str(s.get_expect(next_source_position..).as_str())?;
+        Ok(accumulated_result.build().into())
     }
 
     /// `RegExp.prototype[ @@search ]( string )`
@@ -1960,7 +1958,7 @@ impl RegExp {
         let new_flags = if flags.contains(b'y') {
             flags
         } else {
-            js_string!(&flags, js_str!("y"))
+            crate::string::concat(&[flags.as_str(), js_str!("y")])?
         };
 
         // 10. Let splitter be ? Construct(C, « rx, newFlags »).

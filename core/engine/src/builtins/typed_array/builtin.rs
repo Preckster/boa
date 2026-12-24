@@ -23,7 +23,7 @@ use crate::{
     object::internal_methods::get_prototype_from_constructor,
     property::{Attribute, PropertyNameKind},
     realm::Realm,
-    string::StaticJsStrings,
+    string::{StaticJsStrings, StringBuf},
     value::IntegerOrInfinity,
 };
 use crate::{builtins::array_buffer::utils::memmove_naive, value::JsVariant};
@@ -1218,7 +1218,7 @@ impl BuiltinTypedArray {
         };
 
         // 6. Let R be the empty String.
-        let mut r = Vec::with_capacity(len as usize);
+        let mut r = StringBuf::with_capacity(len as usize);
 
         // 7. Let k be 0.
         // 8. Repeat, while k < len,
@@ -1227,7 +1227,7 @@ impl BuiltinTypedArray {
             context.check_interrupt_every(k)?;
             // a. If k > 0, set R to the string-concatenation of R and sep.
             if k > 0 {
-                r.extend(sep.iter());
+                r.push_str(sep.as_str())?;
             }
 
             // b. Let element be ! Get(O, ! ToString(𝔽(k))).
@@ -1236,12 +1236,12 @@ impl BuiltinTypedArray {
             // c. If element is undefined, let next be the empty String; otherwise, let next be ! ToString(element).
             // d. Set R to the string-concatenation of R and next.
             if !element.is_undefined() {
-                r.extend(element.to_string(context)?.iter());
+                r.push_str(element.to_string(context)?.as_str())?;
             }
         }
 
         // 9. Return R.
-        Ok(js_string!(&r[..]).into())
+        Ok(r.build().into())
     }
 
     /// `%TypedArray%.prototype.keys ( )`
@@ -2525,12 +2525,12 @@ impl BuiltinTypedArray {
         // A comma, as SpiderMonkey and V8 have it, in every locale and with or without `intl`.
         let separator = js_string!(",");
 
-        let mut r = Vec::with_capacity((len + len.saturating_sub(1)) as usize);
+        let mut r = StringBuf::with_capacity((len + len.saturating_sub(1)) as usize);
 
         for k in 0..len {
             context.check_interrupt_every(k)?;
             if k > 0 {
-                r.extend(separator.iter());
+                r.push_str(separator.as_str())?;
             }
 
             let next_element = array.get(k, context)?;
@@ -2546,11 +2546,11 @@ impl BuiltinTypedArray {
                     )?
                     .to_string(context)?;
 
-                r.extend(s.iter());
+                r.push_str(s.as_str())?;
             }
         }
 
-        Ok(js_string!(&r[..]).into())
+        Ok(r.build().into())
     }
 
     /// `%TypedArray%.prototype.values ( )`

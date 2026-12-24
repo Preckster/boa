@@ -210,7 +210,15 @@ impl BigInt {
         // 6. Return the String representation of this Number value using the radix specified by radixMV.
         //    Letters a-z are used for digits with values 10 through 35.
         //    The precise algorithm is implementation-defined, however the algorithm should be a generalization of that specified in 6.1.6.2.23.
-        Ok(JsValue::new(js_string!(x.to_string_radix(radix_mv as u32))))
+        // A radix below 10 can make a text longer than a String can be. A digit
+        // holds at most `ceil(log2(radix))` bits, so the text has at least this
+        // many; the exact length is looked at afterwards.
+        let bits_of_a_digit = u32::BITS - (radix_mv as u32 - 1).leading_zeros();
+        let digits_at_least = x.as_inner().bits().div_ceil(u64::from(bits_of_a_digit));
+        crate::string::check_len(digits_at_least as usize)?;
+        let text = x.to_string_radix(radix_mv as u32);
+        crate::string::check_len(text.len())?;
+        Ok(JsValue::new(js_string!(text)))
     }
 
     #[allow(
