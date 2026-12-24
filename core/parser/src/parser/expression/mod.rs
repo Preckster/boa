@@ -421,7 +421,8 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         // The strongest operator that may come next. After an operator of one level the grammar goes on
         // at that level or a weaker one. The right side has taken all that are stronger, but for one
-        // case: `#a in b` is a whole `RelationalExpression`, and `#a in b < c` is an error.
+        // case: `#a in b` is a whole `RelationalExpression`, after which no shift or stronger operator
+        // may come.
         let mut strongest = Precedence::Multiplicative;
 
         let private_in = if self.allow_in.0 && self.weakest <= Precedence::Relational {
@@ -430,7 +431,7 @@ where
             None
         };
         let mut lhs = if let Some(private_in) = private_in {
-            strongest = Precedence::Equality;
+            strongest = Precedence::Relational;
             private_in
         } else {
             cursor.set_goal(InputElement::Div);

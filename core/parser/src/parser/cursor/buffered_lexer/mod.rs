@@ -39,6 +39,8 @@ pub(super) struct BufferedLexer<R> {
     peeked: [Option<Token>; PEEK_BUF_SIZE],
     read_index: usize,
     write_index: usize,
+    /// Whether the last token that was lexed is a line terminator.
+    after_line_terminator: bool,
     last_linear_pos: LinearPosition,
 }
 
@@ -62,6 +64,7 @@ where
             ],
             read_index: 0,
             write_index: 0,
+            after_line_terminator: false,
             last_linear_pos: LinearPosition::default(),
         }
     }
@@ -145,11 +148,8 @@ where
             "write index went out of bounds"
         );
 
-        let previous_index = self.write_index.checked_sub(1).unwrap_or(PEEK_BUF_SIZE - 1);
-
-        if let Some(ref token) = self.peeked[previous_index]
-            && matches!(token.kind(), TokenKind::LineTerminator)
-        {
+        // The token before may have left the buffer already, so this is not read from there.
+        if self.after_line_terminator {
             // We don't want to have multiple contiguous line terminators in the buffer, since
             // they have no meaning.
             let next = loop {
@@ -171,6 +171,9 @@ where
             self.peeked[self.write_index] = self.lexer.next(interner)?;
         }
 
+        self.after_line_terminator = self.peeked[self.write_index]
+            .as_ref()
+            .is_some_and(|token| matches!(token.kind(), TokenKind::LineTerminator));
         self.write_index = after(self.write_index);
         debug_assert_ne!(
             self.read_index, self.write_index,
@@ -345,6 +348,7 @@ where
         self.peeked.fill_with(|| None);
         self.read_index = 0;
         self.write_index = 0;
+        self.after_line_terminator = false;
         Ok(true)
     }
 

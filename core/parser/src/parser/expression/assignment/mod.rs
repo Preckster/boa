@@ -83,6 +83,47 @@ impl AssignmentExpression {
     }
 }
 
+/// Whether `async (` can be the head of an async arrow function. If it cannot, it is a call of a
+/// function named `async`, as in `async(() => {})`.
+///
+/// Only a few tokens can be looked at, so a call whose first argument could be a parameter
+/// (`async(a)`, `async({})`) is still taken for a head.
+fn may_be_arrow_head<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    cursor.set_goal(InputElement::RegExp);
+    let first = cursor.peek(2, interner)?.map(|token| token.kind().clone());
+    cursor.set_goal(InputElement::Div);
+    Ok(match first {
+        Some(TokenKind::Punctuator(Punctuator::CloseParen)) => cursor
+            .peek(3, interner)?
+            .is_some_and(|token| token.kind() == &TokenKind::Punctuator(Punctuator::Arrow)),
+        Some(TokenKind::IdentifierName(_)) => is_after_parameter_name(cursor, interner)?,
+        Some(TokenKind::Keyword((keyword, _))) if !keyword.to_sym().is_reserved_identifier() => {
+            is_after_parameter_name(cursor, interner)?
+        }
+        Some(TokenKind::Punctuator(
+            Punctuator::OpenBlock | Punctuator::OpenBracket | Punctuator::Spread,
+        ))
+        | None => true,
+        Some(_) => false,
+    })
+}
+
+/// Whether the token after `async (name` can follow the name of a parameter.
+fn is_after_parameter_name<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    Ok(cursor.peek(3, interner)?.is_none_or(|token| {
+        matches!(
+            token.kind(),
+            TokenKind::Punctuator(Punctuator::Comma | Punctuator::CloseParen | Punctuator::Assign)
+        )
+    }))
+}
+
 impl<R> TokenParser<R> for AssignmentExpression
 where
     R: ReadChar,
@@ -129,33 +170,51 @@ impl AssignmentExpression {
                 }
             }
             //  AsyncArrowFunction[?In, ?Yield, ?Await]
-            TokenKind::Keyword((Keyword::Async, false)) => {
+            TokenKind::Keyword((Keyword::Async, escaped)) => {
+                let escaped = *escaped;
+                // After the name `async`, a `/` is a division.
+                cursor.set_goal(InputElement::Div);
+
                 let skip_n = if cursor.peek_is_line_terminator(0, interner).or_abrupt()? {
                     2
                 } else {
                     1
                 };
-
-                let peek_1 = cursor.peek(1, interner).or_abrupt()?.kind().clone();
+                let next = cursor.peek(1, interner)?.map(|token| token.kind().clone());
                 if !cursor
-                    .peek_is_line_terminator(skip_n, interner)
-                    .or_abrupt()?
-                    && (matches!(peek_1, TokenKind::Punctuator(Punctuator::OpenParen))
-                        || (matches!(
-                            peek_1,
-                            TokenKind::IdentifierName(_)
-                                | TokenKind::Keyword((
-                                    Keyword::Yield | Keyword::Await | Keyword::Of,
-                                    _
-                                ))
-                        ) && matches!(
-                            cursor.peek(2, interner).or_abrupt()?.kind(),
-                            TokenKind::Punctuator(Punctuator::Arrow)
-                        )))
+                    .peek_is_line_terminator(skip_n, interner)?
+                    .unwrap_or(false)
                 {
-                    return Ok(AsyncArrowFunction::new(self.allow_in, self.allow_yield)
-                        .parse(cursor, interner)?
-                        .into());
+                    let is_async_arrow = match next {
+                        // `async => a` is an arrow function with the parameter `async`.
+                        Some(TokenKind::Punctuator(Punctuator::Arrow)) => {
+                            return ArrowFunction::new(
+                                self.allow_in,
+                                self.allow_yield,
+                                self.allow_await,
+                            )
+                            .parse(cursor, interner)
+                            .map(Expression::ArrowFunction);
+                        }
+                        Some(TokenKind::Punctuator(Punctuator::OpenParen)) if !escaped => {
+                            may_be_arrow_head(cursor, interner)?
+                        }
+                        Some(
+                            TokenKind::IdentifierName(_)
+                            | TokenKind::Keyword((
+                                Keyword::Yield | Keyword::Await | Keyword::Of | Keyword::Async,
+                                _,
+                            )),
+                        ) if !escaped => cursor.peek(2, interner)?.is_some_and(|token| {
+                            token.kind() == &TokenKind::Punctuator(Punctuator::Arrow)
+                        }),
+                        _ => false,
+                    };
+                    if is_async_arrow {
+                        return Ok(AsyncArrowFunction::new(self.allow_in, self.allow_yield)
+                            .parse(cursor, interner)?
+                            .into());
+                    }
                 }
             }
             _ => {}
