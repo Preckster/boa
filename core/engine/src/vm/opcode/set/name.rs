@@ -1,7 +1,7 @@
 use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 
 use crate::{
-    Context, JsError, JsExpect, JsNativeError, JsResult, JsString,
+    Context, JsError, JsExpect, JsNativeError, JsResult, JsString, JsValue,
     environments::EnvironmentRef,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
@@ -56,12 +56,17 @@ impl SetName {
     ) -> JsResult<()> {
         let value = context.vm.get_register(value.into()).clone();
         if let Some((env, binding)) = context.unchanged_binding(index.into())
-            && env.get(binding).is_some()
+            && env.is_initialized(binding)
         {
             env.set(binding, value);
             return Ok(());
         }
+        Self::look_up(value, index, context)
+    }
 
+    /// The way for a variable that is not simply a value in its environment.
+    #[inline(never)]
+    fn look_up(value: JsValue, index: IndexOperand, context: &mut Context) -> JsResult<()> {
         let code_block = context.vm.frame().code_block();
         let mut binding_locator = code_block.bindings[usize::from(index)].clone();
         let strict = code_block.strict();
@@ -76,7 +81,7 @@ impl SetName {
             verify_initialized(&mut binding_locator, context)?;
         }
 
-        context.set_binding(&binding_locator, value.clone(), strict)?;
+        context.set_binding(&binding_locator, value, strict)?;
 
         Ok(())
     }
@@ -123,6 +128,72 @@ impl Operation for SetNameByLocator {
     const NAME: &'static str = "SetNameByLocator";
     const INSTRUCTION: &'static str = "INST - SetNameByLocator";
     const COST: u8 = 4;
+}
+
+/// `SetNameUnlessImmutable` implements the Opcode Operation for `Opcode::SetNameUnlessImmutable`
+///
+/// Operation:
+///  - Assigns a value to the variable that the `current_binding` of the current frame names, unless it
+///    is the immutable binding that the compiler found. That one is left as it is, with an error if
+///    `throws` says so.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SetNameUnlessImmutable;
+
+impl SetNameUnlessImmutable {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (value, index, throws): (RegisterOperand, IndexOperand, IndexOperand),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let frame = context.vm.frame_mut();
+        let strict = frame.code_block.strict();
+        let mut binding_locator = frame
+            .binding_stack
+            .pop()
+            .js_expect("locator should have been popped before")?;
+        let value = context.vm.get_register(value.into()).clone();
+
+        if context.is_deleted_binding(&binding_locator) {
+            context.find_runtime_binding(&mut binding_locator)?;
+        }
+
+        verify_initialized(&mut binding_locator, context)?;
+
+        if binding_locator == context.vm.frame().code_block.bindings[usize::from(index)] {
+            if u32::from(throws) != 0 {
+                return Err(mutate_immutable_error(binding_locator.name()));
+            }
+            return Ok(());
+        }
+
+        context.set_binding(&binding_locator, value, strict)
+    }
+}
+
+impl Operation for SetNameUnlessImmutable {
+    const NAME: &'static str = "SetNameUnlessImmutable";
+    const INSTRUCTION: &'static str = "INST - SetNameUnlessImmutable";
+    const COST: u8 = 4;
+}
+
+/// `PopLocator` implements the Opcode Operation for `Opcode::PopLocator`
+///
+/// Operation:
+///  - Drops the `current_binding` of the current frame: nothing is written to it after all.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct PopLocator;
+
+impl PopLocator {
+    #[inline(always)]
+    pub(crate) fn operation((): (), context: &mut Context) {
+        context.vm.frame_mut().binding_stack.pop();
+    }
+}
+
+impl Operation for PopLocator {
+    const NAME: &'static str = "PopLocator";
+    const INSTRUCTION: &'static str = "INST - PopLocator";
+    const COST: u8 = 1;
 }
 
 /// Checks that the binding pointed by `locator` is not a global `const`.

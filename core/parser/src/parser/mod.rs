@@ -605,6 +605,33 @@ fn name_in_lexically_declared_names(
     Ok(())
 }
 
+/// The early errors of the names that the body of a function or a static block declares: no lexical
+/// name twice, and none that a `var` declares too. A function directly in the body is a `var`.
+fn check_body_names(body: &FunctionBody, position: Position) -> ParseResult<()> {
+    let mut lexical_names = FxHashSet::default();
+    for name in lexically_declared_names(body) {
+        if !lexical_names.insert(name) {
+            return Err(Error::general(
+                "lexical name declared multiple times",
+                position,
+            ));
+        }
+    }
+
+    // Looking for the `var`s goes through the whole body.
+    if !lexical_names.is_empty()
+        && var_declared_names(body)
+            .iter()
+            .any(|name| lexical_names.contains(name))
+    {
+        return Err(Error::general(
+            "lexical name declared in var names",
+            position,
+        ));
+    }
+    Ok(())
+}
+
 /// Trait to reduce boilerplate in the parser.
 trait OrAbrupt<T> {
     /// Will convert an `Ok(None)` to an [`Error::AbruptEnd`] or return the inner type if not.

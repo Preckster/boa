@@ -42,6 +42,8 @@ use core::{fmt::Write as _, ops::ControlFlow};
 pub struct ObjectLiteral {
     properties: Box<[PropertyDefinition]>,
     span: Span,
+    /// A comma follows a spread at the end (`{...a,}`), which a pattern cannot have.
+    has_trailing_comma_spread: bool,
 }
 
 impl ObjectLiteral {
@@ -55,7 +57,16 @@ impl ObjectLiteral {
         Self {
             properties: properties.into(),
             span,
+            has_trailing_comma_spread: false,
         }
+    }
+
+    /// Notes that a comma follows a spread at the end of the literal.
+    #[inline]
+    #[must_use]
+    pub const fn with_trailing_comma_spread(mut self, has_trailing_comma_spread: bool) -> Self {
+        self.has_trailing_comma_spread = has_trailing_comma_spread;
+        self
     }
 
     /// Gets the object literal properties
@@ -69,6 +80,10 @@ impl ObjectLiteral {
     #[must_use]
     pub fn to_pattern(&self, strict: bool) -> Option<ObjectPattern> {
         crate::stack::with_room(|| {
+            if self.has_trailing_comma_spread {
+                return None;
+            }
+
             let mut bindings = Vec::new();
             for (i, property) in self.properties.iter().enumerate() {
                 match property {

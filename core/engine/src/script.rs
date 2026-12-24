@@ -257,7 +257,7 @@ impl Script {
         context
             .global_declaration_instantiation(&codeblock)
             .inspect_err(|_| {
-                context.vm.pop_frame();
+                context.vm.discard_frame();
             })?;
 
         Ok(())
