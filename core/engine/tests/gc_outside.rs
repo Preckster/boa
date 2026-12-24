@@ -192,6 +192,20 @@ fn bindings_of_block_environments_are_reported() {
     assert_collected(&bindings("let", "{", "}"));
 }
 
+/// The memory of environments that nothing keeps is used again, and is not reported each time.
+#[test]
+fn bindings_in_memory_that_is_used_again_are_not_reported() {
+    let names = |letter: char| -> String { (0..30).map(|i| format!("{letter}{i}, ")).collect() };
+    let (a, b) = (names('a'), names('b'));
+    // The closures are never made, but the variables need environments for them. An object now and then
+    // lets the collector look at its count.
+    let collections = collections_during(&format!(
+        "function f(i) {{ var {a} x = i; {{ let {b} y = i; if (i < 0) return () => [{a} x, {b} y]; }} }} \
+         for (let i = 0; i < 100000; i++) {{ f(i); if (i % 1000 === 0) ({{}}); }}"
+    ));
+    assert!(collections <= 1, "{collections} collections");
+}
+
 #[test]
 fn private_elements_are_reported() {
     let fields: String = (0..200).map(|i| format!("#a{i}; ")).collect();

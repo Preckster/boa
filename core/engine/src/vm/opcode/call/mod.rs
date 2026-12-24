@@ -193,7 +193,7 @@ impl Call {
             return Err(Self::handle_not_callable());
         };
 
-        object.__call__(argument_count.into()).resolve(context)?;
+        object.call_and_resolve(argument_count.into(), context)?;
 
         Ok(())
     }
