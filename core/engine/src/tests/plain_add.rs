@@ -20,6 +20,8 @@ fn a_new_property_is_an_ordinary_one() {
         "function P(x) { this.x = x; this.y = x + 1; } let ok = true; for (let i = 0; i < 6; i++) { const p = new P(i); ok = ok && p.x === i && p.y === i + 1 && Object.keys(p).join() === 'x,y'; } ok",
         "function f(o, v) { o.n = v; } const all = [{}, { a: 1 }, { b: 1 }, { c: 1 }, { d: 1 }, { e: 1 }]; let ok = true; for (let r = 0; r < 3; r++) for (const o of all) { f(o, r); ok = ok && o.n === r; } ok",
         "Reflect.set({}, 'a', 1) === true",
+        // The letters of a string are not in its property map.
+        "const s = new String('ab'); s[1] = 'z'; s[5] = 'q'; s.x = 1; s[1] === 'b' && s[5] === 'q' && s.x === 1 && !Reflect.set(s, 0, 'z') && Object.getOwnPropertyNames(s).join() === '0,1,5,length,x'",
         "const o = {}; Reflect.set(o, 'a', 1, o) && Object.hasOwn(o, 'a')",
     ]);
 }
