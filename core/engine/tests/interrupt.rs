@@ -410,20 +410,24 @@ fn matches_of_a_native_exec() {
 
 #[test]
 fn promise_jobs_of_native_functions() {
-    let mut context = Context::default();
-    run(
-        &mut context,
+    // Each job makes the next one. `forEach` looks at the flag by itself; in the second chain
+    // nothing does but the queue.
+    for script in [
         "var t = []; t[0] = t; t.then = Array.prototype.forEach; Promise.resolve(t);",
-    )
-    .expect("runs");
-    let flag = context.interrupt_flag();
-    let host = thread::spawn(move || {
-        thread::sleep(Duration::from_millis(100));
-        flag.store(true, Ordering::SeqCst);
-    });
-    let error = context.run_jobs().expect_err("stopped");
-    host.join().expect("the thread ends");
-    assert!(interrupted(&error), "{error}");
+        "var v = {}; var p = Promise.resolve(v); v.then = Promise.prototype.then.bind(p);
+         Promise.resolve(v);",
+    ] {
+        let mut context = Context::default();
+        run(&mut context, script).expect("runs");
+        let flag = context.interrupt_flag();
+        let host = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let error = context.run_jobs().expect_err("stopped");
+        host.join().expect("the thread ends");
+        assert!(interrupted(&error), "{script}: {error}");
+    }
 }
 
 /// A native callback asks to stop at its first call. No call of it checks the flag, so the loop
