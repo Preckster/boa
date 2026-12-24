@@ -173,8 +173,8 @@ fn seq_as_str<T: InternalStringType>(vtable: NonNull<JsStringVTable>) -> JsStr<'
     // `vtable`, which reaches the whole allocation, and not from `this`, which
     // reaches the header only.
     // SAFETY: `vtable` points to the start of a `SequenceString<T>`.
-    let data_ptr = unsafe { &raw const (*vtable.as_ptr().cast::<SequenceString<T>>()).data }
-        .cast::<T::Byte>();
+    let data_ptr =
+        unsafe { &raw const (*vtable.as_ptr().cast::<SequenceString<T>>()).data }.cast::<T::Byte>();
 
     // SAFETY: SequenceString data is always valid and properly aligned.
     let slice = unsafe { std::slice::from_raw_parts(data_ptr, len) };
