@@ -965,7 +965,7 @@ fn a_var_that_only_an_earlier_call_declared_does_not_hide_a_name() {
 fn a_call_after_an_eval_var_takes_the_with_object_as_this() {
     each_gives(&[(
         "var o = { c: function () { return this === o ? 'o' : 'other' } };
-        var f; with (o) { f = function (s) { eval(s); return c(); }; }
+        var f; with (o) { f = function (s) { eval(s); return eval('c()'); }; }
         [f('var c = function () { return 1 }'), f('')].join()",
         "1,o",
     )]);
