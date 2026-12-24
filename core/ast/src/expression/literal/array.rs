@@ -56,6 +56,21 @@ impl ArrayLiteral {
     /// Converts this `ArrayLiteral` into an [`ArrayPattern`].
     #[must_use]
     pub fn to_pattern(&self, strict: bool) -> Option<ArrayPattern> {
+        self.convert_to_pattern(strict, false)
+    }
+
+    /// [`Self::to_pattern`] for the target of an assignment, where a simple target may stand in
+    /// parentheses (`[(a)] = b`). A binding has none.
+    #[must_use]
+    pub fn to_assignment_pattern(&self, strict: bool) -> Option<ArrayPattern> {
+        self.convert_to_pattern(strict, true)
+    }
+
+    pub(super) fn convert_to_pattern(
+        &self,
+        strict: bool,
+        assignment: bool,
+    ) -> Option<ArrayPattern> {
         crate::stack::with_room(|| {
             if self.has_trailing_comma_spread() {
                 return None;
@@ -67,9 +82,9 @@ impl ArrayLiteral {
                     bindings.push(ArrayPatternElement::Elision);
                     continue;
                 };
-                match expr {
+                match expr.in_pattern(strict, assignment) {
                     Expression::Identifier(ident) => {
-                        if strict && *ident == Sym::ARGUMENTS {
+                        if strict && (*ident == Sym::EVAL || *ident == Sym::ARGUMENTS) {
                             return None;
                         }
 
@@ -79,7 +94,12 @@ impl ArrayLiteral {
                         });
                     }
                     Expression::Spread(spread) => {
-                        match spread.target() {
+                        match spread.target().in_pattern(strict, assignment) {
+                            Expression::Identifier(ident)
+                                if strict && (*ident == Sym::EVAL || *ident == Sym::ARGUMENTS) =>
+                            {
+                                return None;
+                            }
                             Expression::Identifier(ident) => {
                                 bindings
                                     .push(ArrayPatternElement::SingleNameRest { ident: *ident });
@@ -90,11 +110,11 @@ impl ArrayLiteral {
                                 });
                             }
                             Expression::ArrayLiteral(array) => {
-                                let pattern = array.to_pattern(strict)?.into();
+                                let pattern = array.convert_to_pattern(strict, assignment)?.into();
                                 bindings.push(ArrayPatternElement::PatternRest { pattern });
                             }
                             Expression::ObjectLiteral(object) => {
-                                let pattern = object.to_pattern(strict)?.into();
+                                let pattern = object.convert_to_pattern(strict, assignment)?.into();
                                 bindings.push(ArrayPatternElement::PatternRest { pattern });
                             }
                             _ => return None,
@@ -104,13 +124,17 @@ impl ArrayLiteral {
                         }
                     }
                     Expression::Assign(assign) => {
-                        if assign.op() != AssignOp::Assign {
+                        if assign.op() != AssignOp::Assign
+                            || (!assignment && assign.has_parenthesized_target())
+                        {
                             return None;
                         }
                         match assign.lhs() {
                             AssignTarget::Identifier(ident) => {
                                 let mut init = assign.rhs().clone();
-                                init.set_anonymous_function_definition_name(ident);
+                                if !assign.has_parenthesized_target() {
+                                    init.set_anonymous_function_definition_name(ident);
+                                }
                                 bindings.push(ArrayPatternElement::SingleName {
                                     ident: *ident,
                                     default_init: Some(init),
@@ -139,14 +163,14 @@ impl ArrayLiteral {
                         }
                     }
                     Expression::ArrayLiteral(array) => {
-                        let pattern = array.to_pattern(strict)?.into();
+                        let pattern = array.convert_to_pattern(strict, assignment)?.into();
                         bindings.push(ArrayPatternElement::Pattern {
                             pattern,
                             default_init: None,
                         });
                     }
                     Expression::ObjectLiteral(object) => {
-                        let pattern = object.to_pattern(strict)?.into();
+                        let pattern = object.convert_to_pattern(strict, assignment)?.into();
                         bindings.push(ArrayPatternElement::Pattern {
                             pattern,
                             default_init: None,

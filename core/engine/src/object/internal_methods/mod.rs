@@ -872,6 +872,45 @@ fn has_ordinary_properties(obj: &JsObject) -> bool {
             == ordinary_define_own_property as *const () as usize
 }
 
+/// Whether a write to `obj` can add the property `key` to it at once: the object can get new properties, neither
+/// it nor an object of its chain of prototypes has the property, and all of them look it up in the ordinary way.
+/// Then no script runs and `[[DefineOwnProperty]]` has nothing to refuse.
+fn can_add_at_once(obj: &JsObject, key: &PropertyKey) -> bool {
+    let methods = obj.vtable();
+    if !(has_ordinary_properties(obj) || obj.is_array())
+        || methods.__is_extensible__ as usize != ordinary_is_extensible as *const () as usize
+        || methods.__get_prototype_of__ as usize != ordinary_get_prototype_of as *const () as usize
+    {
+        return false;
+    }
+    let mut parent = {
+        let object = obj.borrow();
+        if !object.extensible || object.properties.contains_key(key) {
+            return false;
+        }
+        object.prototype()
+    };
+    while let Some(proto) = parent {
+        let methods = proto.vtable();
+        if methods.__set__ as usize != ordinary_set as *const () as usize
+            || methods.__get_own_property__ as usize
+                != ordinary_get_own_property as *const () as usize
+            || methods.__get_prototype_of__ as usize
+                != ordinary_get_prototype_of as *const () as usize
+        {
+            return false;
+        }
+        let object = proto.borrow();
+        if object.properties.contains_key(key) {
+            return false;
+        }
+        let next = object.prototype();
+        drop(object);
+        parent = next;
+    }
+    true
+}
+
 /// Abstract operation `OrdinarySet`.
 ///
 /// More information:
@@ -894,11 +933,10 @@ pub(crate) fn ordinary_set(
 
     // OPTIMIZATION: The usual write is to an own, writable data property of an object that reads and defines
     // its properties in the ordinary way. All steps below then come to writing its value.
-    if has_ordinary_properties(obj)
-        && receiver
-            .as_object()
-            .is_some_and(|receiver| JsObject::equals(obj, &receiver))
-    {
+    let obj_is_receiver = receiver
+        .as_object()
+        .is_some_and(|receiver| JsObject::equals(obj, &receiver));
+    if obj_is_receiver && has_ordinary_properties(obj) {
         // Only looked up at first: before a setter runs, the object is borrowed no more than without this way.
         let found = obj.borrow().properties.writable_data_slot(&key);
         if let Some(found) = found {
@@ -914,6 +952,22 @@ pub(crate) fn ordinary_set(
                 | SlotAttributes::FOUND;
             slot.attributes
                 .set(SlotAttributes::NOT_CACHEABLE, from_below);
+            return Ok(true);
+        }
+    }
+
+    // OPTIMIZATION: The second usual write adds a property that is nowhere on the chain of prototypes. All steps
+    // below then come to `CreateDataProperty`, which has nothing left to check. The slot stays without `FOUND`, so
+    // no cache takes it.
+    if obj_is_receiver && can_add_at_once(obj, &key) {
+        let mut object = obj.borrow_mut();
+        let added = if obj.is_array() {
+            object.properties.add_to_array(&key, &value)
+        } else {
+            object.properties.add_data_property(&key, &value);
+            true
+        };
+        if added {
             return Ok(true);
         }
     }

@@ -1843,6 +1843,38 @@ where
     node.visit_with(&mut visitor).is_break()
 }
 
+/// Where the first object literal that writes `__proto__` twice does so. A literal that became a
+/// pattern is no longer in the tree.
+#[must_use]
+pub fn duplicate_proto_in_literal<N>(node: &N) -> Option<crate::Position>
+where
+    N: VisitWith,
+{
+    struct FindDuplicateProto;
+
+    impl<'ast> Visitor<'ast> for FindDuplicateProto {
+        type BreakTy = crate::Position;
+
+        fn visit_object_literal(
+            &mut self,
+            node: &'ast crate::expression::literal::ObjectLiteral,
+        ) -> ControlFlow<Self::BreakTy> {
+            if let Some(position) = node.duplicate_proto() {
+                return ControlFlow::Break(position);
+            }
+            for pd in node.properties() {
+                self.visit_property_definition(pd)?;
+            }
+            ControlFlow::Continue(())
+        }
+    }
+
+    match node.visit_with(&mut FindDuplicateProto) {
+        ControlFlow::Break(position) => Some(position),
+        ControlFlow::Continue(()) => None,
+    }
+}
+
 /// The type of a lexically scoped declaration.
 #[derive(Copy, Clone, Debug)]
 pub enum LexicallyScopedDeclaration<'a> {

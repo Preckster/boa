@@ -29,7 +29,7 @@ use crate::{
             is_one_token,
             primary::PrimaryExpression,
         },
-        name_in_lexically_declared_names,
+        name_in_lexically_declared_names, refuse_names_reserved_in_strict,
     },
     source::ReadChar,
 };
@@ -38,7 +38,7 @@ use boa_ast::{
     expression::operator::assign::{Assign, AssignOp, AssignTarget},
     operations::{ContainsSymbol, bound_names, contains, lexically_declared_names},
 };
-use boa_interner::Interner;
+use boa_interner::{Interner, Sym};
 
 pub(super) use exponentiation::ExponentiationExpression;
 
@@ -83,47 +83,6 @@ impl AssignmentExpression {
     }
 }
 
-/// Whether `async (` can be the head of an async arrow function. If it cannot, it is a call of a
-/// function named `async`, as in `async(() => {})`.
-///
-/// Only a few tokens can be looked at, so a call whose first argument could be a parameter
-/// (`async(a)`, `async({})`) is still taken for a head.
-fn may_be_arrow_head<R: ReadChar>(
-    cursor: &mut Cursor<R>,
-    interner: &mut Interner,
-) -> ParseResult<bool> {
-    cursor.set_goal(InputElement::RegExp);
-    let first = cursor.peek(2, interner)?.map(|token| token.kind().clone());
-    cursor.set_goal(InputElement::Div);
-    Ok(match first {
-        Some(TokenKind::Punctuator(Punctuator::CloseParen)) => cursor
-            .peek(3, interner)?
-            .is_some_and(|token| token.kind() == &TokenKind::Punctuator(Punctuator::Arrow)),
-        Some(TokenKind::IdentifierName(_)) => is_after_parameter_name(cursor, interner)?,
-        Some(TokenKind::Keyword((keyword, _))) if !keyword.to_sym().is_reserved_identifier() => {
-            is_after_parameter_name(cursor, interner)?
-        }
-        Some(TokenKind::Punctuator(
-            Punctuator::OpenBlock | Punctuator::OpenBracket | Punctuator::Spread,
-        ))
-        | None => true,
-        Some(_) => false,
-    })
-}
-
-/// Whether the token after `async (name` can follow the name of a parameter.
-fn is_after_parameter_name<R: ReadChar>(
-    cursor: &mut Cursor<R>,
-    interner: &mut Interner,
-) -> ParseResult<bool> {
-    Ok(cursor.peek(3, interner)?.is_none_or(|token| {
-        matches!(
-            token.kind(),
-            TokenKind::Punctuator(Punctuator::Comma | Punctuator::CloseParen | Punctuator::Assign)
-        )
-    }))
-}
-
 impl<R> TokenParser<R> for AssignmentExpression
 where
     R: ReadChar,
@@ -143,6 +102,10 @@ impl AssignmentExpression {
     ) -> ParseResult<Expression> {
         cursor.set_goal(InputElement::RegExp);
 
+        // How often `await` had been read as a name, if this starts with `async(`: the call can
+        // turn out to be the head of an async arrow function.
+        let mut async_call = None;
+
         match cursor.peek(0, interner).or_abrupt()?.kind() {
             // [+Yield]YieldExpression[?In, ?Await]
             TokenKind::Keyword((Keyword::Yield, _)) if self.allow_yield.0 => {
@@ -151,7 +114,10 @@ impl AssignmentExpression {
             }
             // ArrowFunction[?In, ?Yield, ?Await] -> ArrowParameters[?Yield, ?Await] -> BindingIdentifier[?Yield, ?Await]
             TokenKind::IdentifierName(_)
-            | TokenKind::Keyword((Keyword::Yield | Keyword::Await, _)) => {
+            | TokenKind::Keyword((
+                Keyword::Yield | Keyword::Await | Keyword::Of | Keyword::Let,
+                _,
+            )) => {
                 cursor.set_goal(InputElement::Div);
 
                 // Because we already peeked the identifier token, there may be a line terminator before the identifier token.
@@ -197,12 +163,18 @@ impl AssignmentExpression {
                             .map(Expression::ArrowFunction);
                         }
                         Some(TokenKind::Punctuator(Punctuator::OpenParen)) if !escaped => {
-                            may_be_arrow_head(cursor, interner)?
+                            // A call or the head of an arrow function: `=>` after `)` tells.
+                            async_call = Some(cursor.await_names());
+                            false
                         }
                         Some(
                             TokenKind::IdentifierName(_)
                             | TokenKind::Keyword((
-                                Keyword::Yield | Keyword::Await | Keyword::Of | Keyword::Async,
+                                Keyword::Yield
+                                | Keyword::Await
+                                | Keyword::Of
+                                | Keyword::Async
+                                | Keyword::Let,
                                 _,
                             )),
                         ) if !escaped => cursor.peek(2, interner)?.is_some_and(|token| {
@@ -246,7 +218,7 @@ impl AssignmentExpression {
             .parse(cursor, interner)?;
 
         // If the left hand side is a parameter list, we must parse an arrow function.
-        let mut lhs = match lhs {
+        let lhs = match lhs {
             FormalParameterListOrExpression::FormalParameterList {
                 fpl: parameters, ..
             } => {
@@ -296,6 +268,12 @@ impl AssignmentExpression {
                     )));
                 }
 
+                refuse_names_reserved_in_strict(
+                    &bound_names(&parameters),
+                    body.strict(),
+                    position,
+                )?;
+
                 // It is a Syntax Error if any element of the BoundNames of ArrowParameters
                 // also occurs in the LexicallyDeclaredNames of ConciseBody.
                 // https://tc39.es/ecma262/#sec-arrow-function-definitions-static-semantics-early-errors
@@ -322,6 +300,25 @@ impl AssignmentExpression {
             FormalParameterListOrExpression::Expression(expression) => expression,
         };
 
+        if let Some(await_names) = async_call
+            && let Expression::Call(call) = &lhs
+            && matches!(call.function(), Expression::Identifier(name) if name.sym() == Sym::ASYNC)
+            && cursor
+                .peek(0, interner)?
+                .is_some_and(|token| token.kind() == &TokenKind::Punctuator(Punctuator::Arrow))
+        {
+            return async_arrow_function::from_call(
+                self.allow_in,
+                call,
+                start_linear_span,
+                await_names,
+                cursor,
+                interner,
+            )
+            .map(Into::into);
+        }
+        let mut lhs = lhs;
+
         // Review if we are trying to assign to an invalid left hand side expression.
         if let Some(tok) = cursor.peek(0, interner)?
             && let TokenKind::Punctuator(punctuator) = *tok.kind()
@@ -338,12 +335,15 @@ impl AssignmentExpression {
                         None
                     };
 
+                    let parenthesized = AssignTarget::is_parenthesized(&lhs);
                     if let Some(target) = AssignTarget::from_expression(lhs, cursor.strict()) {
                         let mut expr = self.parse(cursor, interner)?;
                         if let Some(ident) = lhs_name {
                             expr.set_anonymous_function_definition_name(&ident);
                         }
-                        lhs = Assign::new(AssignOp::Assign, target, expr).into();
+                        lhs = Assign::new(AssignOp::Assign, target, expr)
+                            .with_parenthesized_target(parenthesized)
+                            .into();
                     } else {
                         return Err(Error::lex(LexError::Syntax(
                             "Invalid left-hand side in assignment".into(),

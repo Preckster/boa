@@ -138,9 +138,18 @@ where
             }
         };
 
+        // `for (let.a of b)`: the left side of `of` cannot start with `let`.
+        let starts_with_let = cursor.peek(0, interner).or_abrupt()?.kind()
+            == &TokenKind::Keyword((Keyword::Let, false));
         let mut init_is_async_of = false;
         let init = match cursor.peek(0, interner).or_abrupt()?.kind().clone() {
-            TokenKind::Keyword((Keyword::Var, _)) => {
+            TokenKind::Keyword((Keyword::Var, true)) => {
+                return Err(Error::general(
+                    "Keyword must not contain escaped characters",
+                    cursor.peek(0, interner).or_abrupt()?.span().start(),
+                ));
+            }
+            TokenKind::Keyword((Keyword::Var, false)) => {
                 cursor.advance(interner);
                 Some(
                     VariableDeclarationList::new(false, self.allow_yield, self.allow_await)
@@ -233,8 +242,9 @@ where
             }
             (Some(init), TokenKind::Keyword((kw @ (Keyword::In | Keyword::Of), false))) => {
                 if kw == &Keyword::Of
-                    && let ForLoopInitializer::Expression(ast::Expression::Identifier(ident)) = init
-                    && ident.sym() == Sym::LET
+                    && let ForLoopInitializer::Expression(expression) = &init
+                    && (starts_with_let
+                        || matches!(expression, ast::Expression::Identifier(ident) if ident.sym() == Sym::LET))
                 {
                     return Err(Error::general(
                         "'let' cannot be used as the iterable in a for-of loop",
@@ -420,7 +430,13 @@ fn initializer_to_iterable_loop_initializer(
     let loop_type = if in_loop { "for-in" } else { "for-of" };
     match initializer {
         ForLoopInitializer::Expression(mut expr) => {
-            if matches!(expr, ast::Expression::Parenthesized(_)) {
+            // A variable or a property may stand in parentheses, a pattern may not.
+            if matches!(expr, ast::Expression::Parenthesized(_))
+                && matches!(
+                    expr.flatten(),
+                    ast::Expression::Identifier(_) | ast::Expression::PropertyAccess(_)
+                )
+            {
                 expr = expr.flatten().clone();
             }
             match expr {
@@ -437,7 +453,7 @@ fn initializer_to_iterable_loop_initializer(
                     Ok(IterableLoopInitializer::Identifier(ident))
                 }
                 ast::Expression::ArrayLiteral(array) => array
-                    .to_pattern(strict)
+                    .to_assignment_pattern(strict)
                     .ok_or_else(|| {
                         Error::general(
                             "invalid array destructuring pattern in iterable loop initializer",
@@ -446,7 +462,7 @@ fn initializer_to_iterable_loop_initializer(
                     })
                     .map(|arr| IterableLoopInitializer::Pattern(arr.into())),
                 ast::Expression::ObjectLiteral(object) => object
-                    .to_pattern(strict)
+                    .to_assignment_pattern(strict)
                     .ok_or_else(|| {
                         Error::general(
                             "invalid object destructuring pattern in iterable loop initializer",

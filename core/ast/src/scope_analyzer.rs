@@ -7,7 +7,7 @@
 #[cfg(feature = "annex-b")]
 use crate::operations::annex_b_function_declarations_names;
 use crate::{
-    Declaration, Expression, Module, Script, StatementListItem,
+    Declaration, Expression, Module, Script, StatementListItem, ToJsString,
     declaration::{Binding, ExportDeclaration, LexicalDeclaration, VariableList},
     expression::{Call, Identifier, literal::ObjectMethodDefinition},
     function::{
@@ -16,7 +16,6 @@ use crate::{
         ClassElementName, ClassExpression, FormalParameterList, FunctionBody, FunctionDeclaration,
         FunctionExpression, GeneratorDeclaration, GeneratorExpression, LateBody, LateFlags,
     },
-    name_cache::{NameCache, ToCachedJsString},
     name_list::NameList,
     operations::{
         ContainsSymbol, LexicallyScopedDeclaration, VarScopedDeclaration, bound_names, contains,
@@ -44,7 +43,7 @@ pub(crate) fn collect_bindings<'a, N>(
     strict: bool,
     eval: bool,
     scope: &Scope,
-    interner: &NameCache<'_>,
+    interner: &Interner,
 ) -> Result<(), &'static str>
 where
     &'a mut N: Into<NodeRefMut<'a>>,
@@ -70,7 +69,7 @@ pub(crate) fn analyze_binding_escapes<'a, N>(
     node: &'a mut N,
     in_eval: bool,
     scope: Scope,
-    interner: &NameCache<'_>,
+    interner: &Interner,
 ) -> Result<(), &'static str>
 where
     &'a mut N: Into<NodeRefMut<'a>>,
@@ -100,7 +99,7 @@ struct BindingEscapeAnalyzer<'interner> {
     scope: Scope,
     direct_eval: bool,
     with: bool,
-    interner: &'interner NameCache<'interner>,
+    interner: &'interner Interner,
 }
 
 impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
@@ -635,7 +634,7 @@ struct BindingCollectorVisitor<'interner> {
     scope: Scope,
     /// How many arrow functions are nested directly in each other at this point (0 outside an arrow function).
     arrow_depth: usize,
-    interner: &'interner NameCache<'interner>,
+    interner: &'interner Interner,
 }
 
 impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
@@ -1358,7 +1357,6 @@ pub(crate) fn analyze_late_function(
     let Some(outer) = &late.scope else {
         return Err("the scope around a late function is not known");
     };
-    let names = NameCache::new(interner);
     let mut scopes = FunctionScopes::default();
     let mut name_scope = None;
     let (result, missed) = outer.analyze_late(|| {
@@ -1368,7 +1366,7 @@ pub(crate) fn analyze_late_function(
             eval: false,
             arrow_depth: 0,
             scope: outer.clone(),
-            interner: &names,
+            interner,
         }
         .visit_function_like(
             body,
@@ -1384,7 +1382,7 @@ pub(crate) fn analyze_late_function(
             scope: outer.clone(),
             direct_eval: late.direct_eval,
             with: late.with,
-            interner: &names,
+            interner,
         }
         .visit_function_like(parameters, body, &mut scopes, false)
     });
@@ -1898,7 +1896,7 @@ impl ScopeIndexVisitor {
 fn global_declaration_instantiation(
     script: &Script,
     env: &Scope,
-    interner: &NameCache<'_>,
+    interner: &Interner,
 ) -> Result<(), &'static str> {
     // 1. Let lexNames be the LexicallyDeclaredNames of script.
     let lex_names = lexically_declared_names(script);
@@ -1975,7 +1973,7 @@ fn global_declaration_instantiation(
 fn block_declaration_instantiation<'a, N>(
     block: &'a N,
     scope: Scope,
-    interner: &NameCache<'_>,
+    interner: &Interner,
 ) -> Option<Scope>
 where
     &'a N: Into<NodeRef<'a>>,
@@ -2040,7 +2038,7 @@ fn function_declaration_instantiation(
     arrow: bool,
     strict: bool,
     function_scope: Scope,
-    interner: &NameCache<'_>,
+    interner: &Interner,
 ) -> FunctionScopes {
     let mut scopes = FunctionScopes {
         function_scope,
@@ -2362,7 +2360,7 @@ fn function_declaration_instantiation(
 /// Abstract operation [`InitializeEnvironment ( )`][spec].
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-source-text-module-record-initialize-environment
-fn module_instantiation(module: &Module, env: &Scope, interner: &NameCache<'_>) {
+fn module_instantiation(module: &Module, env: &Scope, interner: &Interner) {
     for entry in module.items().import_entries() {
         let local_name = entry.local_name().to_js_string(interner);
         env.create_immutable_binding(local_name, true);
@@ -2469,7 +2467,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
     var_env: &Scope,
     lex_env: &Scope,
     #[allow(unused_variables)] annex_b_function_names: &[Sym],
-    interner: &NameCache<'_>,
+    interner: &Interner,
 ) -> Result<EvalDeclarationBindings, String> {
     let mut result = EvalDeclarationBindings::default();
 

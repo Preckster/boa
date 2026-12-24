@@ -17,7 +17,7 @@ use crate::{
         Cursor, OrAbrupt, ParseResult, TokenParser,
         expression::BindingIdentifier,
         function::{FormalParameters, FunctionBody},
-        name_in_lexically_declared_names,
+        name_in_lexically_declared_names, refuse_names_reserved_in_strict,
     },
     source::ReadChar,
 };
@@ -26,7 +26,7 @@ use boa_ast::{
     function::FunctionExpression as FunctionExpressionNode,
     operations::{ContainsSymbol, bound_names, contains, lexically_declared_names},
 };
-use boa_interner::{Interner, Sym};
+use boa_interner::Interner;
 
 /// Function expression parsing.
 ///
@@ -62,11 +62,13 @@ where
         let (name, name_span) = match token.kind() {
             TokenKind::IdentifierName(_)
             | TokenKind::Keyword((
-                Keyword::Yield | Keyword::Await | Keyword::Async | Keyword::Of,
+                Keyword::Yield | Keyword::Await | Keyword::Async | Keyword::Of | Keyword::Let,
                 _,
             )) => {
                 let span = token.span();
-                let name = BindingIdentifier::new(false, false).parse(cursor, interner)?;
+                let name = cursor.with_own_await(|cursor| {
+                    BindingIdentifier::new(false, false).parse(cursor, interner)
+                })?;
 
                 (Some(name), span)
             }
@@ -107,7 +109,7 @@ where
         // it is a Syntax Error if the StringValue of BindingIdentifier is "eval" or "arguments".
         if let Some(name) = name
             && (cursor.strict() || body.strict())
-            && [Sym::EVAL, Sym::ARGUMENTS].contains(&name.sym())
+            && crate::parser::is_reserved_in_strict(name.sym())
         {
             return Err(Error::lex(LexError::Syntax(
                 "unexpected identifier 'eval' or 'arguments' in strict mode".into(),
@@ -115,14 +117,11 @@ where
             )));
         }
 
-        // Catch early error for BindingIdentifier, because strictness of the functions body is also
-        // relevant for the function parameters.
-        if body.strict() && contains(&params, ContainsSymbol::EvalOrArguments) {
-            return Err(Error::lex(LexError::Syntax(
-                "unexpected identifier 'eval' or 'arguments' in strict mode".into(),
-                params_start_position,
-            )));
-        }
+        refuse_names_reserved_in_strict(
+            &bound_names(&params),
+            body.strict(),
+            params_start_position,
+        )?;
 
         // It is a Syntax Error if any element of the BoundNames of FormalParameters
         // also occurs in the LexicallyDeclaredNames of FunctionBody.

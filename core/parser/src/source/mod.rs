@@ -159,6 +159,12 @@ pub trait ReadChar {
     /// Returns an error if the next input in the input is not a valid unicode code point.
     fn next_char(&mut self) -> io::Result<Option<u32>>;
 
+    /// How many UTF-16 code units are left, if this input knows. Only for the size of the memory that is taken
+    /// for them.
+    fn units_left(&self) -> Option<usize> {
+        None
+    }
+
     /// Takes the next `count` UTF-16 code units at once, or fewer. `None` if this input cannot: then
     /// nothing is taken, and [`Self::next_char`] has to read them.
     ///
@@ -339,6 +345,7 @@ mod tests {
         let units: Vec<u16> = "\u{1F600}ab".encode_utf16().collect();
         let mut input = UTF16Input::new(&units);
         assert_eq!(input.next_char().unwrap(), Some(0x1F600));
+        assert_eq!(input.units_left(), Some(2));
         assert_eq!(input.take_units(1), Some(&units[2..3]));
         let mut rest = Vec::new();
         input.read_rest(&mut rest).unwrap();
