@@ -40,8 +40,8 @@ const HARNESS: &str = indoc! {r"
 
 /// Runs `script`, then the jobs, and compares what was logged.
 fn logs(script: &'static str, expected: &'static str) -> [TestAction; 2] {
-    let script = Box::leak(format!("take();\n{script}").into_boxed_str());
-    let check = Box::leak(format!("take() === {expected:?}").into_boxed_str());
+    let script = format!("take();\n{script}");
+    let check = format!("take() === {expected:?}");
     [TestAction::run(script), TestAction::assert(check)]
 }
 
@@ -210,9 +210,15 @@ fn what_cannot_be_disposed_of_is_a_type_error() {
 fn using_stays_a_name_where_no_declaration_starts() {
     run([
         ("var using; for (using of [1, 2]) log.push(using);", "1 2"),
-        ("var using, of = [3]; for (using of of) log.push(using);", "3"),
+        (
+            "var using, of = [3]; for (using of of) log.push(using);",
+            "3",
+        ),
         ("for (using of = null; ; ) { log.push(of); break; }", ""),
-        ("var using = 0; for (using; using < 1; using++) log.push(using);", "0"),
+        (
+            "var using = 0; for (using; using < 1; using++) log.push(using);",
+            "0",
+        ),
     ]);
 }
 
@@ -297,32 +303,28 @@ fn await_using_awaits_the_disposal() {
             "-a /a 7",
         ),
     ] {
-        actions.push(TestAction::run(Box::leak(
-            format!("take();\n{script}").into_boxed_str(),
-        )));
+        actions.push(TestAction::run(format!("take();\n{script}")));
         actions.push(TestAction::inspect_context(|context| {
             context.run_jobs().expect("the jobs run");
         }));
-        actions.push(TestAction::assert(Box::leak(
-            format!("take() === {expected:?}").into_boxed_str(),
-        )));
+        actions.push(TestAction::assert(format!("take() === {expected:?}")));
     }
     run_test_actions(actions);
 }
 
 #[test]
 fn a_module_that_only_disposes_awaits_at_its_top_level() {
-    for source in [
-        "for (await using a = null; ; ) break;",
-        "for (await using a of [null]);",
-    ] {
-        run_test_actions([TestAction::inspect_context(move |context| {
+    run_test_actions([TestAction::inspect_context(|context| {
+        for source in [
+            "for (await using a = null; ; ) break;",
+            "for (await using a of [null]);",
+        ] {
             let module = Module::parse(Source::from_bytes(source), None, context).unwrap();
             let promise = module.load_link_evaluate(context);
             context.run_jobs().unwrap();
             assert!(matches!(promise.state(), PromiseState::Fulfilled(_)));
-        })]);
-    }
+        }
+    })]);
 }
 
 #[test]
@@ -332,10 +334,7 @@ fn suppressed_error_is_a_constructor() {
         TestAction::assert_eq("SuppressedError.length", 3),
         TestAction::assert("Object.getPrototypeOf(SuppressedError) === Error"),
         TestAction::assert("Object.getPrototypeOf(SuppressedError.prototype) === Error.prototype"),
-        TestAction::assert_eq(
-            "SuppressedError.prototype.name",
-            js_str!("SuppressedError"),
-        ),
+        TestAction::assert_eq("SuppressedError.prototype.name", js_str!("SuppressedError")),
         TestAction::run("var e = SuppressedError(1, 2, 'm');"),
         TestAction::assert("e instanceof SuppressedError && e.error === 1 && e.suppressed === 2"),
         TestAction::assert_eq("e.message", js_str!("m")),

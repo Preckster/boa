@@ -57,9 +57,9 @@ fn using_in_for_head<R: ReadChar>(
     if await_tokens == 1 {
         return Ok(true);
     }
-    let named_of = cursor.peek(1, interner)?.is_some_and(|token| {
-        matches!(token.kind(), TokenKind::Keyword((Keyword::Of, _)))
-    });
+    let named_of = cursor
+        .peek(1, interner)?
+        .is_some_and(|token| matches!(token.kind(), TokenKind::Keyword((Keyword::Of, _))));
     Ok(!named_of
         || cursor
             .peek(2, interner)?
@@ -217,12 +217,14 @@ where
                     position,
                 ));
             }
-            (Some(ForLoopInitializer::Lexical(initializer)), TokenKind::Keyword((Keyword::In, false)))
-                if matches!(
-                    initializer.declaration(),
-                    ast::declaration::LexicalDeclaration::Using(_)
-                        | ast::declaration::LexicalDeclaration::AwaitUsing(_)
-                ) =>
+            (
+                Some(ForLoopInitializer::Lexical(initializer)),
+                TokenKind::Keyword((Keyword::In, false)),
+            ) if matches!(
+                initializer.declaration(),
+                ast::declaration::LexicalDeclaration::Using(_)
+                    | ast::declaration::LexicalDeclaration::AwaitUsing(_)
+            ) =>
             {
                 return Err(Error::general(
                     "`using` declarations are not allowed in a for-in loop",

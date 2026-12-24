@@ -82,7 +82,9 @@ impl VisitWith for IterableLoopInitializer {
             Self::Identifier(id) => visitor.visit_identifier(id),
             Self::Access(pa) => visitor.visit_property_access(pa),
             Self::Var(b) => visitor.visit_variable(b),
-            Self::Let(b) | Self::Const(b) | Self::Using(b) | Self::AwaitUsing(b) => visitor.visit_binding(b),
+            Self::Let(b) | Self::Const(b) | Self::Using(b) | Self::AwaitUsing(b) => {
+                visitor.visit_binding(b)
+            }
             Self::Pattern(p) => visitor.visit_pattern(p),
         }
     }
@@ -95,7 +97,9 @@ impl VisitWith for IterableLoopInitializer {
             Self::Identifier(id) => visitor.visit_identifier_mut(id),
             Self::Access(pa) => visitor.visit_property_access_mut(pa),
             Self::Var(b) => visitor.visit_variable_mut(b),
-            Self::Let(b) | Self::Const(b) | Self::Using(b) | Self::AwaitUsing(b) => visitor.visit_binding_mut(b),
+            Self::Let(b) | Self::Const(b) | Self::Using(b) | Self::AwaitUsing(b) => {
+                visitor.visit_binding_mut(b)
+            }
             Self::Pattern(p) => visitor.visit_pattern_mut(p),
         }
     }

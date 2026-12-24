@@ -50,10 +50,7 @@ impl ByteCompiler<'_> {
         self.bytecode.emit_store_zero(jump_index.variable());
 
         self.push_try_with_finally_control_info(&re_throw, &jump_index, &return_value, use_expr);
-        self.jump_info
-            .last_mut()
-            .expect("was just pushed")
-            .disposal = true;
+        self.jump_info.last_mut().expect("was just pushed").disposal = true;
 
         let handler = self.push_handler();
         body(self, &resources);
@@ -96,8 +93,7 @@ impl ByteCompiler<'_> {
                 .emit_create_suppressed_error(error.variable(), thrown.variable());
             let joined = self.jump();
             self.patch_jump(first);
-            self.bytecode
-                .emit_move(error.variable(), thrown.variable());
+            self.bytecode.emit_move(error.variable(), thrown.variable());
             self.patch_jump(joined);
             self.bytecode.emit_store_true(has_error.variable());
             self.bytecode.emit_store_true(re_throw.variable());

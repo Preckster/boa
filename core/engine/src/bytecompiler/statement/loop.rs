@@ -91,8 +91,7 @@ impl ByteCompiler<'_> {
                         let_binding_indices = Some((indices, scope_index));
                     }
                     match decl.declaration() {
-                        LexicalDeclaration::Using(list)
-                        | LexicalDeclaration::AwaitUsing(list) => {
+                        LexicalDeclaration::Using(list) | LexicalDeclaration::AwaitUsing(list) => {
                             let r#await =
                                 matches!(decl.declaration(), LexicalDeclaration::AwaitUsing(_));
                             for (variable, resource) in list.as_ref().iter().zip(resources) {
