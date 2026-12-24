@@ -6,8 +6,10 @@
 use std::rc::Rc;
 
 use boa_engine::context::{ContextBuilder, HostHooks, intrinsics::Intrinsics};
+use boa_engine::native_function::NativeFunctionPointer;
+use boa_engine::object::FunctionObjectBuilder;
 use boa_engine::property::PropertyDescriptor;
-use boa_engine::{Context, JsObject, JsResult, JsValue, Source, js_string};
+use boa_engine::{Context, JsArgs, JsObject, JsResult, JsValue, NativeFunction, Source, js_string};
 
 /// A host whose realms have a `this` that is not their global object.
 struct OtherThis;
@@ -150,4 +152,81 @@ fn an_accessor_of_another_object_keeps_its_receiver() {
         &mut context,
         "var o = { get me() { return this; } }; o.me === o && Reflect.get(o, 'me', o) === o",
     );
+}
+
+/// A context whose global object has the accessor `me`, of two functions of the host. The getter gives its
+/// `this`, the setter puts it into `seen` of the value.
+fn context_with_native_accessor(takes_global_object: bool) -> Context {
+    let mut context = ContextBuilder::new()
+        .host_hooks(Rc::new(OtherThis))
+        .build()
+        .expect("a context");
+    let realm = context.realm().clone();
+    let function = |native: NativeFunctionPointer| {
+        let builder = FunctionObjectBuilder::new(&realm, NativeFunction::from_fn_ptr(native));
+        if takes_global_object {
+            builder.takes_global_object().build()
+        } else {
+            builder.build()
+        }
+    };
+    let getter = function(|this, _, _| Ok(this.clone()));
+    let setter = function(|this, args, context| {
+        let value = args.get_or_undefined(0).to_object(context)?;
+        value.set(js_string!("seen"), this.clone(), true, context)?;
+        Ok(JsValue::undefined())
+    });
+    context
+        .global_object()
+        .define_property_or_throw(
+            js_string!("me"),
+            PropertyDescriptor::builder()
+                .get(getter)
+                .set(setter)
+                .configurable(true),
+            &mut context,
+        )
+        .expect("an accessor");
+    context
+}
+
+#[test]
+fn a_function_that_takes_the_global_object_gets_it() {
+    let mut context = context_with_native_accessor(true);
+    let global: JsValue = context.global_object().into();
+    for source in [
+        "me",
+        "let x; for (let i = 0; i < 4; i++) x = me; x",
+        "typeof me; (() => me)()",
+        "var box = {}; me = box; box.seen",
+        "(function () { 'use strict'; const box = {}; me = box; return box.seen; })()",
+    ] {
+        let seen = eval(&mut context, source).expect(source);
+        assert_eq!(seen, global, "{source}");
+    }
+    // A read by the host, which goes another way than a name does.
+    let object = context.global_object();
+    let seen = object.get(js_string!("me"), &mut context).expect("a value");
+    assert_eq!(seen, global);
+}
+
+#[test]
+fn a_function_of_the_host_that_does_not_ask_gets_this() {
+    let mut context = context_with_native_accessor(false);
+    assert_accessor_sees_this(&mut context);
+}
+
+/// A built-in that returns its `this` would give script the global object.
+#[test]
+fn a_built_in_that_script_installs_gets_this() {
+    let mut context = ContextBuilder::new()
+        .host_hooks(Rc::new(OtherThis))
+        .build()
+        .expect("a context");
+    eval(
+        &mut context,
+        "Object.defineProperty(Object.prototype, 'me', { get: Object.prototype.valueOf })",
+    )
+    .expect("an accessor");
+    assert_true(&mut context, "me === this");
 }

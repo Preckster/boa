@@ -139,6 +139,22 @@ impl<R: ReadChar> Cursor<R> {
         Ok(())
     }
 
+    /// Takes the characters that come next at once, up to the first for which `wanted` is false. May take
+    /// fewer or none: the caller reads on with [`Self::next_char`].
+    ///
+    /// `wanted` has to be false for the halves of surrogate pairs and for line terminators.
+    #[inline]
+    pub(super) fn take_run(&mut self, wanted: impl Fn(u16) -> bool) -> &[u16] {
+        if self.peeked[0].is_some() {
+            return &[];
+        }
+        let units = self.iter.take_run(wanted);
+        self.source_collector.collect_code_units(units);
+        let count = u32::try_from(units.len()).expect("a script is shorter than 4 GiB");
+        self.pos = Position::new(self.pos.line_number(), self.pos.column_number() + count);
+        units
+    }
+
     /// Peeks the next n bytes, the maximum number of peeked bytes is 4 (n <= 4).
     pub(super) fn peek_n(&mut self, n: u8) -> Result<&[Option<u32>; 4], Error> {
         let peeked = self.peeked.iter().filter(|c| c.is_some()).count();

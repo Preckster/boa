@@ -30,7 +30,8 @@ pub(crate) struct PopEnvironment;
 impl PopEnvironment {
     #[inline(always)]
     pub(super) fn operation((): (), context: &mut Context) {
-        context.vm.frame_mut().environments.pop();
+        let (frame, spare) = context.vm.frame_and_spare();
+        frame.environments.pop(spare);
     }
 }
 
