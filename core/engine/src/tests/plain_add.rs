@@ -22,6 +22,9 @@ fn a_new_property_is_an_ordinary_one() {
         "Reflect.set({}, 'a', 1) === true",
         // The letters of a string are not in its property map.
         "const s = new String('ab'); s[1] = 'z'; s[5] = 'q'; s.x = 1; s[1] === 'b' && s[5] === 'q' && s.x === 1 && !Reflect.set(s, 0, 'z') && Object.getOwnPropertyNames(s).join() === '0,1,5,length,x'",
+        // `String.prototype` is a string object too and is refused as a prototype. Without it, only the look at the
+        // object itself keeps the letters.
+        "const s = Object.setPrototypeOf(new String('ab'), null); s[5] = 'q'; s[1] === 'b' && s[5] === 'q' && !Reflect.set(s, 0, 'z') && s[0] === 'a'",
         "const o = {}; Reflect.set(o, 'a', 1, o) && Object.hasOwn(o, 'a')",
     ]);
 }
