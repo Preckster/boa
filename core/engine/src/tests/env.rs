@@ -978,12 +978,20 @@ fn a_var_that_only_an_earlier_call_declared_does_not_hide_a_global_let_of_anothe
             "function g(s) { eval(s); return eval('y = y + 1') } g('var y = 1'); g(''); y",
             js_str!("global1"),
         ),
-        // A `const` is not written.
+        // A `const` is not written. A plain assignment, a pattern and the head of a loop compile
+        // to different instructions.
         TestAction::assert_eq(
-            "function h(s) { eval(s); try { eval('z = 1') } catch (e) { return e.name } return 'written' }
-            [h('var z = 0'), h(''), z].join()",
-            js_str!("written,TypeError,global"),
+            "function h(s, t) { eval(s); try { eval(t) } catch (e) { return e.name } return 'written' }
+            ['z = 1', '[z] = [1]', 'for (z of [1]);'].map(t => [h('var z = 0', t), h('', t), z]).join()",
+            js_str!("written,TypeError,global,written,TypeError,global,written,TypeError,global"),
         ),
+        // A `let` of a script that ran after the function was made.
+        TestAction::run(
+            "function k() { var r = eval('typeof w === \"undefined\" ? 0 : w'); eval('var w'); return r }",
+        ),
+        TestAction::run("k()"),
+        TestAction::run("let w = 'later'"),
+        TestAction::assert_eq("[k(), k()].join()", js_str!("later,later")),
     ]);
 }
 
