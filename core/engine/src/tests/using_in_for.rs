@@ -345,7 +345,13 @@ fn a_module_that_only_disposes_awaits_at_its_top_level() {
             "for (await using a of [null]);",
         ] {
             let module = Module::parse(Source::from_bytes(source), None, context).unwrap();
-            let promise = module.load_link_evaluate(context);
+            let loaded = module.load(context);
+            context.run_jobs().unwrap();
+            assert!(matches!(loaded.state(), PromiseState::Fulfilled(_)));
+            module.link(context).unwrap();
+            let promise = module.evaluate(context).unwrap();
+            // A module that awaits is not done when `evaluate` returns.
+            assert!(matches!(promise.state(), PromiseState::Pending));
             context.run_jobs().unwrap();
             assert!(matches!(promise.state(), PromiseState::Fulfilled(_)));
         }
