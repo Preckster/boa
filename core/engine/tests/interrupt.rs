@@ -1,0 +1,502 @@
+//! The host stops a running script with [`Context::interrupt_flag`].
+
+#![allow(unused_crate_dependencies)]
+
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use boa_engine::{
+    Context, JsError, JsResult, JsValue, Module, NativeFunction, Source, error::EngineError,
+    error::RuntimeLimitError, js_string,
+};
+
+/// How long after the request a script may still run. Generous: the machines that test are loaded.
+const SOON: Duration = Duration::from_secs(5);
+
+fn interrupted(error: &JsError) -> bool {
+    matches!(
+        error.as_engine(),
+        Some(EngineError::RuntimeLimit(RuntimeLimitError::Interrupted))
+    )
+}
+
+fn run(context: &mut Context, script: &str) -> Result<JsValue, JsError> {
+    context.eval(Source::from_bytes(script))
+}
+
+/// Runs `script` after `setup`, asks from another thread that it stops, and checks that it does,
+/// that no `catch` or `finally` ran, and that the context goes on.
+fn stops(setup: &str, script: &str) {
+    let mut context = Context::default();
+    // A loop of the setup must not count against anything later.
+    run(&mut context, setup).expect("the setup runs");
+    run(&mut context, "var ran = '';").expect("runs");
+
+    let flag = context.interrupt_flag();
+    let asked = Arc::new(AtomicBool::new(false));
+    let host = thread::spawn({
+        let asked = asked.clone();
+        move || {
+            thread::sleep(Duration::from_millis(100));
+            asked.store(true, Ordering::SeqCst);
+            flag.store(true, Ordering::SeqCst);
+        }
+    });
+
+    let started = Instant::now();
+    let result = run(
+        &mut context,
+        &format!(
+            "try {{ {script} }} catch (e) {{ ran += 'catch ' + e }} finally {{ ran += 'finally' }}"
+        ),
+    );
+    let took = started.elapsed();
+    host.join().expect("the thread ends");
+
+    let error = result.expect_err(script);
+    assert!(interrupted(&error), "{script}: {error}");
+    assert!(asked.load(Ordering::SeqCst), "{script} ended by itself");
+    assert!(took < SOON, "{script} went on for {took:?}");
+
+    context.interrupt_flag().store(false, Ordering::SeqCst);
+    let after = run(&mut context, "ran + [1, 2].map(x => x * 2)").expect(script);
+    assert_eq!(
+        after.to_string(&mut context).expect("a string"),
+        "2,4",
+        "{script}"
+    );
+}
+
+#[test]
+fn loops() {
+    stops("", "for (;;) {}");
+    stops("", "while (true) { continue; }");
+    stops("", "do {} while (true)");
+    stops("", "a: for (;;) { for (;;) { continue a; } }");
+    stops("", "for (let i = 0; ; i++) { let f = () => i; }");
+    stops(
+        "var endless = { [Symbol.iterator]() { return { next: () => ({}) } } };",
+        "for (const x of endless) {}",
+    );
+}
+
+#[test]
+fn calls_without_a_loop() {
+    // Every level calls twice: it would run for longer than the universe.
+    stops("function f(n) { if (n) { f(n - 1); f(n - 1) } }", "f(200)");
+}
+
+#[test]
+fn inside_functions_that_catch() {
+    stops(
+        "function f() { try { for (;;) {} } catch (e) { ran += 'inner catch' } finally { ran += 'inner finally' } }",
+        "f()",
+    );
+    stops(
+        "function* g() { try { for (;;) {} } finally { ran += 'g' } }",
+        "g().next()",
+    );
+    stops("", "[1].forEach(function () { for (;;) {} })");
+    stops("", "new Promise(() => { for (;;) {} })");
+    stops("", "(async () => { for (;;) {} })()");
+}
+
+#[test]
+fn regular_expressions() {
+    let long = "var long = 'ab'.repeat(100000);";
+    // Backtracking from each start position: minutes.
+    stops(long, "/(?:a|b)*c/.test(long)");
+    stops(long, "/(?:a|b)*c/.exec(long + '\u{100}')");
+    stops(long, "/(?:a|b)*c/u.exec(long + '\u{1F600}')");
+    // Exponential from one start position.
+    stops("var a = 'a'.repeat(64) + 'b';", "/^(a|a)*$/.test(a)");
+    stops("var a = 'a'.repeat(64) + 'b';", "/(?=^(a|a)*$)/.test(a)");
+    stops("var a = 'a'.repeat(64) + 'b';", "/^(?!(a|a)*$)x/.test(a)");
+    // Exponential without a loop inside the pattern: only the backtracking counts steps.
+    stops(
+        "var a = 'a'.repeat(40);",
+        "new RegExp('^' + '(a|a)'.repeat(40) + 'b').test(a)",
+    );
+    // A loop of empty matches never backtracks.
+    stops("", "/(?:^){4000000000}/.test('')");
+    stops(long, "long.replace(/(?:a|b)*c/g, '')");
+    stops(long, "long.split(/(?:a|b)*c/)");
+}
+
+#[test]
+fn a_stopped_search_is_not_a_failed_one() {
+    // `exec` reads `lastIndex` itself, so the flag is set after the check of its call.
+    let mut context = with_stop(
+        "var r = /(?:a|b)*c/g; var last = { valueOf: stop }; r.lastIndex = last;
+         var s = 'ab'.repeat(1000);",
+    );
+    let error = run(&mut context, "r.exec(s)").expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+    context.interrupt_flag().store(false, Ordering::SeqCst);
+    // A failed search would have set it to 0.
+    let kept = run(&mut context, "r.lastIndex === last").expect("runs");
+    assert_eq!(kept.as_boolean(), Some(true));
+}
+
+#[test]
+fn long_loops_of_built_ins() {
+    let huge = "var huge = { length: 2 ** 53 - 1 };";
+    for method in [
+        "indexOf",
+        "lastIndexOf",
+        "includes",
+        "join",
+        "reverse",
+        "fill",
+        "copyWithin",
+    ] {
+        let argument = if method == "copyWithin" { "0, 1" } else { "1" };
+        stops(
+            huge,
+            &format!("Array.prototype.{method}.call(huge, {argument})"),
+        );
+    }
+    stops(huge, "Array.prototype.unshift.call({ length: 2 ** 52 }, 1)");
+    stops(huge, "Array.prototype.forEach.call(huge, x => x)");
+    stops(huge, "Array.prototype.reduce.call(huge, x => x)");
+    stops(huge, "Array.prototype.reduceRight.call(huge, x => x)");
+    // `Array.from` refuses a longer one before its loop.
+    stops("", "Array.from({ length: 2 ** 32 - 1 })");
+    stops(huge, "Array.prototype.toLocaleString.call(huge)");
+    stops(huge, "Array.prototype.sort.call(huge)");
+    stops(
+        "var sparse = []; sparse.length = 2 ** 32 - 1;",
+        "JSON.stringify(sparse)",
+    );
+    stops(huge, "[...Array.prototype.values.call(huge)]");
+    stops("", "Math.max.apply(null, { length: 2 ** 32 })");
+}
+
+#[test]
+fn sort() {
+    let numbers = "var numbers = Array.from({ length: 3000000 }, (_, i) => (i * 7919) % 3000017);";
+    stops(numbers, "for (;;) { numbers.slice().sort() }");
+    stops(
+        numbers,
+        "numbers.sort((a, b) => { for (let i = 0; i < 100; i++) {} return a - b })",
+    );
+}
+
+#[test]
+fn repeat_and_json() {
+    stops("", "for (;;) { 'x'.repeat(100000000) }");
+    stops(
+        "var text = '[' + '1,'.repeat(3000000) + '1]';",
+        "for (;;) { JSON.parse(text) }",
+    );
+}
+
+/// A context with a `stop()` that sets the flag. A built-in that calls it while it reads its
+/// arguments is past the check of its own call, so only its loop can notice.
+fn with_stop(setup: &str) -> Context {
+    fn stop(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        context.interrupt_flag().store(true, Ordering::SeqCst);
+        Ok(0.into())
+    }
+    let mut context = Context::default();
+    context
+        .register_global_callable(js_string!("stop"), 0, NativeFunction::from_fn_ptr(stop))
+        .expect("registers");
+    run(&mut context, setup).expect("the setup runs");
+    context
+}
+
+#[test]
+fn built_ins_notice_by_themselves() {
+    let setup = "var numbers = Array.from({ length: 5000 }, (_, i) => i);
+        var sortable = numbers.slice();
+        Object.defineProperty(sortable, 4999, { get: stop, set() {} });
+        var text = '[' + '1,'.repeat(5000) + '1]';
+        var armed = false;
+        var keys = Array.prototype.keys.call({ get length() { if (armed) stop(); return 5000 } });
+        for (let i = 0; i < 1023; i++) keys.next();";
+    for script in [
+        "numbers.indexOf(-1, { valueOf: stop })",
+        "numbers.join({ toString: stop })",
+        // The last element is read after the last check of the loop that reads them.
+        // `toSorted` and not `sort`, whose writing back would call the setter and notice there.
+        "sortable.toSorted()",
+        // The length is read after the check of the call to `next`; keys need no other call.
+        "armed = true; keys.next()",
+        "new Int32Array(5000).indexOf(1, { valueOf: stop })",
+        "JSON.parse({ toString() { stop(); return text } })",
+        "'x'.repeat({ valueOf() { stop(); return 5000 } })",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+}
+
+#[test]
+fn the_host_may_bring_its_own_flag() {
+    let flag = Arc::new(AtomicBool::new(true));
+    let mut context = Context::default();
+    context.set_interrupt_flag(flag.clone());
+    let error = run(&mut context, "for (;;) {}").expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+    flag.store(false, Ordering::SeqCst);
+    run(&mut context, "for (let i = 0; i < 10; i++) {}").expect("runs");
+}
+
+#[test]
+fn modules_and_jobs() {
+    let mut context = Context::default();
+    run(
+        &mut context,
+        "var ran = ''; function again() { Promise.resolve().then(again) } again();",
+    )
+    .expect("runs");
+    context.interrupt_flag().store(true, Ordering::SeqCst);
+    let error = context.run_jobs().expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+    context.interrupt_flag().store(false, Ordering::SeqCst);
+}
+
+/// The flag is set while the script runs `stop()`; the error reaches the host, from the script or
+/// from its jobs, nothing panics and the context goes on.
+#[test]
+fn async_functions_and_generators() {
+    for script in [
+        "(async function* () { stop(); for (;;) {} })().next()",
+        "var g = (async function* () { await 0; stop(); for (;;) {} })(); g.next(); g.next()",
+        "(async () => { await 0; stop(); for (;;) {} })()",
+    ] {
+        let mut context = with_stop("var ran = '';");
+        let error = run(&mut context, script)
+            .and_then(|_| context.run_jobs().map(|()| JsValue::undefined()))
+            .expect_err(script);
+        assert!(interrupted(&error), "{script}: {error}");
+        context.interrupt_flag().store(false, Ordering::SeqCst);
+        run(
+            &mut context,
+            "if (typeof g === 'object') g.next().then(r => ran += r.done)",
+        )
+        .expect(script);
+        context.run_jobs().expect(script);
+        let ran = run(&mut context, "typeof g === 'object' ? ran : 'true'").expect(script);
+        assert_eq!(
+            ran.to_string(&mut context).expect("a string"),
+            "true",
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn modules() {
+    for source in [
+        "stop(); for (;;) {} await 0;",
+        "await 0; stop(); for (;;) {}",
+    ] {
+        let mut context = with_stop("");
+        let module = Module::parse(Source::from_bytes(source), None, &mut context).expect("parses");
+        let _promise = module.load_link_evaluate(&mut context);
+        let error = context.run_jobs().expect_err(source);
+        assert!(interrupted(&error), "{source}: {error}");
+        context.interrupt_flag().store(false, Ordering::SeqCst);
+        run(&mut context, "for (let i = 0; i < 10; i++) {}").expect("runs");
+    }
+}
+
+#[test]
+fn an_import_that_waits() {
+    let mut context = Context::default();
+    run(&mut context, "import('nothing').catch(() => {})").expect("runs");
+    context.interrupt_flag().store(true, Ordering::SeqCst);
+    // Refused by the loader: nothing of a script runs, so there may be no error at all.
+    if let Err(error) = context.run_jobs() {
+        assert!(interrupted(&error), "{error}");
+    }
+}
+
+/// Loops in Rust whose calls all go to native functions.
+#[test]
+fn loops_over_native_functions() {
+    stops(
+        "var endless = { [Symbol.iterator]() { return { next: Object.bind(null, null) } } };",
+        "new Set(endless)",
+    );
+}
+
+/// Entries that a native callback adds without end: it asks to stop at the hundredth.
+#[test]
+fn for_each_with_a_native_callback() {
+    fn grow(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        let next = args[1].to_number(context)? + 1.0;
+        if next >= 100.0 {
+            context.interrupt_flag().store(true, Ordering::SeqCst);
+        }
+        let collection = args[2].as_object().expect("a collection");
+        let name = if collection.has_property(js_string!("add"), context)? {
+            js_string!("add")
+        } else {
+            js_string!("set")
+        };
+        let add = collection.get(name, context)?;
+        add.as_callable()
+            .expect("a method")
+            .call(&args[2], &[next.into(), next.into()], context)
+    }
+    for script in [
+        "new Set([0]).forEach(grow)",
+        "new Map([[0, 0]]).forEach(grow)",
+    ] {
+        let mut context = Context::default();
+        context
+            .register_global_callable(js_string!("grow"), 3, NativeFunction::from_fn_ptr(grow))
+            .expect("registers");
+        let error = run(&mut context, script).expect_err(script);
+        assert!(interrupted(&error), "{script}: {error}");
+    }
+}
+
+#[test]
+fn a_stopped_match_does_not_try_the_next_start() {
+    // Each start position reads the rest of the text: all of them take minutes.
+    stops("var a = 'a'.repeat(3000000);", "/a*b/.test(a)");
+}
+
+#[test]
+fn more_loops_over_a_length() {
+    stops(
+        "var sparse = []; sparse.length = 2 ** 32 - 1;",
+        "JSON.stringify({}, sparse)",
+    );
+    stops("", "String.raw({ raw: { length: 2 ** 53 - 1 } })");
+    stops(
+        "var r = /a/g, done; r.exec = () => done ? null : (done = true, { length: 2 ** 32, index: 0, 0: 'a' });",
+        "done = false; 'a'.replace(r, '')",
+    );
+    stops(
+        "var splitter = { lastIndex: 0, exec() { this.lastIndex = 1; return { length: 2 ** 32 } } };
+         var rx = { flags: '', constructor: { [Symbol.species]: function () { return splitter } } };",
+        "RegExp.prototype[Symbol.split].call(rx, 'ab')",
+    );
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn locales_of_a_huge_length() {
+    stops("", "Intl.getCanonicalLocales({ length: 2 ** 53 - 1 })");
+}
+
+#[test]
+fn a_walk_along_endless_prototypes() {
+    let proxy =
+        "var h = {}, p = new Proxy({}, h); h.getPrototypeOf = Object.prototype.valueOf.bind(p);";
+    stops(proxy, "p instanceof function () {}");
+    stops(proxy, "({}).isPrototypeOf(p)");
+}
+
+#[test]
+fn matches_of_a_native_exec() {
+    let regexp = "var r = /a/g; r.exec = Object.prototype.valueOf.bind(['x']);";
+    stops(regexp, "r[Symbol.match]('abc')");
+    stops(regexp, "r[Symbol.replace]('abc', '')");
+}
+
+#[test]
+fn promise_jobs_of_native_functions() {
+    // Each job makes the next one. `forEach` looks at the flag by itself; in the second chain
+    // nothing does but the queue.
+    for script in [
+        "var t = []; t[0] = t; t.then = Array.prototype.forEach; Promise.resolve(t);",
+        "var v = {}; var p = Promise.resolve(v); v.then = Promise.prototype.then.bind(p);
+         Promise.resolve(v);",
+    ] {
+        let mut context = Context::default();
+        run(&mut context, script).expect("runs");
+        let flag = context.interrupt_flag();
+        let host = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(100));
+            flag.store(true, Ordering::SeqCst);
+        });
+        let error = context.run_jobs().expect_err("stopped");
+        host.join().expect("the thread ends");
+        assert!(interrupted(&error), "{script}: {error}");
+    }
+}
+
+/// A native callback asks to stop at its first call. No call of it checks the flag, so the loop
+/// has to, before its next step: 1024 calls of a slow one would take too long.
+#[test]
+fn loops_with_a_native_callback() {
+    // `every` goes on only while its callback says yes.
+    fn yes(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        context.interrupt_flag().store(true, Ordering::SeqCst);
+        Ok(true.into())
+    }
+    let setup = "var a = Array.from({ length: 100 }, (_, i) => i), t = new Int32Array(a);
+        var like = { length: 100 };
+        var other = { size: 1000, has: stop, keys() { return [].values() } };";
+    let mut scripts = Vec::new();
+    for on in ["a", "t"] {
+        for method in [
+            "forEach",
+            "filter",
+            "map",
+            "some",
+            "reduce",
+            "reduceRight",
+            "find",
+            "findIndex",
+            "findLast",
+            "findLastIndex",
+            "sort",
+            "toSorted",
+        ] {
+            scripts.push(format!("{on}.{method}(stop)"));
+        }
+        scripts.push(format!("{on}.every(yes)"));
+    }
+    scripts.extend(
+        [
+            "a.flatMap(stop)",
+            "Array.from(like, stop)",
+            "Int32Array.from(like, stop)",
+            "Int32Array.from(a, stop)",
+            "new Set(a).isDisjointFrom(other)",
+            "new Set(a).difference(other)",
+            "new Set(a).intersection(other)",
+            "other.has = yes; new Set(a).isSubsetOf(other)",
+            "'aaa'.replaceAll('a', stop)",
+            "'aaa'.replace(/a/g, stop)",
+            "JSON.parse('[1, 2, 3]', stop)",
+            "JSON.stringify([{ toJSON: stop }, { toJSON: stop }])",
+        ]
+        .map(String::from),
+    );
+    for script in scripts {
+        let mut context = with_stop("");
+        context
+            .register_global_callable(js_string!("yes"), 0, NativeFunction::from_fn_ptr(yes))
+            .expect("registers");
+        run(&mut context, setup).expect("the setup runs");
+        match run(&mut context, &script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+}
+
+/// The same for calls that each take long: at every 1024th step they would go on for minutes.
+#[test]
+fn slow_native_calls() {
+    stops(
+        "var s = 'a'.repeat(1000000), many = Array(1000000).fill(0);",
+        "many.forEach(s.indexOf.bind(s, 'b'))",
+    );
+}

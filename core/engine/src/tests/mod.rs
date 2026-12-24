@@ -7,6 +7,7 @@ mod async_generator;
 mod borrows;
 mod class;
 mod control_flow;
+mod downcast;
 mod env;
 mod function;
 mod generators;
@@ -20,8 +21,10 @@ mod operators;
 mod own_write;
 mod promise;
 mod random_programs;
+mod shadowed_const;
 mod spread;
 mod stack_height;
+mod stacks_after_errors;
 mod to_string;
 
 use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};

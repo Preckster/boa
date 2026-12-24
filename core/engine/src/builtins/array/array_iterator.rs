@@ -139,6 +139,8 @@ impl ArrayIterator {
                 context,
             ));
         }
+        // A spread of an array-like of a huge length is a loop that no instruction counts.
+        context.check_interrupt_every(index)?;
         iterator.borrow_mut().data_mut().next_index = index + 1;
         match kind {
             PropertyNameKind::Key => Ok(create_iter_result_object(index.into(), false, context)),
