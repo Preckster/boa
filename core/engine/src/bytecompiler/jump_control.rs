@@ -57,8 +57,8 @@ pub(crate) enum JumpRecordAction {
     /// Both `continue` and `break` must go through the finally, but the `continue` goes to the beginning of the loop,
     /// and the `break` goes to the end of the loop, this is solved by having a jump table (See [`crate::vm::opcode::Opcode::JumpTable`])
     /// at the end of finally (It is constructed in [`ByteCompiler::pop_try_with_finally_control_info()`]).
-    /// Takes the value of a `return` off the stack while a `finally` block runs: an exception
-    /// that is caught inside of the block may leave values on the stack above it.
+    /// Takes the value of a `return` off the stack while a `finally` block runs: a handler
+    /// inside of the block drops every value above the registers.
     StashReturnValue { register: u32 },
     /// Puts the value of a `return` back on the stack after the `finally` block.
     UnstashReturnValue { register: u32 },
