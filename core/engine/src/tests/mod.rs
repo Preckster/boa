@@ -20,6 +20,7 @@ mod operators;
 mod promise;
 mod random_programs;
 mod spread;
+mod stacks_after_errors;
 mod to_string;
 
 use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};

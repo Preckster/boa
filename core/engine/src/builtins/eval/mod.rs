@@ -391,7 +391,7 @@ impl Eval {
         context
             .eval_declaration_instantiation(&code_block)
             .inspect_err(|_| {
-                context.vm.pop_frame();
+                context.vm.discard_frame();
             })?;
 
         let record = context.run();

@@ -142,6 +142,11 @@ impl Stack {
         self.stack[frame.rp as usize + index] = value;
     }
 
+    /// The number of values on the stack.
+    pub(crate) fn height(&self) -> usize {
+        self.stack.len()
+    }
+
     /// Truncate the stack to the given frame.
     pub(crate) fn truncate_to_frame(&mut self, frame: &CallFrame) {
         self.stack.truncate(frame.frame_pointer());
@@ -638,6 +643,13 @@ impl Vm {
         self.frames.pop()
     }
 
+    /// Pops a frame that ends without a `return` or a `throw` of its code, and drops its values.
+    pub(crate) fn discard_frame(&mut self) {
+        if let Some(frame) = self.pop_frame() {
+            self.stack.truncate_to_frame(&frame);
+        }
+    }
+
     /// Handles an exception thrown at position `pc`.
     ///
     /// Returns `true` if the exception was handled, `false` otherwise.
@@ -818,6 +830,8 @@ impl Context {
             let mut env_fp = self.vm.frame().environments.len();
             loop {
                 if self.vm.frame().exit_early() {
+                    let current = self.vm.frames.last().expect("frame must exist");
+                    self.vm.stack.truncate_to_frame(current);
                     break;
                 }
 
@@ -930,6 +944,10 @@ impl Context {
             }
 
             if exit_early {
+                // The caller in Rust pops this frame, but does not drop its values: they go here,
+                // as in the branch above the loop.
+                let current = self.vm.frames.last().expect("frame must exist");
+                self.vm.stack.truncate_to_frame(current);
                 return ControlFlow::Break(CompletionRecord::Throw(
                     self.vm
                         .pending_exception
