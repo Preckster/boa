@@ -724,8 +724,7 @@ where
                         return Err(Error::general("invalid await usage", position));
                     }
 
-                    if cursor.cover_initialized()
-                        && contains_invalid_object_literal(statement_list)
+                    if cursor.cover_initialized() && contains_invalid_object_literal(statement_list)
                     {
                         return Err(Error::lex(LexError::Syntax(
                             "invalid object literal in class static block statement list".into(),

@@ -1,7 +1,7 @@
 use crate::{COMMON_STRINGS_UTF8, COMMON_STRINGS_UTF16, Interner, LONGEST_KEPT, Sym};
 use alloc::vec::Vec;
-use boa_string::JsString;
 use boa_macros::utf16;
+use boa_string::JsString;
 
 #[track_caller]
 fn sym_from_usize(index: usize) -> Sym {
