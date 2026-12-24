@@ -104,13 +104,16 @@ impl<R> Cursor<R> {
 impl<R: ReadChar> Cursor<R> {
     /// Creates a new Lexer cursor.
     pub(super) fn new(inner: R) -> Self {
+        let source_collector = inner
+            .units_left()
+            .map_or_else(SourceText::default, SourceText::with_capacity);
         Self {
             iter: inner,
             pos: Position::new(1, 1),
             strict: false,
             module: false,
             peeked: [None; 4],
-            source_collector: SourceText::default(),
+            source_collector,
             name_buffer: String::new(),
             string_buffer: Vec::new(),
         }

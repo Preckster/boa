@@ -188,7 +188,9 @@ impl<R> Tokenizer<R> for NumberLiteral {
     where
         R: ReadChar,
     {
-        let mut buf = vec![self.init];
+        // Room for most numbers, so that the second digit does not ask for memory again.
+        let mut buf = Vec::with_capacity(16);
+        buf.push(self.init);
 
         // Default assume the number is a base 10 integer.
         let mut kind = NumericKind::Integer(10);
