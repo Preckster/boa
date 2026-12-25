@@ -89,6 +89,8 @@ impl ForInIterator {
             .ok_or_else(|| JsNativeError::typ().with_message("`this` is not a ForInIterator"))?;
         let mut object = iterator.object.to_object(context)?;
         loop {
+            // A proxy can stand in a chain of prototypes, so the chain can be a cycle.
+            context.check_interrupt()?;
             if !iterator.object_was_visited {
                 let keys = object
                     .__own_property_keys__(&mut InternalMethodPropertyContext::new(context))?;
@@ -118,7 +120,9 @@ impl ForInIterator {
                     }
                 }
             }
-            let proto = object.prototype().clone();
+            // `[[GetPrototypeOf]]`, not the object's field: only this asks a proxy.
+            let proto =
+                object.__get_prototype_of__(&mut InternalMethodPropertyContext::new(context))?;
             match proto {
                 Some(o) => {
                     object = o;

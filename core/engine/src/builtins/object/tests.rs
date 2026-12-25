@@ -428,6 +428,25 @@ fn object_from_entries() {
 }
 
 #[test]
+fn for_in_lists_what_a_proxy_inherits() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                function keys(object) {
+                    let found = [];
+                    for (let key in object) found.push(key);
+                    return found.join();
+                }
+                const proxy = new Proxy(Object.create({ inherited: 1 }), {});
+                Object.getPrototypeOf(proxy).own = 2;
+                const given = new Proxy({ a: 1 }, { getPrototypeOf: () => ({ b: 2 }) });
+            "#}),
+        TestAction::assert_eq("keys(proxy)", js_str!("inherited,own")),
+        TestAction::assert_eq("keys(Object.create(proxy))", js_str!("inherited,own")),
+        TestAction::assert_eq("keys(given)", js_str!("a,b")),
+    ]);
+}
+
+#[test]
 fn object_prototype_proto_accessor_properties() {
     run_test_actions([
         TestAction::run(
