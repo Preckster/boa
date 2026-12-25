@@ -253,6 +253,9 @@ impl ByteCompiler<'_> {
                     let ident = ident.to_js_string(self.interner());
                     self.emit_binding(BindingOpcode::SetName, ident, &value);
                 }
+                IterableLoopInitializer::Call(call) => {
+                    self.access_set(Access::Call { call }, |_| &value);
+                }
                 IterableLoopInitializer::Access(access) => {
                     self.access_set(Access::Property { access }, |_| &value);
                 }
@@ -408,6 +411,9 @@ impl ByteCompiler<'_> {
                 IterableLoopInitializer::Identifier(ident) => {
                     let ident = ident.to_js_string(self.interner());
                     self.emit_binding(BindingOpcode::SetName, ident, &value);
+                }
+                IterableLoopInitializer::Call(call) => {
+                    self.access_set(Access::Call { call }, |_| &value);
                 }
                 IterableLoopInitializer::Access(access) => {
                     self.access_set(Access::Property { access }, |_| &value);

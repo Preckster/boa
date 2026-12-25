@@ -420,6 +420,8 @@ fn assignment_to_non_assignable() {
 
 #[test]
 fn assignment_to_non_assignable_ctd() {
+    // Sloppy code with a call as the target runs: the call is made, then it throws
+    // (Annex B and the web reality; `tests/older_cases.rs` has the rest).
     run_test_actions(
         [
             "(()=>{})() -= 5",
@@ -436,8 +438,8 @@ fn assignment_to_non_assignable_ctd() {
         .map(|src| {
             TestAction::assert_native_error(
                 src,
-                JsNativeErrorKind::Syntax,
-                "Invalid left-hand side in assignment at line 1, col 12",
+                JsNativeErrorKind::Reference,
+                "Invalid left-hand side in assignment",
             )
         }),
     );
@@ -458,14 +460,16 @@ fn multicharacter_assignment_to_non_assignable() {
 
 #[test]
 fn multicharacter_assignment_to_non_assignable_ctd() {
+    // Sloppy code with a call as the target runs: the call is made, then it throws
+    // (Annex B and the web reality; `tests/older_cases.rs` has the rest).
     run_test_actions(
         ["(()=>{})() **= 5", "(()=>{})() <<= 5", "(()=>{})() >>= 5"]
             .into_iter()
             .map(|src| {
                 TestAction::assert_native_error(
                     src,
-                    JsNativeErrorKind::Syntax,
-                    "Invalid left-hand side in assignment at line 1, col 12",
+                    JsNativeErrorKind::Reference,
+                    "Invalid left-hand side in assignment",
                 )
             }),
     );
@@ -489,21 +493,27 @@ fn multicharacter_bitwise_assignment_to_non_assignable() {
 #[test]
 fn multicharacter_bitwise_assignment_to_non_assignable_ctd() {
     run_test_actions(
-        [
-            "(()=>{})() >>>= 5",
-            "(()=>{})() &&= 5",
-            "(()=>{})() ||= 5",
-            "(()=>{})() ??= 5",
-        ]
-        .into_iter()
-        .map(|src| {
-            TestAction::assert_native_error(
-                src,
-                JsNativeErrorKind::Syntax,
-                "Invalid left-hand side in assignment at line 1, col 12",
-            )
-        }),
+        ["(()=>{})() &&= 5", "(()=>{})() ||= 5", "(()=>{})() ??= 5"]
+            .into_iter()
+            .map(|src| {
+                TestAction::assert_native_error(
+                    src,
+                    JsNativeErrorKind::Syntax,
+                    "Invalid left-hand side in assignment at line 1, col 12",
+                )
+            }),
     );
+}
+
+#[test]
+fn unsigned_shift_assignment_to_a_call() {
+    // Sloppy code with a call as the target runs: the call is made, then it throws
+    // (Annex B and the web reality; `tests/older_cases.rs` has the rest).
+    run_test_actions([TestAction::assert_native_error(
+        "(()=>{})() >>>= 5",
+        JsNativeErrorKind::Reference,
+        "Invalid left-hand side in assignment",
+    )]);
 }
 
 #[test]

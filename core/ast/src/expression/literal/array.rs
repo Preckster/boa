@@ -140,6 +140,8 @@ impl ArrayLiteral {
                                     default_init: Some(init),
                                 });
                             }
+                            // A call is no part of a pattern.
+                            AssignTarget::Call(_) => return None,
                             AssignTarget::Access(access) => {
                                 bindings.push(ArrayPatternElement::PropertyAccess {
                                     access: access.clone(),

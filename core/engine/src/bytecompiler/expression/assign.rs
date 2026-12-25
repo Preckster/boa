@@ -303,6 +303,10 @@ impl ByteCompiler<'_> {
                         }
                     },
                 },
+                Access::Call { call } => {
+                    compiler.throw_call_target(call);
+                    early_exit = None;
+                }
                 Access::This => unreachable!(),
             }
 
