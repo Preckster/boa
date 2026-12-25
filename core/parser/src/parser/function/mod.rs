@@ -14,7 +14,7 @@ use crate::{
     Error,
     lexer::{Error as LexError, InputElement, TokenKind},
     parser::{
-        AllowAwait, AllowYield, Cursor, OrAbrupt, ParseResult, TokenParser, check_body_names,
+        AllowAwait, AllowYield, Cursor, ParseResult, TokenParser, check_body_names,
         expression::{BindingIdentifier, Initializer},
         statement::{ArrayBindingPattern, ObjectBindingPattern, StatementList},
     },
@@ -380,6 +380,15 @@ impl FormalParameter {
     }
 }
 
+/// Whether a default follows a pattern. The pattern may end the input: `Function("[a]", "")`.
+fn default_follows<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<bool> {
+    let next = cursor.peek(0, interner)?;
+    Ok(next.is_some_and(|tok| tok.kind() == &TokenKind::Punctuator(Punctuator::Assign)))
+}
+
 impl<R> TokenParser<R> for FormalParameter
 where
     R: ReadChar,
@@ -392,11 +401,7 @@ where
                 TokenKind::Punctuator(Punctuator::OpenBlock) => {
                     let bindings = ObjectBindingPattern::new(self.allow_yield, self.allow_await)
                         .parse(cursor, interner)?;
-                    // The pattern may end the input: `Function("[a]", "")`.
-                    let init = if cursor
-                        .peek(0, interner)?
-                        .is_some_and(|tok| tok.kind() == &TokenKind::Punctuator(Punctuator::Assign))
-                    {
+                    let init = if default_follows(cursor, interner)? {
                         Some(
                             Initializer::new(true, self.allow_yield, self.allow_await)
                                 .parse(cursor, interner)?,
@@ -410,11 +415,7 @@ where
                 TokenKind::Punctuator(Punctuator::OpenBracket) => {
                     let bindings = ArrayBindingPattern::new(self.allow_yield, self.allow_await)
                         .parse(cursor, interner)?;
-                    // The pattern may end the input: `Function("[a]", "")`.
-                    let init = if cursor
-                        .peek(0, interner)?
-                        .is_some_and(|tok| tok.kind() == &TokenKind::Punctuator(Punctuator::Assign))
-                    {
+                    let init = if default_follows(cursor, interner)? {
                         Some(
                             Initializer::new(true, self.allow_yield, self.allow_await)
                                 .parse(cursor, interner)?,

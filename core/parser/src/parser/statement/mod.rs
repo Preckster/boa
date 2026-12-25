@@ -641,8 +641,10 @@ impl ObjectBindingPattern {
         let mut patterns = Vec::new();
 
         loop {
-            let next_token_is_colon = *cursor.peek(1, interner).or_abrupt()?.kind()
-                == TokenKind::Punctuator(Punctuator::Colon);
+            // A `}` may end the input: `Function("{ a }", "")`.
+            let next_token_is_colon = cursor
+                .peek(1, interner)?
+                .is_some_and(|tok| tok.kind() == &TokenKind::Punctuator(Punctuator::Colon));
             let token = cursor.peek(0, interner).or_abrupt()?;
             match token.kind() {
                 TokenKind::Punctuator(Punctuator::CloseBlock) => {

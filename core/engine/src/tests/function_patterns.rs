@@ -13,6 +13,9 @@ fn a_pattern_can_be_a_parameter_of_a_made_function() {
         "new Function('a', '[b]', 'return a + b')(1, [2]) === 3 && Function('[a]', 'b', 'return a + b')([1], 2) === 3",
         "Function('a, {b}', 'return a + b')(1, {b: 2}) === 3 && Function('[a]', '')([1]) === undefined",
         "Function('{}', 'return 1')({}) === 1 && Function('[]', 'return 1')([]) === 1",
+        // An object pattern that ends the text after a default, a rest, a key or a comma.
+        "Function('{a = 1}', 'return a')({}) === 1 && Function('{...r}', 'return r.a')({a: 2}) === 2",
+        "Function('{a: {b}}', 'return b')({a: {b: 3}}) === 3 && Function('{a,}', 'return a')({a: 4}) === 4",
         // With a default, nested, and as a rest.
         "Function('{a} = {a: 4}', 'return a')() === 4 && Function('[a] = [5]', 'return a')() === 5",
         "Function('{a: [b, {c}]}', 'return b + c')({a: [1, {c: 2}]}) === 3",
