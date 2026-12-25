@@ -294,12 +294,13 @@ pub(crate) fn prepare_eval_declaration_instantiation(
 
                 // 3. Assert: The following loop will terminate.
                 // 4. Repeat, while thisEnv is not varEnv,
-                while this_env.scope_index() != lex_env.scope_index() {
+                while this_env.scope_index() != var_env.scope_index() {
                     let f = f.to_js_string(context.interner());
 
                     // a. If thisEnv is not an Object Environment Record, then
                     // i. If ! thisEnv.HasBinding(F) is true, then
-                    if this_env.has_binding(&f) {
+                    // B.3.4: the parameter of a `catch` that is a plain name does not count.
+                    if this_env.has_binding(&f) && !this_env.is_catch_identifier() {
                         // i. Let bindingExists be true.
                         binding_exists = true;
                         break;

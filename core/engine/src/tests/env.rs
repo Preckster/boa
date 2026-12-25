@@ -1463,3 +1463,67 @@ fn a_block_function_is_copied_past_the_object_of_a_with() {
         run_test_actions([TestAction::assert_eq(source, JsString::from(expected))]);
     }
 }
+
+// A block function in the text of a direct `eval` is not copied when a scope between the `eval` and
+// the `var`s of the function has the name. The parameter of a `catch` that is a plain name does not
+// count.
+#[cfg(feature = "annex-b")]
+#[test]
+fn an_eval_does_not_copy_a_block_function_past_a_lexical_name() {
+    for (source, expected) in [
+        (
+            "(function (f) { with ({}) { function f() {} eval('{ function f() {} }'); } return typeof f; })(4)",
+            "number",
+        ),
+        (
+            "(function () { var r; { let f = 1; eval('{ function f() {} }'); r = f; } return r + ' ' + typeof f; })()",
+            "1 undefined",
+        ),
+        (
+            "(function () { let f = 1; eval('{ function f() {} }'); return f + ''; })()",
+            "1",
+        ),
+        (
+            "(function () { { function f() { return 1; } eval('{ function f() { return 2; } }'); return f() + ''; } })()",
+            "1",
+        ),
+        (
+            "(function () { var r; switch (0) { case 0: function f() { return 1; } eval('{ function f() { return 2; } }'); r = f(); } return r + ' ' + f(); })()",
+            "1 1",
+        ),
+        (
+            "(function () { for (let f = 0; f < 1; f++) { eval('{ function f() {} }'); } return typeof f; })()",
+            "undefined",
+        ),
+        (
+            "(function (a = 1) { { let f; eval('{ function f() {} }'); } return typeof f; })()",
+            "undefined",
+        ),
+        (
+            r#"(function () { { let f; eval("eval('{ function f() {} }')"); } return typeof f; })()"#,
+            "undefined",
+        ),
+        (
+            "(function () { try { throw {f: 1}; } catch ({f}) { eval('{ function f() {} }'); } return typeof f; })()",
+            "undefined",
+        ),
+        (
+            "(function () { var r; try { throw 1; } catch (f) { eval('{ function f() {} }'); r = typeof f; } return r + ' ' + typeof f; })()",
+            "number function",
+        ),
+        (
+            "(function (f) { eval('{ function f() {} }'); return typeof f; })(4)",
+            "function",
+        ),
+        (
+            "(function () { eval('var f = 1'); eval('{ function f() {} }'); return typeof f; })()",
+            "function",
+        ),
+        (
+            "{ let g = 1; eval('{ function g() {} }'); } typeof g",
+            "undefined",
+        ),
+    ] {
+        run_test_actions([TestAction::assert_eq(source, JsString::from(expected))]);
+    }
+}
