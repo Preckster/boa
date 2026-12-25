@@ -30,6 +30,9 @@ fn lists_of_parameters() {
         "['a, a', 'a, b, a', '[a], a', 'a = 1, a', 'a, b, c, d, e, f, g, h, a'].every((p) => { try { eval(`((${p}) => 1)`); return false; } catch (e) { return e instanceof SyntaxError; } })",
         "['function f(a) { let a; }', '(function (a) { let a; })', 'function f(eval) { \"use strict\"; }', '(function (x, arguments) { \"use strict\"; })'].every((s) => { try { eval(s); return false; } catch (e) { return e instanceof SyntaxError; } })",
         "(function (arguments) { return arguments; })(5) === 5 && (function (a, arguments) { return arguments; })(5, 6) === 6",
+        // Where the rest begins depends on the number of parameters, which a constructor sets by itself.
+        "const C = class { constructor(a, b, ...rest) { this.all = [a, b, rest.length, ...rest].join(); } }; new C(1, 2, 3, 4).all === '1,2,2,3,4' && new C(1, 2).all === '1,2,0' && new C(1).all === '1,,0'",
+        "const f = function (a, b, ...rest) { return [a, b, rest.length, ...rest].join(); }; f(1, 2, 3, 4) === '1,2,2,3,4' && f(1, 2) === '1,2,0' && f(1) === '1,,0'",
         "((a, b, c) => 1).length === 3 && ((a, b = 1, c) => 1).length === 1 && ((a, ...b) => 1).length === 1 && (({ a }, [b]) => 1).length === 2",
     ]);
 }
