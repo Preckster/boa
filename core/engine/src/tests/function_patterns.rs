@@ -36,6 +36,22 @@ fn a_made_function_still_refuses_wrong_patterns() {
 }
 
 #[test]
+fn the_parameters_of_a_made_function_are_all_of_their_text() {
+    all_true(&[
+        // The text ends before a `)` or goes on after it, in all four kinds of function.
+        "const kinds = [Function, function* () {}.constructor, (async () => {}).constructor, (async function* () {}).constructor]; \
+         const wrong = (...of) => kinds.every((kind) => { try { kind(...of); return false; } catch (e) { return e instanceof SyntaxError; } }); \
+         wrong('a) , b', 'return 1') && wrong('a)', 'return a') && wrong(')', 'return 1') && wrong('a', 'b)', '') \
+         && wrong('...a)', '') && wrong('a b', '') && wrong('a;', '') && wrong('a}', '') && wrong('...a,', '') \
+         && wrong('{a})', '') && wrong('a = 1)', '') && wrong('a,)', '') && wrong('/*', '*/){')",
+        // A comma, comments and line breaks may end it.
+        "Function('a,', 'return a')(1) === 1 && Function('a //', 'return a')(2) === 2",
+        "Function('a /* x */\\n', 'return a')(3) === 3 && Function('a\\n\\n', 'return a')(4) === 4",
+        "Function('', 'return 5')() === 5 && Function(' ', 'return 6')() === 6 && Function('\\n// x', 'return 7')() === 7",
+    ]);
+}
+
+#[test]
 fn a_number_with_a_0_in_front_has_an_exponent_only_if_it_is_decimal() {
     all_true(&[
         "const wrong = (text) => { try { eval(text); return false; } catch (e) { return e instanceof SyntaxError; } }; \

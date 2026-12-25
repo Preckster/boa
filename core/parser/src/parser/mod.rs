@@ -20,7 +20,7 @@ use crate::{
     source::ReadChar,
 };
 use boa_ast::{
-    Position, StatementList,
+    Position, Spanned, StatementList,
     function::{FormalParameterList, FunctionBody},
     operations::{
         ContainsSymbol, all_private_identifiers_valid, check_labels, contains,
@@ -304,6 +304,14 @@ impl<'a, R: ReadChar> Parser<'a, R> {
     ) -> ParseResult<FormalParameterList> {
         let parameters =
             FormalParameters::new(allow_yield, allow_await).parse(&mut self.cursor, interner)?;
+        // `FormalParameters` also stops before a `)`, which is right inside a script only.
+        if let Some(token) = self.cursor.peek(0, interner)? {
+            return Err(Error::unexpected(
+                token.to_string(interner),
+                token.span(),
+                "the input must end after the parameters",
+            ));
+        }
         refuse_duplicate_proto(&self.cursor, &parameters)?;
         Ok(parameters)
     }
