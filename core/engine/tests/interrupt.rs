@@ -30,6 +30,15 @@ fn run(context: &mut Context, script: &str) -> Result<JsValue, JsError> {
     context.eval(Source::from_bytes(script))
 }
 
+/// A proxy with no traps closes a cycle of prototypes that `for`-`in` walks without calling script.
+#[test]
+fn a_for_in_over_a_cycle_of_prototypes_stops() {
+    stops(
+        "var target = {}; var proxy = new Proxy(target, {}); Object.setPrototypeOf(target, proxy);",
+        "for (var key in proxy) {}",
+    );
+}
+
 /// Runs `script` after `setup`, asks from another thread that it stops, and checks that it does,
 /// that no `catch` or `finally` ran, and that the context goes on.
 fn stops(setup: &str, script: &str) {
