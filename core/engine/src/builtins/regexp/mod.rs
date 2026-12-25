@@ -1194,15 +1194,18 @@ impl RegExp {
                 matcher
                     .find_from_ucs2(&input, last_index as usize)
                     .stop_on(stop)
+                    .only_here(sticky)
                     .next()
             }
             (true, JsStrVariant::Utf16(input)) => matcher
                 .find_from_utf16(input, last_index as usize)
                 .stop_on(stop)
+                .only_here(sticky)
                 .next(),
             (false, JsStrVariant::Utf16(input)) => matcher
                 .find_from_ucs2(input, last_index as usize)
                 .stop_on(stop)
+                .only_here(sticky)
                 .next(),
         };
 
@@ -1233,14 +1236,8 @@ impl RegExp {
         // SKIP: i. Assert: r is a MatchState.
         // SKIP: ii. Set matchSucceeded to true.
 
-        // NOTE: regress currently doesn't support the sticky flag so we have to emulate it.
-        if sticky && match_value.start() != last_index as usize {
-            // 1. Perform ? Set(R, "lastIndex", +0𝔽, true).
-            this.set(js_string!("lastIndex"), 0, true, context)?;
-
-            // 2. Return null.
-            return Ok(None);
-        }
+        // NOTE: `only_here` above is step 13.d.i: with sticky, regress tries no later position.
+        debug_assert!(!sticky || match_value.start() == last_index as usize);
 
         // 13.d.ii. Set lastIndex to AdvanceStringIndex(S, lastIndex, fullUnicode).
         // NOTE: Calculation of last_index is done in regress.

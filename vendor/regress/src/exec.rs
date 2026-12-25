@@ -66,4 +66,12 @@ impl<'r, Input: crate::indexing::InputIndexer>
         self.mp.set_stop(stop);
         self
     }
+
+    /// With `true`, a match has to begin where the search does (the flag `y` of ECMAScript): the
+    /// positions after it are not tried. (A change of the Boa fork.)
+    #[must_use]
+    pub fn only_here(mut self, only_here: bool) -> Self {
+        self.mp.set_only_here(only_here);
+        self
+    }
 }
