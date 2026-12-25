@@ -1368,6 +1368,22 @@ fn skipping_ends_where_single_steps_end() {
 }
 
 #[test]
+fn numbers_with_a_leading_0_and_an_exponent() {
+    let mut interner = Interner::default();
+    for wrong in ["00e0", "00E8", "0012E+7", "07e-1", "0o1e1", "0b1e1"] {
+        let mut lexer = Lexer::from(wrong.as_bytes());
+        assert!(lexer.next(&mut interner).is_err(), "{wrong}");
+    }
+    let mut lexer = Lexer::from("0e1 08e1 0009e1".as_bytes());
+    let expected = [
+        TokenKind::numeric_literal(0),
+        TokenKind::numeric_literal(80),
+        TokenKind::numeric_literal(90),
+    ];
+    expect_tokens(&mut lexer, &expected, &mut interner);
+}
+
+#[test]
 fn skipping_a_long_text_counts_all_of_it() {
     // Longer than the parts in which the units are counted, with every kind of line end.
     let line = "a\r\nb\n\u{1F600}\r\rc\u{2028}\u{2029}";

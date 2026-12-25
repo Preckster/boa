@@ -14,6 +14,7 @@ mod eval_names;
 mod few_arguments;
 mod fewer_blocks;
 mod function;
+mod function_patterns;
 mod generators;
 mod intl_host;
 mod iterators;
