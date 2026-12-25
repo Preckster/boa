@@ -119,8 +119,8 @@ fn a_call_as_a_target_throws_when_it_runs() {
         ("null() = b();", "TypeError"),
         // The iterator is closed.
         (
-            "for (a() of { [Symbol.iterator]() { return { \
-             next() { return { done: false }; }, \
+            "for (a() of { [Symbol.iterator]() { var turns = 0; return { \
+             next() { return { done: turns++ > 2 }; }, \
              return() { log.push('closed'); return {}; } }; } });",
             "a,closed,ReferenceError",
         ),
