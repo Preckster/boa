@@ -17,7 +17,8 @@ impl ByteCompiler<'_> {
     pub fn compile_module_item(&mut self, item: &ModuleItem) {
         match item {
             ModuleItem::StatementListItem(stmt) => {
-                self.compile_stmt_list_item(stmt, false, false);
+                // The parser refuses `using` here, so there are no registers for resources.
+                self.compile_stmt_list_item(stmt, false, false, &mut [].iter());
             }
             ModuleItem::ImportDeclaration(_) => {
                 // ModuleItem : ImportDeclaration

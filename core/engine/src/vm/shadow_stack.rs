@@ -1,4 +1,5 @@
 use std::fmt::{self, Display};
+use std::rc::Rc;
 
 use boa_gc::{Finalize, Trace};
 use boa_string::JsString;
@@ -8,17 +9,30 @@ use super::{
     CallFrame, Vm,
     source_info::{NativeSourceInfo, SourceInfo},
 };
+use crate::error::ThrownBy;
 
 #[derive(Debug, Default, Clone, Trace, Finalize)]
 pub(crate) struct Backtrace {
-    // SAFETY: Nothing in `ShadowEntry` requires trace, so this is safe.
+    // SAFETY: Nothing in `Calls` requires trace, so this is safe.
     #[unsafe_ignore_trace]
+    calls: Rc<Calls>,
+}
+
+/// What a [`Backtrace`] holds. It is shared, so that a `JsError` stays small.
+#[derive(Debug, Default)]
+struct Calls {
     stack: ThinVec<ShadowEntry>,
+    /// The script of the innermost call that is code of a script; `None` if there was no such call.
+    thrown_by: Option<ThrownBy>,
 }
 
 impl Backtrace {
     pub(crate) fn iter(&self) -> impl DoubleEndedIterator<Item = &ShadowEntry> {
-        self.stack.iter()
+        self.calls.stack.iter()
+    }
+
+    pub(crate) fn thrown_by(&self) -> Option<&ThrownBy> {
+        self.calls.thrown_by.as_ref()
     }
 }
 
@@ -217,27 +231,42 @@ impl ShadowStack {
 
 impl Backtrace {
     /// Puts calls into the order of a backtrace, which begins with the first one.
-    fn new(calls: impl Iterator<Item = ShadowEntry>) -> Self {
+    fn new(calls: impl Iterator<Item = ShadowEntry>, thrown_by: Option<ThrownBy>) -> Self {
         let mut stack = calls.collect::<ThinVec<_>>();
         stack.reverse();
-        Self { stack }
+        Self {
+            calls: Rc::new(Calls { stack, thrown_by }),
+        }
     }
 }
 
 impl Vm {
+    /// Whose code runs now. A function of the host has no frame, so it counts as the code that called it.
+    fn thrown_by(&self) -> Option<ThrownBy> {
+        // The first frame belongs to no code.
+        let frame = self.frames.get(1..)?.last()?;
+        Some(ThrownBy::new(frame.script_or_module()))
+    }
+
     /// The last `n` calls.
     pub(crate) fn backtrace(&self, n: usize) -> Backtrace {
-        Backtrace::new(self.shadow_stack.calls(&self.frames).take(n))
+        Backtrace::new(
+            self.shadow_stack.calls(&self.frames).take(n),
+            self.thrown_by(),
+        )
     }
 
     /// The last `n` calls, and `value` as one more.
     pub(crate) fn backtrace_and(&self, n: usize, value: ShadowEntry) -> Backtrace {
         let calls = self.shadow_stack.calls(&self.frames).take(n);
-        Backtrace::new(std::iter::once(value).chain(calls))
+        Backtrace::new(std::iter::once(value).chain(calls), self.thrown_by())
     }
 
     /// The last `n` calls without the function that runs now.
     pub(crate) fn caller_backtrace(&self, n: usize) -> Backtrace {
-        Backtrace::new(self.shadow_stack.calls(&self.frames).skip(1).take(n))
+        Backtrace::new(
+            self.shadow_stack.calls(&self.frames).skip(1).take(n),
+            self.thrown_by(),
+        )
     }
 }

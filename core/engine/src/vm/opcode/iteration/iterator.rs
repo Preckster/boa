@@ -397,6 +397,70 @@ impl Operation for IteratorToArray {
     const COST: u8 = 8;
 }
 
+/// `IteratorNextKeep` implements the Opcode Operation for `Opcode::IteratorNextKeep`
+///
+/// Operation:
+///  - As `IteratorNext`, but the record stays on the stack after an error.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IteratorNextKeep;
+
+impl IteratorNextKeep {
+    #[inline(always)]
+    pub(crate) fn operation((): (), context: &mut Context) -> JsResult<()> {
+        let mut iterator = context
+            .vm
+            .frame_mut()
+            .iterators
+            .pop()
+            .js_expect("iterator stack should have at least an iterator")?;
+
+        // An error marks the record as done.
+        let result = iterator.step(context);
+        context.vm.frame_mut().iterators.push(iterator);
+        result?;
+
+        Ok(())
+    }
+}
+
+impl Operation for IteratorNextKeep {
+    const NAME: &'static str = "IteratorNextKeep";
+    const INSTRUCTION: &'static str = "INST - IteratorNextKeep";
+    const COST: u8 = 6;
+}
+
+/// `IteratorValueKeep` implements the Opcode Operation for `Opcode::IteratorValueKeep`
+///
+/// Operation:
+///  - As `IteratorValue`, but the record stays on the stack after an error.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IteratorValueKeep;
+
+impl IteratorValueKeep {
+    #[inline(always)]
+    pub(crate) fn operation(value: RegisterOperand, context: &mut Context) -> JsResult<()> {
+        let mut iterator = context
+            .vm
+            .frame_mut()
+            .iterators
+            .pop()
+            .js_expect("iterator stack should have at least an iterator")?;
+
+        // An error marks the record as done.
+        let result = iterator.value(context);
+        context.vm.frame_mut().iterators.push(iterator);
+        context.vm.set_register(value.into(), result?);
+
+        Ok(())
+    }
+}
+
+impl Operation for IteratorValueKeep {
+    const NAME: &'static str = "IteratorValueKeep";
+    const INSTRUCTION: &'static str = "INST - IteratorValueKeep";
+    const COST: u8 = 5;
+}
+
 /// `IteratorStackEmpty` implements the Opcode Operation for `Opcode::IteratorStackEmpty`
 ///
 /// Operation:

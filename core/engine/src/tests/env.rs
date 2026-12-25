@@ -919,6 +919,45 @@ fn a_closure_made_before_an_eval_sees_its_var() {
     ]);
 }
 
+#[cfg(feature = "annex-b")]
+#[test]
+fn a_lexical_name_hides_block_functions_inside_its_own_construct_only() {
+    // What comes before and after `{ function f() {} }` in a construct that declares `f` itself.
+    let constructs = [
+        ("{ let f;", "}"),
+        ("switch (0) { case 0: let f;", "}"),
+        ("for (let f; ; ) {", "break; }"),
+        ("for (let f in { k: 1 }) {", "}"),
+        ("for (const f of [0]) {", "}"),
+        ("try { throw {}; } catch ({ f }) {", "}"),
+    ];
+    for (start, end) in constructs {
+        for (body, expected) in [
+            // The function stands before the construct: it gets its `var`.
+            (format!("{{ function f() {{}} }} {start} {end}"), "function"),
+            // The function stands inside: it gets none.
+            (
+                format!("{start} {{ function f() {{}} }} {end}"),
+                "undefined",
+            ),
+        ] {
+            let function = format!("(function () {{ {body} return typeof f }})()");
+            let script = format!("{body} typeof f");
+            // In a function, in the text of an `eval`, and in a script.
+            assert_each_gives(&[(&function, expected), (&script, expected)]);
+            run_test_actions([
+                TestAction::run(body.clone()),
+                TestAction::assert(format!("typeof f === {expected:?}")),
+            ]);
+        }
+    }
+    // The `var` is there from the start of the text of the `eval`, so strict code can write it.
+    assert_each_gives(&[(
+        "(function () { 'use strict'; g = 2 })(); { function g() {} } { let g } typeof g",
+        "function",
+    )]);
+}
+
 #[test]
 fn a_var_that_only_an_earlier_call_declared_does_not_hide_a_name() {
     each_gives(&[
