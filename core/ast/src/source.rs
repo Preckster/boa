@@ -1,6 +1,6 @@
 use std::ops::ControlFlow;
 
-use boa_interner::{Interner, Sym, ToIndentedString};
+use boa_interner::{Interner, ToIndentedString};
 
 use crate::{
     ModuleItemList, StatementList,

@@ -2465,7 +2465,8 @@ impl AnnexBFunctionDeclarationNamesVisitor<'_> {
     /// declaration hides functions inside its own construct only, not those found before it.
     fn retain_from(&mut self, start: usize, keep: impl Fn(Sym) -> bool) {
         let found = self.0.split_off(start);
-        self.0.extend(found.into_iter().filter(|name| keep(name.sym())));
+        self.0
+            .extend(found.into_iter().filter(|name| keep(name.sym())));
     }
 }
 
