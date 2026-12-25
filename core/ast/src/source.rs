@@ -4,6 +4,7 @@ use boa_interner::{Interner, Sym, ToIndentedString};
 
 use crate::{
     ModuleItemList, StatementList,
+    expression::Identifier,
     scope::Scope,
     scope_analyzer::{
         EvalDeclarationBindings, analyze_binding_escapes, collect_bindings,
@@ -74,7 +75,7 @@ impl Script {
         strict: bool,
         variable_scope: &Scope,
         lexical_scope: &Scope,
-        annex_b_function_names: &[Sym],
+        annex_b_function_names: &[Identifier],
         interner: &Interner,
     ) -> Result<EvalDeclarationBindings, String> {
         let bindings = eval_declaration_instantiation_scope(

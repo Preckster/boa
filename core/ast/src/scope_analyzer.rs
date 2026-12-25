@@ -2264,7 +2264,8 @@ fn function_declaration_instantiation(
     if !strict {
         // a. For each FunctionDeclaration f that is directly contained in the StatementList
         //    of a Block, CaseClause, or DefaultClause, do
-        for f in annex_b_function_declarations_names(body) {
+        for name in annex_b_function_declarations_names(body) {
+            let f = name.sym();
             // i. Let F be StringValue of the BindingIdentifier of f.
             // ii. If replacing the FunctionDeclaration f with a VariableStatement that has F
             //     as a BindingIdentifier would not produce any Early Errors
@@ -2466,7 +2467,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
     strict: bool,
     var_env: &Scope,
     lex_env: &Scope,
-    #[allow(unused_variables)] annex_b_function_names: &[Sym],
+    #[allow(unused_variables)] annex_b_function_names: &[Identifier],
     interner: &Interner,
 ) -> Result<EvalDeclarationBindings, String> {
     let mut result = EvalDeclarationBindings::default();
@@ -2583,7 +2584,7 @@ pub(crate) fn eval_declaration_instantiation_scope(
         //       in `eval_declaration_instantiation_context`, because it depends on the context.
         if !var_env.is_global() {
             for name in annex_b_function_names {
-                let f = name.to_js_string(interner);
+                let f = name.sym().to_js_string(interner);
                 // i. Let bindingExists be ! varEnv.HasBinding(F).
                 // ii. If bindingExists is false, then
                 // A binding that an earlier `eval` added may not exist in this environment.
