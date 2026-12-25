@@ -232,7 +232,8 @@ impl ByteCompiler<'_> {
         // For let/const with a local identifier binding, emit iterator_value
         // directly into the binding's persistent register to avoid a Move.
         let handler_index = if let IterableLoopInitializer::Let(Binding::Identifier(ident))
-        | IterableLoopInitializer::Const(Binding::Identifier(ident)) = for_in_loop.initializer()
+        | IterableLoopInitializer::Const(Binding::Identifier(ident)) =
+            for_in_loop.initializer()
             && let ident = ident.to_js_string(self.interner())
             && let binding = self.lexical_scope.get_identifier_reference(ident)
             && binding.local()
