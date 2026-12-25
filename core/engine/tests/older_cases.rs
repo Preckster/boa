@@ -262,5 +262,21 @@ fn a_label_arguments_in_a_class_field_or_static_block() {
             "class c { y = eval('arguments: 1') } new c();",
             "SyntaxError",
         ),
+        // The same in a static block.
+        ("class c { static { eval('arguments: ;') } }", "SyntaxError"),
+        (
+            "class c { static { (() => eval('arguments: ;'))(); } }",
+            "SyntaxError",
+        ),
+        ("class c { static { eval('arguments') } }", "SyntaxError"),
+        // Not in an ordinary function inside the block, nor in an indirect `eval` there.
+        (
+            "class c { static { (function () { eval('arguments: log.push(1);') })(); } }",
+            "1",
+        ),
+        (
+            "class c { static { (0, eval)('arguments: log.push(2);'); } }",
+            "2",
+        ),
     ]);
 }

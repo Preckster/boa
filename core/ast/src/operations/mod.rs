@@ -28,7 +28,7 @@ use crate::{
         PrivateFieldDefinition,
     },
     statement::{
-        Labelled, LabelledItem, With,
+        LabelledItem, With,
         iteration::{ForLoopInitializer, IterableLoopInitializer},
     },
     visitor::{NodeRef, VisitWith, Visitor},
@@ -475,7 +475,10 @@ where
 
         // A label is no identifier reference, so the specification allows `arguments: ;` here. V8 and
         // SpiderMonkey refuse it, and so do we.
-        fn visit_labelled(&mut self, node: &'ast Labelled) -> ControlFlow<Self::BreakTy> {
+        fn visit_labelled(
+            &mut self,
+            node: &'ast crate::statement::Labelled,
+        ) -> ControlFlow<Self::BreakTy> {
             if node.label() == Sym::ARGUMENTS {
                 ControlFlow::Break(())
             } else {

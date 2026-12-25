@@ -599,6 +599,8 @@ impl ByteCompiler<'_> {
                         self.source_path.clone(),
                     );
                     compiler.code_block_flags |= CodeBlockFlags::HAS_FUNCTION_SCOPE;
+                    // A direct `eval` in the block refuses `arguments`, as in a field.
+                    compiler.code_block_flags |= CodeBlockFlags::IN_CLASS_FIELD_INITIALIZER;
                     let _ = compiler.push_scope(block.scopes().function_scope());
 
                     compiler.function_declaration_instantiation(

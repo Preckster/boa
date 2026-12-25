@@ -242,7 +242,7 @@ where
             }
             (Some(init), TokenKind::Keyword((kw @ (Keyword::In | Keyword::Of), false))) => {
                 if kw == &Keyword::Of
-                    && let ForLoopInitializer::Expression(expression) = &init
+                    && let ForLoopInitializer::Expression(_) = &init
                     // The word as written: `for (l\u0065t of b)` and `for ((let) of b)` are right.
                     && starts_with_let
                 {
