@@ -512,8 +512,14 @@ fn sticky_matches_only_at_last_index() {
                 }
             "#}),
         // The text is Latin-1, then UTF-16, then UTF-16 with the flag `u`.
-        TestAction::assert_eq("all(/b+/y, 'abbab')", js_str!("-0 1:bb:3 2:b:3 -0 4:b:5 -0 -0")),
-        TestAction::assert_eq("all(/b+/gy, 'abbab')", js_str!("-0 1:bb:3 2:b:3 -0 4:b:5 -0 -0")),
+        TestAction::assert_eq(
+            "all(/b+/y, 'abbab')",
+            js_str!("-0 1:bb:3 2:b:3 -0 4:b:5 -0 -0"),
+        ),
+        TestAction::assert_eq(
+            "all(/b+/gy, 'abbab')",
+            js_str!("-0 1:bb:3 2:b:3 -0 4:b:5 -0 -0"),
+        ),
         TestAction::assert_eq(
             r"all(/b+/y, '\u20acbb\u20acb')",
             js_str!("-0 1:bb:3 2:b:3 -0 4:b:5 -0 -0"),

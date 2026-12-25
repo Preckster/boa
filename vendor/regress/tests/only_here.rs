@@ -14,15 +14,26 @@ const ROWS: [(usize, Option<std::ops::Range<usize>>); 6] = [
 
 #[test]
 fn only_here_tries_one_position() {
-    let regex = Regex::new("b+").unwrap();
-    for (start, expected) in ROWS {
-        let here = regex.find_from("abbab", start).only_here(true).next();
-        assert_eq!(here.map(|m| m.range()), expected, "UTF-8, {start}");
-        let here = regex.find_from_ascii("abbab", start).only_here(true).next();
-        assert_eq!(here.map(|m| m.range()), expected, "ASCII, {start}");
+    // For the class, regress looks for a first byte before it tries a position; for `b+` it does not.
+    for pattern in ["b+", "[bc]+"] {
+        let regex = Regex::new(pattern).unwrap();
+        for (start, expected) in ROWS {
+            let here = regex.find_from("abbab", start).only_here(true).next();
+            assert_eq!(
+                here.map(|m| m.range()),
+                expected,
+                "UTF-8, {pattern}, {start}"
+            );
+            let here = regex.find_from_ascii("abbab", start).only_here(true).next();
+            assert_eq!(
+                here.map(|m| m.range()),
+                expected,
+                "ASCII, {pattern}, {start}"
+            );
+        }
+        let later = regex.find_from("abbab", 3).only_here(false).next();
+        assert_eq!(later.map(|m| m.range()), Some(4..5), "{pattern}");
     }
-    let later = regex.find_from("abbab", 3).only_here(false).next();
-    assert_eq!(later.map(|m| m.range()), Some(4..5));
 }
 
 #[cfg(feature = "utf16")]
