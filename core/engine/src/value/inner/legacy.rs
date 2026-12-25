@@ -4,7 +4,7 @@
 
 #[cfg(feature = "annex-b")]
 use crate::builtins::is_html_dda::IsHTMLDDA;
-use crate::{JsBigInt, JsObject, JsSymbol, value::Type};
+use crate::{JsBigInt, JsObject, JsSymbol, property::PropertyKey, value::Type};
 use boa_engine::JsVariant;
 use boa_gc::{Finalize, Trace, custom_trace};
 use boa_string::JsString;
@@ -265,6 +265,28 @@ impl EnumBasedValue {
             Self::String(value) => Some(value.clone()),
             _ => None,
         }
+    }
+
+    /// Calls `f` with the object. `None` if the value is no object.
+    #[inline]
+    pub(crate) fn with_object<R>(&self, f: impl FnOnce(&JsObject) -> R) -> Option<R> {
+        match self {
+            Self::Object(object) => Some(f(object)),
+            _ => None,
+        }
+    }
+
+    /// Calls `f` with the property key that a number, a text or a symbol is. `None` for every other value, and for
+    /// numbers whose key is a text.
+    #[inline]
+    pub(crate) fn with_property_key<R>(&self, f: impl FnOnce(&PropertyKey) -> R) -> Option<R> {
+        let key = match self {
+            Self::Integer32(index) => PropertyKey::index(*index)?,
+            Self::String(string) => string.clone().into(),
+            Self::Symbol(symbol) => symbol.clone().into(),
+            _ => return None,
+        };
+        Some(f(&key))
     }
 
     /// Converts the value to a boolean without cloning pointer types.

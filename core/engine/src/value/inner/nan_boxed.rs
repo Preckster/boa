@@ -110,7 +110,7 @@
 use crate::builtins::is_html_dda::IsHTMLDDA;
 use crate::{
     JsBigInt, JsObject, JsSymbol, JsVariant, bigint::RawBigInt, object::ErasedVTableObject,
-    symbol::RawJsSymbol, value::Type,
+    property::PropertyKey, symbol::RawJsSymbol, value::Type,
 };
 use boa_gc::{Finalize, GcBox, Trace, custom_trace};
 use boa_string::JsString;
@@ -758,6 +758,41 @@ impl NanBoxedValue {
                 self.ptr.with_addr(addr).cast(),
             )))
         }
+    }
+
+    /// Calls `f` with the object, without a count of its own. `None` if the value is no object.
+    #[inline(always)]
+    pub(crate) fn with_object<R>(&self, f: impl FnOnce(&JsObject) -> R) -> Option<R> {
+        if self.is_object() {
+            // SAFETY: The kind says that it is an object. `self` keeps it alive as long as `f` runs.
+            let object = unsafe { self.as_object_unchecked() };
+            Some(f(&object))
+        } else {
+            None
+        }
+    }
+
+    /// Calls `f` with the property key that a number, a text or a symbol is, without a count of its own. `None`
+    /// for every other value, and for numbers whose key is a text.
+    #[inline(always)]
+    pub(crate) fn with_property_key<R>(&self, f: impl FnOnce(&PropertyKey) -> R) -> Option<R> {
+        // The key must not be dropped: what it points to is counted for `self`, which keeps it alive as long as
+        // `f` runs.
+        let key = ManuallyDrop::new(match self.value() & bits::MASK_KIND {
+            bits::MASK_INT32 => PropertyKey::index(bits::untag_i32(self.value()))?,
+            bits::MASK_STRING => {
+                // SAFETY: The kind says that it is a text.
+                let string = unsafe { self.as_string_unchecked() };
+                PropertyKey::index_of_text(&string)
+                    .unwrap_or_else(|| PropertyKey::String(ManuallyDrop::into_inner(string)))
+            }
+            // SAFETY: The kind says that it is a symbol.
+            bits::MASK_SYMBOL => PropertyKey::Symbol(ManuallyDrop::into_inner(unsafe {
+                self.as_symbol_unchecked()
+            })),
+            _ => return None,
+        });
+        Some(f(&key))
     }
 
     /// Converts the value to a boolean without cloning pointer types.

@@ -623,6 +623,20 @@ pub enum PropertyKey {
     Index(NonMaxU32),
 }
 
+impl PropertyKey {
+    /// The key of a number that is an index.
+    #[inline]
+    pub(crate) fn index(value: i32) -> Option<Self> {
+        NonMaxU32::new(u32::try_from(value).ok()?).map(Self::Index)
+    }
+
+    /// The key of a text that is an index.
+    #[inline]
+    pub(crate) fn index_of_text(string: &JsString) -> Option<Self> {
+        parse_u32_index(string.as_str().iter()).map(Self::Index)
+    }
+}
+
 /// Utility function for parsing [`PropertyKey`].
 fn parse_u32_index<I, T>(mut input: I) -> Option<NonMaxU32>
 where
