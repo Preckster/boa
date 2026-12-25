@@ -220,6 +220,8 @@ impl ObjectLiteral {
                                             default_init: Some(assign.rhs().clone()),
                                         });
                                     }
+                                    // A call is no part of a pattern.
+                                    AssignTarget::Call(_) => return None,
                                     AssignTarget::Access(access) => {
                                         bindings.push(
                                             ObjectPatternElement::AssignmentPropertyAccess {

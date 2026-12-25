@@ -336,7 +336,14 @@ impl AssignmentExpression {
                     };
 
                     let parenthesized = AssignTarget::is_parenthesized(&lhs);
-                    if let Some(target) = AssignTarget::from_expression(lhs, cursor.strict()) {
+                    let target = match lhs.flatten() {
+                        // For old web code: it throws when it runs.
+                        Expression::Call(call) if !cursor.strict() => {
+                            Some(AssignTarget::Call(call.clone()))
+                        }
+                        _ => AssignTarget::from_expression(lhs, cursor.strict()),
+                    };
+                    if let Some(target) = target {
                         let mut expr = self.parse(cursor, interner)?;
                         if let Some(ident) = lhs_name {
                             expr.set_anonymous_function_definition_name(&ident);
@@ -353,10 +360,21 @@ impl AssignmentExpression {
                 }
                 p if p.as_assign_op().is_some() => {
                     cursor.advance(interner);
-                    if let Some(target) = AssignTarget::from_expression_simple(lhs, cursor.strict())
-                    {
-                        let assignop = p.as_assign_op().expect("assignop disappeared");
-
+                    let assignop = p.as_assign_op().expect("assignop disappeared");
+                    let target = match lhs.flatten() {
+                        // As with `=`; the logical assignments came later, so no old code has them.
+                        Expression::Call(call)
+                            if !cursor.strict()
+                                && !matches!(
+                                    assignop,
+                                    AssignOp::BoolAnd | AssignOp::BoolOr | AssignOp::Coalesce
+                                ) =>
+                        {
+                            Some(AssignTarget::Call(call.clone()))
+                        }
+                        _ => AssignTarget::from_expression_simple(lhs, cursor.strict()),
+                    };
+                    if let Some(target) = target {
                         let mut rhs = self.parse(cursor, interner)?;
                         if (assignop == AssignOp::BoolAnd
                             || assignop == AssignOp::BoolOr

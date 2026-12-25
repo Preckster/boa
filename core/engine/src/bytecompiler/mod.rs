@@ -404,8 +404,16 @@ pub(crate) struct HoistedOperand {
 #[derive(Debug, Clone, Copy)]
 #[allow(variant_size_differences)]
 enum Access<'a> {
-    Variable { name: Identifier },
-    Property { access: &'a PropertyAccess },
+    Variable {
+        name: Identifier,
+    },
+    Property {
+        access: &'a PropertyAccess,
+    },
+    /// A call where a target is wanted: it runs, and then a `ReferenceError` is thrown.
+    Call {
+        call: &'a Call,
+    },
     This,
 }
 
@@ -414,6 +422,7 @@ impl Access<'_> {
         match target {
             AssignTarget::Identifier(ident) => Ok(Access::Variable { name: *ident }),
             AssignTarget::Access(access) => Ok(Access::Property { access }),
+            AssignTarget::Call(call) => Ok(Access::Call { call }),
             AssignTarget::Pattern(pat) => Err(pat),
         }
     }
@@ -432,6 +441,7 @@ impl Access<'_> {
         match target {
             UpdateTarget::Identifier(name) => Access::Variable { name: *name },
             UpdateTarget::PropertyAccess(access) => Access::Property { access },
+            UpdateTarget::Call(call) => Access::Call { call },
         }
     }
 }
@@ -1505,6 +1515,17 @@ impl<'ctx> ByteCompiler<'ctx> {
         self.patch_jump(skip_eval);
     }
 
+    /// Runs a call that stands where a target is wanted and throws.
+    fn throw_call_target(&mut self, call: &Call) {
+        let result = self.register_allocator.alloc();
+        self.call(Callable::Call(call), CallResultDest::Register(&result));
+        self.register_allocator.dealloc(result);
+        let message = self.get_or_insert_literal(Literal::String(js_string!(
+            "Invalid left-hand side in assignment"
+        )));
+        self.bytecode.emit_throw_new_reference_error(message.into());
+    }
+
     fn access_get(&mut self, access: Access<'_>, dst: &Register) {
         match access {
             Access::Variable { name } => {
@@ -1600,6 +1621,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                     compiler.register_allocator.dealloc(value);
                 }
             },
+            Access::Call { call } => self.throw_call_target(call),
             Access::This => {
                 self.bytecode.emit_this(dst.variable());
             }
@@ -1727,6 +1749,8 @@ impl<'ctx> ByteCompiler<'ctx> {
                     }
                 },
             },
+            // The value is not evaluated.
+            Access::Call { call } => self.throw_call_target(call),
             Access::This => {
                 // In non-strict code, assignment to `this` is a no-op per spec; we still evaluate
                 // the RHS for side effects (e.g. `this = foo()` must call foo()).
@@ -1765,6 +1789,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let index = self.get_binding(&binding);
                 self.emit_binding_access(BindingAccessOpcode::DeleteName, &index, dst);
             }
+            Access::Call { .. } => unreachable!("a call is deleted as an expression"),
             Access::This => self.bytecode.emit_store_true(dst.variable()),
         }
     }

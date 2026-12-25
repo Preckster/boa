@@ -473,6 +473,19 @@ where
             ControlFlow::Continue(())
         }
 
+        // A label is no identifier reference, so the specification allows `arguments: ;` here. V8 and
+        // SpiderMonkey refuse it, and so do we.
+        fn visit_labelled(
+            &mut self,
+            node: &'ast crate::statement::Labelled,
+        ) -> ControlFlow<Self::BreakTy> {
+            if node.label() == Sym::ARGUMENTS {
+                ControlFlow::Break(())
+            } else {
+                node.visit_with(self)
+            }
+        }
+
         // The names of functions and classes are not identifier references. Walking them would
         // refuse `arguments = () => {}` and `{ arguments: () => {} }`, where the arrow function takes
         // its name from the key.
