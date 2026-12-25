@@ -217,12 +217,13 @@ fn parse_callable_declaration<R: ReadChar, C: CallableDeclaration>(
         )));
     }
 
-    refuse_names_reserved_in_strict(&bound_names(&params), body.strict(), params_start_position)?;
+    let parameter_names = bound_names(&params);
+    refuse_names_reserved_in_strict(&parameter_names, body.strict(), params_start_position)?;
 
     // It is a Syntax Error if any element of the BoundNames of FormalParameters
     // also occurs in the LexicallyDeclaredNames of FunctionBody.
     name_in_lexically_declared_names(
-        &bound_names(&params),
+        &parameter_names,
         &lexically_declared_names(&body),
         params_start_position,
         interner,

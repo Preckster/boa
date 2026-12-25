@@ -266,8 +266,7 @@ impl FunctionCompiler {
             compiler.compile_statement_list(body.statement_list(), false, false);
         }
 
-        compiler.params = parameters.clone();
-        compiler.parameter_scope = scopes.parameter_scope();
+        compiler.parameter_length = parameters.as_ref().len() as u32;
 
         let code = compiler.finish();
 

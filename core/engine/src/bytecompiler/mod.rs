@@ -43,7 +43,7 @@ use std::{
 use crate::environments::GlobalNameCache;
 use crate::{
     JsBigInt, JsString, SourceText, SpannedSourceText,
-    builtins::function::{ThisMode, arguments::MappedArguments},
+    builtins::function::ThisMode,
     js_string,
     vm::{
         CallFrame, CodeBlock, CodeBlockFlags, Constant, GeneratorResumeKind, GlobalFunctionBinding,
@@ -513,11 +513,11 @@ pub struct ByteCompiler<'ctx> {
     /// `[[ThisMode]]`
     pub(crate) this_mode: ThisMode,
 
-    /// Parameters passed to this function.
-    pub(crate) params: FormalParameterList,
+    /// The number of formal parameters.
+    pub(crate) parameter_length: u32,
 
-    /// Scope of the function parameters.
-    pub(crate) parameter_scope: Scope,
+    /// The bindings that a mapped `arguments` object stands for, if the function makes one.
+    pub(crate) mapped_arguments_binding_indices: ThinVec<Option<u32>>,
 
     /// Bytecode
     pub(crate) bytecode: BytecodeEmitter,
@@ -560,9 +560,6 @@ pub struct ByteCompiler<'ctx> {
 
     /// Whether the function is in a `with` statement.
     pub(crate) in_with: bool,
-
-    /// Used to determine if a we emitted a `CreateUnmappedArgumentsObject` opcode
-    pub(crate) emitted_mapped_arguments_object_opcode: bool,
 
     pub(crate) interner: &'ctx mut Interner,
     spanned_source_text: SpannedSourceText,
@@ -664,8 +661,8 @@ impl<'ctx> ByteCompiler<'ctx> {
             bindings: Vec::default(),
             local_binding_registers: FxHashMap::default(),
             this_mode: ThisMode::Global,
-            params: FormalParameterList::default(),
-            parameter_scope: Scope::default(),
+            parameter_length: 0,
+            mapped_arguments_binding_indices: ThinVec::default(),
             current_open_environments_count: 0,
 
             register_allocator,
@@ -689,7 +686,6 @@ impl<'ctx> ByteCompiler<'ctx> {
             #[cfg(feature = "annex-b")]
             annex_b_function_names: Vec::new(),
             in_with,
-            emitted_mapped_arguments_object_opcode: false,
 
             global_lexs: Vec::new(),
             global_fns: Vec::new(),
@@ -2809,12 +2805,6 @@ impl<'ctx> ByteCompiler<'ctx> {
 
         let final_bytecode_len = self.next_opcode_location();
 
-        let mapped_arguments_binding_indices = if self.emitted_mapped_arguments_object_opcode {
-            MappedArguments::binding_indices(&self.params, &self.parameter_scope, self.interner)
-        } else {
-            ThinVec::default()
-        };
-
         let register_count = self.register_allocator.finish();
         self.code_block_flags.set(
             CodeBlockFlags::BELOW_DIRECT_EVAL,
@@ -2833,8 +2823,8 @@ impl<'ctx> ByteCompiler<'ctx> {
             length: self.length,
             register_count,
             this_mode: self.this_mode,
-            parameter_length: self.params.as_ref().len() as u32,
-            mapped_arguments_binding_indices,
+            parameter_length: self.parameter_length,
+            mapped_arguments_binding_indices: self.mapped_arguments_binding_indices,
             bytecode: self.bytecode.into_bytecode(),
             constants: self.constants,
             bindings: self.bindings.into_boxed_slice(),

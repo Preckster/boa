@@ -178,6 +178,9 @@ where
     }
 }
 
+/// So many decimal digits always fit into an `i32`.
+const SHORT_DIGITS: u32 = 9;
+
 impl<R> Tokenizer<R> for NumberLiteral {
     fn lex(
         &mut self,
@@ -188,9 +191,39 @@ impl<R> Tokenizer<R> for NumberLiteral {
     where
         R: ReadChar,
     {
-        // Room for most numbers, so that the second digit does not ask for memory again.
+        // Most numbers are a few decimal digits and nothing else. They need no memory.
+        let mut short = 0;
+        if self.init.is_ascii_digit() {
+            short = i32::from(self.init - b'0');
+            // Nine digits always fit. A 0 in front has rules of its own, which are below.
+            let mut digits = if short == 0 { SHORT_DIGITS } else { 1 };
+            while digits < SHORT_DIGITS
+                && let Some(c @ 0x30..=0x39) = cursor.peek_char()?
+            {
+                cursor.next_char()?;
+                #[allow(clippy::cast_possible_wrap)]
+                let digit = (c - 0x30) as i32;
+                short = short * 10 + digit;
+                digits += 1;
+            }
+            if !cursor.next_is_ascii_pred(&|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$')
+            })? {
+                return Ok(Token::new_by_position_group(
+                    TokenKind::NumericLiteral(Numeric::Integer(short)),
+                    start_pos,
+                    cursor.pos_group(),
+                ));
+            }
+        }
+
+        // Room for most numbers, so that the next digit does not ask for memory again.
         let mut buf = Vec::with_capacity(16);
-        buf.push(self.init);
+        if short == 0 {
+            buf.push(self.init);
+        } else {
+            buf.extend_from_slice(short.to_string().as_bytes());
+        }
 
         // Default assume the number is a base 10 integer.
         let mut kind = NumericKind::Integer(10);

@@ -37,9 +37,26 @@ impl FormalParameterList {
         let mut flags = FormalParameterListFlags::default();
         let mut length = 0;
         let mut names = FxHashSet::default();
+        // Most lists are a few plain names, and comparing those needs no memory.
+        let few_plain_names =
+            parameters.len() <= 8 && parameters.iter().all(FormalParameter::is_identifier);
 
-        for parameter in &parameters {
-            let parameter_names = bound_names(parameter);
+        for (index, parameter) in parameters.iter().enumerate() {
+            let parameter_names = if few_plain_names {
+                let name = parameter.plain_name();
+                if name == Some(Sym::ARGUMENTS) {
+                    flags |= FormalParameterListFlags::HAS_ARGUMENTS;
+                }
+                if parameters[..index]
+                    .iter()
+                    .any(|before| before.plain_name() == name)
+                {
+                    flags |= FormalParameterListFlags::HAS_DUPLICATES;
+                }
+                Vec::new()
+            } else {
+                bound_names(parameter)
+            };
 
             for name in parameter_names {
                 if name == Sym::ARGUMENTS {
@@ -250,6 +267,14 @@ impl FormalParameter {
     #[must_use]
     pub const fn is_rest_param(&self) -> bool {
         self.is_rest_param
+    }
+
+    /// The name of the parameter, if it is an identifier and not a pattern.
+    const fn plain_name(&self) -> Option<Sym> {
+        match self.variable.binding() {
+            Binding::Identifier(name) => Some(name.sym()),
+            Binding::Pattern(_) => None,
+        }
     }
 
     /// Returns `true` if the parameter is an identifier.

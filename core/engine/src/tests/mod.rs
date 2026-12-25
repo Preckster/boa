@@ -11,6 +11,8 @@ mod control_flow;
 mod downcast;
 mod env;
 mod eval_names;
+mod few_arguments;
+mod fewer_blocks;
 mod function;
 mod generators;
 mod intl_host;
