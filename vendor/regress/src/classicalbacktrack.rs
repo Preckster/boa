@@ -1042,12 +1042,18 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
 pub struct BacktrackExecutor<'r, Input: InputIndexer> {
     input: Input,
     matcher: MatchAttempter<'r, Input>,
+    /// Try the given position and no later one (a change of the Boa fork).
+    only_here: bool,
 }
 
 #[cfg(feature = "utf16")]
 impl<'r, Input: InputIndexer> BacktrackExecutor<'r, Input> {
     pub(crate) fn new(input: Input, matcher: MatchAttempter<'r, Input>) -> Self {
-        Self { input, matcher }
+        Self {
+            input,
+            matcher,
+            only_here: false,
+        }
     }
 }
 
@@ -1113,7 +1119,7 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
             // Find the next start location, or None if none.
             // Don't try this unless CODE_UNITS_ARE_BYTES - i.e. don't do byte searches
             // on UTF-16 or UCS2.
-            if Input::CODE_UNITS_ARE_BYTES {
+            if Input::CODE_UNITS_ARE_BYTES && !self.only_here {
                 pos = inp.find_bytes(pos, prefix_search)?;
             }
             if let Some(end) = self.matcher.try_at_pos(inp, 0, pos, Forward::new()) {
@@ -1125,7 +1131,7 @@ impl<Input: InputIndexer> BacktrackExecutor<'_, Input> {
                 }
                 return Some(self.successful_match(pos, end));
             }
-            if self.matcher.stopped {
+            if self.matcher.stopped || self.only_here {
                 return None;
             }
             // Didn't find it at this position, try the next one.
@@ -1183,6 +1189,7 @@ impl<'r, 't> exec::Executor<'r, 't> for BacktrackExecutor<'r, Utf8Input<'t>> {
         Self {
             input,
             matcher: MatchAttempter::new(re, input.left_end()),
+            only_here: false,
         }
     }
 }
@@ -1195,6 +1202,7 @@ impl<'r, 't> exec::Executor<'r, 't> for BacktrackExecutor<'r, AsciiInput<'t>> {
         Self {
             input,
             matcher: MatchAttempter::new(re, input.left_end()),
+            only_here: false,
         }
     }
 }
@@ -1202,5 +1210,9 @@ impl<'r, 't> exec::Executor<'r, 't> for BacktrackExecutor<'r, AsciiInput<'t>> {
 impl<'r, Input: InputIndexer> BacktrackExecutor<'r, Input> {
     pub(crate) fn set_stop(&mut self, stop: &'r AtomicBool) {
         self.matcher.set_stop(stop);
+    }
+
+    pub(crate) fn set_only_here(&mut self, only_here: bool) {
+        self.only_here = only_here;
     }
 }

@@ -493,3 +493,44 @@ fn long_lists_are_not_optimised() {
     assert!(no_opt(&format!("{}|", "a".repeat(999)).repeat(300)));
     assert!(!no_opt(&"a".repeat(1 << 20)));
 }
+
+/// With the flag `y` the matcher tries one position only. It used to search the rest of the text and
+/// throw a later match away, so `split` took time with the square of the length of the text.
+#[test]
+fn sticky_matches_only_at_last_index() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                // The match and the new lastIndex for each place where the search can begin.
+                function all(re, text) {
+                    let out = [];
+                    for (let i = 0; i <= text.length + 1; i++) {
+                        re.lastIndex = i;
+                        const match = re.exec(text);
+                        out.push(match ? `${match.index}:${match[0]}:${re.lastIndex}` : `-${re.lastIndex}`);
+                    }
+                    return out.join(' ');
+                }
+            "#}),
+        // The text is Latin-1, then UTF-16, then UTF-16 with the flag `u`.
+        TestAction::assert_eq(
+            "all(/b+/y, 'abbab')",
+            js_str!("-0 1:bb:3 2:b:3 -0 4:b:5 -0 -0"),
+        ),
+        TestAction::assert_eq(
+            "all(/b+/gy, 'abbab')",
+            js_str!("-0 1:bb:3 2:b:3 -0 4:b:5 -0 -0"),
+        ),
+        TestAction::assert_eq(
+            r"all(/b+/y, '\u20acbb\u20acb')",
+            js_str!("-0 1:bb:3 2:b:3 -0 4:b:5 -0 -0"),
+        ),
+        TestAction::assert_eq(r"all(/b/uy, '\u{1f600}b')", js_str!("-0 -0 2:b:3 -0 -0")),
+        TestAction::assert_eq("all(/(?<=a)b|$/y, 'ab')", js_str!("-0 1:b:2 2::2 -0")),
+        // `split` makes a sticky copy of its expression.
+        TestAction::assert_eq(r"'a1b22c'.split(/\d+/).join('|')", js_str!("a|b|c")),
+        TestAction::assert_eq(r"'a1b22c'.split(/(\d)/).join('|')", js_str!("a|1|b|2||2|c")),
+        TestAction::assert_eq("'a, b,c'.split(/, ?/y).join('|')", js_str!("a|b|c")),
+        TestAction::assert_eq("'abc'.split(/x/).join('|')", js_str!("abc")),
+        TestAction::assert_eq(r"'\u{1f600}-\u{1f600}'.split(/-/u).length", 2),
+    ]);
+}
