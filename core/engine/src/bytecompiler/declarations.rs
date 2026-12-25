@@ -854,8 +854,11 @@ impl ByteCompiler<'_> {
                 // 3. Perform ! varEnv.InitializeBinding(fn, fo).
                 // iii. Else,
                 // 1. Perform ! varEnv.SetMutableBinding(fn, fo, false).
+                // Both write to `varEnv` itself, and the `eval` can be inside a `with`: the binding
+                // is created if it does not exist, and written past the object.
                 let index = self.insert_binding(binding.clone());
-                self.emit_binding_access(BindingAccessOpcode::DefInitVar, &index, &dst);
+                self.emit_binding_access(BindingAccessOpcode::DefEvalVar, &index, &dst);
+                self.emit_binding_access(BindingAccessOpcode::SetVarName, &index, &dst);
                 self.register_allocator.dealloc(dst);
             }
         }

@@ -1527,3 +1527,93 @@ fn an_eval_does_not_copy_a_block_function_past_a_lexical_name() {
         run_test_actions([TestAction::assert_eq(source, JsString::from(expected))]);
     }
 }
+
+// A function that an `eval` declares goes to the variable environment, past the object of a
+// `with`. Each expected value is V8's.
+#[test]
+fn a_function_of_an_eval_is_declared_past_the_object_of_a_with() {
+    for (source, expected) in [
+        (
+            "(function () { with ({ f: 1 }) { eval('function f() {}'); } return typeof f; })()",
+            "function",
+        ),
+        (
+            "(function () { var o = { f: 1 }; with (o) { eval('function f() {}'); } return typeof o.f + ' ' + typeof f; })()",
+            "number function",
+        ),
+        (
+            "(function () { var o = { f: 1 }; with (o) { eval('function f() {}'); } return o.f + ' ' + typeof globalThis.f; })()",
+            "1 undefined",
+        ),
+        (
+            "(function () { var o = { f: 1 }, f = 2; with (o) { eval('function f() {}'); } return o.f + ' ' + typeof f; })()",
+            "1 function",
+        ),
+        (
+            "(function (f) { var o = { f: 1 }; with (o) { eval('function f() {}'); } return o.f + ' ' + typeof f; })(2)",
+            "1 function",
+        ),
+        (
+            "(function () { var o = { f: 1, g: 2, h: 3 }; with (o) { eval('function* f() {} async function g() {} async function* h() {}'); } return o.f + o.g + o.h + ' ' + typeof f + typeof g + typeof h; })()",
+            "6 functionfunctionfunction",
+        ),
+        (
+            "(function () { var o = { f: 1 }; eval('with (o) { eval(\"function f() {}\") }'); return o.f + ' ' + typeof f; })()",
+            "1 function",
+        ),
+        (
+            "(function () { var o = { f: 1 }; eval('function f() {}'); delete f; with (o) { eval('function f() {}'); } return o.f + ' ' + typeof f; })()",
+            "1 function",
+        ),
+        (
+            "(function () { var o = { f: 1 }, r; with (o) { eval('function f() {}'); r = delete o.f; eval('function f() { return 3 }'); } return typeof o.f + ' ' + f(); })()",
+            "undefined 3",
+        ),
+        (
+            "(function () { var o = { f: 1 }; with (o) { eval('function f() {}'); } var r = delete f; return r + ' ' + typeof f + ' ' + o.f; })()",
+            "true undefined 1",
+        ),
+        (
+            "(function () { var o = { f: 1 }; try { throw 2 } catch (f) { with (o) { eval('function f() {}'); } return o.f + ' ' + f; } })()",
+            "1 2",
+        ),
+        (
+            "(function () { var o = { f: 1 }; try { throw 2 } catch (f) { with (o) { eval('function f() {}'); } } return o.f + ' ' + typeof f; })()",
+            "1 function",
+        ),
+        (
+            "(function (a = 1) { var o = { f: 1 }; with (o) { eval('function f() {}'); } return o.f + ' ' + typeof f; })()",
+            "1 function",
+        ),
+        (
+            "(function () { var o = { f: 1 }; return (function () { with (o) { eval('function f() {}'); } return o.f + ' ' + typeof f; })(); })()",
+            "1 function",
+        ),
+        (
+            "var p = { q: 1 }; (function () { with (p) { eval('function q() {}'); } return p.q + ' ' + typeof q; })() + ' ' + typeof globalThis.q",
+            "1 function undefined",
+        ),
+        (
+            "var s = { u: 1 }; with (s) { eval('function u() {}'); } s.u + ' ' + typeof u",
+            "1 function",
+        ),
+        (
+            "(function () { var o = { v: 1 }; with (o) { eval('var v = 2'); } return o.v + ' ' + typeof v; })()",
+            "2 undefined",
+        ),
+        (
+            "(function () { var o = { w: 1 }; with (o) { eval('\"use strict\"; function w() {}'); } return o.w + ' ' + typeof w; })()",
+            "1 undefined",
+        ),
+        (
+            "(function () { \"use strict\"; var o = { x: 1 }; eval('function x() {}'); return o.x + ' ' + typeof x; })()",
+            "1 undefined",
+        ),
+        (
+            "(function () { var o = { f: 1 }, n = 0; var p = new Proxy(o, { set() { n++; return true } }); with (p) { eval('function f() {}'); } return n + ' ' + o.f; })()",
+            "0 1",
+        ),
+    ] {
+        run_test_actions([TestAction::assert_eq(source, JsString::from(expected))]);
+    }
+}
