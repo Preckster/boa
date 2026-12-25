@@ -1386,3 +1386,38 @@ fn many_declared_names_follow_the_rules_of_few() {
         ]);
     }
 }
+
+// A block function that may not be a `var` is not copied out of its block, also when another
+// function of the same name may.
+#[cfg(feature = "annex-b")]
+#[test]
+fn only_the_allowed_one_of_two_block_functions_of_a_name_is_a_var() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            if (0) { function g() {} }
+            { let g; { function g() {} } }
+            var script = typeof g;
+            function body() {
+                { function f() { return 1; } }
+                { let f; { function f() { return 2; } } }
+                return f();
+            }
+            function hidden() {
+                { let f; { function f() {} } }
+                if (0) { function f() {} }
+                return typeof f;
+            }
+        "#}),
+        TestAction::assert_eq("script", js_str!("undefined")),
+        TestAction::assert_eq("body()", 1),
+        TestAction::assert_eq("hidden()", js_str!("undefined")),
+        TestAction::assert_eq(
+            "eval('if (0) { function h() {} } { let h; { function h() {} } } typeof h')",
+            js_str!("undefined"),
+        ),
+        TestAction::assert_eq(
+            "(function () { eval('{ function k() { return 1; } } { let k; { function k() { return 2; } } }'); return k(); })()",
+            1,
+        ),
+    ]);
+}

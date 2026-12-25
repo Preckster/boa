@@ -8,6 +8,7 @@ use crate::{
 use boa_ast::{
     NameList, Script,
     declaration::Binding,
+    expression::Identifier,
     function::{FormalParameterList, FunctionBody},
     operations::{
         LexicallyScopedDeclaration, VarScopedDeclaration, all_private_identifiers_valid,
@@ -36,7 +37,7 @@ use boa_ast::operations::annex_b_function_declarations_names;
 #[allow(clippy::unnecessary_wraps)]
 #[allow(clippy::ptr_arg)]
 pub(crate) fn global_declaration_instantiation_context(
-    _annex_b_function_names: &mut Vec<Sym>,
+    _annex_b_function_names: &mut Vec<Identifier>,
     _script: &Script,
     _env: &Scope,
     _context: &mut Context,
@@ -55,7 +56,7 @@ pub(crate) fn global_declaration_instantiation_context(
 /// [spec]: https://tc39.es/ecma262/#sec-globaldeclarationinstantiation
 #[cfg(feature = "annex-b")]
 pub(crate) fn global_declaration_instantiation_context(
-    annex_b_function_names: &mut Vec<Sym>,
+    annex_b_function_names: &mut Vec<Identifier>,
     script: &Script,
     env: &Scope,
     context: &mut Context,
@@ -138,7 +139,8 @@ pub(crate) fn global_declaration_instantiation_context(
         // i. Let declaredFunctionOrVarNames be the list-concatenation of declaredFunctionNames and declaredVarNames.
         // ii. For each FunctionDeclaration f that is directly contained in the StatementList of a Block, CaseClause,
         //     or DefaultClause Contained within script, do
-        for f in annex_b_function_declarations_names(script) {
+        for name in annex_b_function_declarations_names(script) {
+            let f = name.sym();
             // 1. Let F be StringValue of the BindingIdentifier of f.
             // 2. If replacing the FunctionDeclaration f with a VariableStatement that has F as a BindingIdentifier
             //    would not produce any Early Errors for script, then
@@ -170,7 +172,7 @@ pub(crate) fn global_declaration_instantiation_context(
                         //     iii. Let fobj be ! benv.GetBindingValue(F, false).
                         //     iv. Perform ? genv.SetMutableBinding(F, fobj, false).
                         //     v. Return unused.
-                        annex_b_function_names.push(f);
+                        annex_b_function_names.push(name);
                     }
                 }
             }
@@ -197,7 +199,7 @@ pub(crate) fn global_declaration_instantiation_context(
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-evaldeclarationinstantiation
 pub(crate) fn prepare_eval_declaration_instantiation(
-    #[allow(unused, clippy::ptr_arg)] annex_b_function_names: &mut Vec<Sym>,
+    #[allow(unused, clippy::ptr_arg)] annex_b_function_names: &mut Vec<Identifier>,
     body: &Script,
     #[allow(unused)] strict: bool,
     #[allow(unused)] var_env: &Scope,
@@ -278,7 +280,8 @@ pub(crate) fn prepare_eval_declaration_instantiation(
         // a. Let declaredFunctionOrVarNames be the list-concatenation of declaredFunctionNames and declaredVarNames.
         // b. For each FunctionDeclaration f that is directly contained in the StatementList
         //    of a Block, CaseClause, or DefaultClause Contained within body, do
-        for f in annex_b_function_declarations_names(body) {
+        for name in annex_b_function_declarations_names(body) {
+            let f = name.sym();
             // i. Let F be StringValue of the BindingIdentifier of f.
             // ii. If replacing the FunctionDeclaration f with a VariableStatement that has F
             //     as a BindingIdentifier would not produce any Early Errors for body, then
@@ -353,7 +356,7 @@ pub(crate) fn prepare_eval_declaration_instantiation(
                     //     iii. Let fobj be ! benv.GetBindingValue(F, false).
                     //     iv. Perform ? genv.SetMutableBinding(F, fobj, false).
                     //     v. Return unused.
-                    annex_b_function_names.push(f);
+                    annex_b_function_names.push(name);
                 }
             }
         }
@@ -1202,7 +1205,8 @@ impl ByteCompiler<'_> {
         if !strict {
             // a. For each FunctionDeclaration f that is directly contained in the StatementList
             //    of a Block, CaseClause, or DefaultClause, do
-            for f in annex_b_function_declarations_names(body) {
+            for name in annex_b_function_declarations_names(body) {
+                let f = name.sym();
                 // i. Let F be StringValue of the BindingIdentifier of f.
                 // ii. If replacing the FunctionDeclaration f with a VariableStatement that has F
                 //     as a BindingIdentifier would not produce any Early Errors
@@ -1243,7 +1247,7 @@ impl ByteCompiler<'_> {
                     //     c. Let fobj be ! benv.GetBindingValue(F, false).
                     //     d. Perform ! fenv.SetMutableBinding(F, fobj, false).
                     //     e. Return unused.
-                    self.annex_b_function_names.push(f);
+                    self.annex_b_function_names.push(name);
                 }
             }
         }
