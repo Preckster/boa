@@ -293,20 +293,20 @@ impl ByteCompiler<'_> {
         match element {
             // ArrayBindingPattern : [ Elision ]
             Elision => {
-                self.bytecode.emit_iterator_next();
+                self.bytecode.emit_iterator_next_keep();
             }
             // SingleNameBinding : BindingIdentifier Initializer[opt]
             SingleName {
                 ident,
                 default_init,
             } => {
-                self.bytecode.emit_iterator_next();
+                self.bytecode.emit_iterator_next_keep();
                 let value = self.register_allocator.alloc();
                 self.bytecode.emit_iterator_done(value.variable());
                 self.if_else(
                     &value,
                     |compiler| compiler.bytecode.emit_store_undefined(value.variable()),
-                    |compiler| compiler.bytecode.emit_iterator_value(value.variable()),
+                    |compiler| compiler.bytecode.emit_iterator_value_keep(value.variable()),
                 );
 
                 if let Some(init) = default_init {
@@ -324,12 +324,12 @@ impl ByteCompiler<'_> {
             } => {
                 let value = self.register_allocator.alloc();
                 self.access_set(Access::Property { access }, |compiler| {
-                    compiler.bytecode.emit_iterator_next();
+                    compiler.bytecode.emit_iterator_next_keep();
                     compiler.bytecode.emit_iterator_done(value.variable());
                     compiler.if_else(
                         &value,
                         |compiler| compiler.bytecode.emit_store_undefined(value.variable()),
-                        |compiler| compiler.bytecode.emit_iterator_value(value.variable()),
+                        |compiler| compiler.bytecode.emit_iterator_value_keep(value.variable()),
                     );
 
                     if let Some(init) = default_init {
@@ -347,13 +347,13 @@ impl ByteCompiler<'_> {
                 pattern,
                 default_init,
             } => {
-                self.bytecode.emit_iterator_next();
+                self.bytecode.emit_iterator_next_keep();
                 let value = self.register_allocator.alloc();
                 self.bytecode.emit_iterator_done(value.variable());
                 self.if_else(
                     &value,
                     |compiler| compiler.bytecode.emit_store_undefined(value.variable()),
-                    |compiler| compiler.bytecode.emit_iterator_value(value.variable()),
+                    |compiler| compiler.bytecode.emit_iterator_value_keep(value.variable()),
                 );
 
                 if let Some(init) = default_init {

@@ -10,7 +10,7 @@ mod labelled;
 mod r#loop;
 mod switch;
 mod r#try;
-mod using;
+pub(crate) mod using;
 mod with;
 
 impl ByteCompiler<'_> {
@@ -134,7 +134,6 @@ impl ByteCompiler<'_> {
                     actions.push(JumpRecordAction::StashReturnValue { register });
                 }
                 actions.push(JumpRecordAction::HandleFinally {
-                    index: info.jumps.len() as u32,
                     finally_throw_flag,
                     finally_throw_index,
                 });
@@ -145,9 +144,7 @@ impl ByteCompiler<'_> {
             }
 
             if info.iterator_loop() {
-                actions.push(JumpRecordAction::CloseIterator {
-                    r#async: info.for_await_of_loop(),
-                });
+                self.leave_iterator_loop(i, &mut actions);
             }
         }
 
