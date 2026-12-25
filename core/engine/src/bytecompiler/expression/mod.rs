@@ -235,13 +235,16 @@ impl ByteCompiler<'_> {
 
                 if self.is_async() {
                     self.bytecode.emit_await(dst.variable());
-                    self.bytecode.emit_pop();
-                } else {
-                    self.push_from_register(dst);
+                    let resume_kind = self.register_allocator.alloc();
+                    self.pop_into_register(&resume_kind);
+                    self.pop_into_register(dst);
+                    self.generator_next(dst, &resume_kind);
+                    self.register_allocator.dealloc(resume_kind);
                 }
-                self.close_active_iterators();
-
-                self.r#return(true);
+                // Leave like after `return()` at a plain `yield`: the handlers run the
+                // `finally` blocks and close the iterators of the loops, the innermost first.
+                self.bytecode.emit_set_accumulator(dst.variable());
+                self.bytecode.emit_re_throw();
 
                 self.patch_jump(throw_method_undefined);
 

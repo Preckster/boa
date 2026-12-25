@@ -1,4 +1,4 @@
-use super::internal_methods::InternalMethodPropertyContext;
+use super::internal_methods::{InternalMethodPropertyContext, create_at_once};
 use crate::js_error;
 use crate::value::JsVariant;
 use crate::{
@@ -135,6 +135,12 @@ impl JsObject {
     {
         // 1. Assert: Type(O) is Object.
         // 2. Assert: IsPropertyKey(P) is true.
+        let key = key.into();
+        let value = value.into();
+        if create_at_once(self, &key, &value) {
+            return Ok(true);
+        }
+
         // 3. Let newDesc be the PropertyDescriptor { [[Value]]: V, [[Writable]]: true, [[Enumerable]]: true, [[Configurable]]: true }.
         let new_desc = PropertyDescriptor::builder()
             .value(value)
@@ -143,7 +149,7 @@ impl JsObject {
             .configurable(true);
         // 4. Return ? O.[[DefineOwnProperty]](P, newDesc).
         self.__define_own_property__(
-            &key.into(),
+            &key,
             new_desc.into(),
             &mut InternalMethodPropertyContext::new(context),
         )

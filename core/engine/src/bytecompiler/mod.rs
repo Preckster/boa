@@ -83,6 +83,7 @@ use boa_interner::{Interner, Sym};
 use boa_macros::js_str;
 use boa_string::StaticJsStrings;
 use rustc_hash::FxHashMap;
+use statement::using::DisposableResource;
 use thin_vec::ThinVec;
 
 pub(crate) use declarations::{
@@ -1795,6 +1796,19 @@ impl<'ctx> ByteCompiler<'ctx> {
 
     /// Compile a [`StatementList`].
     pub fn compile_statement_list(&mut self, list: &StatementList, use_expr: bool, block: bool) {
+        self.compile_statement_list_with(list, use_expr, block, &[]);
+    }
+
+    /// [`Self::compile_statement_list`], with the registers for the resources of the `using`
+    /// declarations in the list.
+    pub(crate) fn compile_statement_list_with(
+        &mut self,
+        list: &StatementList,
+        use_expr: bool,
+        block: bool,
+        resources: &[DisposableResource],
+    ) {
+        let mut resources = resources.iter();
         if use_expr || self.jump_control_info_has_use_expr() {
             let mut use_expr_index = 0;
             for (i, statement) in list.statements().iter().enumerate() {
@@ -1810,11 +1824,11 @@ impl<'ctx> ByteCompiler<'ctx> {
             }
 
             for (i, item) in list.statements().iter().enumerate() {
-                self.compile_stmt_list_item(item, i == use_expr_index, block);
+                self.compile_stmt_list_item(item, i == use_expr_index, block, &mut resources);
             }
         } else {
             for item in list.statements() {
-                self.compile_stmt_list_item(item, false, block);
+                self.compile_stmt_list_item(item, false, block, &mut resources);
             }
         }
     }
@@ -2392,96 +2406,37 @@ impl<'ctx> ByteCompiler<'ctx> {
                     }
                 }
             }
-            LexicalDeclaration::Using(decls) => {
-                // For each using declaration, we need to:
-                // 1. Evaluate the initializer
-                // 2. Add the resource to the disposal stack
-                // 3. Bind the variable
-                for variable in decls.as_ref() {
-                    match variable.binding() {
-                        Binding::Identifier(ident) => {
-                            let ident = ident.to_js_string(self.interner());
-                            let value = self.register_allocator.alloc();
-
-                            if let Some(init) = variable.init() {
-                                self.compile_expr(init, &value);
-                            } else {
-                                self.bytecode.emit_store_undefined(value.variable());
-                            }
-
-                            // TODO(@abhinavs1920): Add resource to disposal stack
-                            // For now, we just bind the variable like a let declaration
-                            // Full implementation will add: AddDisposableResource opcode
-
-                            self.emit_binding(BindingOpcode::InitLexical, ident, &value);
-                            self.register_allocator.dealloc(value);
-                        }
-                        Binding::Pattern(pattern) => {
-                            let value = self.register_allocator.alloc();
-
-                            if let Some(init) = variable.init() {
-                                self.compile_expr(init, &value);
-                            } else {
-                                self.bytecode.emit_store_undefined(value.variable());
-                            }
-
-                            // TODO: Same as above
-
-                            self.compile_declaration_pattern(
-                                pattern,
-                                BindingOpcode::InitLexical,
-                                &value,
-                            );
-                            self.register_allocator.dealloc(value);
-                        }
-                    }
-                }
-            }
-            LexicalDeclaration::AwaitUsing(decls) => {
-                for variable in decls.as_ref() {
-                    match variable.binding() {
-                        Binding::Identifier(ident) => {
-                            let ident = ident.to_js_string(self.interner());
-                            let value = self.register_allocator.alloc();
-
-                            if let Some(init) = variable.init() {
-                                self.compile_expr(init, &value);
-                            } else {
-                                self.bytecode.emit_store_undefined(value.variable());
-                            }
-
-                            // TODO: Add resource to async disposal stack
-                            // For now, we just bind the variable like a let declaration
-                            // Full implementation will add: AddAsyncDisposableResource opcode
-
-                            self.emit_binding(BindingOpcode::InitLexical, ident, &value);
-                            self.register_allocator.dealloc(value);
-                        }
-                        Binding::Pattern(pattern) => {
-                            let value = self.register_allocator.alloc();
-
-                            if let Some(init) = variable.init() {
-                                self.compile_expr(init, &value);
-                            } else {
-                                self.bytecode.emit_store_undefined(value.variable());
-                            }
-
-                            // TODO: SAME
-                            self.compile_declaration_pattern(
-                                pattern,
-                                BindingOpcode::InitLexical,
-                                &value,
-                            );
-                            self.register_allocator.dealloc(value);
-                        }
-                    }
-                }
+            LexicalDeclaration::Using(_) | LexicalDeclaration::AwaitUsing(_) => {
+                unreachable!("compiled by its block or `for` loop, with the disposal scope")
             }
         }
     }
 
     /// Compile a [`StatementListItem`].
-    fn compile_stmt_list_item(&mut self, item: &StatementListItem, use_expr: bool, block: bool) {
+    ///
+    /// `resources` are the registers for the names of the `using` declarations that are still to
+    /// come in the list.
+    fn compile_stmt_list_item(
+        &mut self,
+        item: &StatementListItem,
+        use_expr: bool,
+        block: bool,
+        resources: &mut std::slice::Iter<'_, DisposableResource>,
+    ) {
+        if let StatementListItem::Declaration(decl) = item
+            && let Declaration::Lexical(
+                LexicalDeclaration::Using(list) | LexicalDeclaration::AwaitUsing(list),
+            ) = decl.as_ref()
+        {
+            for variable in list.as_ref() {
+                let resource = resources
+                    .next()
+                    .expect("the block counted the names of its `using` declarations");
+                self.compile_using_variable(variable, resource);
+            }
+            return;
+        }
+
         match item {
             StatementListItem::Statement(stmt) => {
                 self.compile_stmt(stmt, use_expr, false);

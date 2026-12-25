@@ -2454,6 +2454,15 @@ where
 #[derive(Debug)]
 struct AnnexBFunctionDeclarationNamesVisitor<'a>(&'a mut Vec<Sym>);
 
+impl AnnexBFunctionDeclarationNamesVisitor<'_> {
+    /// Removes those of the names found after the first `start` that `keep` refuses. A lexical
+    /// declaration hides functions inside its own construct only, not those found before it.
+    fn retain_from(&mut self, start: usize, keep: impl Fn(Sym) -> bool) {
+        let found = self.0.split_off(start);
+        self.0.extend(found.into_iter().filter(|name| keep(*name)));
+    }
+}
+
 impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
     type BreakTy = Infallible;
 
@@ -2485,6 +2494,7 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
     }
 
     fn visit_block(&mut self, node: &'ast crate::statement::Block) -> ControlFlow<Self::BreakTy> {
+        let start = self.0.len();
         self.visit(node.statement_list())?;
         for statement in node.statement_list().statements() {
             if let StatementListItem::Declaration(declaration) = statement
@@ -2497,13 +2507,15 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
 
         let lexically_declared_names = lexically_declared_names_legacy(node.statement_list());
 
-        self.0
-            .retain(|name| !lexically_declared_names.contains(&(*name, false)));
+        self.retain_from(start, |name| {
+            !lexically_declared_names.contains(&(name, false))
+        });
 
         ControlFlow::Continue(())
     }
 
     fn visit_switch(&mut self, node: &'ast crate::statement::Switch) -> ControlFlow<Self::BreakTy> {
+        let start = self.0.len();
         for case in node.cases() {
             self.visit(case)?;
             for statement in case.body().statements() {
@@ -2529,8 +2541,9 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
 
         let lexically_declared_names = lexically_declared_names_legacy(node);
 
-        self.0
-            .retain(|name| !lexically_declared_names.contains(&(*name, false)));
+        self.retain_from(start, |name| {
+            !lexically_declared_names.contains(&(name, false))
+        });
 
         ControlFlow::Continue(())
     }
@@ -2538,12 +2551,13 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
     fn visit_try(&mut self, node: &'ast crate::statement::Try) -> ControlFlow<Self::BreakTy> {
         self.visit(node.block())?;
         if let Some(catch) = node.catch() {
+            let start = self.0.len();
             self.visit(catch.block())?;
 
             if let Some(Binding::Pattern(pattern)) = catch.parameter() {
                 let bound_names = bound_names(pattern);
 
-                self.0.retain(|name| !bound_names.contains(name));
+                self.retain_from(start, |name| !bound_names.contains(&name));
             }
         }
         if let Some(finally) = node.finally() {
@@ -2577,11 +2591,12 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
         &mut self,
         node: &'ast crate::statement::ForLoop,
     ) -> ControlFlow<Self::BreakTy> {
+        let start = self.0.len();
         self.visit(node.body())?;
 
         if let Some(ForLoopInitializer::Lexical(node)) = node.init() {
             let bound_names = bound_names(&node.declaration);
-            self.0.retain(|name| !bound_names.contains(name));
+            self.retain_from(start, |name| !bound_names.contains(&name));
         }
 
         ControlFlow::Continue(())
@@ -2591,18 +2606,19 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
         &mut self,
         node: &'ast crate::statement::ForInLoop,
     ) -> ControlFlow<Self::BreakTy> {
+        let start = self.0.len();
         self.visit(node.body())?;
 
         if let IterableLoopInitializer::Let(node) = node.initializer() {
             let bound_names = bound_names(node);
-            self.0.retain(|name| !bound_names.contains(name));
+            self.retain_from(start, |name| !bound_names.contains(&name));
         }
         if let IterableLoopInitializer::Const(node)
         | IterableLoopInitializer::Using(node)
         | IterableLoopInitializer::AwaitUsing(node) = node.initializer()
         {
             let bound_names = bound_names(node);
-            self.0.retain(|name| !bound_names.contains(name));
+            self.retain_from(start, |name| !bound_names.contains(&name));
         }
 
         ControlFlow::Continue(())
@@ -2612,18 +2628,19 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
         &mut self,
         node: &'ast crate::statement::ForOfLoop,
     ) -> ControlFlow<Self::BreakTy> {
+        let start = self.0.len();
         self.visit(node.body())?;
 
         if let IterableLoopInitializer::Let(node) = node.initializer() {
             let bound_names = bound_names(node);
-            self.0.retain(|name| !bound_names.contains(name));
+            self.retain_from(start, |name| !bound_names.contains(&name));
         }
         if let IterableLoopInitializer::Const(node)
         | IterableLoopInitializer::Using(node)
         | IterableLoopInitializer::AwaitUsing(node) = node.initializer()
         {
             let bound_names = bound_names(node);
-            self.0.retain(|name| !bound_names.contains(name));
+            self.retain_from(start, |name| !bound_names.contains(&name));
         }
 
         ControlFlow::Continue(())

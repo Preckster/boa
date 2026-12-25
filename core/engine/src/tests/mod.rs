@@ -17,10 +17,12 @@ mod iterators;
 mod job;
 #[cfg(feature = "annex-b")]
 mod late;
+mod loop_close;
 mod open_environments;
 mod operators;
 mod own_write;
 mod plain_add;
+mod plain_define;
 mod plain_get;
 mod promise;
 mod prototype_caches;

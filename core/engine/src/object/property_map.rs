@@ -914,6 +914,47 @@ impl PropertyMap {
         true
     }
 
+    /// Puts `values` before the elements of an array (`at_front`) or after them, and makes its `length` larger. The
+    /// caller knows that the array can get new elements.
+    ///
+    /// Nothing is done and the result is `false` if the elements are not stored densely from 0 to the `length`, or
+    /// if the `length` is not writable or would be too large.
+    pub(crate) fn extend_array(&mut self, values: &[JsValue], at_front: bool) -> bool {
+        let Some(slot) = self.shape.lookup(&StaticJsStrings::LENGTH.into()) else {
+            return false;
+        };
+        let place = slot.index as usize;
+        let Some(count) = self.indexed_properties.dense_len() else {
+            return false;
+        };
+        let Some(new_length) = count
+            .checked_add(values.len())
+            .and_then(|length| u32::try_from(length).ok())
+        else {
+            return false;
+        };
+        if !slot.attributes.contains(SlotAttributes::WRITABLE)
+            || self.storage[place].as_number().map(f64::to_bits)
+                != Some(f64::from(count as u32).to_bits())
+        {
+            return false;
+        }
+
+        for value in values {
+            self.indexed_properties.push_dense(value);
+        }
+        if at_front {
+            match &mut self.indexed_properties {
+                IndexedProperties::DenseI32(vec) => vec.rotate_right(values.len()),
+                IndexedProperties::DenseF64(vec) => vec.rotate_right(values.len()),
+                IndexedProperties::DenseElement(vec) => vec.rotate_right(values.len()),
+                IndexedProperties::SparseElement(_) | IndexedProperties::SparseProperty(_) => {}
+            }
+        }
+        self.storage[place] = JsValue::new(new_length);
+        true
+    }
+
     /// Remove the property with the given key from the [`PropertyMap`].
     pub fn remove(&mut self, key: &PropertyKey) -> bool {
         if let PropertyKey::Index(index) = key {

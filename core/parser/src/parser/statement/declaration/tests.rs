@@ -960,6 +960,9 @@ fn using_directly_in_a_script_or_a_body_is_refused() {
         "({ async m() { await using x = null } })",
         "(async function* () { await using x = null })",
         "(async function () { using x = null })",
+        "switch (0) { case 0: using x = null }",
+        "function f() { switch (0) { default: using x = null } }",
+        "(async function () { switch (0) { case 0: await using x = null } })",
     ] {
         let error = Parser::new(Source::from_bytes(source))
             .parse_script(&boa_ast::scope::Scope::new_global(), interner)
@@ -994,7 +997,7 @@ fn using_in_a_block_is_taken() {
         "(() => { try { using x = null } finally {} })",
         "(class { static { { using x = null } } })",
         "(async function () { { await using x = null } })",
-        "function f() { switch (0) { default: using x = null } }",
+        "function f() { switch (0) { default: { using x = null } } }",
     ] {
         Parser::new(Source::from_bytes(source))
             .parse_script(&boa_ast::scope::Scope::new_global(), interner)
