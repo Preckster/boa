@@ -451,8 +451,8 @@ pub(crate) enum BindingAccessOpcode {
     PutLexicalValue,
     DefInitVar,
     SetName,
-    /// A write to the variable environment: the copy of a function out of its block.
-    #[cfg_attr(not(feature = "annex-b"), allow(dead_code))]
+    /// A write to the variable environment: a function that an `eval` declares, and the copy
+    /// of a function out of its block.
     SetVarName,
     SetNameByLocator,
     GetName,
