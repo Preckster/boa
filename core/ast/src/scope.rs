@@ -305,7 +305,7 @@ impl Scope {
     /// Checks if this is the scope of a `catch` parameter that is a plain name. A `var` of a
     /// direct `eval` may have the same name.
     #[must_use]
-    pub(crate) fn is_catch_identifier(&self) -> bool {
+    pub fn is_catch_identifier(&self) -> bool {
         self.inner.catch_identifier
     }
 
