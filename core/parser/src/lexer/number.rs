@@ -206,9 +206,9 @@ impl<R> Tokenizer<R> for NumberLiteral {
                 short = short * 10 + digit;
                 digits += 1;
             }
-            if !cursor
-                .next_is_ascii_pred(&|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$'))?
-            {
+            if !cursor.next_is_ascii_pred(&|c| {
+                c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '$')
+            })? {
                 return Ok(Token::new_by_position_group(
                     TokenKind::NumericLiteral(Numeric::Integer(short)),
                     start_pos,

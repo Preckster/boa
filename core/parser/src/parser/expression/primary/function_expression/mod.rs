@@ -118,11 +118,7 @@ where
         }
 
         let parameter_names = bound_names(&params);
-        refuse_names_reserved_in_strict(
-            &parameter_names,
-            body.strict(),
-            params_start_position,
-        )?;
+        refuse_names_reserved_in_strict(&parameter_names, body.strict(), params_start_position)?;
 
         // It is a Syntax Error if any element of the BoundNames of FormalParameters
         // also occurs in the LexicallyDeclaredNames of FunctionBody.

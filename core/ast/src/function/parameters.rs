@@ -47,7 +47,10 @@ impl FormalParameterList {
                 if name == Some(Sym::ARGUMENTS) {
                     flags |= FormalParameterListFlags::HAS_ARGUMENTS;
                 }
-                if parameters[..index].iter().any(|before| before.plain_name() == name) {
+                if parameters[..index]
+                    .iter()
+                    .any(|before| before.plain_name() == name)
+                {
                     flags |= FormalParameterListFlags::HAS_DUPLICATES;
                 }
                 Vec::new()
