@@ -918,8 +918,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved7
-            | Instruction::Reserved8
+            Instruction::Reserved8
             | Instruction::Reserved9
             | Instruction::Reserved10
             | Instruction::Reserved11
