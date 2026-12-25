@@ -2443,8 +2443,11 @@ impl<'ast> Visitor<'ast> for TopLevelVarScopedDeclarationsVisitor<'_, 'ast> {
 /// [spec0]: https://tc39.es/ecma262/#sec-web-compat-functiondeclarationinstantiation
 /// [spec1]: https://tc39.es/ecma262/#sec-web-compat-globaldeclarationinstantiation
 /// [spec2]: https://tc39.es/ecma262/#sec-web-compat-evaldeclarationinstantiation
+///
+/// Each is the identifier of one declaration, with its position: a name can be declared by one
+/// function that becomes a `var` and by another that does not.
 #[must_use]
-pub fn annex_b_function_declarations_names<'a, N>(node: &'a N) -> Vec<Sym>
+pub fn annex_b_function_declarations_names<'a, N>(node: &'a N) -> Vec<Identifier>
 where
     &'a N: Into<NodeRef<'a>>,
 {
@@ -2455,14 +2458,15 @@ where
 
 /// The [`Visitor`] used for [`annex_b_function_declarations_names`].
 #[derive(Debug)]
-struct AnnexBFunctionDeclarationNamesVisitor<'a>(&'a mut Vec<Sym>);
+struct AnnexBFunctionDeclarationNamesVisitor<'a>(&'a mut Vec<Identifier>);
 
 impl AnnexBFunctionDeclarationNamesVisitor<'_> {
     /// Removes those of the names found after the first `start` that `keep` refuses. A lexical
     /// declaration hides functions inside its own construct only, not those found before it.
     fn retain_from(&mut self, start: usize, keep: impl Fn(Sym) -> bool) {
         let found = self.0.split_off(start);
-        self.0.extend(found.into_iter().filter(|name| keep(*name)));
+        self.0
+            .extend(found.into_iter().filter(|name| keep(name.sym())));
     }
 }
 
@@ -2504,7 +2508,7 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
                 && let Declaration::FunctionDeclaration(function) = &**declaration
             {
                 let name = function.name();
-                self.0.push(name.sym());
+                self.0.push(name);
             }
         }
 
@@ -2526,7 +2530,7 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
                     && let Declaration::FunctionDeclaration(function) = &**declaration
                 {
                     let name = function.name();
-                    self.0.push(name.sym());
+                    self.0.push(name);
                 }
             }
         }
@@ -2537,7 +2541,7 @@ impl<'ast> Visitor<'ast> for AnnexBFunctionDeclarationNamesVisitor<'_> {
                     && let Declaration::FunctionDeclaration(function) = declaration.as_ref()
                 {
                     let name = function.name();
-                    self.0.push(name.sym());
+                    self.0.push(name);
                 }
             }
         }
