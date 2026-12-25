@@ -539,7 +539,8 @@ impl CodeBlock {
             | Instruction::GetLocator { binding_index } => format!("binding_index:{binding_index}"),
             Instruction::DefInitVar { src, binding_index }
             | Instruction::PutLexicalValue { src, binding_index }
-            | Instruction::SetName { src, binding_index } => {
+            | Instruction::SetName { src, binding_index }
+            | Instruction::SetVarName { src, binding_index } => {
                 format!("src:{src}, binding_index:{binding_index}")
             }
             Instruction::SetNameUnlessImmutable {

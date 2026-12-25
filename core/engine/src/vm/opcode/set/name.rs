@@ -93,6 +93,40 @@ impl Operation for SetName {
     const COST: u8 = 4;
 }
 
+/// `SetVarName` implements the Opcode Operation for `Opcode::SetVarName`
+///
+/// Operation:
+///  - Assign a value to a binding of the variable environment, past the object of a `with`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SetVarName;
+
+impl SetVarName {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (value, index): (RegisterOperand, IndexOperand),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let value = context.vm.get_register(value.into()).clone();
+        let code_block = context.vm.frame().code_block();
+        let mut binding_locator = code_block.bindings[usize::from(index)].clone();
+        let strict = code_block.strict();
+
+        context.find_runtime_var(&mut binding_locator)?;
+        verify_initialized(&mut binding_locator, context)?;
+        if verify_mutable(&binding_locator, context)? {
+            context.set_binding(&binding_locator, value, strict)?;
+        }
+
+        Ok(())
+    }
+}
+
+impl Operation for SetVarName {
+    const NAME: &'static str = "SetVarName";
+    const INSTRUCTION: &'static str = "INST - SetVarName";
+    const COST: u8 = 4;
+}
+
 /// `SetNameByLocator` implements the Opcode Operation for `Opcode::SetNameByLocator`
 ///
 /// Operation:

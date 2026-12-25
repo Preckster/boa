@@ -1421,3 +1421,45 @@ fn only_the_allowed_one_of_two_block_functions_of_a_name_is_a_var() {
         ),
     ]);
 }
+
+// The copy of a block function goes to the variable environment, past the object of a `with`.
+#[cfg(feature = "annex-b")]
+#[test]
+fn a_block_function_is_copied_past_the_object_of_a_with() {
+    for (source, expected) in [
+        (
+            "(function () { var o = { f: 5 }; with (o) { { function f() {} } } return typeof o.f + ' ' + typeof f; })()",
+            "number function",
+        ),
+        (
+            "(function () { var o = { f: 5 }; with (o) { function f() {} } return typeof o.f + ' ' + typeof f; })()",
+            "number function",
+        ),
+        (
+            "(function (a = 1) { var o = { f: 5 }; with (o) { { function f() {} } } return typeof o.f + ' ' + typeof f; })()",
+            "number function",
+        ),
+        (
+            "(function () { var o = { f: 5 }; with (o) { eval('{ function f() {} }'); } return typeof o.f + ' ' + typeof f + ' ' + typeof globalThis.f; })()",
+            "number function undefined",
+        ),
+        (
+            "(function () { var o = { f: 5 }; eval('with (o) { { function f() {} } }'); return typeof o.f + ' ' + typeof f + ' ' + typeof globalThis.f; })()",
+            "number function undefined",
+        ),
+        (
+            "(function () { var o = {}; with (o) { { function f() {} } } return typeof o.f + ' ' + typeof f; })()",
+            "undefined function",
+        ),
+        (
+            "var o = { g: 5 }; with (o) { { function g() {} } } typeof o.g + ' ' + typeof g",
+            "number function",
+        ),
+        (
+            "var p = { h: 5 }; eval('with (p) { { function h() {} } }'); typeof p.h + ' ' + typeof h",
+            "number function",
+        ),
+    ] {
+        run_test_actions([TestAction::assert_eq(source, JsString::from(expected))]);
+    }
+}
