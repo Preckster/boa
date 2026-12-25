@@ -451,6 +451,9 @@ pub(crate) enum BindingAccessOpcode {
     PutLexicalValue,
     DefInitVar,
     SetName,
+    /// A write to the variable environment: the copy of a function out of its block.
+    #[cfg_attr(not(feature = "annex-b"), allow(dead_code))]
+    SetVarName,
     SetNameByLocator,
     GetName,
     GetNameAndLocator,
@@ -982,6 +985,9 @@ impl<'ctx> ByteCompiler<'ctx> {
                 BindingAccessOpcode::SetName => self
                     .bytecode
                     .emit_set_name(value.variable(), (*index).into()),
+                BindingAccessOpcode::SetVarName => self
+                    .bytecode
+                    .emit_set_var_name(value.variable(), (*index).into()),
                 BindingAccessOpcode::GetNameAndLocator => self
                     .bytecode
                     .emit_get_name_and_locator(value.variable(), (*index).into()),
@@ -1010,6 +1016,9 @@ impl<'ctx> ByteCompiler<'ctx> {
                 BindingAccessOpcode::SetName => self
                     .bytecode
                     .emit_set_name(value.variable(), (*index).into()),
+                BindingAccessOpcode::SetVarName => self
+                    .bytecode
+                    .emit_set_var_name(value.variable(), (*index).into()),
                 BindingAccessOpcode::GetName => self
                     .bytecode
                     .emit_get_name(value.variable(), (*index).into()),
@@ -1040,6 +1049,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 | BindingAccessOpcode::DefVar
                 | BindingAccessOpcode::DefEvalVar => {}
                 BindingAccessOpcode::SetName
+                | BindingAccessOpcode::SetVarName
                 | BindingAccessOpcode::DefInitVar
                 | BindingAccessOpcode::PutLexicalValue
                 | BindingAccessOpcode::SetNameByLocator => {
@@ -2460,7 +2470,8 @@ impl<'ctx> ByteCompiler<'ctx> {
                     match self.lexical_scope.set_mutable_binding_var(name.clone()) {
                         Ok(binding) => {
                             let index = self.get_binding(&binding);
-                            self.emit_binding_access(BindingAccessOpcode::SetName, &index, &value);
+                            let set = BindingAccessOpcode::SetVarName;
+                            self.emit_binding_access(set, &index, &value);
                         }
                         Err(BindingLocatorError::MutateImmutable) => {
                             let index = self.get_or_insert_string(name);

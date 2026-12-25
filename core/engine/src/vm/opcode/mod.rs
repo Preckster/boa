@@ -2207,8 +2207,13 @@ generate_opcodes! {
     ///   - Output: dst
     /// - Iterator Stack: `iterator` **=>** `iterator`
     IteratorValueKeep { dst: RegisterOperand },
-    /// Reserved [`Opcode`].
-    Reserved7 => Reserved,
+    /// Assigns a value to a binding of the variable environment, past the object of a `with`.
+    ///
+    /// - Operands:
+    ///   - binding_index: `IndexOperand`
+    /// - Registers:
+    ///   - Input: src
+    SetVarName { src: RegisterOperand, binding_index: IndexOperand },
     /// Reserved [`Opcode`].
     Reserved8 => Reserved,
     /// Reserved [`Opcode`].

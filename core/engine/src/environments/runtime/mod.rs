@@ -625,6 +625,20 @@ impl Context {
     /// are completely removed of runtime checks because the specification guarantees that runtime
     /// semantics cannot add or remove lexical bindings.
     pub(crate) fn find_runtime_binding(&mut self, locator: &mut BindingLocator) -> JsResult<()> {
+        self.find_binding_from_here(locator, true)
+    }
+
+    /// Like [`Context::find_runtime_binding`], but for a write to the variable environment, which
+    /// the object of a `with` is no part of. A variable that an `eval` added is still found.
+    pub(crate) fn find_runtime_var(&mut self, locator: &mut BindingLocator) -> JsResult<()> {
+        self.find_binding_from_here(locator, false)
+    }
+
+    fn find_binding_from_here(
+        &mut self,
+        locator: &mut BindingLocator,
+        with_objects: bool,
+    ) -> JsResult<()> {
         self.skip_deleted_bindings(locator);
 
         let min_index = match locator.scope() {
@@ -663,7 +677,7 @@ impl Context {
                         return Ok(());
                     }
                 }
-                EnvironmentRef::Object(o) => {
+                EnvironmentRef::Object(o) if with_objects => {
                     let o = o.clone();
                     let key = locator.name().clone();
                     if o.has_property(key.clone(), self)? {
@@ -676,6 +690,7 @@ impl Context {
                         return Ok(());
                     }
                 }
+                EnvironmentRef::Object(_) => {}
             }
         }
 
