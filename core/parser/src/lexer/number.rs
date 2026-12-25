@@ -413,7 +413,8 @@ impl<R> Tokenizer<R> for NumberLiteral {
                     }
                 }
             }
-            Some(0x0065 /*e */ | 0x0045 /* E */) => {
+            // Only a base 10 number has an ExponentPart: `00e0` and `0o1e1` are refused below.
+            Some(0x0065 /*e */ | 0x0045 /* E */) if kind.base() == 10 => {
                 kind = NumericKind::Rational;
                 cursor.next_char()?.expect("e or E character vanished"); // Consume the ExponentIndicator.
                 buf.push(b'E');
