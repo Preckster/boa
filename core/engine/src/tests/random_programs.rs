@@ -237,7 +237,7 @@ fn a_name_of_using_cannot_be_written() {
         "#}),
         TestAction::assert("refused(() => { { using x = null; x = 1; } })"),
         TestAction::assert("refused(() => { { using x = null; (() => { x = 1; })(); } })"),
-        TestAction::assert("refused(() => { switch (0) { case 0: using x = null; x++; } })"),
+        TestAction::assert("refused(() => { switch (0) { case 0: { using x = null; x++; } } })"),
         TestAction::run(indoc! {r#"
             (async () => {
                 { await using x = null; try { x = 1; } catch (e) { done = e instanceof TypeError; } }

@@ -120,6 +120,28 @@ fn hash() {
 }
 
 #[test]
+fn repeat() {
+    for pattern in ["a", "abc", "é", "a✓b"] {
+        for count in [0, 1, 2, 3, 7, 1000] {
+            let repeated = JsString::from(pattern)
+                .repeat(count)
+                .expect("far below the limit");
+            assert_eq!(
+                repeated,
+                JsString::from(pattern.repeat(count).as_str()),
+                "{pattern} {count}"
+            );
+        }
+    }
+    assert!(
+        JsString::from("ab")
+            .repeat(JsString::MAX_LEN / 2 + 1)
+            .is_none()
+    );
+    assert!(JsString::from("ab").repeat(usize::MAX).is_none());
+}
+
+#[test]
 fn concat() {
     const Y: &[u16] = &ascii_to_utf16(b", ");
     const W: &[u16] = &ascii_to_utf16(b"!");

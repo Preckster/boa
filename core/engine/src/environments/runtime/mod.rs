@@ -703,7 +703,7 @@ impl Context {
                     locator.set_binding_index(0);
                     return;
                 };
-                if let Some(binding) = current.get_binding(locator.name()) {
+                if let Some(binding) = current.get_binding_at_run_time(locator.name()) {
                     *locator = binding;
                     break;
                 }

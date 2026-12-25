@@ -265,7 +265,7 @@ impl Symbol {
         let symbol = Self::this_symbol_value(this)?;
 
         // 2. Return SymbolDescriptiveString(sym).
-        Ok(symbol.descriptive_string().into())
+        Ok(symbol.checked_descriptive_string()?.into())
     }
 
     /// `Symbol.prototype.valueOf()`

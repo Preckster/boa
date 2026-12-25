@@ -854,6 +854,7 @@ impl CodeBlock {
             }
             Instruction::IteratorDone { dst }
             | Instruction::IteratorValue { dst }
+            | Instruction::IteratorValueKeep { dst }
             | Instruction::IteratorResult { dst }
             | Instruction::IteratorToArray { dst }
             | Instruction::IteratorStackEmpty { dst }
@@ -907,6 +908,7 @@ impl CodeBlock {
             | Instruction::PopEnvironment
             | Instruction::IncrementLoopIteration
             | Instruction::IteratorNext
+            | Instruction::IteratorNextKeep
             | Instruction::SuperCallDerived
             | Instruction::CallSpread
             | Instruction::NewSpread
@@ -915,9 +917,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved5
-            | Instruction::Reserved6
-            | Instruction::Reserved7
+            Instruction::Reserved7
             | Instruction::Reserved8
             | Instruction::Reserved9
             | Instruction::Reserved10

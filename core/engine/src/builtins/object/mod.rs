@@ -869,7 +869,7 @@ impl OrdinaryObject {
         let tag = tag.as_ref().map_or(builtin_tag, JsString::as_str);
 
         // 17. Return the string-concatenation of "[object ", tag, and "]".
-        Ok(js_string!(js_str!("[object "), tag, js_str!("]")).into())
+        Ok(crate::string::concat(&[js_str!("[object "), tag, js_str!("]")])?.into())
     }
 
     /// `Object.prototype.toLocaleString( [ reserved1 [ , reserved2 ] ] )`
