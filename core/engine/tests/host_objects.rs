@@ -144,6 +144,38 @@ impl HostExotic for Endless {
     }
 }
 
+/// Keeps its prototype in another object, as an object in front of a wrapper does, and says so if `ORDINARY`.
+#[derive(Trace, Finalize)]
+struct InFront<const ORDINARY: bool>(JsObject);
+
+impl<const ORDINARY: bool> InFront<ORDINARY> {
+    fn behind(object: &JsObject) -> JsObject {
+        let data = object.downcast_ref::<Exotic<Self>>().expect("its data");
+        data.host().0.clone()
+    }
+}
+
+impl<const ORDINARY: bool> HostExotic for InFront<ORDINARY> {
+    fn get_prototype_of(object: &JsObject, _: &mut Context) -> JsResult<Option<JsObject>> {
+        Ok(Self::behind(object).prototype())
+    }
+
+    fn prototype_if_ordinary(object: &JsObject) -> Option<Option<JsObject>> {
+        ORDINARY.then(|| Self::behind(object).prototype())
+    }
+
+    fn set_prototype_of(
+        object: &JsObject,
+        prototype: Option<JsObject>,
+        context: &mut Context,
+    ) -> JsResult<bool> {
+        if host::would_make_a_circle(object, &prototype) {
+            return Ok(false);
+        }
+        host::set_prototype_of(&Self::behind(object), prototype, context)
+    }
+}
+
 fn register<T: HostExotic>(
     context: &mut Context,
     name: &str,
@@ -385,5 +417,59 @@ fn a_method_that_asks_itself_ends_in_an_error() {
     run(
         context,
         "try { host.x; false } catch (e) { e instanceof RangeError }",
+    );
+}
+
+/// A chain of prototypes is followed through a host's object that says that its prototype is an ordinary one.
+#[test]
+fn a_circle_through_an_ordinary_prototype_is_refused() {
+    let context = &mut Context::default();
+    for name in ["front", "other"] {
+        let behind = JsObject::with_null_proto();
+        register(context, name, None, InFront::<true>(behind));
+    }
+    run(
+        context,
+        "Reflect.setPrototypeOf(front, null) && !Reflect.setPrototypeOf(front, front)",
+    );
+    run(
+        context,
+        "!Reflect.setPrototypeOf(front, Object.create(Object.create(front)))
+            && Object.getPrototypeOf(front) === null",
+    );
+    // Through it, from an ordinary object, and through two of them.
+    run(
+        context,
+        "var plain = {}; Reflect.setPrototypeOf(front, plain) && !Reflect.setPrototypeOf(plain, front)
+            && !Reflect.setPrototypeOf(plain, Object.create(front))
+            && Object.getPrototypeOf(plain) === Object.prototype",
+    );
+    run(
+        context,
+        "Reflect.setPrototypeOf(other, front) && !Reflect.setPrototypeOf(plain, other)
+            && !Reflect.setPrototypeOf(front, other)",
+    );
+    // What makes no circle is taken, and what is taken away is no longer on the chain.
+    run(
+        context,
+        "Reflect.setPrototypeOf(front, null) && Reflect.setPrototypeOf(plain, other)
+            && Object.getPrototypeOf(plain) === other",
+    );
+}
+
+/// As through a `Proxy`: the specification ends the look for a circle there.
+#[test]
+fn a_circle_through_another_prototype_is_taken() {
+    let context = &mut Context::default();
+    let behind = JsObject::with_null_proto();
+    register(context, "front", None, InFront::<false>(behind));
+    run(
+        context,
+        "var plain = {}; !Reflect.setPrototypeOf(front, front)
+            && Reflect.setPrototypeOf(front, plain) && Reflect.setPrototypeOf(plain, front)",
+    );
+    run(
+        context,
+        "try { plain.missing; false } catch (e) { e instanceof RangeError }",
     );
 }
