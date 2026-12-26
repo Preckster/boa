@@ -333,3 +333,18 @@ fn the_stack_of_a_new_error_has_the_calls_around_it() {
     assert!(lines[1].starts_with("    at map (native"), "{stack}");
     assert!(lines[2].starts_with("    at <main> (test.js:4:"), "{stack}");
 }
+
+/// A direct `eval` is at its name, not at its `(`, also with a spread argument.
+#[test]
+fn a_direct_eval_is_at_its_name() {
+    for code in [
+        "1;\n  eval('missing');",
+        "1;\n  eval(...['missing']);",
+        "1;\n  eval\n('missing');",
+    ] {
+        let mut context = Context::default();
+        let source = Source::from_bytes(code).with_path(Path::new("test.js"));
+        let error = context.eval(source).expect_err("the code throws").to_string();
+        assert!(error.contains("at <main> (test.js:2:3)"), "{code:?}: {error}");
+    }
+}

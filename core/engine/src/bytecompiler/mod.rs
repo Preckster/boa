@@ -2778,6 +2778,9 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let scope_index = compiler.constants.len() as u32;
                 let lexical_scope = compiler.lexical_scope.clone();
                 compiler.constants.push(Constant::Scope(lexical_scope));
+                // A direct `eval` is at its name, as SpiderMonkey has it, not at the `(`: this
+                // is the place that a content security policy reports when it refuses the text.
+                compiler.push_source_position(call.function().flatten().span().start());
                 if contains_spread {
                     compiler.bytecode.emit_call_eval_spread(scope_index.into());
                 } else {
@@ -2785,6 +2788,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                         .bytecode
                         .emit_call_eval((call.args().len() as u32).into(), scope_index.into());
                 }
+                compiler.pop_source_position();
             }
             CallKind::Call if contains_spread => compiler.bytecode.emit_call_spread(),
             CallKind::Call => {
