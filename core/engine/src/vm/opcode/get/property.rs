@@ -74,6 +74,9 @@ fn get_by_name<const LENGTH: bool>(
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         ic.set(&object_borrowed, slot, before);
+    } else if slot.is_found_further_up() {
+        let ic = &context.vm.frame().code_block.ic[usize::from(index)];
+        ic.set_further(&object, false);
     }
 
     context.vm.set_register(dst.into(), result);

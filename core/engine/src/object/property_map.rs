@@ -1032,6 +1032,17 @@ impl PropertyMap {
         false
     }
 
+    /// Notes that an inline cache has an entry whose way goes over the object of these properties.
+    /// The object gets a shape of its own for that, if it has none. See `vm/inline_cache/mod.rs`.
+    pub(crate) fn set_on_cached_chain(&mut self) {
+        if let Some(shape) = self.shape.to_own() {
+            self.shape = shape;
+        }
+        if let Some(shape) = self.shape.as_unique() {
+            shape.set_on_cached_chain();
+        }
+    }
+
     /// Overrides all the indexed properties, setting it to dense storage.
     pub(crate) fn override_indexed_properties(&mut self, properties: ThinVec<JsValue>) {
         self.indexed_properties = IndexedProperties::DenseElement(counted(properties));

@@ -12,6 +12,17 @@ use super::{
     property_table::PropertyTableInner, shared_shape::TransitionKey,
 };
 
+thread_local! {
+    /// Counts the changes of objects that stand on a way an inline cache has remembered
+    /// (`UniqueShape::set_on_cached_chain`). An entry made at another count is not used.
+    static CHAINS_EPOCH: Cell<u64> = const { Cell::new(0) };
+}
+
+/// The count that an inline cache entry for a property further up the prototypes keeps.
+pub(crate) fn chains_epoch() -> u64 {
+    CHAINS_EPOCH.get()
+}
+
 /// The internal representation of [`UniqueShape`].
 #[derive(Default, Debug, Trace, Finalize)]
 struct Inner {
@@ -28,6 +39,11 @@ struct Inner {
     /// shape. See `vm/inline_cache/mod.rs`.
     #[unsafe_ignore_trace]
     inherited_cached: Cell<bool>,
+
+    /// Whether an inline cache has an entry whose way up the prototypes goes over the object of
+    /// this shape. See `vm/inline_cache/mod.rs`.
+    #[unsafe_ignore_trace]
+    on_cached_chain: Cell<bool>,
 
     /// Whether another shape has taken the place of this one. No object has it any more.
     #[unsafe_ignore_trace]
@@ -53,6 +69,7 @@ impl UniqueShape {
                 property_table: RefCell::new(property_table),
                 prototype: GcRefCell::new(prototype),
                 inherited_cached: Cell::new(false),
+                on_cached_chain: Cell::new(false),
                 retired: Cell::new(false),
             }),
         }
@@ -83,6 +100,14 @@ impl UniqueShape {
         self.inner.inherited_cached.set(true);
     }
 
+    /// Notes that an inline cache has an entry whose way goes over the object of this shape:
+    /// from now on every change that such an entry can see gives it another shape, and the
+    /// entries of all ways are dropped.
+    pub(crate) fn set_on_cached_chain(&self) {
+        self.inner.inherited_cached.set(true);
+        self.inner.on_cached_chain.set(true);
+    }
+
     /// Whether another shape has taken the place of this one.
     pub(crate) fn is_retired(&self) -> bool {
         self.inner.retired.get()
@@ -92,6 +117,9 @@ impl UniqueShape {
     /// is found again.
     fn replace(&self, property_table: PropertyTableInner, prototype: JsPrototype) -> Self {
         self.inner.retired.set(true);
+        if self.inner.on_cached_chain.get() {
+            CHAINS_EPOCH.set(CHAINS_EPOCH.get() + 1);
+        }
         Self::new(prototype, property_table)
     }
 

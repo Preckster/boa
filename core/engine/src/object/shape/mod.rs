@@ -110,6 +110,15 @@ impl Shape {
         }
     }
 
+    /// The shape of an object that is its own, so that a note about it is about this object only.
+    /// `None` if it has one already.
+    pub(crate) fn to_own(&self) -> Option<Self> {
+        match &self.inner {
+            Inner::Shared(shape) => Some(shape.to_unique().into()),
+            Inner::Unique(_) => None,
+        }
+    }
+
     /// See [`UniqueShape::is_retired`]. A shared shape is never retired.
     pub(crate) fn is_retired(&self) -> bool {
         matches!(&self.inner, Inner::Unique(shape) if shape.is_retired())
