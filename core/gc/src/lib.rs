@@ -287,6 +287,19 @@ impl Allocator {
     }
 }
 
+/// Ends the process if it is dropped, which only an unwinding panic does: [`mem::forget`] it
+/// when the work is done.
+///
+/// A collection that is left half done cannot be taken up again: the lists, marks and counts are
+/// those of no state that the next one could start from.
+struct AbortOnUnwind;
+
+impl Drop for AbortOnUnwind {
+    fn drop(&mut self) {
+        std::process::abort();
+    }
+}
+
 struct Unreachables {
     strong: Vec<GcErasedPointer>,
     weak: Vec<NonNull<dyn ErasedEphemeronBox>>,
@@ -297,8 +310,11 @@ struct Unreachables {
 /// Mark -> Finalize -> Sweep
 ///
 /// 1. Mark nodes as reachable.
-/// 2. Finalize the unreachable nodes.
+/// 2. Finalize the unreachable nodes, then empty their ephemerons.
 /// 3. Sweep and drop all dead nodes.
+///
+/// A panic anywhere in a collection, from a `Trace`, a [`Finalize`] or a `Drop`, ends the process:
+/// see `AbortOnUnwind`.
 ///
 /// A full collection does this with all nodes, a young one with the new nodes only, those that
 /// were allocated since the last collection. What survives is old, and only a full collection
@@ -311,6 +327,7 @@ struct Unreachables {
 ///
 /// - `trace`, `trace_non_roots` and `run_finalizer` report the same handles, each of them at most
 ///   once and each of them counted. A handle that is found twice hides one that is not found.
+///   The count after the finalizers rests on this too.
 /// - An ephemeron is emptied before its key is freed. An old one has an old key, because the key
 ///   is there before the ephemeron and all that survives becomes old at once. The exception is
 ///   in `BoaGc::late`.
@@ -319,10 +336,12 @@ struct Unreachables {
 ///
 /// A build with debug assertions checks each of these (`check.rs`).
 ///
-/// There is no second marking after the finalizers, because a finalizer makes no handle (see
-/// [`Finalize::finalize`]): no count rises, so no dead node comes back to life. A build with debug
-/// assertions marks again and stops if that finds one. The counts fall later, in the sweep, when
-/// the dead values are dropped: those of old nodes too, which a full collection then finds dead.
+/// A finalizer can bring a dead node back: it makes a handle to it, or moves one out of the dead
+/// values. So the handles in the dead values are counted again after the finalizers, and if a dead
+/// node has more handles than that, there is a second marking. It costs a walk over the dead
+/// values only; the second marking runs only when something did come back. The counts fall later,
+/// in the sweep, when the dead values are dropped: those of old nodes too, which a full collection
+/// then finds dead.
 ///
 /// A better approach in a more concurrent structure may be to reorder.
 ///
@@ -393,6 +412,7 @@ impl Collector {
     /// Runs a collection on the new nodes, and makes those that survive old. Returns the bytes
     /// that were freed.
     fn collect_new(gc: &mut BoaGc) -> usize {
+        let abort = AbortOnUnwind;
         gc.runtime.collections += 1;
 
         #[cfg(debug_assertions)]
@@ -422,10 +442,28 @@ impl Collector {
         if !unreachables.strong.is_empty() || !unreachables.weak.is_empty() {
             // Finalize all the unreachable nodes.
             // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
-            unsafe { Self::finalize(unreachables) };
+            unsafe { Self::finalize(&unreachables.strong) };
 
-            #[cfg(debug_assertions)]
-            check::finalizers_made_no_handle(&mut tracer, gc);
+            // SAFETY: as above.
+            let dead_ephemerons = if unsafe { Self::brought_back(&unreachables) } {
+                // Marks what a finalizer has brought back, and all that it holds.
+                Self::mark_heap(
+                    &mut tracer,
+                    &gc.strongs[old.strongs..],
+                    &gc.weaks[old.weaks..],
+                    &late,
+                    &gc.weak_maps[old.weak_maps..],
+                )
+                .weak
+            } else {
+                unreachables.weak
+            };
+
+            // Only now: a key that a finalizer has brought back keeps its ephemerons.
+            for eph in dead_ephemerons {
+                // SAFETY: as above.
+                unsafe { eph.as_ref() }.finalize_and_clear();
+            }
         }
 
         #[cfg(debug_assertions)]
@@ -476,6 +514,7 @@ impl Collector {
         gc.runtime.outside_at_collection = external_memory::outside_total();
         gc.runtime.large_at_collection = external_memory::large_total();
 
+        mem::forget(abort);
         freed
     }
 
@@ -622,10 +661,10 @@ impl Collector {
 
     /// # Safety
     ///
-    /// Passing a `strong` or a `weak` vec with invalid pointers will result in Undefined Behaviour.
-    unsafe fn finalize(unreachables: Unreachables) {
-        for node in unreachables.strong {
-            // SAFETY: The caller must ensure all pointers inside `unreachables.strong` are valid.
+    /// Passing invalid pointers will result in Undefined Behaviour.
+    unsafe fn finalize(strong: &[GcErasedPointer]) {
+        for &node in strong {
+            // SAFETY: The caller must ensure all pointers inside `strong` are valid.
             let node_ref = unsafe { node.as_ref() };
             let run_finalizer_fn = node_ref.run_finalizer_fn();
 
@@ -634,11 +673,44 @@ impl Collector {
                 run_finalizer_fn(node);
             }
         }
-        for node in unreachables.weak {
-            // SAFETY: The caller must ensure all pointers inside `unreachables.weak` are valid.
-            let node = unsafe { node.as_ref() };
-            node.finalize_and_clear();
+    }
+
+    /// Whether a finalizer has left a handle to something dead outside of what dies with it: one
+    /// that it made, or one that it moved there.
+    ///
+    /// Counts the handles in the dead values once more. What has more handles than that now is
+    /// held from somewhere else, and is a root for the marking that has to follow.
+    ///
+    /// # Safety
+    ///
+    /// Passing invalid pointers will result in Undefined Behaviour.
+    unsafe fn brought_back(unreachables: &Unreachables) -> bool {
+        let Unreachables { strong, weak } = unreachables;
+
+        // SAFETY (all blocks): the caller must ensure that the pointers are valid.
+        for node in strong {
+            unsafe { node.as_ref() }.reset_non_root_count();
         }
+        for eph in weak {
+            unsafe { eph.as_ref() }.header().reset_non_root_count();
+        }
+
+        for &node in strong {
+            let trace_non_roots_fn = unsafe { node.as_ref() }.trace_non_roots_fn();
+            // SAFETY: The function is of this node's type.
+            unsafe { trace_non_roots_fn(node) };
+        }
+        for eph in weak {
+            unsafe { eph.as_ref() }.trace_non_roots();
+        }
+
+        strong
+            .iter()
+            .any(|node| unsafe { node.as_ref() }.is_rooted())
+            || weak.iter().any(|eph| {
+                let header = unsafe { eph.as_ref() }.header();
+                !header.is_marked() && header.is_rooted()
+            })
     }
 
     /// Frees the new nodes without a mark. `old` says where the new ones start.
@@ -725,6 +797,7 @@ impl Collector {
 
     // Clean up the heap when BoaGc is dropped
     fn dump(gc: &mut BoaGc) {
+        let abort = AbortOnUnwind;
         gc.old = Old::default();
         gc.late.clear();
 
@@ -771,11 +844,12 @@ impl Collector {
             // was allocated by `Box::from_raw(Box::new(..))`.
             let _unmarked_node = unsafe { Box::from_raw(node.as_ptr()) };
         }
+
+        mem::forget(abort);
     }
 }
 
-/// [`Vec::retain`] for the part of `list` that starts at `start`. If `keep` panics, that part is
-/// forgotten.
+/// [`Vec::retain`] for the part of `list` that starts at `start`.
 fn retain_from<T>(list: &mut Vec<T>, start: usize, keep: impl FnMut(&T) -> bool) {
     if start == 0 {
         list.retain(keep);

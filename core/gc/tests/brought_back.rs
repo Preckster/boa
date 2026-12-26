@@ -1,0 +1,271 @@
+//! What a finalizer keeps alive stays alive, with all that it holds and its ephemerons.
+//!
+//! This file belongs to the topic `gc-unwind-and-revival` of the Preckster fork of Boa (see
+//! `PRECK.md`). Every test runs with a full collection and with a young one.
+
+// Dependencies of `boa_gc` that are only linked here, not used.
+use boa_macros as _;
+#[cfg(feature = "crossbeam-channel")]
+use crossbeam_channel as _;
+use hashbrown as _;
+
+use boa_gc::{
+    Ephemeron, Finalize, Gc, GcRefCell, Trace, WeakGc, WeakMap,
+    control::{self, live_allocations},
+    force_collect,
+};
+use std::{cell::RefCell, rc::Rc};
+
+type Outside<T> = Rc<RefCell<Vec<T>>>;
+
+/// What a [`Phoenix`] does when it is finalized.
+#[derive(Clone, Copy, PartialEq)]
+enum Does {
+    Nothing,
+    /// Makes a handle to itself, outside the heap.
+    KeepsItself,
+    /// Moves its handle to `child` into `home`, a value in the heap that is alive.
+    MovesChildIntoTheHeap,
+    /// Moves its handle to `child` outside the heap.
+    MovesChildOut,
+    /// Makes one more weak handle out of the one that it has, outside the heap.
+    KeepsAWeakHandle,
+}
+
+#[derive(Trace)]
+struct Phoenix {
+    child: GcRefCell<Option<Gc<u32>>>,
+    me: GcRefCell<Option<WeakGc<Phoenix>>>,
+    home: GcRefCell<Option<Gc<GcRefCell<Vec<Gc<u32>>>>>>,
+    #[unsafe_ignore_trace]
+    does: Does,
+    #[unsafe_ignore_trace]
+    kept: Outside<Gc<Phoenix>>,
+    #[unsafe_ignore_trace]
+    children: Outside<Gc<u32>>,
+    #[unsafe_ignore_trace]
+    weak: Outside<WeakGc<Phoenix>>,
+}
+
+impl Finalize for Phoenix {
+    fn finalize(&self) {
+        match self.does {
+            Does::Nothing => {}
+            Does::KeepsItself => {
+                let me = self.me.borrow().as_ref().and_then(WeakGc::upgrade);
+                self.kept.borrow_mut().extend(me);
+            }
+            Does::MovesChildIntoTheHeap => {
+                if let Some(home) = self.home.borrow().as_ref() {
+                    home.borrow_mut().extend(self.child.borrow_mut().take());
+                }
+            }
+            Does::MovesChildOut => {
+                self.children
+                    .borrow_mut()
+                    .extend(self.child.borrow_mut().take());
+            }
+            Does::KeepsAWeakHandle => {
+                self.weak.borrow_mut().extend(self.me.borrow().clone());
+            }
+        }
+    }
+}
+
+fn phoenix(does: Does) -> Gc<Phoenix> {
+    let phoenix = Gc::new(Phoenix {
+        child: GcRefCell::new(Some(Gc::new(7))),
+        me: GcRefCell::new(None),
+        home: GcRefCell::new(None),
+        does,
+        kept: Outside::default(),
+        children: Outside::default(),
+        weak: Outside::default(),
+    });
+    *phoenix.me.borrow_mut() = Some(WeakGc::new(&phoenix));
+    phoenix
+}
+
+#[derive(Clone, Copy)]
+enum Kind {
+    Full,
+    Young,
+}
+
+/// Drops `value` and runs one collection of this kind.
+fn drop_and_collect<T>(value: T, kind: Kind) {
+    match kind {
+        Kind::Full => {
+            drop(value);
+            force_collect();
+        }
+        Kind::Young => {
+            let before = control::full_collections();
+            let collections = control::collections();
+            control::set_young(0);
+            drop(value);
+            drop(Gc::new(0_u8));
+            control::set_young(usize::MAX);
+            assert_eq!(control::collections(), collections + 1);
+            assert_eq!(control::full_collections(), before, "it was a young one");
+        }
+    }
+}
+
+/// Each test in a thread of its own, with a heap of its own.
+fn with_each_kind(test: fn(Kind)) {
+    for kind in [Kind::Full, Kind::Young] {
+        std::thread::spawn(move || {
+            control::set_young(usize::MAX);
+            test(kind);
+        })
+        .join()
+        .expect("the test passes");
+    }
+}
+
+/// Uses up freed memory, so that a read of a value that was freed does not find it again.
+fn churn() {
+    let new: Vec<_> = (0..256_u32).map(|i| Gc::new(1000 + i)).collect();
+    drop(new);
+    force_collect();
+}
+
+fn collect_all_three_times() {
+    for _ in 0..3 {
+        force_collect();
+    }
+}
+
+#[test]
+fn a_value_that_its_finalizer_keeps_stays_with_what_it_holds_and_its_ephemerons() {
+    with_each_kind(|kind| {
+        let value = phoenix(Does::KeepsItself);
+        let kept = value.kept.clone();
+        let entry = Ephemeron::new(&value, Gc::new(5_u32));
+        let weak = WeakGc::new(&value);
+        let mut map = WeakMap::new();
+        map.insert(&value, 9_u32);
+
+        drop_and_collect(value, kind);
+        churn();
+
+        let value = kept.borrow_mut().pop().expect("the finalizer ran");
+        assert_eq!(value.child.borrow().as_deref(), Some(&7));
+        assert!(weak.upgrade().is_some());
+        assert_eq!(entry.value().as_deref().map(|v| **v), Some(5));
+        assert_eq!(map.get(&value).and_then(|e| e.value().map(|v| *v)), Some(9));
+
+        // And it is collected as any other value once it is dropped again. Its finalizer runs
+        // again, so it comes back once more.
+        drop(value);
+        force_collect();
+        let value = kept.borrow_mut().pop().expect("it ran again");
+        value.me.borrow_mut().take();
+        drop(value);
+        kept.borrow_mut().clear();
+        drop(map);
+        collect_all_three_times();
+        assert!(!entry.has_value());
+        assert!(weak.upgrade().is_none());
+        drop((entry, weak));
+        collect_all_three_times();
+        assert_eq!(live_allocations(), 0);
+    });
+}
+
+#[test]
+fn a_handle_that_a_finalizer_moves_into_the_heap_keeps_its_target() {
+    with_each_kind(|kind| {
+        let home = Gc::new(GcRefCell::new(Vec::new()));
+        let value = phoenix(Does::MovesChildIntoTheHeap);
+        *value.home.borrow_mut() = Some(home.clone());
+        let child = WeakGc::new(value.child.borrow().as_ref().expect("has one"));
+        let entry = Ephemeron::new(value.child.borrow().as_ref().expect("has one"), 3_u32);
+
+        drop_and_collect(value, kind);
+        churn();
+
+        assert_eq!(*home.borrow()[0], 7);
+        assert!(child.upgrade().is_some());
+        assert_eq!(entry.value().map(|v| *v), Some(3));
+
+        drop(home);
+        collect_all_three_times();
+        assert!(child.upgrade().is_none());
+        assert!(!entry.has_value());
+        drop((child, entry));
+        collect_all_three_times();
+        assert_eq!(live_allocations(), 0);
+    });
+}
+
+#[test]
+fn a_handle_that_a_finalizer_moves_out_of_the_heap_keeps_its_target() {
+    with_each_kind(|kind| {
+        let value = phoenix(Does::MovesChildOut);
+        let children = value.children.clone();
+        let gone = WeakGc::new(&value);
+
+        drop_and_collect(value, kind);
+        churn();
+
+        assert_eq!(*children.borrow()[0], 7);
+        // Only what came back stays.
+        assert!(gone.upgrade().is_none());
+
+        children.borrow_mut().clear();
+        drop(gone);
+        collect_all_three_times();
+        assert_eq!(live_allocations(), 0);
+    });
+}
+
+#[test]
+fn a_weak_handle_that_a_finalizer_makes_stays_good() {
+    with_each_kind(|kind| {
+        let value = phoenix(Does::KeepsAWeakHandle);
+        let weak = value.weak.clone();
+
+        drop_and_collect(value, kind);
+        churn();
+
+        let weak = weak.borrow_mut().pop().expect("the finalizer ran");
+        assert!(weak.upgrade().is_none(), "the value itself did not come back");
+        drop(weak);
+        collect_all_three_times();
+        assert_eq!(live_allocations(), 0);
+    });
+}
+
+#[test]
+fn one_collection_frees_a_dead_key_and_what_only_its_value_held() {
+    with_each_kind(|kind| {
+        let key = Gc::new(1_u32);
+        let entry = Ephemeron::new(&key, Gc::new(2_u32));
+
+        drop_and_collect(key, kind);
+
+        // The young kind allocates one value to start its collection.
+        let extra = usize::from(matches!(kind, Kind::Young));
+        assert_eq!(live_allocations(), 1 + extra, "only the ephemeron is left");
+        drop(entry);
+    });
+}
+
+#[test]
+fn what_does_not_come_back_loses_its_ephemerons_all_the_same() {
+    with_each_kind(|kind| {
+        let back = phoenix(Does::KeepsItself);
+        let kept = back.kept.clone();
+        let gone = phoenix(Does::Nothing);
+        let of_back = Ephemeron::new(&back, 1_u32);
+        let of_gone = Ephemeron::new(&gone, 2_u32);
+
+        drop_and_collect((back, gone), kind);
+
+        assert_eq!(of_back.value().map(|v| *v), Some(1));
+        assert!(!of_gone.has_value());
+        kept.borrow_mut().clear();
+    });
+}
