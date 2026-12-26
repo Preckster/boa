@@ -1,5 +1,6 @@
 //! A build with debug assertions stops at a type whose `trace` and `trace_non_roots` report
-//! different handles, and at a handle that is reported twice.
+//! different handles, and at a target for which more handles are reported than there are. A handle
+//! that is reported twice is not noticed otherwise: `two_owners_and_a_handle_outside` shows that.
 //!
 //! This file belongs to the topic `gc-young` of the Preckster fork of Boa (see `PRECK.md`). A test
 //! of a wrong type runs itself again in a process of its own, which has to end in the collection.
@@ -204,6 +205,36 @@ fn a_collection_stops_at_a_handle_that_two_owners_report() {
             force_collect();
         },
     );
+}
+
+/// The limit of the check: two dead owners report the handle that they share, and `target` is one
+/// more. Two handles are reported and two are there, so nothing stops, and the value is freed
+/// although `target` holds it. Only a shared owner that reports nothing prevents this.
+fn two_owners_and_a_handle_outside(collect: fn()) {
+    let target = Gc::new(5_u32);
+    let weak = WeakGc::new(&target);
+    let shared = Rc::new(target.clone());
+    let one = Gc::new(AlwaysReports(shared.clone()));
+    let two = Gc::new(AlwaysReports(shared));
+    drop((one, two));
+    collect();
+    let freed = weak.upgrade().is_none();
+    // What it points to is gone, so it may not be dropped.
+    forget(target);
+    assert!(
+        freed,
+        "kept now: change the text here, in `check.rs` and at `Collector`"
+    );
+}
+
+#[test]
+fn a_full_collection_does_not_notice_two_owners_if_there_is_another_handle() {
+    two_owners_and_a_handle_outside(force_collect);
+}
+
+#[test]
+fn a_young_collection_does_not_notice_two_owners_if_there_is_another_handle() {
+    two_owners_and_a_handle_outside(collect_young);
 }
 
 /// What is unusual and right: a handle held twice, one in a cell that is borrowed, a weak handle,
