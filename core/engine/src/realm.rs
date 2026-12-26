@@ -196,7 +196,7 @@ impl Realm {
     }
 
     /// Declares a `let`, `const` or `class` of a script that starts to run, without a value.
-    pub(crate) fn declare_global_name(&self, name: &JsString) {
+    pub(crate) fn declare_global_name(&self, name: &JsString, mutable: bool) {
         let binding = self
             .scope()
             .get_binding(name)
@@ -205,7 +205,7 @@ impl Realm {
 
         self.environment().grow(index as usize + 1);
 
-        let mutable = self.scope().is_binding_mutable(name) == Some(true);
+        self.scope().declare_global(name);
         self.global_names().declare(index, mutable);
     }
 
