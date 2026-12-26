@@ -22,15 +22,27 @@ use std::hash::Hash;
 /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/class
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ClassDeclaration {
     name: Identifier,
     pub(crate) super_ref: Option<Expression>,
     pub(crate) constructor: Option<FunctionExpression>,
     pub(crate) elements: Box<[ClassElement]>,
+    linear_span: Option<LinearSpan>,
 
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) name_scope: Scope,
+}
+
+impl PartialEq for ClassDeclaration {
+    fn eq(&self, other: &Self) -> bool {
+        // all fields except for `linear_span`
+        self.name == other.name
+            && self.super_ref == other.super_ref
+            && self.constructor == other.constructor
+            && self.elements == other.elements
+            && self.name_scope == other.name_scope
+    }
 }
 
 impl ClassDeclaration {
@@ -48,8 +60,24 @@ impl ClassDeclaration {
             super_ref,
             constructor,
             elements,
+            linear_span: None,
             name_scope: Scope::default(),
         }
+    }
+
+    /// Says where the class is in its source text, from `class` to the closing brace.
+    #[inline]
+    #[must_use]
+    pub fn with_linear_span(mut self, linear_span: LinearSpan) -> Self {
+        self.linear_span = Some(linear_span);
+        self
+    }
+
+    /// Gets the part of the source text that the class is, if it was parsed from one.
+    #[inline]
+    #[must_use]
+    pub fn linear_span(&self) -> Option<LinearSpan> {
+        self.linear_span
     }
 
     /// Returns the name of the class declaration.
@@ -168,7 +196,7 @@ impl From<ClassDeclaration> for Declaration {
 /// [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Statements/class
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub struct ClassExpression {
     pub(crate) name: Option<Identifier>,
     pub(crate) super_ref: Option<Expression>,
@@ -176,9 +204,22 @@ pub struct ClassExpression {
     pub(crate) elements: Box<[ClassElement]>,
 
     span: Span,
+    linear_span: Option<LinearSpan>,
 
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) name_scope: Option<Scope>,
+}
+
+impl PartialEq for ClassExpression {
+    fn eq(&self, other: &Self) -> bool {
+        // all fields except for `linear_span`
+        self.name == other.name
+            && self.super_ref == other.super_ref
+            && self.constructor == other.constructor
+            && self.elements == other.elements
+            && self.span == other.span
+            && self.name_scope == other.name_scope
+    }
 }
 
 impl ClassExpression {
@@ -204,8 +245,24 @@ impl ClassExpression {
             constructor,
             elements,
             span,
+            linear_span: None,
             name_scope,
         }
+    }
+
+    /// Says where the class is in its source text, from `class` to the closing brace.
+    #[inline]
+    #[must_use]
+    pub fn with_linear_span(mut self, linear_span: LinearSpan) -> Self {
+        self.linear_span = Some(linear_span);
+        self
+    }
+
+    /// Gets the part of the source text that the class is, if it was parsed from one.
+    #[inline]
+    #[must_use]
+    pub fn linear_span(&self) -> Option<LinearSpan> {
+        self.linear_span
     }
 
     /// Returns the name of the class expression.

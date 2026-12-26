@@ -210,3 +210,29 @@ fn to_string_of_an_arrow_function_that_ends_in_a_template() {
         TestAction::assert_eq("(e => e`a${1}b`).toString()", js_str!("e => e`a${1}b`")),
     ]);
 }
+
+/// The `[[SourceText]]` of a class constructor is the whole class, with or without a `constructor` of its own.
+/// Libraries ask `/\bclass\b/.test(class {}.toString())` to learn whether the engine has classes.
+#[test]
+fn to_string_of_a_class_is_the_class() {
+    run_test_actions([
+        TestAction::assert_eq("(class {}).toString()", js_str!("class {}")),
+        TestAction::assert_eq("(class A { }).toString() + ';'", js_str!("class A { };")),
+        TestAction::assert_eq(
+            "class B { constructor() {} m() {} } B.toString()",
+            js_str!("class B { constructor() {} m() {} }"),
+        ),
+        TestAction::assert_eq(
+            "class C extends B { static x = 1 } C.toString()",
+            js_str!("class C extends B { static x = 1 }"),
+        ),
+        TestAction::assert_eq(
+            "[class D { m() { return 1 } }, 2][0].toString()",
+            js_str!("class D { m() { return 1 } }"),
+        ),
+        TestAction::assert_eq(
+            "(class { m() {} }).prototype.m.toString()",
+            js_str!("m() {}"),
+        ),
+    ]);
+}

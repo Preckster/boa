@@ -47,7 +47,7 @@ use crate::{
     js_string,
     vm::{
         CallFrame, CodeBlock, CodeBlockFlags, Constant, GeneratorResumeKind, GlobalFunctionBinding,
-        Handler, InlineCache,
+        GlobalLexicalBinding, Handler, InlineCache,
         opcode::{Address, BindingOpcode, BytecodeEmitter, RegisterOperand},
         source_info::{SourceInfo, SourceMap, SourceMapBuilder, SourcePath},
     },
@@ -567,9 +567,10 @@ pub struct ByteCompiler<'ctx> {
     pub(crate) interner: &'ctx mut Interner,
     spanned_source_text: SpannedSourceText,
 
-    pub(crate) global_lexs: Vec<u32>,
+    pub(crate) global_lexs: Vec<GlobalLexicalBinding>,
     pub(crate) global_fns: Vec<GlobalFunctionBinding>,
     pub(crate) global_vars: Vec<u32>,
+    pub(crate) global_block_fns: Vec<u32>,
 
     #[cfg(feature = "annex-b")]
     pub(crate) annex_b_function_names: Vec<Identifier>,
@@ -693,6 +694,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             global_lexs: Vec::new(),
             global_fns: Vec::new(),
             global_vars: Vec::new(),
+            global_block_fns: Vec::new(),
         }
     }
 
@@ -1372,8 +1374,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 // Only hoist if the binding is immutable (const).
                 // Mutable bindings (let, var) can change between iterations, and so can what the
                 // name stands for if a `with` object or a `var` of `eval` can come to shadow it.
-                !self.may_be_shadowed(&name)
-                    && matches!(self.lexical_scope.is_binding_mutable(&name), Some(false))
+                !self.may_be_shadowed(&name) && self.lexical_scope.is_surely_constant(&name)
             }
             _ => false,
         }
@@ -2851,6 +2852,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             global_lexs: self.global_lexs.into_boxed_slice(),
             global_fns: self.global_fns.into_boxed_slice(),
             global_vars: self.global_vars.into_boxed_slice(),
+            global_block_fns: self.global_block_fns.into_boxed_slice(),
             debug_id: CodeBlock::get_next_codeblock_id(),
             late: None,
             #[cfg(feature = "trace")]

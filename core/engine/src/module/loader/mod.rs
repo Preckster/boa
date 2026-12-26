@@ -16,7 +16,7 @@ use crate::{
 };
 
 use super::Module;
-use crate::module::{ImportAttribute, ModuleRequest};
+use crate::module::{DynamicImport, ImportAttribute, ModuleRequest};
 
 pub mod embedded;
 
@@ -175,6 +175,23 @@ pub trait ModuleLoader: Any {
         request: ModuleRequest,
         context: &RefCell<&mut Context>,
     ) -> JsResult<Module>;
+
+    /// Offers an `import()` to a host that loads its graph itself, in place of
+    /// [`load_imported_module`](Self::load_imported_module). The host keeps `import` and calls
+    /// [`DynamicImport::finish`] when it has the module, at once or later; `None` tells the engine so. A host
+    /// that gives `import` back, as the default does, is asked through `load_imported_module`.
+    ///
+    /// Not asked for `import.defer()` and `import.source()`.
+    #[allow(unused_variables, reason = "this should be overridden by implementors")]
+    fn take_dynamic_import(
+        self: Rc<Self>,
+        referrer: &Referrer,
+        request: &ModuleRequest,
+        import: DynamicImport,
+        context: &mut Context,
+    ) -> Option<DynamicImport> {
+        Some(import)
+    }
 
     /// Host hooks [`HostGetImportMetaProperties ( moduleRecord )`][meta] and
     /// [`HostFinalizeImportMeta ( importMeta, moduleRecord )`][final].
