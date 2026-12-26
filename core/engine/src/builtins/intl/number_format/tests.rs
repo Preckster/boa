@@ -297,3 +297,57 @@ fn nf_replace_digits_keeps_both_sides() {
     assert_eq!(result.text, "(∞-");
     assert_eq!(kinds, ["literal", "infinity", "minusSign"]);
 }
+
+#[test]
+fn nf_scientific_and_engineering_notation() {
+    let cases = [
+        // A page asks this before it decides to bring its own `Intl.NumberFormat`.
+        (
+            "new Intl.NumberFormat('en', { style: 'unit', unit: 'bit', unitDisplay: 'long',\\
+             notation: 'scientific' }).format(1e4)",
+            "1E4 bits",
+        ),
+        (
+            "[0, 1, -1500, 123456, 0.000123, 9.99999, Infinity, NaN]\\
+             .map(v => new Intl.NumberFormat('en-US', { notation: 'scientific' }).format(v))\\
+             .join('|')",
+            "0E0|1E0|-1.5E3|1.235E5|1.23E-4|1E1|\u{221e}|NaN",
+        ),
+        (
+            "[123456, 0.000123, 999999.9, 1000]\\
+             .map(v => new Intl.NumberFormat('en-US', { notation: 'engineering' }).format(v))\\
+             .join('|')",
+            "123.456E3|123E-6|1E6|1E3",
+        ),
+        (
+            "new Intl.NumberFormat('en-US', { notation: 'scientific' })\\
+             .formatToParts(-0.00015).map(p => p.type + ':' + p.value).join('|')",
+            "minusSign:-|integer:1|decimal:.|fraction:5|exponentSeparator:E|exponentMinusSign:-|exponentInteger:4",
+        ),
+        // No grouping in the exponent.
+        (
+            "new Intl.NumberFormat('en-US', { notation: 'scientific' }).format(10n ** 1000n)",
+            "1E1000",
+        ),
+        (
+            "new Intl.NumberFormat('en-US', { style: 'percent', notation: 'scientific' })\\
+             .format(0.5)",
+            "5E1%",
+        ),
+        (
+            "new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD',\\
+             notation: 'scientific' }).format(-1234)",
+            "-$1.234E3",
+        ),
+        (
+            "new Intl.NumberFormat('de-DE', { notation: 'scientific' }).format(1500)",
+            "1,5E3",
+        ),
+    ];
+    for (script, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            script,
+            crate::JsString::from(expected),
+        )]);
+    }
+}
