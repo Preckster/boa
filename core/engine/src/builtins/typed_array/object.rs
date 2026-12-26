@@ -81,7 +81,8 @@ impl TypedArray {
     /// Abstract operation [`IsTypedArrayOutOfBounds ( taRecord )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/sec-istypedarrayoutofbounds
-    pub(crate) fn is_out_of_bounds(&self, buf_byte_len: usize) -> bool {
+    #[must_use]
+    pub fn is_out_of_bounds(&self, buf_byte_len: usize) -> bool {
         // Checks when allocating the buffer ensure the length fits inside an `u64`.
         let buf_byte_len = buf_byte_len as u64;
 

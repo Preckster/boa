@@ -39,6 +39,8 @@ fn buffers_and_views_tell_what_follows_the_length() {
 
     let tracking = object(context, "new Uint8Array(b, 1)");
     assert!(tracking.downcast_ref::<TypedArray>().unwrap().is_auto_length());
+    assert!(!tracking.downcast_ref::<TypedArray>().unwrap().is_out_of_bounds(4));
+    assert!(tracking.downcast_ref::<TypedArray>().unwrap().is_out_of_bounds(0));
     let sized = object(context, "new Uint8Array(b, 1, 2)");
     assert!(!sized.downcast_ref::<TypedArray>().unwrap().is_auto_length());
 
