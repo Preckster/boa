@@ -29,6 +29,47 @@ pub(crate) fn old_and_new(gc: &BoaGc) {
     }
 }
 
+/// Before a collection: `trace` hands on the same handles as `trace_non_roots`, and no handle is
+/// found twice. One that only `trace` leaves out is counted as held by its owner, and its target
+/// is freed while the owner lives. The marks and counts are as before afterwards.
+///
+/// The marking of [`nothing_reachable_is_dead`] uses the same `trace`, so it cannot find that.
+pub(crate) fn trace_finds_what_is_counted(gc: &BoaGc) {
+    let states: Vec<u32> = headers(gc).map(GcHeader::state).collect();
+    headers(gc).for_each(GcHeader::clear);
+
+    Collector::trace_non_roots(&gc.strongs, &gc.weaks);
+
+    // This takes out of the counts what `trace` finds. A count stops at the number of handles that
+    // there are, so for one that is found twice it is too small.
+    let mut tracer = Tracer::comparing();
+    for node in &gc.strongs {
+        // SAFETY: the lists hold valid nodes only.
+        let trace_fn = unsafe { node.as_ref() }.trace_fn();
+        // SAFETY: the function is of this node's type.
+        unsafe { trace_fn(*node, &mut tracer) };
+    }
+    for eph in &gc.weaks {
+        // SAFETY: as above.
+        unsafe { eph.as_ref() }.trace_value(&mut tracer);
+    }
+
+    let mut not_traced = 0;
+    for (header, state) in headers(gc).zip(states) {
+        not_traced += header.non_root_count();
+        header.set_state(state);
+    }
+    assert_eq!(
+        not_traced, 0,
+        "a type's `trace` leaves out handles that its `trace_non_roots` counts"
+    );
+    assert_eq!(
+        tracer.not_counted(),
+        0,
+        "a type's `trace` finds handles that its `trace_non_roots` leaves out, or one is found twice"
+    );
+}
+
 /// After the marking of a collection: marks the whole heap from nothing, and stops if that reaches a
 /// node which the collection is about to free. The marks and counts are as before afterwards.
 pub(crate) fn nothing_reachable_is_dead(gc: &BoaGc) {

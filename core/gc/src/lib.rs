@@ -397,6 +397,8 @@ impl Collector {
 
         #[cfg(debug_assertions)]
         check::old_and_new(gc);
+        #[cfg(debug_assertions)]
+        check::trace_finds_what_is_counted(gc);
 
         let old = gc.old;
         let late = mem::take(&mut gc.late);

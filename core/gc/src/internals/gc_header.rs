@@ -136,6 +136,16 @@ impl GcHeader {
         self.non_root_count.get()
     }
 
+    /// Takes one handle out of the non-roots count. Returns `false` if there is none left.
+    #[cfg(debug_assertions)]
+    pub(crate) fn take_from_non_root_count(&self) -> bool {
+        if self.non_root_count() == 0 {
+            return false;
+        }
+        self.non_root_count.set(self.non_root_count.get() - 1);
+        true
+    }
+
     #[cfg(debug_assertions)]
     pub(crate) fn set_state(&self, state: u32) {
         self.non_root_count.set(state);
