@@ -369,6 +369,58 @@ fn a_shared_pointer_that_a_finalizer_keeps_keeps_its_target() {
     });
 }
 
+#[test]
+fn a_collection_in_which_something_came_back_is_counted() {
+    with_each_kind(|kind| {
+        let value = phoenix(Does::Nothing);
+        drop_and_collect(value, kind);
+        assert_eq!(control::brought_back(), 0);
+
+        let value = phoenix(Does::KeepsItself);
+        let kept = value.kept.clone();
+        drop_and_collect(value, kind);
+        assert_eq!(control::brought_back(), 1);
+        kept.borrow_mut().clear();
+    });
+}
+
+/// An old ephemeron that got its key late (`Gc::new_cyclic` with a collection inside) is not among
+/// the new ones. Its key dies in a young collection in which something else comes back: the second
+/// marking has to look at it too, or it keeps a key that is freed.
+#[test]
+fn a_late_ephemeron_is_emptied_when_its_key_dies_in_a_collection_with_a_revival() {
+    std::thread::spawn(|| {
+        control::set_young(usize::MAX);
+        let mut weak = None;
+        control::set_young(0);
+        let key = Gc::new_cyclic(|me: &WeakGc<u32>| {
+            weak = Some(me.clone());
+            // A young collection: the box of `me` survives it and is old.
+            drop(Gc::new(0_u8));
+            7
+        });
+        control::set_young(usize::MAX);
+        let weak = weak.expect("was set");
+        assert_eq!(weak.upgrade().as_deref(), Some(&7));
+
+        let value = phoenix(Does::KeepsItself);
+        let kept = value.kept.clone();
+        drop_and_collect((key, value), Kind::Young);
+        churn();
+
+        assert_eq!(kept.borrow().len(), 1, "the other value came back");
+        assert!(weak.upgrade().is_none(), "the ephemeron lost its key");
+
+        let value = kept.borrow_mut().pop().expect("is there");
+        value.me.borrow_mut().take();
+        drop((value, weak));
+        collect_all_three_times();
+        assert_eq!(live_allocations(), 0);
+    })
+    .join()
+    .expect("the test passes");
+}
+
 /// Brings back the key of an ephemeron that it holds.
 #[derive(Trace)]
 struct KeepsKey {

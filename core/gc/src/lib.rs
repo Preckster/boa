@@ -98,6 +98,8 @@ struct GcRuntimeData {
     /// All collections, young and full.
     collections: usize,
     full_collections: usize,
+    /// The collections in which a finalizer brought something back (`control::brought_back`).
+    brought_back: usize,
     bytes_allocated: usize,
     /// The sizes of the allocations in the heap since the last collection.
     new_bytes: usize,
@@ -453,6 +455,7 @@ impl Collector {
 
             // SAFETY: as above.
             let dead_ephemerons = if unsafe { Self::brought_back(&unreachables) } {
+                gc.runtime.brought_back += 1;
                 // Marks what a finalizer has brought back, and all that it holds.
                 Self::mark_heap(
                     &mut tracer,
