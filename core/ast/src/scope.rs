@@ -21,6 +21,10 @@ bitflags! {
         const STRICT   = 1 << 2;
         const ESCAPES  = 1 << 3;
         const ACCESSED = 1 << 4;
+        /// A name of the global scope whose script has started to run.
+        const DECLARED = 1 << 5;
+        /// A name of the global scope that the script declares which is compiled now.
+        const COMPILED = 1 << 6;
     }
 }
 
@@ -39,6 +43,9 @@ impl BindingFlags {
     }
     fn is_accessed(self) -> bool {
         self.contains(BindingFlags::ACCESSED)
+    }
+    fn is_declared(self) -> bool {
+        self.contains(BindingFlags::DECLARED)
     }
 }
 
@@ -66,6 +73,9 @@ impl Binding {
     }
     fn is_accessed(&self) -> bool {
         self.flags.is_accessed()
+    }
+    fn is_declared(&self) -> bool {
+        self.flags.is_declared()
     }
 }
 
@@ -392,13 +402,65 @@ impl Scope {
     }
 
     /// Check if the scope has a lexical binding with the given name.
+    ///
+    /// The global scope gets the names of a script when it is parsed, but has them only from
+    /// [`Scope::declare_global`] on.
     #[must_use]
     pub fn has_lex_binding(&self, name: &JsString) -> bool {
         self.inner
             .bindings
             .borrow()
             .find(Key::new(name))
-            .is_some_and(Binding::is_lex)
+            .is_some_and(|binding| binding.is_lex() && (binding.is_declared() || !self.is_global()))
+    }
+
+    /// Says that the script that declares `name` in this global scope has started to run.
+    pub fn declare_global(&self, name: &JsString) {
+        if let Some(binding) = self.inner.bindings.borrow_mut().find_mut(Key::new(name)) {
+            binding.flags.insert(BindingFlags::DECLARED);
+        }
+    }
+
+    /// Says whether the script that is compiled now declares `name` in this global scope.
+    pub fn set_compiled_now(&self, name: &JsString, compiled: bool) {
+        if let Some(binding) = self.inner.bindings.borrow_mut().find_mut(Key::new(name)) {
+            binding.flags.set(BindingFlags::COMPILED, compiled);
+        }
+    }
+
+    /// Whether `name` is a `const` each time that code runs which is compiled now.
+    ///
+    /// A `const` of a script that has not run may never be declared: another script can still take the
+    /// name for a `let`. Only the script's own code is sure of it, as it runs after the declaration.
+    #[must_use]
+    pub fn is_surely_constant(&self, name: &JsString) -> bool {
+        self.find_outwards(name, |scope, binding| {
+            !binding.is_mutable()
+                && (!scope.is_global()
+                    || binding
+                        .flags
+                        .intersects(BindingFlags::DECLARED | BindingFlags::COMPILED))
+        })
+        .unwrap_or(false)
+    }
+
+    /// Makes room in this global scope for a `let`, `const` or `class` of a script that was parsed.
+    ///
+    /// Scripts that have not run can declare the same name in different ways. They share one binding, and
+    /// it is a `const` only if it is one in all of them: a write to a mutable binding of the global scope
+    /// is still checked when it runs.
+    pub(crate) fn create_script_binding(&self, name: JsString, mutable: bool) {
+        if let Some(binding) = self.inner.bindings.borrow_mut().find_mut(Key::new(&name)) {
+            if mutable && !binding.is_declared() {
+                binding.flags.insert(BindingFlags::MUTABLE);
+            }
+            return;
+        }
+        if mutable {
+            drop(self.create_mutable_binding(name, false));
+        } else {
+            self.create_immutable_binding(name, true);
+        }
     }
 
     /// Check if the scope has a binding with the given name.
@@ -1204,6 +1266,45 @@ mod tests {
         assert!(block.eval_may_shadow(&outside));
         assert!(!block.eval_may_shadow(&inside));
         assert!(!outer.eval_may_shadow(&outside));
+    }
+
+    #[test]
+    fn a_name_of_a_script_is_in_the_global_scope_when_it_is_declared() {
+        let global = Scope::new_global();
+        let name = JsString::from("a");
+        global.create_script_binding(name.clone(), false);
+        assert!(global.has_binding(&name) && !global.has_lex_binding(&name));
+        assert_eq!(global.is_binding_mutable(&name), Some(false));
+
+        // Another script that has not run either.
+        global.create_script_binding(name.clone(), true);
+        assert_eq!(global.num_bindings(), 1);
+        assert_eq!(global.is_binding_mutable(&name), Some(true));
+        global.declare_global(&name);
+        assert!(global.has_lex_binding(&name));
+
+        // A `const` can be relied on in its own script, and everywhere once it is declared.
+        let name = JsString::from("c");
+        global.create_script_binding(name.clone(), false);
+        assert!(!global.is_surely_constant(&name));
+        global.set_compiled_now(&name, true);
+        assert!(global.is_surely_constant(&name));
+        global.set_compiled_now(&name, false);
+        assert!(!global.is_surely_constant(&name));
+        global.declare_global(&name);
+        assert!(global.is_surely_constant(&name));
+
+        // A script that will be refused does not change a name that is declared.
+        let name = JsString::from("b");
+        global.create_script_binding(name.clone(), false);
+        global.declare_global(&name);
+        global.create_script_binding(name.clone(), true);
+        assert_eq!(global.is_binding_mutable(&name), Some(false));
+
+        // Any other scope has its names from the start.
+        let block = Scope::new(global, false);
+        drop(block.create_mutable_binding(name.clone(), false));
+        assert!(block.has_lex_binding(&name));
     }
 
     #[test]

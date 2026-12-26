@@ -1,9 +1,25 @@
-use crate::{
-    Context, JsExpect, JsResult,
-    builtins::function::OrdinaryFunction,
-    object::JsFunction,
-    vm::opcode::{IndexOperand, Operation, RegisterOperand},
-};
+use crate::builtins::function::OrdinaryFunction;
+use crate::object::{JsFunction, JsObject};
+use crate::vm::opcode::{IndexOperand, Operation, RegisterOperand};
+use crate::{Context, JsExpect, JsResult};
+
+/// The `[[HomeObject]]` of an instance element (the initializer of a field, a private getter or
+/// setter) is the class's prototype object,
+/// so that `super` in it (also in an arrow function or an `eval`) reads from the parent's
+/// prototype. A class constructor's own home object is that prototype.
+pub(super) fn set_instance_home_object(class: &JsObject, function: &JsObject) -> JsResult<()> {
+    let prototype = class
+        .downcast_ref::<OrdinaryFunction>()
+        .js_expect("class must be function object")?
+        .get_home_object()
+        .js_expect("class must have a home object")?
+        .clone();
+    function
+        .downcast_mut::<OrdinaryFunction>()
+        .js_expect("class element must be function object")?
+        .set_home_object(prototype);
+    Ok(())
+}
 
 /// `PushClassField` implements the Opcode Operation for `Opcode::PushClassField`
 ///
@@ -36,10 +52,7 @@ impl PushClassField {
             .as_object()
             .js_expect("class must be function object")?;
 
-        function
-            .downcast_mut::<OrdinaryFunction>()
-            .js_expect("field value must be function object")?
-            .set_home_object(class.clone());
+        set_instance_home_object(&class, &function)?;
 
         class
             .downcast_mut::<OrdinaryFunction>()
@@ -91,10 +104,7 @@ impl PushClassFieldPrivate {
             .as_object()
             .js_expect("class must be function object")?;
 
-        function
-            .downcast_mut::<OrdinaryFunction>()
-            .js_expect("field value must be function object")?
-            .set_home_object(class.clone());
+        set_instance_home_object(&class, &function)?;
 
         class
             .downcast_mut::<OrdinaryFunction>()

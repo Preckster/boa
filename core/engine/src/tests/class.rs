@@ -1,6 +1,7 @@
-use crate::{TestAction, run_test_actions};
 use boa_macros::js_str;
 use indoc::indoc;
+
+use crate::{TestAction, run_test_actions};
 
 #[test]
 fn class_field_initializer_name_static() {
@@ -70,6 +71,41 @@ fn class_can_access_super_from_static_initializer() {
         TestAction::assert_eq("a.field", js_str!("super field")),
         TestAction::assert_eq("b.field", js_str!("super field")),
         TestAction::assert_eq("c.field", js_str!("super field")),
+    ]);
+}
+
+#[test]
+fn class_instance_field_initializer_reads_super_from_the_parent_prototype() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            class A {
+                m() { return "method of " + this.constructor.name; }
+                get g() { return "getter"; }
+                static m() { return "static"; }
+            }
+
+            class B extends A {
+                plain = super.m();
+                arrow = (() => super.m())();
+                bound = (() => super.m.bind(this))();
+                later = () => super.m();
+                getter = super.g;
+                evaluated = eval("super.m()");
+                #private = super.m();
+                get private() { return this.#private; }
+                static stat = (() => super.m())();
+            }
+
+            let b = new B();
+        "#}),
+        TestAction::assert_eq("b.plain", js_str!("method of B")),
+        TestAction::assert_eq("b.arrow", js_str!("method of B")),
+        TestAction::assert_eq("b.bound()", js_str!("method of B")),
+        TestAction::assert_eq("b.later()", js_str!("method of B")),
+        TestAction::assert_eq("b.getter", js_str!("getter")),
+        TestAction::assert_eq("b.evaluated", js_str!("method of B")),
+        TestAction::assert_eq("b.private", js_str!("method of B")),
+        TestAction::assert_eq("B.stat", js_str!("static")),
     ]);
 }
 
@@ -240,5 +276,49 @@ fn class_name_has_its_value_in_static_elements_and_later() {
         TestAction::assert(
             "(function () { class E { m() { return E; } } return new E().m() === E; })()",
         ),
+    ]);
+}
+
+#[test]
+fn private_accessors_read_super_from_the_parent() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            class A {
+                m() { return 'A.m'; }
+                static m() { return 'static A.m'; }
+            }
+            class B extends A {
+                m() { return 'B.m'; }
+                static m() { return 'static B.m'; }
+                get #p() { return super.m(); }
+                set #s(v) { this.seen = super.m(); }
+                read() { return this.#p; }
+                write() { this.#s = 1; return this.seen; }
+                static get #q() { return super.m(); }
+                static set #t(v) { this.seen = super.m(); }
+                static read(self) { return self.#q; }
+                static write(self) { self.#t = 1; return self.seen; }
+            }
+        "#}),
+        TestAction::assert_eq("new B().read()", js_str!("A.m")),
+        TestAction::assert_eq("new B().write()", js_str!("A.m")),
+        TestAction::assert_eq("B.read(B)", js_str!("static A.m")),
+        TestAction::assert_eq("B.write(B)", js_str!("static A.m")),
+    ]);
+}
+
+#[test]
+fn static_private_method_reads_super_from_the_parent_class() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            class A { static m() { return 'static A.m'; } }
+            class B extends A {
+                static m() { return 'static B.m'; }
+                static #p() { return super.m(); }
+                static call(self) { return this.#p.call(self); }
+            }
+        "#}),
+        TestAction::assert_eq("B.call(B)", js_str!("static A.m")),
+        TestAction::assert_eq("B.call({})", js_str!("static A.m")),
     ]);
 }

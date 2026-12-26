@@ -524,7 +524,7 @@ fn slow_native_calls() {
 /// A search compares the whole needle at nearly every position, which takes minutes.
 #[test]
 fn searches_for_a_long_needle() {
-    let setup = "var text = 'a'.repeat(4000000), last = 'a'.repeat(2000000) + 'b';";
+    let setup = "var text = 'a'.repeat(4000000), last = 'a'.repeat(2000000) + 'ba';";
     stops(setup, "text.indexOf(last)");
     stops(setup, "text.includes(last)");
     stops(setup, "text.split(last)");

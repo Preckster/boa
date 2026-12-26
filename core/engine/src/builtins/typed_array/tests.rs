@@ -380,6 +380,13 @@ fn sort_and_search_elements_of_both_forms() {
                  0,1,7,2147483520,2147483648,4294967040"
             ),
         ),
+        // Every order of four, so that each element stands on either side of a comparison.
+        TestAction::assert(
+            "const all = a => a.length < 2 ? [a] : \
+                 a.flatMap((x, i) => all([...a.slice(0, i), ...a.slice(i + 1)]).map(rest => [x, ...rest])); \
+             all([0, 7, 2147483648, 4294967040]).every(order => [Uint32Array, Float32Array, Float64Array] \
+                 .every(K => K.from(order).sort().join() === '0,7,2147483648,4294967040'))",
+        ),
         TestAction::assert_eq(
             "Float64Array.of(3, NaN, -0, 0, 1.5, -Infinity, NaN).sort().join()",
             js_string!("-Infinity,0,0,1.5,3,NaN,NaN"),
@@ -388,6 +395,50 @@ fn sort_and_search_elements_of_both_forms() {
             "const u = Uint32Array.of(5, 4000000000); u.includes(4e9) && u.indexOf(5) === 0 && \
              u.lastIndexOf(4000000000) === 1 && new Set(u).has(4e9) && new Map([[5, 1]]).get(u[0]) === 1",
         ),
+    ]);
+}
+
+/// An element that is stored as an integer calculates like the same number that is stored as a double.
+#[test]
+fn arithmetic_with_elements_of_both_forms() {
+    run_test_actions([
+        TestAction::run(
+            r"
+            const numbers = [0, 1, -1, 2, -2, 3, -5, 7, 15, 31, 32, 33, 254, 255, 46341, 65535, 65536, 2147483646,
+                             2147483647, -2147483647, -2147483648];
+            const two = {
+                '+': (x, y) => x + y, '-': (x, y) => x - y, '*': (x, y) => x * y, '/': (x, y) => x / y,
+                '%': (x, y) => x % y, '**': (x, y) => x ** y, '&': (x, y) => x & y, '|': (x, y) => x | y,
+                '^': (x, y) => x ^ y, '<<': (x, y) => x << y, '>>': (x, y) => x >> y, '>>>': (x, y) => x >>> y,
+                '<': (x, y) => x < y, '<=': (x, y) => x <= y, '>': (x, y) => x > y, '>=': (x, y) => x >= y,
+                '==': (x, y) => x == y, '===': (x, y) => x === y, 'is': (x, y) => Object.is(x, y),
+                'min': (x, y) => Math.min(x, y), 'max': (x, y) => Math.max(x, y), 'pow': (x, y) => Math.pow(x, y),
+                'imul': (x, y) => Math.imul(x, y), 'atan2': (x, y) => Math.atan2(x, y),
+            };
+            const one = {
+                '-x': x => -x, '+x': x => +x, '~x': x => ~x, '!x': x => !x, 'x++': x => { x++; return x; },
+                'x--': x => { x--; return x; }, 'abs': x => Math.abs(x), 'sign': x => Math.sign(x),
+                'text': x => String(x), 'fixed': x => x.toFixed(2), 'hex': x => x.toString(16),
+                'json': x => JSON.stringify(x), 'round': x => Math.round(x), 'clz': x => Math.clz32(x),
+            };
+            const ints = Int32Array.from(numbers), doubles = Float64Array.from(numbers), wrong = [];
+            const same = (name, a, b, x, y) => { if (!Object.is(a, b)) wrong.push([name, x, y, a, b].join(' ')); };
+            for (let i = 0; i < numbers.length; i++) {
+                for (const name in one) same(name, one[name](ints[i]), one[name](doubles[i]), numbers[i]);
+                for (let j = 0; j < numbers.length; j++) for (const name in two) {
+                    const expected = two[name](doubles[i], doubles[j]);
+                    same(name, two[name](ints[i], ints[j]), expected, numbers[i], numbers[j]);
+                    same(name, two[name](ints[i], doubles[j]), expected, numbers[i], numbers[j]);
+                    same(name, two[name](doubles[i], ints[j]), expected, numbers[i], numbers[j]);
+                }
+            }
+            ",
+        ),
+        TestAction::assert_eq("wrong.slice(0, 5).join('; ')", js_string!("")),
+        // The values themselves, in case both forms are wrong.
+        TestAction::assert("Object.is(ints[20] % ints[2], -0) && Object.is(ints[0] / ints[6], -0)"),
+        TestAction::assert("-ints[20] === 2147483648 && ints[20] / ints[2] === 2147483648"),
+        TestAction::assert("ints[12] ** ints[8] === 1.181695956028124e+36"),
     ]);
 }
 

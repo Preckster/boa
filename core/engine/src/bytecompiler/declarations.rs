@@ -3,11 +3,11 @@ use crate::{
     Context, JsNativeError, JsResult, SpannedSourceText,
     builtins::function::arguments::MappedArguments,
     bytecompiler::{ByteCompiler, FunctionCompiler, FunctionSpec, NodeKind},
-    vm::{CallFrame, GlobalFunctionBinding, opcode::BindingOpcode},
+    vm::{CallFrame, GlobalFunctionBinding, GlobalLexicalBinding, opcode::BindingOpcode},
 };
 use boa_ast::{
-    NameList, Script,
-    declaration::Binding,
+    Declaration, NameList, Script, StatementListItem,
+    declaration::{Binding, VariableList},
     expression::Identifier,
     function::{FormalParameterList, FunctionBody},
     operations::{
@@ -38,6 +38,7 @@ use boa_ast::operations::annex_b_function_declarations_names;
 #[allow(clippy::ptr_arg)]
 pub(crate) fn global_declaration_instantiation_context(
     _annex_b_function_names: &mut Vec<Identifier>,
+    _block_functions: &mut Vec<Sym>,
     _script: &Script,
     _env: &Scope,
     _context: &mut Context,
@@ -50,6 +51,9 @@ pub(crate) fn global_declaration_instantiation_context(
 /// This diverges from the specification by separating the context from the compilation process.
 /// Many steps are skipped that are done during bytecode compilation.
 ///
+/// `block_functions` gets the names for which the script has to make a `var` when it starts to run: it
+/// may still be refused then, and declares nothing in that case.
+///
 /// More information:
 ///  - [ECMAScript reference][spec]
 ///
@@ -57,6 +61,7 @@ pub(crate) fn global_declaration_instantiation_context(
 #[cfg(feature = "annex-b")]
 pub(crate) fn global_declaration_instantiation_context(
     annex_b_function_names: &mut Vec<Identifier>,
+    block_functions: &mut Vec<Sym>,
     script: &Script,
     env: &Scope,
     context: &mut Context,
@@ -160,7 +165,8 @@ pub(crate) fn global_declaration_instantiation_context(
                         if !declared_function_names.contains(&f) && !declared_var_names.contains(&f)
                         {
                             // i. Perform ? env.CreateGlobalVarBinding(F, false).
-                            context.create_global_var_binding(f_string, false)?;
+                            // Done in `Context::global_declaration_instantiation`.
+                            block_functions.push(f);
 
                             // ii. Append F to declaredFunctionOrVarNames.
                             declared_function_names.push(f);
@@ -383,24 +389,48 @@ impl ByteCompiler<'_> {
     ///  - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-globaldeclarationinstantiation
-    pub(crate) fn global_declaration_instantiation(&mut self, script: &Script) {
+    pub(crate) fn global_declaration_instantiation(
+        &mut self,
+        script: &Script,
+        block_functions: Vec<Sym>,
+    ) {
         // 1. Let lexNames be the LexicallyDeclaredNames of script.
         let lex_names = NameList::from(lexically_declared_names(script));
+
+        let mut constants = NameList::new();
+        for statement in &**script.statements() {
+            if let StatementListItem::Declaration(declaration) = statement
+                && let Declaration::Lexical(declaration) = declaration.as_ref()
+                && declaration.is_const()
+            {
+                for name in bound_names::<'_, VariableList>(declaration.variable_list()) {
+                    constants.push(name);
+                }
+            }
+        }
 
         // 2. Let varNames be the VarDeclaredNames of script.
         // 3. For each element name of lexNames, do
         for name in lex_names {
+            let mutable = !constants.contains(&name);
             let name = name.to_js_string(self.interner());
 
+            // a. If env.HasVarDeclaration(name) is true, throw a SyntaxError exception.
+            // b. If env.HasLexicalDeclaration(name) is true, throw a SyntaxError exception.
             // c. Let hasRestrictedGlobal be ? env.HasRestrictedGlobalProperty(name).
             // d. If hasRestrictedGlobal is true, throw a SyntaxError exception.
             // Done in `Context::global_declaration_instantiation`
-            let index = self.get_or_insert_string(name);
-            self.global_lexs.push(index);
+            // `Script::codeblock` takes it back when the script is compiled.
+            self.lexical_scope.set_compiled_now(&name, true);
+            let name_index = self.get_or_insert_string(name);
+            self.global_lexs.push(GlobalLexicalBinding {
+                name_index,
+                mutable,
+            });
         }
         // 4. For each element name of varNames, do
         //    a. If HasLexicalDeclaration(env, name) is true, throw a SyntaxError exception.
-        // The scope analyzer already does this check for us.
+        // Done in `Context::global_declaration_instantiation`
 
         // 5. Let varDeclarations be the VarScopedDeclarations of script.
         // Note: VarScopedDeclarations for a Script node is TopLevelVarScopedDeclarations.
@@ -479,6 +509,12 @@ impl ByteCompiler<'_> {
         //     global object is an ordinary object. However, if the global object is
         //     a Proxy exotic object it may exhibit behaviours that cause abnormal
         //     terminations in some of the following steps.
+
+        // 12. The names that `global_declaration_instantiation_context` found.
+        for name in block_functions {
+            let index = self.get_or_insert_name(name);
+            self.global_block_fns.push(index);
+        }
 
         // Steps 13-15 are covered by the scope analyzer.
 

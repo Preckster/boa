@@ -370,6 +370,7 @@ where
     type Output = boa_ast::declaration::ExportSpecifier;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
+        let start = cursor.peek(0, interner).or_abrupt()?.span().start();
         let (inner_name, string_literal) = ModuleExportName.parse(cursor, interner)?;
 
         if cursor
@@ -377,17 +378,15 @@ where
             .is_some()
         {
             let (export_name, _) = ModuleExportName.parse(cursor, interner)?;
-            Ok(boa_ast::declaration::ExportSpecifier::new(
-                export_name,
-                inner_name,
-                string_literal,
-            ))
+            Ok(
+                boa_ast::declaration::ExportSpecifier::new(export_name, inner_name, string_literal)
+                    .with_position(start),
+            )
         } else {
-            Ok(boa_ast::declaration::ExportSpecifier::new(
-                inner_name,
-                inner_name,
-                string_literal,
-            ))
+            Ok(
+                boa_ast::declaration::ExportSpecifier::new(inner_name, inner_name, string_literal)
+                    .with_position(start),
+            )
         }
     }
 }

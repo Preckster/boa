@@ -340,3 +340,15 @@ fn transfer_to_a_length_no_buffer_may_have_leaves_the_buffer() {
         ),
     ]);
 }
+
+#[test]
+fn transfer_to_an_empty_buffer() {
+    run_test_actions([
+        TestAction::run(
+            "var a = new ArrayBuffer(8); var b = a.transfer(0); \
+             var c = new ArrayBuffer(8).transferToFixedLength(0); var d = b.transfer(4);",
+        ),
+        TestAction::assert("a.detached && b.detached && c.byteLength === 0"),
+        TestAction::assert("new Uint8Array(d).join() === '0,0,0,0'"),
+    ]);
+}

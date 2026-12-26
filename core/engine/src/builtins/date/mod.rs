@@ -37,7 +37,10 @@ use crate::builtins::intl::date_time_format::{
     FormatDefaults, FormatType, create_date_time_format, format_timestamp_with_dtf,
 };
 
+mod loose;
 pub(crate) mod utils;
+#[cfg(feature = "intl")]
+pub(crate) mod zone_name;
 
 #[cfg(test)]
 mod tests;
@@ -246,10 +249,7 @@ impl BuiltInConstructor for Date {
             let now = context.clock().system_time_millis();
 
             // b. Return ToDateString(now).
-            return Ok(JsValue::from(to_date_string_t(
-                now as f64,
-                context.host_hooks().as_ref(),
-            )));
+            return Ok(JsValue::from(to_date_string_t(now as f64, context)));
         }
 
         // 2. Let numberOfArgs be the number of elements in values.
@@ -1657,10 +1657,7 @@ impl Date {
             .0;
 
         // 4. Return ToDateString(tv).
-        Ok(JsValue::from(to_date_string_t(
-            tv,
-            context.host_hooks().as_ref(),
-        )))
+        Ok(JsValue::from(to_date_string_t(tv, context)))
     }
 
     /// [`Date.prototype.toTimeString()`][spec].
@@ -1698,7 +1695,7 @@ impl Date {
         // 6. Return the string-concatenation of TimeString(t) and TimeZoneString(tv).
         Ok(JsValue::from(js_string!(
             &time_string(t),
-            &time_zone_string(t, context.host_hooks().as_ref())
+            &time_zone_string(tv, context)
         )))
     }
 

@@ -238,11 +238,22 @@ impl<'a> JsStr<'a> {
         // a. Let candidate be the substring of string from i to i + searchLen.
         // b. If candidate is the same sequence of code units as searchValue, return i.
         // 8. Return -1.
-        // NOTE: `Windows` can only skip one position at a time, so the part before `fromIndex` is cut off.
-        self.get(from_index..)?
-            .windows(search_value.len())
-            .position(|s| s == search_value)
-            .map(|i| i + from_index)
+        let text = self.get(from_index..)?;
+        let found = match (text.variant(), search_value.variant()) {
+            (JsStrVariant::Latin1(text), JsStrVariant::Latin1(search)) => {
+                find_units(text, search, |part, search| part == search)
+            }
+            (JsStrVariant::Utf16(text), JsStrVariant::Utf16(search)) => {
+                find_units(text, search, |part, search| part == search)
+            }
+            (JsStrVariant::Latin1(text), JsStrVariant::Utf16(search)) => {
+                find_units(text, search, same_units)
+            }
+            (JsStrVariant::Utf16(text), JsStrVariant::Latin1(search)) => {
+                find_units(text, search, same_units)
+            }
+        };
+        found.map(|i| i + from_index)
     }
 
     /// Abstract operation `CodePointAt( string, position )`.
@@ -457,6 +468,62 @@ impl Ord for JsStr<'_> {
 }
 
 impl Eq for JsStr<'_> {}
+
+/// The first place where `text` holds `search`, which is not empty. The two can be stored with units of different
+/// widths; `same` compares two parts of one length.
+///
+/// A place is compared as a whole only if the first and the last unit of `search` stand there. Looking for these
+/// two goes over a block of places without a branch, which the compiler turns into vector instructions.
+fn find_units<T, S>(text: &[T], search: &[S], same: impl Fn(&[T], &[S]) -> bool) -> Option<usize>
+where
+    T: Copy + Into<u16>,
+    S: Copy + Into<u16>,
+{
+    const BLOCK: usize = 32;
+
+    let (first, last): (u16, u16) = ((*search.first()?).into(), (*search.last()?).into());
+    // What stands at the first and at the last unit of each place, for all places.
+    let ends = text.get(search.len() - 1..)?;
+    let starts = &text[..ends.len()];
+
+    let may_be = |start: T, end: T| (start.into() == first) & (end.into() == last);
+    for (block, (starts, ends)) in starts.chunks(BLOCK).zip(ends.chunks(BLOCK)).enumerate() {
+        let any = starts
+            .iter()
+            .zip(ends)
+            .fold(false, |any, (&start, &end)| any | may_be(start, end));
+        if !any {
+            continue;
+        }
+        for (i, (&start, &end)) in starts.iter().zip(ends).enumerate() {
+            let place = block * BLOCK + i;
+            if may_be(start, end) && same(&text[place..place + search.len()], search) {
+                return Some(place);
+            }
+        }
+    }
+    None
+}
+
+/// Whether two parts of one length hold the same units, stored with different widths. It goes over them in blocks,
+/// for the same reason as `find_units`.
+fn same_units<T, S>(part: &[T], search: &[S]) -> bool
+where
+    T: Copy + Into<u16>,
+    S: Copy + Into<u16>,
+{
+    const BLOCK: usize = 64;
+
+    part.chunks(BLOCK)
+        .zip(search.chunks(BLOCK))
+        .all(|(part, search)| {
+            let differs = part
+                .iter()
+                .zip(search)
+                .fold(0, |differs, (&a, &b)| differs | (a.into() ^ b.into()));
+            differs == 0
+        })
+}
 
 impl PartialEq for JsStr<'_> {
     #[inline]

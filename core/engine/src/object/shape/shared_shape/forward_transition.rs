@@ -41,7 +41,18 @@ impl<T: Debug + Trace + Finalize> TransitionMap<T> {
 #[derive(Default, Debug, Trace, Finalize)]
 struct Inner {
     properties: Option<Box<TransitionMap<TransitionKey>>>,
-    prototypes: Option<Box<TransitionMap<JsPrototype>>>,
+    /// Keyed by the address of the prototype, not by the prototype: the root shape lives as long
+    /// as its context, so a key that holds the object would keep it, and with it its realm, alive.
+    /// The shape of the transition holds its prototype, so while it can be upgraded no other
+    /// object has that address.
+    prototypes: Option<Box<TransitionMap<usize>>>,
+}
+
+/// The address of a prototype, `0` for none.
+fn address(prototype: &JsPrototype) -> usize {
+    prototype
+        .as_ref()
+        .map_or(0, |object| std::ptr::from_ref(object.as_ref()).addr())
 }
 
 /// Holds a forward reference to a previously created transition.
@@ -66,7 +77,7 @@ impl ForwardTransition {
     }
 
     /// Insert a prototype transition.
-    pub(super) fn insert_prototype(&self, key: JsPrototype, value: &Gc<SharedShapeInner>) {
+    pub(super) fn insert_prototype(&self, value: &Gc<SharedShapeInner>) {
         let mut this = self.inner.borrow_mut();
         let prototypes = this.prototypes.get_or_insert_with(Box::default);
 
@@ -74,7 +85,9 @@ impl ForwardTransition {
             prototypes.map.retain(|_, v| v.is_upgradable());
         }
 
-        prototypes.map.insert(key, WeakGc::new(value));
+        prototypes
+            .map
+            .insert(address(&value.prototype), WeakGc::new(value));
     }
 
     /// Get a property transition, return [`None`] otherwise.
@@ -88,7 +101,7 @@ impl ForwardTransition {
     pub(super) fn get_prototype(&self, key: &JsPrototype) -> Option<WeakGc<SharedShapeInner>> {
         let this = self.inner.borrow();
         let transitions = this.prototypes.as_ref()?;
-        transitions.map.get(key).cloned()
+        transitions.map.get(&address(key)).cloned()
     }
 
     /// Prunes the [`WeakGc`]s that have been garbage collected.

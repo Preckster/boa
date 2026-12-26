@@ -39,7 +39,7 @@ fn links_and_evaluates_a_cycle_without_load() {
         .map(|request| request.specifier().to_std_string_escaped())
         .collect();
     assert_eq!(specifiers, ["b", "c"]);
-    assert!(c.requested_modules().is_empty());
+    assert_eq!(c.requested_modules().len(), 0);
 
     connect(&a, &[("b", &b), ("c", &c)]);
     connect(&b, &[("a", &a)]);
@@ -345,4 +345,100 @@ fn a_parent_of_a_module_that_fails_after_a_wait_does_not_run() {
     context.run_jobs().expect("no job fails");
     assert_eq!(ran(context), "dep,mid");
     assert_eq!(promise.state(), PromiseState::Rejected(JsValue::from(1)));
+}
+
+#[test]
+fn a_link_error_names_the_module_that_was_asked() {
+    let context = &mut Context::default();
+    let leaf = parse(context, "export const a = 1;");
+    let import = parse(context, "import { x } from './leaf.js';");
+    connect(&import, &[("./leaf.js", &leaf)]);
+    let reexport = parse(context, "export { y as z } from './other.js';");
+    connect(&reexport, &[("./other.js", &leaf)]);
+    let other_leaf = parse(context, "export const a = 2;");
+    let both = parse(
+        context,
+        "export * from './first.js'; export * from './second.js';",
+    );
+    connect(
+        &both,
+        &[("./first.js", &leaf), ("./second.js", &other_leaf)],
+    );
+    let ambiguous_import = parse(context, "import { a } from './both.js';");
+    connect(&ambiguous_import, &[("./both.js", &both)]);
+    let ambiguous_reexport = parse(context, "export { a } from './twice.js';");
+    connect(&ambiguous_reexport, &[("./twice.js", &both)]);
+
+    for (module, expected) in [
+        (&import, "could not find export `x` in module `./leaf.js`"),
+        (
+            &reexport,
+            "could not find export `y` in module `./other.js`",
+        ),
+        (
+            &ambiguous_import,
+            "could not resolve ambiguous export `a` in module `./both.js`",
+        ),
+        (
+            &ambiguous_reexport,
+            "could not resolve ambiguous export `a` in module `./twice.js`",
+        ),
+    ] {
+        let error = module.link(context).expect_err("the link fails");
+        // An error that the engine made itself says so after its message.
+        assert_eq!(
+            error.to_string(),
+            format!("SyntaxError: {expected} (native)")
+        );
+    }
+}
+
+#[test]
+fn a_link_error_of_a_module_with_a_path_tells_the_place_of_the_import() {
+    let context = &mut Context::default();
+    let leaf = parse(context, "export const a = 1;");
+    let source = Source::from_bytes("\n\nimport { a, x as y } from './leaf.js';")
+        .with_path(std::path::Path::new("/dir/root.js"));
+    let root = Module::parse(source, None, context).expect("the module parses");
+    connect(&root, &[("./leaf.js", &leaf)]);
+    // The error is the one of a module that the root imports: the place is that module's.
+    let top = parse(context, "import './root.js';");
+    connect(&top, &[("./root.js", &root)]);
+
+    let error = top.link(context).expect_err("the link fails");
+    assert_eq!(
+        error.to_string(),
+        "SyntaxError: could not find export `x` in module `./leaf.js` \
+         at line 3, col 18 of `/dir/root.js` (native)"
+    );
+}
+
+#[test]
+fn a_link_error_of_a_re_export_tells_its_place() {
+    let context = &mut Context::default();
+    let leaf = parse(context, "export const a = 1;");
+    let at = |context: &mut Context, source: &str| {
+        let source = Source::from_bytes(source).with_path(std::path::Path::new("/dir/root.js"));
+        let root = Module::parse(source, None, context).expect("the module parses");
+        connect(&root, &[("./leaf.js", &leaf)]);
+        root.link(context).expect_err("the link fails").to_string()
+    };
+
+    // The place is the one of the name that is asked for, not of its alias.
+    for (source, place) in [
+        ("\nexport { a, x as y } from './leaf.js';", "line 2, col 13"),
+        // A re-export of an import is reported where the module imports it.
+        (
+            "\n\nimport { x } from './leaf.js';\nexport { x as y };",
+            "line 3, col 10",
+        ),
+    ] {
+        assert_eq!(
+            at(context, source),
+            format!(
+                "SyntaxError: could not find export `x` in module `./leaf.js` \
+                 at {place} of `/dir/root.js` (native)"
+            )
+        );
+    }
 }

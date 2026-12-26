@@ -49,8 +49,11 @@ pub mod escape;
 #[cfg(feature = "intl")]
 pub mod intl;
 
-// TODO: remove `cfg` when `Temporal` gets to stage 4.
-#[cfg(any(feature = "intl", feature = "temporal"))]
+// Without `intl` and `temporal`, only the base64 methods of `Uint8Array` use it, and only a part of it.
+#[cfg_attr(
+    not(any(feature = "intl", feature = "temporal")),
+    allow(dead_code, reason = "used by `intl` and `temporal`")
+)]
 pub(crate) mod options;
 
 #[cfg(feature = "temporal")]

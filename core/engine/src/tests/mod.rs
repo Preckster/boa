@@ -31,6 +31,7 @@ mod plain_get;
 mod promise;
 mod prototype_caches;
 mod random_programs;
+mod realm_collected;
 mod shadowed_const;
 mod shape_attributes;
 mod simple_opcodes;

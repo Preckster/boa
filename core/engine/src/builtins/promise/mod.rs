@@ -1,8 +1,10 @@
 //! Boa's implementation of ECMAScript's global `Promise` object.
 
+mod host_settle;
 #[cfg(test)]
 mod tests;
 
+use self::host_settle::Unresolved;
 use super::{
     BuiltInBuilder, BuiltInConstructor, IntrinsicObject,
     iterable::{IteratorHint, IteratorRecord},
@@ -86,6 +88,9 @@ pub struct Promise {
     fulfill_reactions: Vec<ReactionRecord>,
     reject_reactions: Vec<ReactionRecord>,
     handled: bool,
+
+    /// What the first resolving functions of the promise share, for a host that settles it.
+    first_unresolved: Option<Unresolved>,
 }
 
 /// The operation type of the [`HostPromiseRejectionTracker`][fn] abstract operation.
@@ -466,6 +471,7 @@ impl Promise {
             fulfill_reactions: Vec::default(),
             reject_reactions: Vec::default(),
             handled: false,
+            first_unresolved: None,
         }
     }
 
@@ -2316,6 +2322,21 @@ impl Promise {
         promise: &JsObject<Promise>,
         context: &mut Context,
     ) -> ResolvingFunctions {
+        // 1. Let alreadyResolved be the Record { [[Value]]: false }.
+        // 5. Set resolve.[[Promise]] to promise.
+        // 6. Set resolve.[[AlreadyResolved]] to alreadyResolved.
+        let unresolved = Unresolved::new(promise);
+        promise
+            .borrow_mut()
+            .data_mut()
+            .first_unresolved
+            .get_or_insert_with(|| unresolved.clone());
+
+        Self::resolving_functions_of(unresolved, context)
+    }
+
+    /// The rest of `CreateResolvingFunctions`: the two functions that share `promise`.
+    fn resolving_functions_of(promise: Unresolved, context: &mut Context) -> ResolvingFunctions {
         /// `TriggerPromiseReactions ( reactions, argument )`
         ///
         /// The abstract operation `TriggerPromiseReactions` takes arguments `reactions` (a `List` of
@@ -2441,11 +2462,6 @@ impl Promise {
 
             // 9. Return unused.
         }
-
-        // 1. Let alreadyResolved be the Record { [[Value]]: false }.
-        // 5. Set resolve.[[Promise]] to promise.
-        // 6. Set resolve.[[AlreadyResolved]] to alreadyResolved.
-        let promise = Gc::new(Cell::new(Some(promise.clone())));
 
         // 2. Let stepsResolve be the algorithm steps defined in Promise Resolve Functions.
         // 3. Let lengthResolve be the number of non-optional parameters of the function definition in Promise Resolve Functions.

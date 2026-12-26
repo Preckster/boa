@@ -165,9 +165,11 @@ impl Script {
             };
 
             let mut annex_b_function_names = Vec::new();
+            let mut block_functions = Vec::new();
 
             global_declaration_instantiation_context(
                 &mut annex_b_function_names,
+                &mut block_functions,
                 source,
                 self.inner.realm.scope(),
                 context,
@@ -194,10 +196,15 @@ impl Script {
                 compiler.annex_b_function_names = annex_b_function_names;
             }
 
-            compiler.global_declaration_instantiation(source);
+            compiler.global_declaration_instantiation(source, block_functions);
             compiler.compile_statement_list(source.statements(), true, false);
 
-            Gc::new(compiler.finish())
+            let codeblock = compiler.finish();
+            for name in &codeblock.global_lexs {
+                let name = codeblock.constant_string(name.name_index as usize);
+                self.inner.realm.scope().set_compiled_now(&name, false);
+            }
+            Gc::new(codeblock)
         };
 
         *self.inner.phase.borrow_mut() = ScriptPhase::Codeblock(cb.clone());
