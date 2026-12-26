@@ -336,7 +336,11 @@ struct Unreachables {
 /// - The counts of old nodes are not touched by a young collection
 ///   (`GcHeader::inc_non_root_count`): nothing would set them back.
 ///
-/// A build with debug assertions checks each of these (`check.rs`).
+/// A build with debug assertions checks these (`check.rs`), but it does not see every handle that is
+/// found twice: only one whose target has fewer handles than were found. If there is another handle
+/// to the target, on the stack for example, no check stops, and the target may be freed while that
+/// handle is in use. So whoever writes a `Trace` for a shared owner has to keep the rule: it reports
+/// what it holds only while it is the sole owner.
 ///
 /// A finalizer can bring a dead node back: it makes a handle to it, or moves one out of the dead
 /// values. So the handles in the dead values are counted again after the finalizers, and if a dead

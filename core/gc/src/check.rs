@@ -29,9 +29,12 @@ pub(crate) fn old_and_new(gc: &BoaGc) {
     }
 }
 
-/// Before a collection: `trace` hands on the same handles as `trace_non_roots`, and no handle is
-/// found twice. One that only `trace` leaves out is counted as held by its owner, and its target
-/// is freed while the owner lives. The marks and counts are as before afterwards.
+/// Before a collection: `trace` hands on as many handles to each node as `trace_non_roots` counts.
+/// One that only `trace` leaves out is counted as held by its owner, and its target is freed while
+/// the owner lives. The marks and counts are as before afterwards.
+///
+/// A handle that is found twice is noticed only if its target has fewer handles than were found.
+/// With another handle to the target both sides agree, and nothing stops.
 ///
 /// The marking of [`nothing_reachable_is_dead`] uses the same `trace`, so it cannot find that.
 pub(crate) fn trace_finds_what_is_counted(gc: &BoaGc) {
@@ -41,7 +44,7 @@ pub(crate) fn trace_finds_what_is_counted(gc: &BoaGc) {
     Collector::trace_non_roots(&gc.strongs, &gc.weaks);
 
     // This takes out of the counts what `trace` finds. A count stops at the number of handles that
-    // there are, so for one that is found twice it is too small.
+    // there are, so it is too small if more than that were found.
     let mut tracer = Tracer::comparing();
     for node in &gc.strongs {
         // SAFETY: the lists hold valid nodes only.
