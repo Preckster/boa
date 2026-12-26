@@ -1,8 +1,8 @@
 //! Boa's implementation of ECMAScript's bigint primitive type.
 
-use crate::{JsData, JsResult, JsString, builtins::Number, error::JsNativeError};
+use crate::{Context, JsData, JsResult, JsString, builtins::Number, error::JsNativeError};
 use boa_gc::{Finalize, Trace};
-use num_bigint::Sign;
+use num_bigint::{BigUint, Sign};
 use num_integer::Integer;
 use num_traits::{FromPrimitive, One, ToPrimitive, Zero, pow::Pow};
 use std::{
@@ -11,6 +11,8 @@ use std::{
     ptr::NonNull,
     rc::Rc,
 };
+
+mod parts;
 
 /// The raw bigint type.
 pub type RawBigInt = num_bigint::BigInt;
@@ -125,14 +127,28 @@ impl JsBigInt {
     /// - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-stringtobigint
-    pub(crate) fn from_js_string(string: &JsString) -> Option<JsBigInt> {
+    ///
+    /// Ends with the error of a stopped script if the host asks for it, like the other functions
+    /// here that take a `context`.
+    pub(crate) fn from_js_string(
+        string: &JsString,
+        context: &Context,
+    ) -> JsResult<Option<JsBigInt>> {
         // 1. Let text be ! StringToCodePoints(str).
         // 2. Let literal be ParseText(text, StringIntegerLiteral).
         // 3. If literal is a List of errors, return undefined.
         // 4. Let mv be the MV of literal.
         // 5. Assert: mv is an integer.
         // 6. Return ℤ(mv).
-        JsBigInt::from_string(string.to_std_string().ok().as_ref()?)
+        let Ok(string) = string.to_std_string() else {
+            return Ok(None);
+        };
+        // Only decimal digits take longer than their number.
+        let decimal = string.trim();
+        if decimal.len() > 1 && !decimal.starts_with('0') && !decimal.contains('_') {
+            return Ok(parts::from_decimal(decimal, context)?.map(Self::new));
+        }
+        Ok(JsBigInt::from_string(&string))
     }
 
     /// This function takes a string and converts it to `BigInt` type.
@@ -148,6 +164,10 @@ impl JsBigInt {
 
         if string.is_empty() {
             return Some(Self::zero());
+        }
+        // `num-bigint` skips them, and a StringIntegerLiteral has none.
+        if string.contains('_') {
+            return None;
         }
 
         let mut radix = 10;
@@ -210,6 +230,22 @@ impl JsBigInt {
     /// Returns `x` to the power `y`.
     #[inline]
     pub fn pow(x: &Self, y: &Self) -> JsResult<Self> {
+        let y = Self::check_pow(x, y)?;
+        Ok(Self::new(x.inner.as_ref().clone().pow(y)))
+    }
+
+    /// [`JsBigInt::pow`], which the host can stop.
+    pub(crate) fn pow_in(x: &Self, y: &Self, context: &Context) -> JsResult<Self> {
+        let y = Self::check_pow(x, y)?;
+        match y.to_u64() {
+            Some(y) => Ok(Self::new(parts::pow(&x.inner, y, context)?)),
+            // Of zero: any other number would have been too large.
+            None => Ok(Self::new(x.inner.as_ref().clone().pow(y))),
+        }
+    }
+
+    /// The exponent, or the error if it is negative or the result would be too large.
+    fn check_pow(x: &Self, y: &Self) -> JsResult<BigUint> {
         let y = y
             .inner
             .to_biguint()
@@ -226,7 +262,32 @@ impl JsBigInt {
                 .into());
         }
 
-        Ok(Self::new(x.inner.as_ref().clone().pow(y)))
+        Ok(y)
+    }
+
+    /// [`JsBigInt::mul`], which the host can stop.
+    pub(crate) fn mul_in(x: &Self, y: &Self, context: &Context) -> JsResult<Self> {
+        Ok(Self::new(parts::mul(&x.inner, &y.inner, context)?))
+    }
+
+    /// [`JsBigInt::div`], which the host can stop. `y` is not zero.
+    pub(crate) fn div_in(x: &Self, y: &Self, context: &Context) -> JsResult<Self> {
+        Ok(Self::new(parts::div_rem(&x.inner, &y.inner, context)?.0))
+    }
+
+    /// [`JsBigInt::rem`], which the host can stop. `y` is not zero.
+    pub(crate) fn rem_in(x: &Self, y: &Self, context: &Context) -> JsResult<Self> {
+        Ok(Self::new(parts::div_rem(&x.inner, &y.inner, context)?.1))
+    }
+
+    /// [`JsBigInt::mod_floor`], which the host can stop. `y` is not zero.
+    pub(crate) fn mod_floor_in(x: &Self, y: &Self, context: &Context) -> JsResult<Self> {
+        Ok(Self::new(parts::mod_floor(&x.inner, &y.inner, context)?))
+    }
+
+    /// [`JsBigInt::to_string_radix`], which the host can stop.
+    pub(crate) fn to_text(&self, radix: u32, context: &Context) -> JsResult<String> {
+        parts::to_text(&self.inner, radix, context)
     }
 
     /// Performs the `>>` operation.

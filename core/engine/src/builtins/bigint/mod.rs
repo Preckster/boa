@@ -185,7 +185,7 @@ impl BigInt {
         let radix_mv = if radix.is_undefined() {
             // 5. If radixMV = 10, return ! ToString(x).
             // Note: early return optimization.
-            return Ok(js_string!(x.to_string()).into());
+            return Ok(js_string!(x.to_text(10, context)?).into());
         // 3. Else, let radixMV be ? ToIntegerOrInfinity(radix).
         } else {
             radix.to_integer_or_infinity(context)?
@@ -203,7 +203,7 @@ impl BigInt {
 
         // 5. If radixMV = 10, return ! ToString(x).
         if radix_mv == 10 {
-            return Ok(js_string!(x.to_string()).into());
+            return Ok(js_string!(x.to_text(10, context)?).into());
         }
 
         // 1. Let x be ? thisBigIntValue(this value).
@@ -216,7 +216,7 @@ impl BigInt {
         let bits_of_a_digit = u32::BITS - (radix_mv as u32 - 1).leading_zeros();
         let digits_at_least = x.as_inner().bits().div_ceil(u64::from(bits_of_a_digit));
         crate::string::check_len(digits_at_least as usize)?;
-        let text = x.to_string_radix(radix_mv as u32);
+        let text = x.to_text(radix_mv as u32, context)?;
         crate::string::check_len(text.len())?;
         Ok(JsValue::new(js_string!(text)))
     }
@@ -287,11 +287,11 @@ impl BigInt {
         let (modulo, bits) = Self::calculate_as_uint_n(args, context)?;
 
         if bits > 0
-            && modulo >= JsBigInt::pow(&JsBigInt::new(2), &JsBigInt::new(i64::from(bits) - 1))?
+            && modulo >= JsBigInt::pow_in(&JsBigInt::new(2), &JsBigInt::new(i64::from(bits) - 1), context)?
         {
             Ok(JsValue::new(JsBigInt::sub(
                 &modulo,
-                &JsBigInt::pow(&JsBigInt::new(2), &JsBigInt::new(i64::from(bits)))?,
+                &JsBigInt::pow_in(&JsBigInt::new(2), &JsBigInt::new(i64::from(bits)), context)?,
             )))
         } else {
             Ok(JsValue::new(modulo))
@@ -330,10 +330,11 @@ impl BigInt {
         let bigint = bigint_arg.to_bigint(context)?;
 
         Ok((
-            JsBigInt::mod_floor(
+            JsBigInt::mod_floor_in(
                 &bigint,
-                &JsBigInt::pow(&JsBigInt::new(2), &JsBigInt::new(i64::from(bits)))?,
-            ),
+                &JsBigInt::pow_in(&JsBigInt::new(2), &JsBigInt::new(i64::from(bits)), context)?,
+                context,
+            )?,
             bits,
         ))
     }

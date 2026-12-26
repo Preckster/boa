@@ -560,3 +560,84 @@ fn loops_over_properties() {
         run(&mut context, "Object.keys({ ...many }).length").expect(script);
     }
 }
+
+/// Each takes many seconds or minutes if it is not stopped.
+#[test]
+fn arithmetic_on_large_integers() {
+    stops("", "3n ** 600000000n");
+    stops("var large = 3n ** 20000000n;", "for (;;) large * large");
+    stops(
+        "var large = 3n ** 40000000n, half = 7n ** 10000000n;",
+        "for (;;) large / half",
+    );
+    stops(
+        "var large = 3n ** 40000000n, half = 7n ** 10000000n;",
+        "for (;;) large % half",
+    );
+    stops("var large = 3n ** 40000000n;", "for (;;) String(large)");
+    stops("var large = 3n ** 40000000n;", "for (;;) large.toString(7)");
+    stops(
+        "var digits = '7'.repeat(20000000);",
+        "for (;;) BigInt(digits)",
+    );
+}
+
+/// The flag is set after the check of the call or of the loop, so only the arithmetic can notice.
+#[test]
+fn arithmetic_notices_by_itself() {
+    let setup = "var large = 3n ** 3000000n, half = 7n ** 500000n;
+        var digits = '7'.repeat(300000);
+        var then = value => ({ valueOf() { stop(); return value; }, toString: undefined });";
+    for script in [
+        "large * then(large)",
+        "large / then(half)",
+        "large % then(half)",
+        "3n ** then(3000000n)",
+        "large.toString(then(7))",
+        "BigInt(then(digits))",
+        "1n == then(digits)",
+        "1n < then(digits)",
+        "`${{ toString() { stop(); return large; } }}`",
+        "BigInt.asUintN(2000000, then(large))",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+}
+
+/// Loops over the characters of a text, of one and of two code units.
+#[test]
+fn escapes_of_long_texts() {
+    let setup = "var then = text => ({ toString() { stop(); return text; } });
+        var plain = 'a'.repeat(5000), wide = '\u{1F600}'.repeat(5000), escaped = '%41'.repeat(5000);";
+    for script in [
+        "encodeURIComponent(then(plain))",
+        "encodeURI(then(wide))",
+        "decodeURIComponent(then(plain))",
+        "decodeURI(then(escaped))",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+}
+
+#[cfg(feature = "annex-b")]
+#[test]
+fn escape_of_a_long_text() {
+    let script = "escape({ toString() { stop(); return 'a'.padEnd(5000); } })";
+    let error = run(&mut with_stop(""), script).expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+}
+
+#[test]
+fn a_back_reference_to_a_long_capture() {
+    // Each start position compares the rest of the text with itself.
+    stops(
+        "var a = 'a'.repeat(30000000);",
+        "/(?=(a*))\\1b/.test(a)",
+    );
+}

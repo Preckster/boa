@@ -323,3 +323,22 @@ fn as_uint_n_errors() {
         ),
     ]);
 }
+
+#[test]
+fn a_string_with_a_separator_is_no_bigint() {
+    run_test_actions([
+        TestAction::assert_native_error(
+            "BigInt('1_0')",
+            JsNativeErrorKind::Syntax,
+            "cannot convert string '1_0' to bigint primitive",
+        ),
+        TestAction::assert_native_error(
+            "BigInt('0x1_0')",
+            JsNativeErrorKind::Syntax,
+            "cannot convert string '0x1_0' to bigint primitive",
+        ),
+        TestAction::assert("!(10n == '1_0')"),
+        TestAction::assert_eq("BigInt(' -12 ')", JsBigInt::new(-12)),
+        TestAction::assert_eq("BigInt('0012')", JsBigInt::new(12)),
+    ]);
+}
