@@ -134,9 +134,13 @@ enum Cli {
         #[arg(short, long, default_value = "test", value_hint = ValueHint::AnyPath)]
         suite: PathBuf,
 
-        /// Enable optimizations
+        /// Enable optimizations. They are on by default, as in the browser; the flag is kept for old scripts.
         #[arg(long, short = 'O')]
         optimize: bool,
+
+        /// Run without optimizations.
+        #[arg(long, conflicts_with = "optimize")]
+        no_optimize: bool,
 
         /// Optional output folder for the full results information.
         #[arg(short, long, value_hint = ValueHint::DirPath)]
@@ -191,7 +195,8 @@ fn main() -> Result<()> {
             test262_commit,
             suite,
             output,
-            optimize,
+            optimize: _,
+            no_optimize,
             disable_parallelism,
             config: config_path,
             edition,
@@ -230,10 +235,10 @@ fn main() -> Result<()> {
                 output.as_deref(),
                 edition.unwrap_or_default(),
                 versioned,
-                if optimize {
-                    OptimizerOptions::OPTIMIZE_ALL
-                } else {
+                if no_optimize {
                     OptimizerOptions::empty()
+                } else {
+                    OptimizerOptions::OPTIMIZE_ALL
                 },
                 console,
             )
