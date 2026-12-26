@@ -1,10 +1,11 @@
-use crate::{JsStr, JsString, context::HostHooks, js_string, value::IntegerOrInfinity};
+use super::loose;
+#[cfg(feature = "intl")]
+use super::zone_name::time_zone_name;
+use crate::{Context, JsStr, JsString, context::HostHooks, js_string, value::IntegerOrInfinity};
 use boa_macros::js_str;
 use boa_string::JsStrVariant;
 use std::slice::Iter;
-use std::str;
 use std::{borrow::Cow, iter::Peekable};
-use time::{OffsetDateTime, PrimitiveDateTime, macros::format_description};
 
 // Time-related Constants
 //
@@ -23,7 +24,7 @@ const MINUTES_PER_HOUR: f64 = 60.0;
 const SECONDS_PER_MINUTE: f64 = 60.0;
 
 // msPerSecond = 1000𝔽
-const MS_PER_SECOND: f64 = 1000.0;
+pub(super) const MS_PER_SECOND: f64 = 1000.0;
 
 // msPerMinute = 60000𝔽 = msPerSecond × 𝔽(SecondsPerMinute)
 pub(super) const MS_PER_MINUTE: f64 = MS_PER_SECOND * SECONDS_PER_MINUTE;
@@ -613,15 +614,15 @@ pub(super) fn date_string(tv: f64) -> JsString {
 /// - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-timezoneestring
-pub(super) fn time_zone_string(t: f64, hooks: &dyn HostHooks) -> JsString {
+pub(super) fn time_zone_string(tv: f64, context: &Context) -> JsString {
     // 1. Let systemTimeZoneIdentifier be SystemTimeZoneIdentifier().
     // 2. If IsTimeZoneOffsetString(systemTimeZoneIdentifier) is true, then
     //     a. Let offsetNs be ParseTimeZoneOffsetString(systemTimeZoneIdentifier).
     // 3. Else,
     //     a. Let offsetNs be GetNamedTimeZoneOffsetNanoseconds(systemTimeZoneIdentifier, ℤ(ℝ(tv) × 10**6)).
     // 4. Let offset be 𝔽(truncate(offsetNs / 10**6)).
-    let offset = f64::from(local_timezone_offset_seconds(t, hooks)) * MS_PER_SECOND;
-    //let offset = hooks.local_timezone_offset_seconds((t / MS_PER_SECOND).floor() as i64);
+    let offset_seconds = local_timezone_offset_seconds(tv, context.host_hooks().as_ref());
+    let offset = f64::from(offset_seconds) * MS_PER_SECOND;
 
     // 5. If offset is +0𝔽 or offset > +0𝔽, then
     let (offset_sign, abs_offset) = if offset >= 0.0 {
@@ -648,6 +649,17 @@ pub(super) fn time_zone_string(t: f64, hooks: &dyn HostHooks) -> JsString {
     // string-concatenation of the code unit 0x0020 (SPACE), the code unit 0x0028 (LEFT PARENTHESIS),
     // an implementation-defined timezone name, and the code unit 0x0029 (RIGHT PARENTHESIS).
     // 10. Return the string-concatenation of offsetSign, offsetHour, offsetMin, and tzName.
+    #[cfg(feature = "intl")]
+    if let Some(name) = time_zone_name(tv, offset_seconds, context) {
+        return js_string!(
+            offset_sign,
+            offset_hour,
+            offset_min,
+            js_str!(" ("),
+            &name,
+            js_str!(")")
+        );
+    }
     js_string!(offset_sign, offset_hour, offset_min)
 }
 
@@ -657,14 +669,14 @@ pub(super) fn time_zone_string(t: f64, hooks: &dyn HostHooks) -> JsString {
 /// - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-todatestring
-pub(super) fn to_date_string_t(tv: f64, hooks: &dyn HostHooks) -> JsString {
+pub(super) fn to_date_string_t(tv: f64, context: &Context) -> JsString {
     // 1. If tv is NaN, return "Invalid Date".
     if tv.is_nan() {
         return js_string!("Invalid Date");
     }
 
     // 2. Let t be LocalTime(tv).
-    let t = local_time(tv, hooks);
+    let t = local_time(tv, context.host_hooks().as_ref());
 
     // 3. Return the string-concatenation of
     // DateString(t),
@@ -675,7 +687,7 @@ pub(super) fn to_date_string_t(tv: f64, hooks: &dyn HostHooks) -> JsString {
         &date_string(t),
         js_str!(" "),
         &time_string(t),
-        &time_zone_string(t, hooks)
+        &time_zone_string(tv, context)
     )
 }
 
@@ -744,60 +756,27 @@ pub(super) fn pad_six(t: u32, output: &mut [u8; 6]) -> JsStr<'_> {
 
 /// Parse a date string according to the steps specified in [`Date.parse`][spec].
 ///
-/// We parse three different formats:
-/// - The [`Date Time String Format`][spec-format] specified in the spec: `YYYY-MM-DDTHH:mm:ss.sssZ`
-/// - The `toString` format: `Thu Jan 01 1970 00:00:00 GMT+0000`
-/// - The `toUTCString` format: `Thu, 01 Jan 1970 00:00:00 GMT`
+/// The [`Date Time String Format`][spec-format] of the specification (`YYYY-MM-DDTHH:mm:ss.sssZ`) is
+/// tried first. Everything else, with what `toString` and `toUTCString` write, is for
+/// [`loose::parse`].
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-date.parse
 /// [spec-format]: https://tc39.es/ecma262/#sec-date-time-string-format
 pub(super) fn parse_date(date: &JsString, hooks: &dyn HostHooks) -> Option<i64> {
-    // All characters must be ASCII so we can return early if we find a non-ASCII character.
-    let owned_js_str = date.as_str();
-    let date = match owned_js_str.variant() {
-        JsStrVariant::Latin1(s) => {
-            if !s.is_ascii() {
-                return None;
-            }
-            // SAFETY: Since all characters are ASCII we can safely convert this into str.
-            Cow::Borrowed(unsafe { str::from_utf8_unchecked(s) })
-        }
-        JsStrVariant::Utf16(s) => {
-            let date = String::from_utf16(s).ok()?;
-            if !date.is_ascii() {
-                return None;
-            }
-            Cow::Owned(date)
-        }
+    let text = date.as_str();
+    let bytes = match text.variant() {
+        JsStrVariant::Latin1(s) => Some(Cow::Borrowed(s)),
+        // A character that is not in Latin-1 is not in the format either.
+        JsStrVariant::Utf16(s) => s
+            .iter()
+            .map(|c| u8::try_from(*c).ok())
+            .collect::<Option<Vec<u8>>>()
+            .map(Cow::Owned),
     };
-
-    // Date Time String Format: 'YYYY-MM-DDTHH:mm:ss.sssZ'
-    if let Some(dt) = DateParser::new(&date, hooks).parse() {
-        return Some(dt);
-    }
-
-    // `toString` format: `Thu Jan 01 1970 00:00:00 GMT+0000`
-    if let Ok(t) = OffsetDateTime::parse(
-        &date,
-        &format_description!(
-            "[weekday repr:short] [month repr:short] [day] [year] [hour]:[minute]:[second] GMT[offset_hour sign:mandatory][offset_minute][end]"
-        ),
-    ) {
-        return Some(t.unix_timestamp() * 1000 + i64::from(t.millisecond()));
-    }
-
-    // `toUTCString` format: `Thu, 01 Jan 1970 00:00:00 GMT`
-    if let Ok(t) = PrimitiveDateTime::parse(
-        &date,
-        &format_description!(
-            "[weekday repr:short], [day] [month repr:short] [year] [hour]:[minute]:[second] GMT[end]"
-        ),
-    ) {
-        let t = t.assume_utc();
-        return Some(t.unix_timestamp() * 1000 + i64::from(t.millisecond()));
-    }
-
-    None
+    let time = bytes
+        .and_then(|bytes| DateParser::new(&bytes, hooks).parse())
+        .or_else(|| loose::parse(text, hooks))?;
+    time.is_finite().then_some(time as i64)
 }
 
 /// Parses a date string according to the [`Date Time String Format`][spec].
@@ -838,10 +817,10 @@ pub(in crate::builtins::date) mod fast_atoi {
 }
 
 impl<'a> DateParser<'a> {
-    fn new(s: &'a str, hooks: &'a dyn HostHooks) -> Self {
+    fn new(s: &'a [u8], hooks: &'a dyn HostHooks) -> Self {
         Self {
             hooks,
-            input: s.as_bytes().iter().peekable(),
+            input: s.iter().peekable(),
             year: 0,
             month: 1,
             day: 1,
@@ -905,7 +884,7 @@ impl<'a> DateParser<'a> {
         }
     }
 
-    fn finish(&mut self) -> Option<i64> {
+    fn finish(&mut self) -> Option<f64> {
         if self.input.peek().is_some() {
             return None;
         }
@@ -927,11 +906,10 @@ impl<'a> DateParser<'a> {
 
         let date = date + (self.offset as f64) * MS_PER_MINUTE;
 
-        let t = time_clip(date);
-        if t.is_finite() { Some(t as i64) } else { None }
+        Some(time_clip(date))
     }
 
-    fn finish_local(&mut self) -> Option<i64> {
+    fn finish_local(&mut self) -> Option<f64> {
         if self.input.peek().is_some() {
             return None;
         }
@@ -951,12 +929,13 @@ impl<'a> DateParser<'a> {
             ),
         );
 
-        let t = time_clip(utc_t(date, self.hooks));
-        if t.is_finite() { Some(t as i64) } else { None }
+        Some(time_clip(utc_t(date, self.hooks)))
     }
 
+    /// The time value, `NaN` for a date that is in the format but too far away, or `None` for a text
+    /// that is not in the format.
     #[allow(clippy::as_conversions)]
-    fn parse(&mut self) -> Option<i64> {
+    fn parse(&mut self) -> Option<f64> {
         self.parse_year()?;
         match self.input.peek() {
             Some(b'T') => return self.parse_time(),
@@ -1002,7 +981,7 @@ impl<'a> DateParser<'a> {
     }
 
     #[allow(clippy::as_conversions)]
-    fn parse_time(&mut self) -> Option<i64> {
+    fn parse_time(&mut self) -> Option<f64> {
         self.next_expect(b'T')?;
         self.hour = self.parse_n_ascii_digits::<2>()? as u32;
         if self.hour > 24 {
@@ -1033,13 +1012,25 @@ impl<'a> DateParser<'a> {
                 return self.finish();
             }
         };
-        self.millisecond = self.parse_n_ascii_digits::<3>()? as u32;
+        self.millisecond = self.parse_fraction()?;
         if self.input.peek().is_some() {
             self.parse_timezone()?;
             self.finish()
         } else {
             self.finish_local()
         }
+    }
+
+    /// The fraction of a second. The format has three digits; other engines read one or more, and
+    /// drop those after the third.
+    fn parse_fraction(&mut self) -> Option<u32> {
+        let mut unit = 100;
+        let mut millisecond = u32::from(self.next_ascii_digit()? - b'0') * unit;
+        while let Some(digit) = self.input.next_if(|c| c.is_ascii_digit()) {
+            unit /= 10;
+            millisecond += u32::from(digit - b'0') * unit;
+        }
+        Some(millisecond)
     }
 
     #[allow(clippy::as_conversions)]
@@ -1053,10 +1044,8 @@ impl<'a> DateParser<'a> {
                     return None;
                 }
                 self.offset = if neg { offset_hour } else { -offset_hour } * 60;
-                if self.input.peek().is_none() {
-                    return Some(());
-                }
-                self.next_expect(b':')?;
+                // The format has a `:` here. Other engines read `+0530` too, but not `+05`.
+                self.input.next_if(|c| **c == b':');
                 let offset_minute = self.parse_n_ascii_digits::<2>()? as i64;
                 if offset_minute > 59 {
                     return None;
