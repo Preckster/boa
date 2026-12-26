@@ -38,6 +38,7 @@ use boa_interner::Interner;
 use boa_parser::source::ReadChar;
 use boa_parser::{Parser, Source};
 
+pub use crate::vm::opcode::DynamicImport;
 pub use loader::*;
 pub use namespace::ModuleNamespace;
 use source::SourceTextModule;
@@ -191,6 +192,8 @@ struct ModuleRepr {
     host_defined: HostDefined,
     #[unsafe_ignore_trace]
     path: Option<Rc<Path>>,
+    #[unsafe_ignore_trace]
+    host_data: std::cell::OnceCell<Rc<dyn std::any::Any>>,
 }
 
 /// The kind of a [`Module`].
@@ -294,6 +297,7 @@ impl Module {
                 kind: ModuleKind::SourceText(Box::new(src)),
                 host_defined: HostDefined::default(),
                 path: path.map(Rc::from),
+                host_data: std::cell::OnceCell::new(),
             }),
         })
     }
@@ -323,6 +327,7 @@ impl Module {
                 kind: ModuleKind::Synthetic(Box::new(synth)),
                 host_defined: HostDefined::default(),
                 path: path.map(Rc::from),
+                host_data: std::cell::OnceCell::new(),
             }),
         }
     }
@@ -376,6 +381,18 @@ impl Module {
     #[must_use]
     pub fn host_defined(&self) -> &HostDefined {
         &self.inner.host_defined
+    }
+
+    /// Keeps `data` with the module, for a host that must find it again when the module is the referrer of an
+    /// `import()`. The first data stays. The collector does not look into it.
+    pub fn set_host_data(&self, data: Rc<dyn std::any::Any>) {
+        drop(self.inner.host_data.set(data));
+    }
+
+    /// What [`set_host_data`](Self::set_host_data) kept.
+    #[must_use]
+    pub fn host_data(&self) -> Option<Rc<dyn std::any::Any>> {
+        self.inner.host_data.get().cloned()
     }
 
     /// The `[[RequestedModules]]` of a source text module, in the order of the source, each once.
@@ -480,17 +497,44 @@ impl Module {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-InnerModuleLoading
     fn inner_load(&self, state: &Rc<GraphLoadingState>, context: &mut Context) {
-        // 1. Assert: state.[[IsLoading]] is true.
-        assert!(state.loading.get());
-
-        if let ModuleKind::SourceText(src) = self.kind() {
-            // continues on `inner_load
-            src.inner_load(self, state, context);
-            if !state.loading.get() {
+        // The specification calls itself for each import that is loaded already. A host that
+        // has loaded the graph chooses its depth, so the modules on the way are in a list
+        // (module, next request, number of requests) and not on the stack.
+        let mut stack = Vec::new();
+        let mut next = Some(self.clone());
+        loop {
+            if let Some(module) = next.take() {
+                // 1. Assert: state.[[IsLoading]] is true.
+                assert!(state.loading.get());
+                let count = match module.kind() {
+                    ModuleKind::SourceText(src) => src.visit_for_loading(&module, state),
+                    ModuleKind::Synthetic(_) => 0,
+                };
+                stack.push((module, 0, count));
+            }
+            let Some((module, index, count)) = stack.last_mut() else {
+                return;
+            };
+            if *index < *count {
+                if let ModuleKind::SourceText(src) = module.kind() {
+                    next = src.load_request(module, *index, state, context);
+                }
+                *index += 1;
+            } else {
+                stack.pop();
+                Self::loaded_one(state, context);
+            }
+            // iii. If state.[[IsLoading]] is false, return unused.
+            if next.is_none() && !state.loading.get() {
                 return;
             }
         }
+    }
 
+    /// The end of [`InnerModuleLoading`][spec], after the requests of one module.
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-InnerModuleLoading
+    fn loaded_one(state: &GraphLoadingState, context: &mut Context) {
         // 3. Assert: state.[[PendingModulesCount]] ≥ 1.
         assert!(state.pending_modules.get() >= 1);
 
