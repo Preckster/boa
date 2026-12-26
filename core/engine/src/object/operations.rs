@@ -590,7 +590,8 @@ impl JsObject {
             // 6. If level is sealed, then
             IntegrityLevel::Sealed => {
                 // a. For each element k of keys, do
-                for k in keys {
+                for (step, k) in keys.into_iter().enumerate() {
+                    context.check_interrupt_every(step as u64)?;
                     // i. Perform ? DefinePropertyOrThrow(O, k, PropertyDescriptor { [[Configurable]]: false }).
                     self.define_property_or_throw(
                         k,
@@ -603,7 +604,8 @@ impl JsObject {
             //     a. Assert: level is frozen.
             IntegrityLevel::Frozen => {
                 // b. For each element k of keys, do
-                for k in keys {
+                for (step, k) in keys.into_iter().enumerate() {
+                    context.check_interrupt_every(step as u64)?;
                     // i. Let currentDesc be ? O.[[GetOwnProperty]](k).
                     let current_desc = self.__get_own_property__(
                         &k,
@@ -661,7 +663,8 @@ impl JsObject {
         let keys = self.__own_property_keys__(&mut InternalMethodPropertyContext::new(context))?;
 
         // 7. For each element k of keys, do
-        for k in keys {
+        for (step, k) in keys.into_iter().enumerate() {
+            context.check_interrupt_every(step as u64)?;
             // a. Let currentDesc be ? O.[[GetOwnProperty]](k).
             let current_desc =
                 self.__get_own_property__(&k, &mut InternalMethodPropertyContext::new(context))?;
@@ -780,7 +783,8 @@ impl JsObject {
         let mut properties = Vec::with_capacity(own_keys.len());
 
         // 4. For each element key of ownKeys, do
-        for key in own_keys {
+        for (step, key) in own_keys.into_iter().enumerate() {
+            context.check_interrupt_every(step as u64)?;
             // a. If Type(key) is String, then
             let key_str = match &key {
                 PropertyKey::String(s) => Some(s.clone()),
@@ -962,7 +966,9 @@ impl JsObject {
         // 5. Let keys be ? from.[[OwnPropertyKeys]]().
         // 6. For each element nextKey of keys, do
         let excluded_keys: Vec<PropertyKey> = excluded_keys.into_iter().map(Into::into).collect();
-        for key in from.__own_property_keys__(context)? {
+        let keys = from.__own_property_keys__(context)?;
+        for (step, key) in keys.into_iter().enumerate() {
+            context.check_interrupt_every(step as u64)?;
             // a. Let excluded be false.
             let mut excluded = false;
 
