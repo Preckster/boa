@@ -1,4 +1,5 @@
 //! Objects whose internal methods the host writes (`boa_engine::object::host`).
+#![allow(unused_crate_dependencies)]
 
 use std::cell::Cell;
 
