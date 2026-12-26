@@ -1,6 +1,7 @@
-use crate::{TestAction, run_test_actions};
 use boa_macros::js_str;
 use indoc::indoc;
+
+use crate::{TestAction, run_test_actions};
 
 #[test]
 fn class_field_initializer_name_static() {
@@ -70,6 +71,41 @@ fn class_can_access_super_from_static_initializer() {
         TestAction::assert_eq("a.field", js_str!("super field")),
         TestAction::assert_eq("b.field", js_str!("super field")),
         TestAction::assert_eq("c.field", js_str!("super field")),
+    ]);
+}
+
+#[test]
+fn class_instance_field_initializer_reads_super_from_the_parent_prototype() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            class A {
+                m() { return "method of " + this.constructor.name; }
+                get g() { return "getter"; }
+                static m() { return "static"; }
+            }
+
+            class B extends A {
+                plain = super.m();
+                arrow = (() => super.m())();
+                bound = (() => super.m.bind(this))();
+                later = () => super.m();
+                getter = super.g;
+                evaluated = eval("super.m()");
+                #private = super.m();
+                get private() { return this.#private; }
+                static stat = (() => super.m())();
+            }
+
+            let b = new B();
+        "#}),
+        TestAction::assert_eq("b.plain", js_str!("method of B")),
+        TestAction::assert_eq("b.arrow", js_str!("method of B")),
+        TestAction::assert_eq("b.bound()", js_str!("method of B")),
+        TestAction::assert_eq("b.later()", js_str!("method of B")),
+        TestAction::assert_eq("b.getter", js_str!("getter")),
+        TestAction::assert_eq("b.evaluated", js_str!("method of B")),
+        TestAction::assert_eq("b.private", js_str!("method of B")),
+        TestAction::assert_eq("B.stat", js_str!("static")),
     ]);
 }
 
