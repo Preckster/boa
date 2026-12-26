@@ -115,7 +115,9 @@ fn a_realm_is_collected_after_another_let_go_of_its_object() {
 fn a_prototype_keeps_its_shape_while_objects_use_it() {
     let context = &mut Context::default();
     context
-        .eval(Source::from_bytes("var proto = {}; var a = Object.create(proto);"))
+        .eval(Source::from_bytes(
+            "var proto = {}; var a = Object.create(proto);",
+        ))
         .unwrap();
     collect(context);
     context
