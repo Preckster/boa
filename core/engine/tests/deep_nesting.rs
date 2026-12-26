@@ -3,20 +3,17 @@
 //! Every test runs on a thread of 2 `MiB`: an overflow ends the whole test process.
 #![allow(unused_crate_dependencies)]
 
-use std::{cell::RefCell, rc::Rc};
+use std::cell::RefCell;
+use std::rc::Rc;
 
+use boa_engine::ast::scope::Scope;
+use boa_engine::ast::stack;
+use boa_engine::ast::visitor::{VisitWith, Visitor};
+use boa_engine::builtins::promise::PromiseState;
+use boa_engine::interner::Interner;
+use boa_engine::module::MapModuleLoader;
 use boa_engine::{
-    Context, JsResult, JsValue, Module, NativeFunction, Script, Source,
-    ast::{
-        scope::Scope,
-        stack,
-        visitor::{VisitWith, Visitor},
-    },
-    builtins::promise::PromiseState,
-    gc as boa_gc,
-    interner::Interner,
-    js_string,
-    module::MapModuleLoader,
+    Context, JsResult, JsValue, Module, NativeFunction, Script, Source, gc as boa_gc, js_string,
 };
 
 const DEEP: usize = 100_000;
@@ -266,10 +263,10 @@ fn compile_deep_scripts() {
         "var b; if (0) (".to_string() + &"{a:".repeat(half) + "b" + &"}".repeat(half) + " = 0)",
         "function f(){".repeat(half) + &"}".repeat(half),
         // Not run: each static block is a call, and calls have a limit of their own.
-        "if (0) { ".to_string()
-            + &"class A { static { ".repeat(quarter)
-            + &"} }".repeat(quarter)
-            + " }",
+        "if (0) { ".to_string() +
+            &"class A { static { ".repeat(quarter) +
+            &"} }".repeat(quarter) +
+            " }",
     ] {
         let mut context = Context::default();
         if let Err(error) = eval(&mut context, &source) {
@@ -298,6 +295,23 @@ fn deep_trees_are_dropped_deep_in_a_recursion() {
                 panic!("{call}: {error}");
             }
         }
+    });
+}
+
+/// A page reads a property of an object whose prototype is a proxy of that object, to see which
+/// error comes, and does so again and again. The read never ends by itself, so what each one costs
+/// is the number of levels that the limit allows: the getter of the handler counts them.
+#[test]
+fn a_prototype_cycle_through_a_proxy_ends_soon() {
+    on_a_small_thread(|| {
+        let mut context = Context::default();
+        let read = "var levels = 0;
+            var o = {};
+            Object.setPrototypeOf(o, new Proxy(o, { get get() { levels++; } }));
+            var name; try { o.missing } catch (e) { name = e.name }
+            name + ' ' + (levels > 1000) + ' ' + (levels <= 10000)";
+        let value = eval(&mut context, read).expect("the script catches the error");
+        assert_eq!(value.display().to_string(), "\"RangeError true true\"");
     });
 }
 
