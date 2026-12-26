@@ -38,7 +38,7 @@ impl BindingList {
     /// Creates a list of variables that are not initialized, in the memory of an old one. That may be new.
     #[inline]
     pub(crate) fn new(mut memory: Vec<Option<JsValue>>, count: u32) -> Self {
-        debug_assert!(memory.is_empty());
+        debug_assert_eq!(memory.len(), 0);
         let before = memory.capacity();
         memory.clear();
         // Not `resize`, which clones a value that it cannot know to be `None`.

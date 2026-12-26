@@ -39,7 +39,7 @@ fn links_and_evaluates_a_cycle_without_load() {
         .map(|request| request.specifier().to_std_string_escaped())
         .collect();
     assert_eq!(specifiers, ["b", "c"]);
-    assert!(c.requested_modules().is_empty());
+    assert_eq!(c.requested_modules().len(), 0);
 
     connect(&a, &[("b", &b), ("c", &c)]);
     connect(&b, &[("a", &a)]);
