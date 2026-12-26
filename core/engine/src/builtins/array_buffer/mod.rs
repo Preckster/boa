@@ -889,7 +889,7 @@ impl ArrayBuffer {
                     .into());
             }
         };
-        // Without a maximum length, the vec is new or grown here; with one, it only truncates.
+        // This truncates the vec, or grows it with zeros into the room that was reserved above.
         bytes.resize(new_len as usize, 0);
         if new_max_len.is_none() {
             boa_gc::external_memory::allocated(new_len as usize);

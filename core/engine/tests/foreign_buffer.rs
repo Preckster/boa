@@ -167,6 +167,36 @@ fn a_key_keeps_the_buffer_attached() {
     assert_eq!(released.get(), 1);
 }
 
+/// `transfer` detaches, so script cannot do it to a buffer with a key.
+#[test]
+fn a_key_keeps_script_from_a_transfer() {
+    collect_always();
+    let context = &mut Context::default();
+    let key = JsValue::from(js_string!("the host's"));
+    let (buffer, _, released) = host_buffer(0, 16, key.clone(), context);
+    let buffer = buffer.expect("a buffer");
+    expose(&buffer, context);
+    for script in [
+        "buffer.transfer()",
+        "buffer.transfer(2)",
+        "buffer.transferToFixedLength()",
+    ] {
+        let thrown = format!("try {{ {script} }} catch (e) {{ e.constructor.name }}");
+        assert_eq!(eval(&thrown, context), "TypeError", "{script}");
+        assert_eq!(released.get(), 0, "{script}");
+        assert_eq!(
+            eval(
+                "[buffer.detached, new Uint8Array(buffer).join()].join()",
+                context
+            ),
+            "false,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15",
+            "{script}"
+        );
+    }
+    buffer.discard(&key).expect("the key");
+    assert_eq!(released.get(), 1);
+}
+
 #[test]
 fn a_collected_buffer_gives_the_bytes_back() {
     collect_always();

@@ -110,8 +110,9 @@ impl Deref for ForeignBlock {
 
 impl DerefMut for ForeignBlock {
     fn deref_mut(&mut self) -> &mut [u8] {
-        // SAFETY: as for `deref`; the caller of `new` also promised that nothing else touches the bytes
-        // while the engine does, and `&mut self` makes this the only slice of the engine.
+        // SAFETY: as for `deref`; the caller of `new` also promised that nothing else reads or writes
+        // the bytes while a borrow of the buffer is held or a built-in works on them, and `&mut self`
+        // makes this the only slice of the engine.
         unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.len) }
     }
 }
