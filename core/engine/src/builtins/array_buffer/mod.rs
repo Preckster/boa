@@ -246,6 +246,12 @@ impl ArrayBuffer {
         self.data.as_mut().and_then(Block::vec_mut)
     }
 
+    /// The `[[ArrayBufferMaxByteLength]]` internal slot: `Some` for a resizable buffer.
+    #[must_use]
+    pub fn max_byte_length(&self) -> Option<u64> {
+        self.max_byte_len
+    }
+
     /// Sets the maximum byte length of the buffer, returning the previous value if present.
     pub(crate) fn set_max_byte_length(&mut self, max_byte_len: u64) -> Option<u64> {
         self.max_byte_len.replace(max_byte_len)

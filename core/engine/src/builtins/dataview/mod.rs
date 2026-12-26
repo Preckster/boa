@@ -43,6 +43,18 @@ pub struct DataView {
 }
 
 impl DataView {
+    /// The `[[ByteOffset]]` internal slot.
+    #[must_use]
+    pub fn byte_offset(&self) -> u64 {
+        self.byte_offset
+    }
+
+    /// Whether `[[ByteLength]]` is auto: the view follows the length of its resizable buffer.
+    #[must_use]
+    pub fn is_auto_length(&self) -> bool {
+        self.byte_length.is_none()
+    }
+
     /// Abstract operation [`GetViewByteLength ( viewRecord )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-getviewbytelength
