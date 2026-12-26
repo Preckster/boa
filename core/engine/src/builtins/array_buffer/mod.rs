@@ -880,6 +880,7 @@ impl ArrayBuffer {
 
         // Growing may ask for more memory than there is: that is a `RangeError`, and `resize` alone
         // would end the process.
+        let moved = bytes.owned_len();
         let mut bytes = match bytes.try_into_vec(new_len as usize) {
             Ok(bytes) => bytes,
             Err(bytes) => {
@@ -892,7 +893,8 @@ impl ArrayBuffer {
         // This truncates the vec, or grows it with zeros into the room that was reserved above.
         bytes.resize(new_len as usize, 0);
         if new_max_len.is_none() {
-            boa_gc::external_memory::allocated(new_len as usize);
+            // Only what is new: the bytes that move were reported when they were allocated.
+            boa_gc::external_memory::allocated((new_len as usize).saturating_sub(moved));
 
             // Realloc the vec to fit onto the new exact length.
             bytes.shrink_to_fit();
