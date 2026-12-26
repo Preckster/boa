@@ -165,10 +165,40 @@ pub trait HostExotic: Trace + Sized + 'static {
     }
 }
 
-/// The data of an object with the internal methods of `T`. Make it with [`JsObject::from_proto_and_data`], and
-/// reach `T` with `object.downcast_ref::<Exotic<T>>()`.
+/// The data of an object with the internal methods of `T`. Make the object with [`Exotic::object`], and reach
+/// `T` with `object.downcast_ref::<Exotic<T>>()` and [`Exotic::host`].
+///
+/// Only this module can build one, so that such an object always has a shape of its own. The inline caches find
+/// what they keep by the shape, before any internal method runs: with a shape that it shared with an ordinary
+/// object, a read or write that the ordinary one had made would be answered without the host.
+///
+/// ```compile_fail,E0423
+/// use boa_engine::object::host::{Exotic, HostExotic};
+/// use boa_gc::{Finalize, Trace};
+///
+/// #[derive(Trace, Finalize)]
+/// struct Host;
+/// impl HostExotic for Host {}
+///
+/// let data = Exotic(Host);
+/// ```
 #[derive(Debug, Trace, Finalize)]
-pub struct Exotic<T: HostExotic>(pub T);
+pub struct Exotic<T: HostExotic>(T);
+
+impl<T: HostExotic> Exotic<T> {
+    /// A new object with the internal methods of `T` and the stored prototype `prototype`.
+    #[must_use]
+    pub fn object(prototype: JsPrototype, host: T) -> JsObject {
+        // Not one of the constructors that give a shared shape: see above.
+        JsObject::from_proto_and_data(prototype, Self(host)).upcast()
+    }
+
+    /// The host's data.
+    #[must_use]
+    pub const fn host(&self) -> &T {
+        &self.0
+    }
+}
 
 impl<T: HostExotic> JsData for Exotic<T> {
     fn internal_methods(&self) -> &'static InternalObjectMethods {

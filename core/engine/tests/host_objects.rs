@@ -25,8 +25,8 @@ impl HostExotic for Counted {
     ) -> JsResult<JsValue> {
         if *key == PropertyKey::from(js_string!("x")) || matches!(key, PropertyKey::Index(_)) {
             let data = object.downcast_ref::<Exotic<Self>>().expect("its data");
-            data.0.gets.set(data.0.gets.get() + 1);
-            return Ok(data.0.gets.get().into());
+            data.host().gets.set(data.host().gets.get() + 1);
+            return Ok(data.host().gets.get().into());
         }
         // What is stored answers the rest.
         let stored = host::get_own_property(object, key, context)?;
@@ -48,7 +48,7 @@ impl HostExotic for Counted {
     ) -> JsResult<bool> {
         {
             let data = object.downcast_ref::<Exotic<Self>>().expect("its data");
-            data.0.sets.set(data.0.sets.get() + 1);
+            data.host().sets.set(data.host().sets.get() + 1);
         }
         let descriptor = PropertyDescriptor::builder()
             .value(value)
@@ -149,7 +149,7 @@ fn register<T: HostExotic>(
     prototype: Option<JsObject>,
     data: T,
 ) -> JsObject {
-    let object = JsObject::from_proto_and_data(prototype, Exotic(data));
+    let object = Exotic::object(prototype, data);
     context
         .register_global_property(js_string!(name), object.clone(), Attribute::all())
         .expect("the name is free");
@@ -201,7 +201,51 @@ fn no_answer_is_kept() {
         .as_object()
         .expect("an object");
     let data = host.downcast_ref::<Exotic<Counted>>().expect("its data");
-    assert_eq!(data.0.sets.get(), 4);
+    assert_eq!(data.host().sets.get(), 4);
+}
+
+/// A read site that an ordinary object has warmed does not answer for a host's object with the same prototype.
+#[test]
+fn a_warm_read_site_asks_the_host() {
+    let context = &mut Context::default();
+    run(
+        context,
+        "var P = { x: 'P' };
+         var read = o => o.x;
+         [1, 2, 3, 4].every(() => read(Object.create(P)) === 'P')",
+    );
+    let prototype = context
+        .global_object()
+        .get(js_string!("P"), context)
+        .expect("declared")
+        .as_object();
+    register(context, "host", prototype, Counted::default());
+    run(context, "[1, 2, 3, 4].every(n => read(host) === n)");
+}
+
+/// Nor does a write site.
+#[test]
+fn a_warm_write_site_asks_the_host() {
+    let context = &mut Context::default();
+    run(
+        context,
+        "var P = { x: 'P' };
+         var write = (o, v) => { o.x = v; };
+         for (let i = 0; i < 4; i++) write(Object.create(P), i);
+         P.x === 'P'",
+    );
+    let prototype = context
+        .global_object()
+        .get(js_string!("P"), context)
+        .expect("declared")
+        .as_object();
+    let host = register(context, "host", prototype, Counted::default());
+    run(
+        context,
+        "for (let i = 0; i < 4; i++) write(host, i); P.x === 'P'",
+    );
+    let data = host.downcast_ref::<Exotic<Counted>>().expect("its data");
+    assert_eq!(data.host().sets.get(), 4);
 }
 
 #[test]
