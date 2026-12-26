@@ -59,11 +59,12 @@ fn ends_the_process(test: &str, collect: fn()) {
         let caught = std::panic::catch_unwind(collect);
         // Reached only if the panic got out of the collection, or there was none.
         // Not `println!`, whose text the test harness would keep to itself.
-        let _ = writeln!(
+        writeln!(
             std::io::stdout(),
             "the process went on: {}",
             caught.is_err()
-        );
+        )
+        .expect("writes to stdout");
         std::process::exit(0);
     }
 
