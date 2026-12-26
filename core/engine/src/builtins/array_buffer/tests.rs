@@ -331,5 +331,12 @@ fn transfer_to_a_length_no_buffer_may_have_leaves_the_buffer() {
             "cannot allocate a buffer that exceeds the maximum buffer size",
         ),
         TestAction::assert("!a.detached && a.byteLength === 4"),
+        // A detached buffer is refused as one, whatever the length.
+        TestAction::run("a.transfer();"),
+        TestAction::assert_native_error(
+            "a.transfer(2 ** 52)",
+            JsNativeErrorKind::Type,
+            "cannot transfer a detached buffer",
+        ),
     ]);
 }

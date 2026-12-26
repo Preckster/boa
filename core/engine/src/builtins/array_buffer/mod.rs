@@ -783,14 +783,6 @@ impl ArrayBuffer {
             new_length.to_index(context)?
         };
 
-        // `AllocateArrayBuffer` throws for a length that no buffer may have. The check comes before the
-        // bytes are taken, so that the buffer is left as it was.
-        if new_len > context.host_hooks().max_buffer_size(context) {
-            return Err(JsNativeError::range()
-                .with_message("cannot allocate a buffer that exceeds the maximum buffer size")
-                .into());
-        }
-
         // 5. If IsDetachedBuffer(arrayBuffer) is true, throw a TypeError exception.
         let Some(mut bytes) = buf.borrow_mut().data_mut().data.take() else {
             return Err(JsNativeError::typ()
@@ -814,6 +806,15 @@ impl ArrayBuffer {
             buf.borrow_mut().data_mut().data = Some(bytes);
             return Err(JsNativeError::typ()
                 .with_message("cannot transfer a buffer with a detach key")
+                .into());
+        }
+
+        // `AllocateArrayBuffer` throws for a length that no buffer may have. The bytes go back, so that the
+        // buffer is left as it was.
+        if new_len > context.host_hooks().max_buffer_size(context) {
+            buf.borrow_mut().data_mut().data = Some(bytes);
+            return Err(JsNativeError::range()
+                .with_message("cannot allocate a buffer that exceeds the maximum buffer size")
                 .into());
         }
 
