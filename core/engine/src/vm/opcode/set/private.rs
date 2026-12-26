@@ -1,9 +1,17 @@
-use crate::{
-    Context, JsExpect, JsResult, js_str, js_string,
-    object::PrivateElement,
-    property::PropertyDescriptor,
-    vm::opcode::{IndexOperand, Operation, RegisterOperand},
-};
+use crate::builtins::function::OrdinaryFunction;
+use crate::object::{JsObject, PrivateElement};
+use crate::property::PropertyDescriptor;
+use crate::vm::opcode::{IndexOperand, Operation, RegisterOperand};
+use crate::{Context, JsExpect, JsResult, js_str, js_string};
+
+/// The `[[HomeObject]]` of a static private method, getter or setter is the class itself, so that
+/// `super` in it reads from the parent class whatever `this` is.
+fn set_static_home_object(class: &JsObject, function: &JsObject) {
+    function
+        .downcast_mut::<OrdinaryFunction>()
+        .expect("class element must be function object")
+        .set_home_object(class.clone());
+}
 
 /// `SetPrivateField` implements the Opcode Operation for `Opcode::SetPrivateField`
 ///
@@ -118,6 +126,8 @@ impl SetPrivateMethod {
             .__define_own_property__(&js_string!("name").into(), desc, &mut context.into())
             .expect("failed to set name property on private method");
 
+        set_static_home_object(&object, &value);
+
         object.borrow_mut().append_private_element(
             object.private_name(name),
             PrivateElement::Method(value.clone()),
@@ -156,6 +166,8 @@ impl SetPrivateSetter {
         let object = object
             .as_object()
             .expect("class prototype must be an object");
+
+        set_static_home_object(&object, &value);
 
         object.borrow_mut().append_private_element(
             object.private_name(name),
@@ -198,6 +210,8 @@ impl SetPrivateGetter {
         let object = object
             .as_object()
             .expect("class prototype must be an object");
+
+        set_static_home_object(&object, &value);
 
         object.borrow_mut().append_private_element(
             object.private_name(name),

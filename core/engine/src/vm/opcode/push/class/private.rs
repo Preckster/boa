@@ -1,11 +1,10 @@
-use crate::{
-    Context, JsExpect, JsResult,
-    builtins::function::OrdinaryFunction,
-    js_str, js_string,
-    object::{PrivateElement, internal_methods::InternalMethodPropertyContext},
-    property::PropertyDescriptor,
-    vm::opcode::{IndexOperand, Operation, RegisterOperand},
-};
+use super::field::set_instance_home_object;
+use crate::builtins::function::OrdinaryFunction;
+use crate::object::PrivateElement;
+use crate::object::internal_methods::InternalMethodPropertyContext;
+use crate::property::PropertyDescriptor;
+use crate::vm::opcode::{IndexOperand, Operation, RegisterOperand};
+use crate::{Context, JsExpect, JsResult, js_str, js_string};
 
 /// `PushClassPrivateMethod` implements the Opcode Operation for `Opcode::PushClassPrivateMethod`
 ///
@@ -104,6 +103,8 @@ impl PushClassPrivateGetter {
             .as_object()
             .js_expect("class must be function object")?;
 
+        set_instance_home_object(&object, &value)?;
+
         object
             .downcast_mut::<OrdinaryFunction>()
             .js_expect("class must be function object")?
@@ -149,6 +150,8 @@ impl PushClassPrivateSetter {
         let object = object
             .as_object()
             .js_expect("class must be function object")?;
+
+        set_instance_home_object(&object, &value)?;
 
         object
             .downcast_mut::<OrdinaryFunction>()
