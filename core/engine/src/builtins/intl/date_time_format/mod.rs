@@ -1184,7 +1184,14 @@ fn format_timestamp_to_buffer(
     let tz = x + f64::from(time_zone_offset_seconds * 1_000);
     let fields = ToLocalTime::from_local_epoch_milliseconds(tz)?;
     let dt = fields.to_formattable_datetime()?;
-    let tz_info = time_zone.to_time_zone_info();
+    // With the offset of this moment: ICU4X picks the standard or the summer name by it, and writes
+    // `GMT+?` without it.
+    let tz_info = match time_zone {
+        FormatTimeZone::Identifier((tz, _, _)) => {
+            tz.with_offset(UtcOffset::try_from_seconds(time_zone_offset_seconds).ok())
+        }
+        FormatTimeZone::UtcOffset(_) => time_zone.to_time_zone_info(),
+    };
     let tz_info_at_time = tz_info.at_date_time_iso(dt);
     let zdt = ZonedDateTime {
         date: dt.date,
