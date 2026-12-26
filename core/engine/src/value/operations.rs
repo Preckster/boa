@@ -123,7 +123,8 @@ impl JsValue {
             // Fast path:
             (JsVariant::Integer32(x), JsVariant::Integer32(y)) => x
                 .checked_div(y)
-                .filter(|div| y * div == x)
+                // `0 / -N` is `-0.0`.
+                .filter(|div| y * div == x && (x != 0 || y > 0))
                 .map_or_else(|| Self::new(f64::from(x) / f64::from(y)), Self::new),
             (JsVariant::Float64(x), JsVariant::Float64(y)) => Self::new(x / y),
             (JsVariant::Integer32(x), JsVariant::Float64(y)) => Self::new(f64::from(x) / y),
@@ -166,7 +167,8 @@ impl JsValue {
                 if y == 0 {
                     Self::nan()
                 } else {
-                    match x % y {
+                    // The smallest integer `% -1` overflows; the remainder is 0 there too.
+                    match x.wrapping_rem(y) {
                         rem if rem == 0 && x < 0 => Self::new(-0.0),
                         rem => Self::new(rem),
                     }
@@ -220,7 +222,8 @@ impl JsValue {
             (JsVariant::Integer32(x), JsVariant::Integer32(y)) => u32::try_from(y)
                 .ok()
                 .and_then(|y| x.checked_pow(y))
-                .map_or_else(|| Self::new(f64::from(x).powi(y)), Self::new),
+                // `powi` multiplies step by step, and the last digits differ from those of `powf`.
+                .map_or_else(|| Self::new(f64::from(x).powf(f64::from(y))), Self::new),
             (JsVariant::Float64(x), JsVariant::Float64(y)) => {
                 if x.abs() == 1.0 && y.is_infinite() {
                     Self::nan()
@@ -235,7 +238,7 @@ impl JsValue {
                     Self::new(f64::from(x).powf(y))
                 }
             }
-            (JsVariant::Float64(x), JsVariant::Integer32(y)) => Self::new(x.powi(y)),
+            (JsVariant::Float64(x), JsVariant::Integer32(y)) => Self::new(x.powf(f64::from(y))),
             (JsVariant::BigInt(a), JsVariant::BigInt(b)) => {
                 Self::new(JsBigInt::pow_in(&a, &b, context)?)
             }
@@ -515,7 +518,9 @@ impl JsValue {
             JsVariant::Integer32(0) | JsVariant::Boolean(false) | JsVariant::Null => {
                 Self::new(-0.0)
             }
-            JsVariant::Integer32(num) => Self::new(-num),
+            JsVariant::Integer32(num) => num
+                .checked_neg()
+                .map_or_else(|| Self::new(-f64::from(num)), Self::new),
             JsVariant::Boolean(true) => Self::new(-1),
             JsVariant::BigInt(x) => Self::new(JsBigInt::neg(&x)),
         })
@@ -758,7 +763,8 @@ impl JsValue {
         if let (Some(x), Some(y)) = (self.0.as_integer32(), other.0.as_integer32()) {
             return Some(
                 x.checked_div(y)
-                    .filter(|div| y * div == x)
+                    // `0 / -N` is `-0.0`.
+                    .filter(|div| y * div == x && (x != 0 || y > 0))
                     .map_or_else(|| Self::new(f64::from(x) / f64::from(y)), Self::new),
             );
         }
@@ -774,7 +780,8 @@ impl JsValue {
             if y == 0 {
                 return Some(Self::nan());
             }
-            return Some(match x % y {
+            // The smallest integer `% -1` overflows; the remainder is 0 there too.
+            return Some(match x.wrapping_rem(y) {
                 rem if rem == 0 && x < 0 => Self::new(-0.0),
                 rem => Self::new(rem),
             });
@@ -793,7 +800,8 @@ impl JsValue {
                 u32::try_from(y)
                     .ok()
                     .and_then(|y| x.checked_pow(y))
-                    .map_or_else(|| Self::new(f64::from(x).powi(y)), Self::new),
+                    // `powi` multiplies step by step, and the last digits differ from those of `powf`.
+                    .map_or_else(|| Self::new(f64::from(x).powf(f64::from(y))), Self::new),
             );
         }
         let x = self.as_number_cheap()?;
