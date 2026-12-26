@@ -392,3 +392,23 @@ fn a_link_error_names_the_module_that_was_asked() {
         );
     }
 }
+
+#[test]
+fn a_link_error_of_a_module_with_a_path_tells_the_place_of_the_import() {
+    let context = &mut Context::default();
+    let leaf = parse(context, "export const a = 1;");
+    let source = Source::from_bytes("\n\nimport { a, x as y } from './leaf.js';")
+        .with_path(std::path::Path::new("/dir/root.js"));
+    let root = Module::parse(source, None, context).expect("the module parses");
+    connect(&root, &[("./leaf.js", &leaf)]);
+    // The error is the one of a module that the root imports: the place is that module's.
+    let top = parse(context, "import './root.js';");
+    connect(&top, &[("./root.js", &root)]);
+
+    let error = top.link(context).expect_err("the link fails");
+    assert_eq!(
+        error.to_string(),
+        "SyntaxError: could not find export `x` in module `./leaf.js` \
+         at line 3, col 18 of `/dir/root.js` (native)"
+    );
+}
