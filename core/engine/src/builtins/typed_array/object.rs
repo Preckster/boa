@@ -2,19 +2,23 @@
 
 use std::sync::atomic::Ordering;
 
+use crate::{
+    Context, JsExpect, JsNativeError, JsResult, JsString, JsValue,
+    builtins::array_buffer::{BufferObject, BufferRef},
+    object::{
+        JsData, JsObject,
+        internal_methods::{
+            InternalMethodPropertyContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
+            ordinary_define_own_property, ordinary_delete, ordinary_get, ordinary_get_own_property,
+            ordinary_has_property, ordinary_prevent_extensions, ordinary_set, ordinary_try_get,
+        },
+    },
+    property::{PropertyDescriptor, PropertyKey},
+};
 use boa_gc::{Finalize, Trace};
 use boa_macros::js_str;
 
 use super::{TypedArrayKind, is_valid_integer_index};
-use crate::builtins::array_buffer::{BufferObject, BufferRef};
-use crate::object::internal_methods::{
-    InternalMethodPropertyContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
-    ordinary_define_own_property, ordinary_delete, ordinary_get, ordinary_get_own_property,
-    ordinary_has_property, ordinary_prevent_extensions, ordinary_set, ordinary_try_get,
-};
-use crate::object::{JsData, JsObject};
-use crate::property::{PropertyDescriptor, PropertyKey};
-use crate::{Context, JsExpect, JsNativeError, JsResult, JsString, JsValue};
 
 /// A `TypedArray` object is an exotic object that performs special handling of integer
 /// index property keys.
@@ -364,7 +368,7 @@ pub(crate) fn typed_array_exotic_get_own_property(
         PropertyKey::String(key) => {
             // 1.a. Let numericIndex be CanonicalNumericIndexString(P).
             canonical_numeric_index_string(key)
-        },
+        }
         PropertyKey::Index(index) => Some(index.get().into()),
         PropertyKey::Symbol(_) => None,
     };
@@ -406,7 +410,7 @@ pub(crate) fn typed_array_exotic_has_property(
         PropertyKey::String(key) => {
             // 1.a. Let numericIndex be CanonicalNumericIndexString(P).
             canonical_numeric_index_string(key)
-        },
+        }
         PropertyKey::Index(index) => Some(index.get().into()),
         PropertyKey::Symbol(_) => None,
     };
@@ -437,7 +441,7 @@ pub(crate) fn typed_array_exotic_define_own_property(
         PropertyKey::String(key) => {
             // 1.a. Let numericIndex be CanonicalNumericIndexString(P).
             canonical_numeric_index_string(key)
-        },
+        }
         PropertyKey::Index(index) => Some(index.get().into()),
         PropertyKey::Symbol(_) => None,
     };
@@ -503,7 +507,7 @@ pub(crate) fn typed_array_exotic_try_get(
         PropertyKey::String(key) => {
             // 1.a. Let numericIndex be CanonicalNumericIndexString(P).
             canonical_numeric_index_string(key)
-        },
+        }
         PropertyKey::Index(index) => Some(index.get().into()),
         PropertyKey::Symbol(_) => None,
     };
@@ -535,7 +539,7 @@ pub(crate) fn typed_array_exotic_get(
         PropertyKey::String(key) => {
             // 1.a. Let numericIndex be CanonicalNumericIndexString(P).
             canonical_numeric_index_string(key)
-        },
+        }
         PropertyKey::Index(index) => Some(index.get().into()),
         PropertyKey::Symbol(_) => None,
     };
@@ -568,7 +572,7 @@ pub(crate) fn typed_array_exotic_set(
         PropertyKey::String(key) => {
             // 1.a. Let numericIndex be CanonicalNumericIndexString(P).
             canonical_numeric_index_string(key)
-        },
+        }
         PropertyKey::Index(index) => Some(index.get().into()),
         PropertyKey::Symbol(_) => None,
     };
@@ -610,7 +614,7 @@ pub(crate) fn typed_array_exotic_delete(
         PropertyKey::String(key) => {
             // 1.a. Let numericIndex be CanonicalNumericIndexString(P).
             canonical_numeric_index_string(key)
-        },
+        }
         PropertyKey::Index(index) => Some(index.get().into()),
         PropertyKey::Symbol(_) => None,
     };
@@ -656,7 +660,7 @@ pub(crate) fn typed_array_exotic_own_property_keys(
             // b. For each integer i such that 0 ≤ i < length, in ascending order, do
             //    i. Append ! ToString(𝔽(i)) to keys.
             (0..length).map(PropertyKey::from).collect()
-        },
+        }
         _ => Vec::new(),
     };
     drop(inner);

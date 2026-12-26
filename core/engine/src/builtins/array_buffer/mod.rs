@@ -17,25 +17,30 @@ pub(crate) mod utils;
 mod tests;
 
 use std::ops::{Deref, DerefMut};
-use std::sync::atomic::Ordering;
 
 use aligned_vec::{ABox, AVec, ConstAlign};
-use boa_gc::{Finalize, GcRef, GcRefMut, Trace};
 pub use shared::SharedArrayBuffer;
+use std::sync::atomic::Ordering;
+
+use crate::{
+    Context, JsArgs, JsData, JsResult, JsString, JsValue,
+    builtins::BuiltInObject,
+    context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
+    error::JsNativeError,
+    js_string,
+    object::{JsObject, internal_methods::get_prototype_from_constructor},
+    property::Attribute,
+    realm::Realm,
+    string::StaticJsStrings,
+    symbol::JsSymbol,
+};
+use boa_gc::{Finalize, GcRef, GcRefMut, Trace};
 
 use self::utils::{SliceRef, SliceRefMut};
-use super::typed_array::TypedArray;
-use super::{Array, BuiltInBuilder, BuiltInConstructor, DataView, IntrinsicObject};
-use crate::builtins::BuiltInObject;
-use crate::context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors};
-use crate::error::JsNativeError;
-use crate::object::JsObject;
-use crate::object::internal_methods::get_prototype_from_constructor;
-use crate::property::Attribute;
-use crate::realm::Realm;
-use crate::string::StaticJsStrings;
-use crate::symbol::JsSymbol;
-use crate::{Context, JsArgs, JsData, JsResult, JsString, JsValue, js_string};
+
+use super::{
+    Array, BuiltInBuilder, BuiltInConstructor, DataView, IntrinsicObject, typed_array::TypedArray,
+};
 
 /// `Vec`, but aligned to a 64-bit memory address.
 pub type AlignedVec<T> = AVec<T, ConstAlign<64>>;
@@ -96,7 +101,7 @@ where
             Self::Buffer(buf) => buf.deref_mut().bytes_mut().map(SliceRefMut::Slice),
             Self::SharedBuffer(buf) => {
                 Some(SliceRefMut::AtomicSlice(buf.deref_mut().bytes(ordering)))
-            },
+            }
         }
     }
 
@@ -151,7 +156,7 @@ impl BufferObject {
             Self::Buffer(buf) => BufferRef::Buffer(GcRef::map(buf.borrow(), |o| o.data())),
             Self::SharedBuffer(buf) => {
                 BufferRef::SharedBuffer(GcRef::map(buf.borrow(), |o| o.data()))
-            },
+            }
         }
     }
 
@@ -164,10 +169,10 @@ impl BufferObject {
         match self {
             Self::Buffer(buf) => {
                 BufferRefMut::Buffer(GcRefMut::map(buf.borrow_mut(), |o| o.data_mut()))
-            },
+            }
             Self::SharedBuffer(buf) => {
                 BufferRefMut::SharedBuffer(GcRefMut::map(buf.borrow_mut(), |o| o.data_mut()))
-            },
+            }
         }
     }
 
@@ -186,7 +191,7 @@ impl BufferObject {
                 let rhs = rhs.borrow();
 
                 std::ptr::eq(lhs.data().as_ptr(), rhs.data().as_ptr())
-            },
+            }
             _ => false,
         }
     }
@@ -878,8 +883,8 @@ impl ArrayBuffer {
         // 3. If allocatingResizableBuffer is true, then
         //     a. If byteLength > maxByteLength, throw a RangeError exception.
         //     b. Append [[ArrayBufferMaxByteLength]] to slots.
-        if let Some(max_byte_len) = max_byte_len &&
-            byte_len > max_byte_len
+        if let Some(max_byte_len) = max_byte_len
+            && byte_len > max_byte_len
         {
             return Err(JsNativeError::range()
                 .with_message("`length` cannot be bigger than `maxByteLength`")
@@ -972,10 +977,10 @@ pub(crate) fn create_byte_data_block(
         let message = match e {
             aligned_vec::TryReserveError::CapacityOverflow => {
                 format!("capacity overflow for size {size} while allocating data block")
-            },
+            }
             aligned_vec::TryReserveError::AllocError { layout } => {
                 format!("invalid layout {layout:?} while allocating data block")
-            },
+            }
         };
         JsNativeError::range().with_message(message)
     })?;

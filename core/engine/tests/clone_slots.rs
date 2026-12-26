@@ -1,9 +1,8 @@
 //! The internal slots that an embedder reads to copy a value.
 
-use boa_engine::builtins::array_buffer::ArrayBuffer;
-use boa_engine::builtins::dataview::DataView;
-use boa_engine::builtins::regexp::RegExp;
-use boa_engine::builtins::typed_array::TypedArray;
+use boa_engine::builtins::{
+    array_buffer::ArrayBuffer, dataview::DataView, regexp::RegExp, typed_array::TypedArray,
+};
 use boa_engine::{Context, JsObject, Source};
 
 fn object(context: &mut Context, source: &str) -> JsObject {
@@ -37,22 +36,16 @@ fn buffers_and_views_tell_what_follows_the_length() {
     let max = |o: &JsObject| o.downcast_ref::<ArrayBuffer>().unwrap().max_byte_length();
     assert_eq!(max(&fixed), None);
     assert_eq!(max(&resizable), Some(8));
-    for (source, auto) in [
-        ("new Uint8Array(b, 1)", true),
-        ("new Uint8Array(b, 1, 2)", false),
-    ] {
-        let view = object(context, source);
-        assert_eq!(
-            view.downcast_ref::<TypedArray>().unwrap().is_auto_length(),
-            auto
-        );
-    }
-    for (source, auto) in [
-        ("new DataView(b, 1)", true),
-        ("new DataView(b, 1, 2)", false),
-    ] {
-        let view = object(context, source);
-        let view = view.downcast_ref::<DataView>().unwrap();
-        assert_eq!((view.byte_offset(), view.is_auto_length()), (1, auto));
-    }
+
+    let tracking = object(context, "new Uint8Array(b, 1)");
+    assert!(tracking.downcast_ref::<TypedArray>().unwrap().is_auto_length());
+    let sized = object(context, "new Uint8Array(b, 1, 2)");
+    assert!(!sized.downcast_ref::<TypedArray>().unwrap().is_auto_length());
+
+    let tracking = object(context, "new DataView(b, 1)");
+    let tracking = tracking.downcast_ref::<DataView>().unwrap();
+    assert_eq!((tracking.byte_offset(), tracking.is_auto_length()), (1, true));
+    let sized = object(context, "new DataView(b, 1, 2)");
+    let sized = sized.downcast_ref::<DataView>().unwrap();
+    assert_eq!((sized.byte_offset(), sized.is_auto_length()), (1, false));
 }

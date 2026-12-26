@@ -9,28 +9,26 @@
 //! [spec]: https://tc39.es/ecma262/#sec-regexp-constructor
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/RegExp
 
-use std::rc::Rc;
-use std::str::FromStr;
-
+use crate::{
+    Context, JsArgs, JsData, JsResult, JsString,
+    builtins::{BuiltInObject, array::Array, string},
+    context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
+    error::JsNativeError,
+    js_string,
+    object::{CONSTRUCTOR, JsObject, internal_methods::get_prototype_from_constructor},
+    property::Attribute,
+    realm::Realm,
+    string::{CodePoint, JsStrVariant, StaticJsStrings, StringBuf},
+    symbol::JsSymbol,
+    value::JsValue,
+};
 use boa_gc::{Finalize, Trace};
 use boa_macros::{js_str, utf16};
-use boa_parser::lexer::regex::RegExpFlags;
-use boa_parser::lexer::regex_stack;
+use boa_parser::lexer::{regex::RegExpFlags, regex_stack};
 use regress::{Flags, Range, Regex};
+use std::{rc::Rc, str::FromStr};
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
-use crate::builtins::array::Array;
-use crate::builtins::{BuiltInObject, string};
-use crate::context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors};
-use crate::error::JsNativeError;
-use crate::object::internal_methods::get_prototype_from_constructor;
-use crate::object::{CONSTRUCTOR, JsObject};
-use crate::property::Attribute;
-use crate::realm::Realm;
-use crate::string::{CodePoint, JsStrVariant, StaticJsStrings, StringBuf};
-use crate::symbol::JsSymbol;
-use crate::value::JsValue;
-use crate::{Context, JsArgs, JsData, JsResult, JsString, js_string};
 
 mod cache;
 mod regexp_string_iterator;
@@ -237,8 +235,8 @@ impl BuiltInConstructor for RegExp {
                 .map_or(JsValue::undefined(), JsValue::new);
 
             // b. If patternIsRegExp is true and flags is undefined, then
-            if let Some(pattern) = &pattern_is_regexp &&
-                flags.is_undefined()
+            if let Some(pattern) = &pattern_is_regexp
+                && flags.is_undefined()
             {
                 // i. Let patternConstructor be ? Get(pattern, "constructor").
                 let pattern_constructor = pattern.get(CONSTRUCTOR, context)?;
@@ -798,14 +796,14 @@ impl RegExp {
                         .with_message("RegExp.prototype.source method called on incompatible value")
                         .into())
                 }
-            },
+            }
             // 4. Assert: R has an [[OriginalFlags]] internal slot.
             Some(re) => {
                 // 5. Let src be R.[[OriginalSource]].
                 // 6. Let flags be R.[[OriginalFlags]].
                 // 7. Return EscapeRegExpPattern(src, flags).
                 Self::escape_pattern(&re.original_source, &re.original_flags)
-            },
+            }
         }
     }
 
@@ -899,9 +897,9 @@ impl RegExp {
             let code = c.as_u32();
 
             // 4.a. If escaped is the empty String and c is matched by either DecimalDigit or AsciiLetter, then
-            if index == 0 &&
-                let CodePoint::Unicode(ch) = c &&
-                (ch.is_ascii_digit() || ch.is_ascii_alphabetic())
+            if index == 0
+                && let CodePoint::Unicode(ch) = c
+                && (ch.is_ascii_digit() || ch.is_ascii_alphabetic())
             {
                 // 4.a.ii-v. Escape using \xXX format
                 let escape_seq = format!("\\x{code:02x}");
@@ -915,20 +913,20 @@ impl RegExp {
                     // EncodeForRegExpEscape step 1: SyntaxCharacter or U+002F (SOLIDUS)
                     if matches!(
                         ch,
-                        '^' | '$' |
-                            '\\' |
-                            '.' |
-                            '*' |
-                            '+' |
-                            '?' |
-                            '(' |
-                            ')' |
-                            '[' |
-                            ']' |
-                            '{' |
-                            '}' |
-                            '|' |
-                            '/'
+                        '^' | '$'
+                            | '\\'
+                            | '.'
+                            | '*'
+                            | '+'
+                            | '?'
+                            | '('
+                            | ')'
+                            | '['
+                            | ']'
+                            | '{'
+                            | '}'
+                            | '|'
+                            | '/'
                     ) {
                         escaped.push_char('\\')?;
                         escaped.push_char(ch)?;
@@ -948,23 +946,23 @@ impl RegExp {
                     // Step 3-5: otherPunctuators or WhiteSpace or LineTerminator
                     else if matches!(
                         ch,
-                        ',' | '-' |
-                            '=' |
-                            '<' |
-                            '>' |
-                            '#' |
-                            '&' |
-                            '!' |
-                            '%' |
-                            ':' |
-                            ';' |
-                            '@' |
-                            '~' |
-                            '\'' |
-                            '`' |
-                            '"'
-                    ) || Self::is_whitespace(ch) ||
-                        Self::is_line_terminator(ch)
+                        ',' | '-'
+                            | '='
+                            | '<'
+                            | '>'
+                            | '#'
+                            | '&'
+                            | '!'
+                            | '%'
+                            | ':'
+                            | ';'
+                            | '@'
+                            | '~'
+                            | '\''
+                            | '`'
+                            | '"'
+                    ) || Self::is_whitespace(ch)
+                        || Self::is_line_terminator(ch)
                     {
                         let code = ch as u32;
                         if code <= 0xFF {
@@ -981,12 +979,12 @@ impl RegExp {
                     else {
                         escaped.push_char(ch)?;
                     }
-                },
+                }
                 CodePoint::UnpairedSurrogate(surr) => {
                     // Escape unpaired surrogates using \uXXXX format
                     let escape_seq = format!("\\u{surr:04x}");
                     escaped.push_text(escape_seq.as_str())?;
-                },
+                }
             }
         }
 
@@ -1200,7 +1198,7 @@ impl RegExp {
                     .stop_on(stop)
                     .only_here(sticky)
                     .next()
-            },
+            }
             (true, JsStrVariant::Utf16(input)) => matcher
                 .find_from_utf16(input, last_index as usize)
                 .stop_on(stop)
@@ -1816,7 +1814,7 @@ impl RegExp {
 
                     // iv. Let replacement be ? ToString(replValue).
                     repl_value.to_string(context)?
-                },
+                }
                 // l. Else,
                 CallableOrString::ReplaceValue(ref replace_value) => {
                     // i. If namedCaptures is not undefined, then
@@ -1835,7 +1833,7 @@ impl RegExp {
                         replace_value,
                         context,
                     )?
-                },
+                }
             };
 
             // m. If position ≥ nextSourcePosition, then
@@ -2156,9 +2154,9 @@ impl RegExp {
 /// Whether the code units before `index` and at `index` are the two halves of one code point.
 fn is_inside_surrogate_pair(s: &JsString, index: u64) -> bool {
     let index = index as usize;
-    index > 0 &&
-        matches!(s.code_unit_at(index - 1), Some(0xD800..=0xDBFF)) &&
-        matches!(s.code_unit_at(index), Some(0xDC00..=0xDFFF))
+    index > 0
+        && matches!(s.code_unit_at(index - 1), Some(0xD800..=0xDBFF))
+        && matches!(s.code_unit_at(index), Some(0xDC00..=0xDFFF))
 }
 
 /// `22.2.5.2.3 AdvanceStringIndex ( S, index, unicode )`
