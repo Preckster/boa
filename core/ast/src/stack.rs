@@ -35,7 +35,11 @@ const TREE_ZONE: usize = if cfg!(debug_assertions) {
 
 /// The most levels that [`guard`] lets run inside each other, whatever the budget, so that what
 /// ends in an error does not depend on how large the frames of a build are.
-pub const MAX_RECURSION: usize = 50_000;
+///
+/// It also is the price of a recursion that never ends, which pages make on purpose: a prototype
+/// that is a proxy of its own object, read to see which error comes. With 50,000 levels one such
+/// read took 12 ms in a browser, with 10,000 it takes 0.6 ms.
+pub const MAX_RECURSION: usize = 10_000;
 
 /// The size of one new piece of stack.
 const SEGMENT: usize = if cfg!(debug_assertions) {

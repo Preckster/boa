@@ -301,6 +301,23 @@ fn deep_trees_are_dropped_deep_in_a_recursion() {
     });
 }
 
+/// A page reads a property of an object whose prototype is a proxy of that object, to see which
+/// error comes, and does so again and again. The read never ends by itself, so what each one costs
+/// is the number of levels that the limit allows: the getter of the handler counts them.
+#[test]
+fn a_prototype_cycle_through_a_proxy_ends_soon() {
+    on_a_small_thread(|| {
+        let mut context = Context::default();
+        let read = "var levels = 0;
+            var o = {};
+            Object.setPrototypeOf(o, new Proxy(o, { get get() { levels++; } }));
+            var name; try { o.missing } catch (e) { name = e.name }
+            name + ' ' + (levels > 1000) + ' ' + (levels <= 10000)";
+        let value = eval(&mut context, read).expect("the script catches the error");
+        assert_eq!(value.display().to_string(), "\"RangeError true true\"");
+    });
+}
+
 /// An embedder that allows more levels of script than the stack holds gets an error too.
 #[test]
 fn native_recursion_past_a_high_limit_throws() {
