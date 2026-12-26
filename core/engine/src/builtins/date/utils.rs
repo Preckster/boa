@@ -1,16 +1,11 @@
-use std::borrow::Cow;
-use std::iter::Peekable;
-use std::slice::Iter;
-
-use boa_macros::js_str;
-use boa_string::JsStrVariant;
-
 use super::loose;
 #[cfg(feature = "intl")]
 use super::zone_name::time_zone_name;
-use crate::context::HostHooks;
-use crate::value::IntegerOrInfinity;
-use crate::{Context, JsStr, JsString, js_string};
+use crate::{Context, JsStr, JsString, context::HostHooks, js_string, value::IntegerOrInfinity};
+use boa_macros::js_str;
+use boa_string::JsStrVariant;
+use std::slice::Iter;
+use std::{borrow::Cow, iter::Peekable};
 
 // Time-related Constants
 //
@@ -889,21 +884,21 @@ impl<'a> DateParser<'a> {
                     res = res * 10 + u64::from(digit & 0xF);
                 }
                 Some(res)
-            },
+            }
             4 => {
                 // Process digits as an u32 block.
                 let mut src = [0; 4];
                 src[..N].copy_from_slice(&ascii_digits);
                 let val = u32::from_le_bytes(src);
                 Some(u64::from(fast_atoi::process_4(val, N)))
-            },
+            }
             _ => {
                 // Process digits as an u64 block.
                 let mut src = [0; 8];
                 src[..N].copy_from_slice(&ascii_digits);
                 let val = u64::from_le_bytes(src);
                 Some(fast_atoi::process_8(val, N))
-            },
+            }
         }
     }
 
@@ -963,7 +958,7 @@ impl<'a> DateParser<'a> {
         match self.input.peek() {
             Some(b'T') => return self.parse_time(),
             None => return self.finish(),
-            _ => {},
+            _ => {}
         }
         self.next_expect(b'-')?;
         self.month = self.parse_n_ascii_digits::<2>()? as u32;
@@ -973,7 +968,7 @@ impl<'a> DateParser<'a> {
         match self.input.peek() {
             Some(b'T') => return self.parse_time(),
             None => return self.finish(),
-            _ => {},
+            _ => {}
         }
         self.next_expect(b'-')?;
         self.day = self.parse_n_ascii_digits::<2>()? as u32;
@@ -1021,7 +1016,7 @@ impl<'a> DateParser<'a> {
             _ => {
                 self.parse_timezone()?;
                 return self.finish();
-            },
+            }
         };
         self.second = self.parse_n_ascii_digits::<2>()? as u32;
         if self.second > 59 {
@@ -1033,7 +1028,7 @@ impl<'a> DateParser<'a> {
             _ => {
                 self.parse_timezone()?;
                 return self.finish();
-            },
+            }
         };
         self.millisecond = self.parse_fraction()?;
         if self.input.peek().is_some() {
@@ -1074,7 +1069,7 @@ impl<'a> DateParser<'a> {
                     return None;
                 }
                 self.offset += if neg { offset_minute } else { -offset_minute };
-            },
+            }
             _ => return None,
         }
         Some(())
