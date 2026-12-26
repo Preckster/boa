@@ -17,6 +17,7 @@ use boa_gc::{
 use std::{cell::RefCell, rc::Rc};
 
 type Outside<T> = Rc<RefCell<Vec<T>>>;
+type Home = Gc<GcRefCell<Vec<Gc<u32>>>>;
 
 /// What a [`Phoenix`] does when it is finalized.
 #[derive(Clone, Copy, PartialEq)]
@@ -36,7 +37,7 @@ enum Does {
 struct Phoenix {
     child: GcRefCell<Option<Gc<u32>>>,
     me: GcRefCell<Option<WeakGc<Phoenix>>>,
-    home: GcRefCell<Option<Gc<GcRefCell<Vec<Gc<u32>>>>>>,
+    home: GcRefCell<Option<Home>>,
     #[unsafe_ignore_trace]
     does: Does,
     #[unsafe_ignore_trace]
@@ -154,7 +155,11 @@ fn a_value_that_its_finalizer_keeps_stays_with_what_it_holds_and_its_ephemerons(
         assert_eq!(value.child.borrow().as_deref(), Some(&7));
         assert!(weak.upgrade().is_some());
         assert_eq!(entry.value().as_deref().map(|v| **v), Some(5));
-        assert_eq!(map.get(&value).and_then(|e| e.value().map(|v| *v)), Some(9));
+        let mapped = map.get(&value).and_then(|e| {
+            let mapped = e.value().map(|v| *v);
+            mapped
+        });
+        assert_eq!(mapped, Some(9));
 
         // And it is collected as any other value once it is dropped again. Its finalizer runs
         // again, so it comes back once more.
@@ -231,7 +236,10 @@ fn a_weak_handle_that_a_finalizer_makes_stays_good() {
         churn();
 
         let weak = weak.borrow_mut().pop().expect("the finalizer ran");
-        assert!(weak.upgrade().is_none(), "the value itself did not come back");
+        assert!(
+            weak.upgrade().is_none(),
+            "the value itself did not come back"
+        );
         drop(weak);
         collect_all_three_times();
         assert_eq!(live_allocations(), 0);

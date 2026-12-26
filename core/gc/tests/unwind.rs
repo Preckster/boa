@@ -16,6 +16,8 @@ const CHILD: &str = "BOA_GC_UNWIND_CHILD";
 const MESSAGE: &str = "a panic in the middle of a collection";
 
 #[derive(Trace)]
+// The derive's own `Drop` is left out, for the one below.
+#[boa_gc(unsafe_no_drop)]
 struct PanicsOnDrop(Gc<u32>);
 
 impl Finalize for PanicsOnDrop {}
@@ -82,11 +84,14 @@ fn a_panic_in_the_drop_of_a_value() {
 
 #[test]
 fn a_panic_in_the_drop_of_a_value_in_a_young_collection() {
-    ends_the_process("a_panic_in_the_drop_of_a_value_in_a_young_collection", || {
-        drop(Gc::new(PanicsOnDrop(Gc::new(1))));
-        control::set_young(0);
-        drop(Gc::new(0_u8));
-    });
+    ends_the_process(
+        "a_panic_in_the_drop_of_a_value_in_a_young_collection",
+        || {
+            drop(Gc::new(PanicsOnDrop(Gc::new(1))));
+            control::set_young(0);
+            drop(Gc::new(0_u8));
+        },
+    );
 }
 
 #[test]
