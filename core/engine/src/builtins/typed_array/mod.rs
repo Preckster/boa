@@ -17,6 +17,7 @@ use crate::{
     builtins::{
         BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject,
         builder::BuiltInConstructorWithPrototype,
+        number::{clamp_to_u8, f64_to_int32},
     },
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
@@ -40,6 +41,7 @@ pub(crate) use builtin::{BuiltinTypedArray, is_valid_integer_index};
 pub(crate) use element::Float16;
 pub(crate) use element::{Atomic, ClampedU8, Element};
 pub use object::TypedArray;
+pub(crate) use object::{typed_array_get_at_once, typed_array_set_at_once};
 
 pub(crate) trait TypedArrayMarker {
     type Element: Element;
@@ -526,6 +528,62 @@ impl TypedArrayKind {
         }
     }
 
+    /// The number that `bytes` begins with. `None` for the kinds that are left to `GetValueFromBuffer`, and if
+    /// there are too few bytes.
+    #[inline]
+    pub(crate) fn read_number(self, bytes: &[u8]) -> Option<JsValue> {
+        Some(match self {
+            TypedArrayKind::Int8 => i8::from_ne_bytes(*bytes.first_chunk()?).into(),
+            TypedArrayKind::Uint8 | TypedArrayKind::Uint8Clamped => (*bytes.first()?).into(),
+            TypedArrayKind::Int16 => i16::from_ne_bytes(*bytes.first_chunk()?).into(),
+            TypedArrayKind::Uint16 => u16::from_ne_bytes(*bytes.first_chunk()?).into(),
+            TypedArrayKind::Int32 => i32::from_ne_bytes(*bytes.first_chunk()?).into(),
+            TypedArrayKind::Uint32 => u32::from_ne_bytes(*bytes.first_chunk()?).into(),
+            TypedArrayKind::Float32 => f64::from(f32::from_ne_bytes(*bytes.first_chunk()?)).into(),
+            TypedArrayKind::Float64 => f64::from_ne_bytes(*bytes.first_chunk()?).into(),
+            TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => return None,
+            #[cfg(feature = "float16")]
+            TypedArrayKind::Float16 => return None,
+        })
+    }
+
+    /// Writes `value` to the start of `bytes`; without `bytes` the index is not valid and nothing is written.
+    /// `false` if `value` is not a number, for the kinds that are left to `SetValueInBuffer`, and if there are too
+    /// few bytes: nothing was done then.
+    #[inline]
+    pub(crate) fn write_number(self, value: &JsValue, bytes: Option<&mut [u8]>) -> bool {
+        fn put<const N: usize>(bytes: Option<&mut [u8]>, element: [u8; N]) -> bool {
+            let Some(bytes) = bytes else {
+                return true;
+            };
+            let Some(place) = bytes.first_chunk_mut() else {
+                return false;
+            };
+            *place = element;
+            true
+        }
+
+        let integer = value.as_integer32();
+        let Some(number) = integer.map(f64::from).or_else(|| value.as_number_cheap()) else {
+            return false;
+        };
+        // All kinds of integers are the lowest bits of `ToInt32`.
+        let bits = || integer.unwrap_or_else(|| f64_to_int32(number));
+        match self {
+            TypedArrayKind::Int8 | TypedArrayKind::Uint8 => put(bytes, [bits() as u8]),
+            TypedArrayKind::Uint8Clamped => put(bytes, [clamp_to_u8(number)]),
+            TypedArrayKind::Int16 | TypedArrayKind::Uint16 => {
+                put(bytes, (bits() as u16).to_ne_bytes())
+            }
+            TypedArrayKind::Int32 | TypedArrayKind::Uint32 => put(bytes, bits().to_ne_bytes()),
+            TypedArrayKind::Float32 => put(bytes, (number as f32).to_ne_bytes()),
+            TypedArrayKind::Float64 => put(bytes, number.to_ne_bytes()),
+            TypedArrayKind::BigInt64 | TypedArrayKind::BigUint64 => false,
+            #[cfg(feature = "float16")]
+            TypedArrayKind::Float16 => false,
+        }
+    }
+
     /// Convert `value` into the typed array element corresponding to this `TypedArrayKind`.
     pub(crate) fn get_element(
         self,
@@ -763,13 +821,14 @@ impl From<f64> for TypedArrayElement {
 impl From<TypedArrayElement> for JsValue {
     fn from(value: TypedArrayElement) -> Self {
         match value {
-            TypedArrayElement::Int8(value) => Numeric::from(value),
-            TypedArrayElement::Uint8(value) => Numeric::from(value),
-            TypedArrayElement::Uint8Clamped(value) => Numeric::from(value),
-            TypedArrayElement::Int16(value) => Numeric::from(value),
-            TypedArrayElement::Uint16(value) => Numeric::from(value),
-            TypedArrayElement::Int32(value) => Numeric::from(value),
-            TypedArrayElement::Uint32(value) => Numeric::from(value),
+            // An integer stays one: it is the key and the operand of the short ways in the machine.
+            TypedArrayElement::Int8(value) => return value.into(),
+            TypedArrayElement::Uint8(value) => return value.into(),
+            TypedArrayElement::Uint8Clamped(value) => return value.0.into(),
+            TypedArrayElement::Int16(value) => return value.into(),
+            TypedArrayElement::Uint16(value) => return value.into(),
+            TypedArrayElement::Int32(value) => return value.into(),
+            TypedArrayElement::Uint32(value) => return value.into(),
             TypedArrayElement::BigInt64(value) => Numeric::from(value),
             TypedArrayElement::BigUint64(value) => Numeric::from(value),
             #[cfg(feature = "float16")]
