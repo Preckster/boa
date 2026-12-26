@@ -1,6 +1,12 @@
 //! A handle that the `Trace` of its owner does not report is given back when a collection drops
 //! the owner.
 
+// Dependencies of `boa_gc` that are only linked here, not used.
+use boa_macros as _;
+#[cfg(feature = "crossbeam-channel")]
+use crossbeam_channel as _;
+use hashbrown as _;
+
 use boa_gc::{Finalize, Gc, Trace, WeakGc, control::live_allocations, force_collect};
 
 /// Holds a handle that nothing is told about, as a closure that the host does not trace does.
