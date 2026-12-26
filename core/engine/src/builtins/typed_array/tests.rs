@@ -318,10 +318,40 @@ fn elements_names_and_prototypes() {
              const o = { __proto__: above, read(i) { return super[i]; }, put(i, v) { super[i] = v; } }; \
              for (let i = 0; i < 3; i++) o.put(0, 9 + i);",
         ),
-        TestAction::assert("above[0] === 1 && o[0] === 11 && o.read(0) === 1 && o.read(5) === undefined"),
+        TestAction::assert(
+            "above[0] === 1 && o[0] === 11 && o.read(0) === 1 && o.read(5) === undefined",
+        ),
         TestAction::run(
             "delete Object.prototype[7]; delete Object.prototype[1.5]; delete Object.prototype['-0']; \
              delete Object.prototype.Infinity; delete Object.prototype.INF; delete Object.prototype.N;",
+        ),
+    ]);
+}
+
+/// Elements that are stored as integers beside ones that are stored as doubles.
+#[test]
+fn sort_and_search_elements_of_both_forms() {
+    run_test_actions([
+        TestAction::assert_eq(
+            "[Uint32Array, Float32Array, Float64Array].map(K => { \
+                 const a = K.of(4294967040, 1, 2147483648, 0, 2147483520, 7); \
+                 return [a.toSorted(), a.toSorted((x, y) => y - x), a.sort()].join('/'); }).join('|')",
+            js_string!(
+                "0,1,7,2147483520,2147483648,4294967040/4294967040,2147483648,2147483520,7,1,0/\
+                 0,1,7,2147483520,2147483648,4294967040|\
+                 0,1,7,2147483520,2147483648,4294967040/4294967040,2147483648,2147483520,7,1,0/\
+                 0,1,7,2147483520,2147483648,4294967040|\
+                 0,1,7,2147483520,2147483648,4294967040/4294967040,2147483648,2147483520,7,1,0/\
+                 0,1,7,2147483520,2147483648,4294967040"
+            ),
+        ),
+        TestAction::assert_eq(
+            "Float64Array.of(3, NaN, -0, 0, 1.5, -Infinity, NaN).sort().join()",
+            js_string!("-Infinity,0,0,1.5,3,NaN,NaN"),
+        ),
+        TestAction::assert(
+            "const u = Uint32Array.of(5, 4000000000); u.includes(4e9) && u.indexOf(5) === 0 && \
+             u.lastIndexOf(4000000000) === 1 && new Set(u).has(4e9) && new Map([[5, 1]]).get(u[0]) === 1",
         ),
     ]);
 }
