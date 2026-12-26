@@ -492,15 +492,44 @@ impl SourceTextModule {
         }
     }
 
-    /// Abstract operation [`InnerModuleLoading`][spec].
+    /// The part of [`InnerModuleLoading`][spec] that visits a source text module: step 2, up to
+    /// the loop over its requests. Gives the number of requests that are to be loaded.
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-InnerModuleLoading
-    pub(super) fn inner_load(
+    pub(super) fn visit_for_loading(
         &self,
         module_self: &Module,
+        state: &GraphLoadingState,
+    ) -> usize {
+        // 2. If module is a Cyclic Module Record, module.[[Status]] is new, and state.[[Visited]] does not contain
+        //    module, then
+        // a. Append module to state.[[Visited]].
+        if matches!(&*self.status.borrow(), ModuleStatus::Unlinked { .. })
+            && state.visited.borrow_mut().insert(module_self.clone())
+        {
+            // b. Let requestedModulesCount be the number of elements in module.[[RequestedModules]].
+            let count = self.code.requested_modules.len();
+            // c. Set state.[[PendingModulesCount]] to state.[[PendingModulesCount]] + requestedModulesCount.
+            state
+                .pending_modules
+                .set(state.pending_modules.get() + count);
+            count
+        } else {
+            0
+        }
+    }
+
+    /// Step 2.d of [`InnerModuleLoading`][spec] for the request at `index`. Gives the module if the
+    /// request is loaded already, for the caller to walk; asks the host for it otherwise.
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-InnerModuleLoading
+    pub(super) fn load_request(
+        &self,
+        module_self: &Module,
+        index: usize,
         state: &Rc<GraphLoadingState>,
         context: &mut Context,
-    ) {
+    ) -> Option<Module> {
         /// Loads the module of an import.
         ///
         /// This combines the operations:
@@ -585,49 +614,30 @@ impl SourceTextModule {
             Ok(())
         }
 
-        // 2. If module is a Cyclic Module Record, module.[[Status]] is new, and state.[[Visited]] does not contain
-        //    module, then
-        // a. Append module to state.[[Visited]].
-        if matches!(&*self.status.borrow(), ModuleStatus::Unlinked { .. })
-            && state.visited.borrow_mut().insert(module_self.clone())
-        {
-            // b. Let requestedModulesCount be the number of elements in module.[[RequestedModules]].
-            let requested = &self.code.requested_modules;
-            // c. Set state.[[PendingModulesCount]] to state.[[PendingModulesCount]] + requestedModulesCount.
-            state
-                .pending_modules
-                .set(state.pending_modules.get() + requested.len());
-            // d. For each String required of module.[[RequestedModules]], do
-            for required in requested {
-                // i. If module.[[LoadedModules]] contains a Record whose [[Specifier]] is required, then
-                let loaded = self.loaded_modules.borrow().get(required).cloned();
-                if let Some(loaded) = loaded {
-                    // 1. Let record be that Record.
-                    // 2. Perform InnerModuleLoading(state, record.[[Module]]).
-                    loaded.inner_load(state, context);
-                } else {
-                    //    ii. Else,
-                    //       1. Perform HostLoadImportedModule(module, required, state.[[HostDefined]], state).
-                    //       2. NOTE: HostLoadImportedModule will call FinishLoadingImportedModule, which re-enters
-                    //          the graph loading process through ContinueModuleLoading.
-                    let request = required.clone();
-                    let src = module_self.clone();
-                    let state = state.clone();
-                    let async_job = NativeAsyncJob::with_realm(
-                        async move |context| {
-                            finish_loading_imported_module(request, src, state, context).await?;
-                            Ok(JsValue::undefined())
-                        },
-                        context.realm().clone(),
-                    );
-                    context.enqueue_job(async_job.into());
-                }
-                // iii. If state.[[IsLoading]] is false, return unused.
-                if !state.loading.get() {
-                    return;
-                }
-            }
+        let required = self.code.requested_modules.get_index(index)?;
+
+        // i. If module.[[LoadedModules]] contains a Record whose [[Specifier]] is required, then
+        //    1. Let record be that Record.
+        //    2. Perform InnerModuleLoading(state, record.[[Module]]).
+        let loaded = self.loaded_modules.borrow().get(required).cloned();
+        if loaded.is_none() {
+            // ii. Else,
+            //     1. Perform HostLoadImportedModule(module, required, state.[[HostDefined]], state).
+            //     2. NOTE: HostLoadImportedModule will call FinishLoadingImportedModule, which re-enters
+            //        the graph loading process through ContinueModuleLoading.
+            let request = required.clone();
+            let src = module_self.clone();
+            let state = state.clone();
+            let async_job = NativeAsyncJob::with_realm(
+                async move |context| {
+                    finish_loading_imported_module(request, src, state, context).await?;
+                    Ok(JsValue::undefined())
+                },
+                context.realm().clone(),
+            );
+            context.enqueue_job(async_job.into());
         }
+        loaded
     }
 
     /// Concrete method [`GetExportedNames ( [ exportStarSet ] )`][spec].
