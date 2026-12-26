@@ -10,10 +10,32 @@
 
 use super::{Opcode, PutLexicalValue, args::read};
 use crate::{
-    Context, JsValue,
+    Context, JsObject, JsValue,
     builtins::typed_array::{typed_array_get_at_once, typed_array_set_at_once},
     vm::CallFrame,
 };
+
+/// `None` if it needs the handler: nothing was done.
+#[inline]
+fn element_at_once(object: &JsObject, index: u32) -> Option<JsValue> {
+    if object.is_array() {
+        return object.borrow().properties().get_dense_property(index);
+    }
+    typed_array_get_at_once(object, index)
+}
+
+/// `false` if it needs the handler: nothing was done.
+#[inline]
+fn set_element_at_once(object: &JsObject, index: u32, value: &JsValue) -> bool {
+    if object.is_array() {
+        // An element that is stored densely is writable, and writing it does not touch the `length`.
+        return object
+            .borrow_mut()
+            .properties_mut()
+            .set_dense_property(index, value);
+    }
+    typed_array_set_at_once(object, index, value)
+}
 
 impl Context {
     /// Runs the simple opcodes that come next. Returns the first other one and its place; `None` at the end of
@@ -152,14 +174,15 @@ impl Context {
                     set!(dst, value);
                     pc = next;
                 }
-                // An element of a typed array, by a number: the loop over the pixels of a picture.
+                // An element, by a number, of an array that stores it densely, or of a typed array: the loop over
+                // the pixels of a picture.
                 Opcode::GetPropertyByValue | Opcode::GetPropertyByValuePush => {
                     let ([dst, key, _receiver, object], next) = read::<[u32; 4]>(code, pc + 1);
                     let Some(index) = register!(key).as_element_index() else {
                         return Some((opcode, pc));
                     };
                     let value = register!(object)
-                        .with_object(|object| typed_array_get_at_once(object, index));
+                        .with_object(|object| element_at_once(object, index));
                     let Some(Some(value)) = value else {
                         return Some((opcode, pc));
                     };
@@ -177,7 +200,7 @@ impl Context {
                     // With `super[key] = value` the two differ.
                     let done = receiver == object
                         && register!(object)
-                            .with_object(|object| typed_array_set_at_once(object, index, value))
+                            .with_object(|object| set_element_at_once(object, index, value))
                             == Some(true);
                     if !done {
                         return Some((opcode, pc));

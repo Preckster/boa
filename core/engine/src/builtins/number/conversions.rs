@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 /// Converts a 64-bit floating point number to an `i32` according to the [`ToInt32`][ToInt32] algorithm.
 ///
 /// [ToInt32]: https://tc39.es/ecma262/#sec-toint32
@@ -117,7 +119,11 @@ pub(crate) fn clamp_to_u8(number: f64) -> u8 {
     // The cast cuts off the fraction, keeps to the range, and makes 0 of NaN.
     let below = number as u8;
     let fraction = number - f64::from(below);
-    let up = fraction > 0.5 || (fraction == 0.5 && below % 2 == 1);
+    let up = match fraction.partial_cmp(&0.5) {
+        Some(Ordering::Greater) => true,
+        Some(Ordering::Equal) => below % 2 == 1,
+        _ => false,
+    };
     if up { below.saturating_add(1) } else { below }
 }
 
