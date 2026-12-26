@@ -155,11 +155,10 @@ fn a_value_that_its_finalizer_keeps_stays_with_what_it_holds_and_its_ephemerons(
         assert_eq!(value.child.borrow().as_deref(), Some(&7));
         assert!(weak.upgrade().is_some());
         assert_eq!(entry.value().as_deref().map(|v| **v), Some(5));
-        let mapped = map.get(&value).and_then(|e| {
-            let mapped = e.value().map(|v| *v);
-            mapped
-        });
-        assert_eq!(mapped, Some(9));
+        {
+            let mapped = map.get(&value).expect("the key keeps its entry");
+            assert_eq!(mapped.value().as_deref(), Some(&9));
+        }
 
         // And it is collected as any other value once it is dropped again. Its finalizer runs
         // again, so it comes back once more.
