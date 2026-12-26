@@ -108,13 +108,10 @@ where
         let (super_ref, constructor, elements, _end, linear_end) =
             ClassTail::new(name, self.allow_yield, self.allow_await).parse(cursor, interner)?;
 
-        Ok(ClassDeclarationNode::new(
-            name,
-            super_ref,
-            constructor,
-            elements.into_boxed_slice(),
+        Ok(
+            ClassDeclarationNode::new(name, super_ref, constructor, elements.into_boxed_slice())
+                .with_linear_span(start_linear_span.union(linear_end)),
         )
-        .with_linear_span(start_linear_span.union(linear_end)))
     }
 }
 

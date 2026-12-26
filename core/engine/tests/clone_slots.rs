@@ -39,15 +39,33 @@ fn buffers_and_views_tell_what_follows_the_length() {
     assert_eq!(max(&resizable), Some(8));
 
     let tracking = object(context, "new Uint8Array(b, 1)");
-    assert!(tracking.downcast_ref::<TypedArray>().unwrap().is_auto_length());
-    assert!(!tracking.downcast_ref::<TypedArray>().unwrap().is_out_of_bounds(4));
-    assert!(tracking.downcast_ref::<TypedArray>().unwrap().is_out_of_bounds(0));
+    assert!(
+        tracking
+            .downcast_ref::<TypedArray>()
+            .unwrap()
+            .is_auto_length()
+    );
+    assert!(
+        !tracking
+            .downcast_ref::<TypedArray>()
+            .unwrap()
+            .is_out_of_bounds(4)
+    );
+    assert!(
+        tracking
+            .downcast_ref::<TypedArray>()
+            .unwrap()
+            .is_out_of_bounds(0)
+    );
     let sized = object(context, "new Uint8Array(b, 1, 2)");
     assert!(!sized.downcast_ref::<TypedArray>().unwrap().is_auto_length());
 
     let tracking = object(context, "new DataView(b, 1)");
     let tracking = tracking.downcast_ref::<DataView>().unwrap();
-    assert_eq!((tracking.byte_offset(), tracking.is_auto_length()), (1, true));
+    assert_eq!(
+        (tracking.byte_offset(), tracking.is_auto_length()),
+        (1, true)
+    );
     let sized = object(context, "new DataView(b, 1, 2)");
     let sized = sized.downcast_ref::<DataView>().unwrap();
     assert_eq!((sized.byte_offset(), sized.is_auto_length()), (1, false));

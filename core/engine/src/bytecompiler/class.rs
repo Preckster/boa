@@ -98,7 +98,9 @@ impl ByteCompiler<'_> {
         // The new span is not the same as the parent `ByteCompiler` have. It is the whole class: the class
         // constructor's [[SourceText]], which `Function.prototype.toString` gives.
         let spanned_source_text = match class.linear_span {
-            Some(span) => SpannedSourceText::new(self.spanned_source_text.source_text(), Some(span)),
+            Some(span) => {
+                SpannedSourceText::new(self.spanned_source_text.source_text(), Some(span))
+            }
             None => self.spanned_source_text.clone_only_source(),
         };
         let mut compiler = ByteCompiler::new(
