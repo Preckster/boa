@@ -366,6 +366,7 @@ impl ModuleItemList {
                                             name.alias(),
                                             attrs.clone(),
                                         )
+                                        .with_position(name.position())
                                         .into(),
                                     );
                                 }

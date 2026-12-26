@@ -336,6 +336,20 @@ impl<'ast> boa_ast::visitor::Visitor<'ast> for ModuleRequestsVisitor<'_> {
     }
 }
 
+/// The place that ends the message of a link error, as the parser says it in its errors.
+/// Empty for a module without a path.
+fn place_of(path: Option<&std::path::Path>, start: Option<boa_ast::Position>) -> String {
+    match (path, start) {
+        (Some(path), Some(start)) => format!(
+            " at line {}, col {} of `{}`",
+            start.line_number(),
+            start.column_number(),
+            path.display()
+        ),
+        _ => String::new(),
+    }
+}
+
 impl SourceTextModule {
     /// Creates a new `SourceTextModule` from a parsed `ModuleSource`.
     ///
@@ -407,12 +421,15 @@ impl SourceTextModule {
                                 //        [[LocalName]]: null,
                                 //        [[ExportName]]: ee.[[ExportName]]
                                 //    } to indirectExportEntries.
-                                indirect_export_entries.push(IndirectExportEntry::new(
-                                    ie.module_request(),
-                                    ReExportImportName::Star,
-                                    entry.export_name(),
-                                    ie.attributes().to_vec().into_boxed_slice(),
-                                ));
+                                indirect_export_entries.push(
+                                    IndirectExportEntry::new(
+                                        ie.module_request(),
+                                        ReExportImportName::Star,
+                                        entry.export_name(),
+                                        ie.attributes().to_vec().into_boxed_slice(),
+                                    )
+                                    .with_position(Some(ie.local_name().span().start())),
+                                );
                             }
                             // 4. Else,
                             ImportName::Name(import) => {
@@ -423,12 +440,15 @@ impl SourceTextModule {
                                 //        [[LocalName]]: null,
                                 //        [[ExportName]]: ee.[[ExportName]]
                                 //    } to indirectExportEntries.
-                                indirect_export_entries.push(IndirectExportEntry::new(
-                                    ie.module_request(),
-                                    ReExportImportName::Name(import),
-                                    entry.export_name(),
-                                    ie.attributes().to_vec().into_boxed_slice(),
-                                ));
+                                indirect_export_entries.push(
+                                    IndirectExportEntry::new(
+                                        ie.module_request(),
+                                        ReExportImportName::Name(import),
+                                        entry.export_name(),
+                                        ie.attributes().to_vec().into_boxed_slice(),
+                                    )
+                                    .with_position(Some(ie.local_name().span().start())),
+                                );
                             }
                         }
                     } else {
@@ -1680,16 +1700,18 @@ impl SourceTextModule {
                                 .with_message("Maximum call stack size exceeded"),
                             ResolveExportError::NotFound => {
                                 JsNativeError::syntax().with_message(format!(
-                                    "could not find export `{}` in module `{}`",
+                                    "could not find export `{}` in module `{}`{}",
                                     context.interner().resolve_expect(asked),
-                                    context.interner().resolve_expect(e.module_request())
+                                    context.interner().resolve_expect(e.module_request()),
+                                    place_of(self.code.path.as_deref(), e.position())
                                 ))
                             }
                             ResolveExportError::Ambiguous => {
                                 JsNativeError::syntax().with_message(format!(
-                                    "could not resolve ambiguous export `{}` in module `{}`",
+                                    "could not resolve ambiguous export `{}` in module `{}`{}",
                                     context.interner().resolve_expect(asked),
-                                    context.interner().resolve_expect(e.module_request())
+                                    context.interner().resolve_expect(e.module_request()),
+                                    place_of(self.code.path.as_deref(), e.position())
                                 ))
                             }
                         }
@@ -1734,17 +1756,12 @@ impl SourceTextModule {
         let (codeblock, functions) = {
             // 7. For each ImportEntry Record in of module.[[ImportEntries]], do
             for entry in &self.code.import_entries {
-                // Where the module imports the binding, as the parser says it in its errors.
+                // Where the module imports the binding.
                 let place = || {
-                    let start = entry.local_name().span().start();
-                    self.code.path.as_deref().map_or_else(String::new, |path| {
-                        format!(
-                            " at line {}, col {} of `{}`",
-                            start.line_number(),
-                            start.column_number(),
-                            path.display()
-                        )
-                    })
+                    place_of(
+                        self.code.path.as_deref(),
+                        Some(entry.local_name().span().start()),
+                    )
                 };
                 // a. Let importedModule be GetImportedModule(module, in.[[ModuleRequest]]).
                 let module_request = super::ModuleRequest::from_ast(
