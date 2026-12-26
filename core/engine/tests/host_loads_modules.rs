@@ -385,6 +385,7 @@ fn a_link_error_names_the_module_that_was_asked() {
         ),
     ] {
         let error = module.link(context).expect_err("the link fails");
-        assert_eq!(error.to_string(), format!("SyntaxError: {expected}"));
+        // An error that the engine made itself says so after its message.
+        assert_eq!(error.to_string(), format!("SyntaxError: {expected} (native)"));
     }
 }
