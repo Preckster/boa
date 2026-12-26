@@ -124,24 +124,45 @@ fn a_default_that_is_not_valid_makes_the_build_fail() {
     );
 }
 
-/// The offsets of `Europe/Stockholm` in 2026: summer time from 29 March 01:00 to 25 October 01:00 UTC.
-struct Stockholm;
+/// The offsets of a zone in 2026: summer time from `start` to `end`.
+struct SummerTime {
+    start: i64,
+    end: i64,
+    standard: i32,
+    summer: i32,
+}
 
-impl HostHooks for Stockholm {
+impl HostHooks for SummerTime {
     fn local_timezone_offset_seconds(&self, unix_time_seconds: i64) -> i32 {
-        if (1_774_746_000..1_792_890_000).contains(&unix_time_seconds) {
-            7200
+        if (self.start..self.end).contains(&unix_time_seconds) {
+            self.summer
         } else {
-            3600
+            self.standard
         }
     }
 }
 
-fn stockholm(locale: &str) -> Context {
+/// From 29 March 01:00 to 25 October 01:00 UTC.
+const BERLIN: SummerTime = SummerTime {
+    start: 1_774_746_000,
+    end: 1_792_890_000,
+    standard: 3600,
+    summer: 7200,
+};
+
+/// From 8 March 10:00 to 1 November 09:00 UTC.
+const LOS_ANGELES: SummerTime = SummerTime {
+    start: 1_772_964_000,
+    end: 1_793_523_600,
+    standard: -28_800,
+    summer: -25_200,
+};
+
+fn zone_context(zone: &str, hooks: SummerTime) -> Context {
     Context::builder()
-        .default_locale(locale)
-        .default_time_zone("Europe/Stockholm")
-        .host_hooks(Rc::new(Stockholm))
+        .default_locale("en-US")
+        .default_time_zone(zone)
+        .host_hooks(Rc::new(hooks))
         .build()
         .expect("a context")
 }
@@ -177,7 +198,18 @@ fn a_local_time_around_a_change_to_or_from_summer_time() {
                 true,
             ),
         ],
-        &mut stockholm("en-US"),
+        &mut zone_context("Europe/Berlin", BERLIN),
+    );
+}
+
+#[test]
+fn a_local_time_after_a_change_west_of_utc() {
+    run_test_actions_with(
+        [TestAction::assert_eq(
+            "new Date(2026, 2, 8, 4, 0).getTime() === Date.UTC(2026, 2, 8, 11, 0)",
+            true,
+        )],
+        &mut zone_context("America/Los_Angeles", LOS_ANGELES),
     );
 }
 
@@ -188,7 +220,7 @@ fn the_name_of_a_named_zone_has_the_offset_of_the_moment() {
             "new Intl.DateTimeFormat('en-US', { timeZoneName: 'long' }).formatToParts(Date.UTC(2026, 6, 15)).find(p => p.type === 'timeZoneName').value",
             js_str!("Central European Summer Time"),
         )],
-        &mut stockholm("en-US"),
+        &mut zone_context("Europe/Berlin", BERLIN),
     );
 }
 
