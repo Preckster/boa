@@ -312,8 +312,8 @@ it.next();";
 /// A host that wants no calls in its backtraces gets none.
 #[test]
 fn a_backtrace_may_have_no_calls() {
-    assert!(calls_of("missing", 0).is_empty());
-    assert!(calls_of("throw new Error('x')", 0).is_empty());
+    assert_eq!(calls_of("missing", 0).len(), 0);
+    assert_eq!(calls_of("throw new Error('x')", 0).len(), 0);
 }
 
 /// `new Error()` keeps the calls around it, and not the call of `Error` itself.

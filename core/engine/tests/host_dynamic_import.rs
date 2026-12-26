@@ -3,6 +3,7 @@
 #![allow(unused_crate_dependencies)]
 
 use std::cell::RefCell;
+use std::future::{Future, ready};
 use std::rc::Rc;
 
 use boa_engine::builtins::promise::PromiseState;
@@ -17,13 +18,13 @@ struct Host {
 }
 
 impl ModuleLoader for Host {
-    async fn load_imported_module(
+    fn load_imported_module(
         self: Rc<Self>,
         _referrer: Referrer,
         _request: ModuleRequest,
         _context: &RefCell<&mut Context>,
-    ) -> JsResult<Module> {
-        Err(JsNativeError::typ().with_message("declined").into())
+    ) -> impl Future<Output = JsResult<Module>> {
+        ready(Err(JsNativeError::typ().with_message("declined").into()))
     }
 
     fn take_dynamic_import(
