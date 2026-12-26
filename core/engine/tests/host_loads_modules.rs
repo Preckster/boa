@@ -353,7 +353,7 @@ fn a_link_error_names_the_module_that_was_asked() {
     let leaf = parse(context, "export const a = 1;");
     let import = parse(context, "import { x } from './leaf.js';");
     connect(&import, &[("./leaf.js", &leaf)]);
-    let reexport = parse(context, "export { y } from './other.js';");
+    let reexport = parse(context, "export { y as z } from './other.js';");
     connect(&reexport, &[("./other.js", &leaf)]);
     let other_leaf = parse(context, "export const a = 2;");
     let both = parse(
@@ -386,6 +386,9 @@ fn a_link_error_names_the_module_that_was_asked() {
     ] {
         let error = module.link(context).expect_err("the link fails");
         // An error that the engine made itself says so after its message.
-        assert_eq!(error.to_string(), format!("SyntaxError: {expected} (native)"));
+        assert_eq!(
+            error.to_string(),
+            format!("SyntaxError: {expected} (native)")
+        );
     }
 }

@@ -1668,23 +1668,29 @@ impl SourceTextModule {
                         context.interner(),
                     )
                     // b. If resolution is either null or ambiguous, throw a SyntaxError exception.
-                    .map_err(|err| match err {
-                        ResolveExportError::TooDeep => {
-                            JsNativeError::range().with_message("Maximum call stack size exceeded")
-                        }
-                        ResolveExportError::NotFound => {
-                            JsNativeError::syntax().with_message(format!(
-                                "could not find export `{}` in module `{}`",
-                                context.interner().resolve_expect(e.export_name()),
-                                context.interner().resolve_expect(e.module_request())
-                            ))
-                        }
-                        ResolveExportError::Ambiguous => {
-                            JsNativeError::syntax().with_message(format!(
-                                "could not resolve ambiguous export `{}` in module `{}`",
-                                context.interner().resolve_expect(e.export_name()),
-                                context.interner().resolve_expect(e.module_request())
-                            ))
+                    .map_err(|err| {
+                        // The name asked of the other module: `x` in `export { x as y } from`.
+                        let asked = match e.import_name() {
+                            ReExportImportName::Name(name) => name,
+                            ReExportImportName::Star => e.export_name(),
+                        };
+                        match err {
+                            ResolveExportError::TooDeep => JsNativeError::range()
+                                .with_message("Maximum call stack size exceeded"),
+                            ResolveExportError::NotFound => {
+                                JsNativeError::syntax().with_message(format!(
+                                    "could not find export `{}` in module `{}`",
+                                    context.interner().resolve_expect(asked),
+                                    context.interner().resolve_expect(e.module_request())
+                                ))
+                            }
+                            ResolveExportError::Ambiguous => {
+                                JsNativeError::syntax().with_message(format!(
+                                    "could not resolve ambiguous export `{}` in module `{}`",
+                                    context.interner().resolve_expect(asked),
+                                    context.interner().resolve_expect(e.module_request())
+                                ))
+                            }
                         }
                     })?;
                 // c. Assert: resolution is a ResolvedBinding Record.
