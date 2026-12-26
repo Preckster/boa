@@ -474,11 +474,7 @@ impl Eq for JsStr<'_> {}
 ///
 /// A place is compared as a whole only if the first and the last unit of `search` stand there. Looking for these
 /// two goes over a block of places without a branch, which the compiler turns into vector instructions.
-fn find_units<T, S>(
-    text: &[T],
-    search: &[S],
-    same: impl Fn(&[T], &[S]) -> bool,
-) -> Option<usize>
+fn find_units<T, S>(text: &[T], search: &[S], same: impl Fn(&[T], &[S]) -> bool) -> Option<usize>
 where
     T: Copy + Into<u16>,
     S: Copy + Into<u16>,
