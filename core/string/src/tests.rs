@@ -617,7 +617,7 @@ fn index_of_finds_what_a_comparison_at_every_place_finds() {
         state ^= state << 13;
         state ^= state >> 7;
         state ^= state << 17;
-        (state % n as u64) as usize
+        usize::try_from(state % n as u64).expect("less than `n`")
     };
     let mut found_some = 0;
     for round in 0..20_000 {
@@ -632,8 +632,7 @@ fn index_of_finds_what_a_comparison_at_every_place_finds() {
         };
         let (wide_text, wide_search) = (text(round % 131), text(1 + round % 7));
         let from = round % 40;
-        let expected = (from..wide_text.len())
-            .find(|&i| wide_text[i..].starts_with(&wide_search));
+        let expected = (from..wide_text.len()).find(|&i| wide_text[i..].starts_with(&wide_search));
         found_some += usize::from(expected.is_some());
 
         let narrow = |units: &[u16]| -> Option<Vec<u8>> {
