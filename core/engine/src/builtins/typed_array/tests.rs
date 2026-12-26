@@ -347,9 +347,9 @@ fn sort_and_search_elements_of_both_forms() {
         ),
         // Every order of four, so that each element stands on either side of a comparison.
         TestAction::assert(
-            "const all = a => a.length < 2 ? [a] : \\
-                 a.flatMap((x, i) => all([...a.slice(0, i), ...a.slice(i + 1)]).map(rest => [x, ...rest])); \\
-             all([0, 7, 2147483648, 4294967040]).every(order => [Uint32Array, Float32Array, Float64Array] \\
+            "const all = a => a.length < 2 ? [a] : \
+                 a.flatMap((x, i) => all([...a.slice(0, i), ...a.slice(i + 1)]).map(rest => [x, ...rest])); \
+             all([0, 7, 2147483648, 4294967040]).every(order => [Uint32Array, Float32Array, Float64Array] \
                  .every(K => K.from(order).sort().join() === '0,7,2147483648,4294967040'))",
         ),
         TestAction::assert_eq(
