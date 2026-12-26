@@ -67,9 +67,9 @@ const FACTOR: usize = 3;
 const MOST_GARBAGE: usize = 64 << 20;
 
 /// So many new bytes, in the heap and reported outside it, start a young collection.
-const YOUNG: usize = 16 << 20;
-/// The most bytes outside the heap that old objects are taken to hold before the whole heap is
-/// collected, whatever the threshold is.
+const YOUNG: usize = 8 << 20;
+/// The most bytes that are reported outside the heap before the whole heap is collected, whatever
+/// the threshold is: whose they are is only estimated, so the error has to have a bound.
 const MOST_OUTSIDE: usize = 256 << 20;
 
 /// The growth rule: the threshold after a collection that left `alive` bytes. It is always above
@@ -104,8 +104,16 @@ struct GcRuntimeData {
     /// How much of what was reported outside the heap the old objects are taken to hold. It is an
     /// estimate, since the reports name no owner. A full collection sets it to 0.
     outside_old: usize,
+    /// All that was reported outside the heap between the last full collection and the last
+    /// collection.
+    outside_reported: usize,
     /// What `external_memory::outside_total` said at the end of the last collection.
     outside_at_collection: usize,
+    /// What `external_memory::large_total` said then.
+    large_at_collection: usize,
+    /// Nearly all of the last young collection survived. There is no other one before the next
+    /// full collection: it would be work for nothing.
+    young_rests: bool,
 }
 
 /// How many nodes at the start of each list are old: they have survived a collection.
@@ -260,9 +268,9 @@ impl Allocator {
         } else if gc.runtime.new_bytes.saturating_add(outside) > control::young()
             && control::growth()
         {
-            if gc.runtime.outside_old > MOST_OUTSIDE {
+            if gc.runtime.outside_reported.saturating_add(outside) > MOST_OUTSIDE {
                 Self::collect_all(gc);
-            } else {
+            } else if !gc.runtime.young_rests {
                 Collector::collect_young(gc, outside);
             }
         }
@@ -327,6 +335,8 @@ impl Collector {
         Self::make_all_new(gc);
         Self::collect_new(gc);
         gc.runtime.outside_old = 0;
+        gc.runtime.outside_reported = 0;
+        gc.runtime.young_rests = false;
 
         gc.strongs.shrink_to(gc.strongs.len() >> 2);
         gc.weaks.shrink_to(gc.weaks.len() >> 2);
@@ -336,18 +346,30 @@ impl Collector {
     /// Runs a collection on what was allocated since the last one. `outside` is what was reported
     /// outside the heap in that time.
     fn collect_young(gc: &mut BoaGc, outside: usize) {
+        let large = external_memory::large_total()
+            .wrapping_sub(gc.runtime.large_at_collection)
+            .min(outside);
         let new = gc.runtime.new_bytes;
         let survived = new.saturating_sub(Self::collect_new(gc));
         control::count_young(new, survived);
 
-        // Nobody knows whose the reported bytes are, so the survivors get their share by size.
+        // Nobody knows whose the reported bytes are, so the survivors get their share by size. A
+        // large block is charged whole: the box that holds it is as small as any other, so its
+        // share would be next to nothing while it may well be alive.
         let share = if new == 0 {
             outside
         } else {
-            let share = outside as u128 * survived as u128 / new as u128;
-            usize::try_from(share).unwrap_or(usize::MAX)
+            let share = (outside - large) as u128 * survived as u128 / new as u128;
+            usize::try_from(share)
+                .unwrap_or(usize::MAX)
+                .saturating_add(large)
         };
         gc.runtime.outside_old = gc.runtime.outside_old.saturating_add(share);
+        gc.runtime.outside_reported = gc.runtime.outside_reported.saturating_add(outside);
+
+        // More than three quarters. Not with a size of 0, which asks for a collection at every
+        // allocation.
+        gc.runtime.young_rests = survived > new - new / 4 && control::young() > 0;
     }
 
     /// Makes every node new again, for a full collection.
@@ -451,6 +473,7 @@ impl Collector {
         gc.runtime.new_bytes = 0;
         external_memory::count_after_collection(gc);
         gc.runtime.outside_at_collection = external_memory::outside_total();
+        gc.runtime.large_at_collection = external_memory::large_total();
 
         freed
     }

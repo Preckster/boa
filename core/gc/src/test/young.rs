@@ -290,7 +290,8 @@ fn a_weak_handle_of_new_cyclic_that_became_old_is_emptied() {
 #[test]
 fn a_young_collection_runs_after_so_many_new_bytes() {
     run_test(|| {
-        assert_eq!(control::young(), 16 * MIB);
+        assert_eq!(control::young(), 8 * MIB);
+        control::set_young(16 * MIB);
         // So much is alive that the threshold is far away.
         let _root = Gc::new(0_u8);
         external_memory::add(100 * MIB);
@@ -327,6 +328,12 @@ fn a_young_collection_runs_after_so_many_new_bytes() {
     });
 }
 
+fn report_in_small_blocks(bytes: usize) {
+    for _ in 0..bytes / 1024 {
+        external_memory::allocated(1024);
+    }
+}
+
 /// Reported memory of objects that survive counts towards the next full collection.
 #[test]
 fn what_survivors_hold_outside_the_heap_is_not_forgotten() {
@@ -334,41 +341,86 @@ fn what_survivors_hold_outside_the_heap_is_not_forgotten() {
         let collections = |keep: bool| {
             let mut kept = vec![Gc::new([0_u8; 1024])];
             force_collect();
-            control::set_threshold(160 * MIB);
+            control::set_threshold(100 * MIB);
             let before = (control::collections(), control::full_collections());
-            for _ in 0..20 {
+            for _ in 0..14 {
+                // Half of the new bytes survive, or nothing.
                 let new = Gc::new([0_u8; 1024]);
+                drop(Gc::new([0_u8; 1024]));
                 if keep {
                     kept.push(new);
                 }
-                external_memory::allocated(17 * MIB);
+                report_in_small_blocks(17 * MIB);
             }
             (
                 control::collections() - before.0,
                 control::full_collections() - before.1,
             )
         };
-        // Each new object brings a collection, except the first.
+        // Each round brings a collection, except the first.
         let (dies, lives) = (collections(false), collections(true));
-        assert_eq!(dies, (19, 0));
-        assert_eq!(lives.0, 19);
+        assert_eq!(dies, (13, 0));
+        assert_eq!(lives.0, 13);
         assert!(lives.1 >= 1, "{lives:?}");
     });
 }
 
-/// More than the bound of 256 `MiB` outside the heap brings a full collection below the threshold.
+/// More than 256 `MiB` of reports bring a full collection below the threshold, whatever survives.
 #[test]
 fn much_memory_outside_the_heap_brings_a_full_collection() {
     run_test(|| {
         control::set_threshold(usize::MAX);
-        let mut kept = Vec::new();
-        // Each allocation after the first runs a collection. The first 16 leave 272 MiB.
+        // Each allocation after the first runs a collection. The first 16 report 272 MiB.
         for i in 1..=18 {
-            kept.push(Gc::new([0_u8; 1024]));
-            external_memory::allocated(17 * MIB);
+            drop(Gc::new([0_u8; 1024]));
+            report_in_small_blocks(17 * MIB);
             assert_eq!(control::collections(), i - 1);
-            assert_eq!(control::full_collections(), usize::from(i == 18));
+            assert_eq!(control::full_collections(), usize::from(i >= 17));
         }
+    });
+}
+
+/// One large block is kept for many small objects that die. By its share of the new bytes it would
+/// count for next to nothing.
+#[test]
+fn a_large_block_outside_the_heap_is_charged_whole() {
+    run_test(|| {
+        control::set_threshold(100 * MIB);
+        let mut kept = Vec::new();
+        for _ in 0..13 {
+            kept.push(Gc::new(0_u8));
+            for _ in 0..100 {
+                drop(Gc::new([0_u8; 1024]));
+            }
+            external_memory::allocated(9 * MIB);
+        }
+        // Each round but the first begins with a collection. The twelfth of them passes 100 MiB.
+        assert_eq!(control::collections(), 12);
+        assert_eq!(control::full_collections(), 1);
+    });
+}
+
+#[test]
+fn young_collections_rest_when_nearly_all_survives() {
+    run_test(|| {
+        let collections = |every: usize| {
+            force_collect();
+            control::set_threshold(usize::MAX);
+            let before = control::collections();
+            let mut kept = Vec::new();
+            for i in 0..40 * 1024 {
+                let new = Gc::new([0_u8; 1024]);
+                if i % every != 0 {
+                    kept.push(new);
+                }
+            }
+            control::collections() - before
+        };
+        // One in ten dies: one young collection, and no more before a full one.
+        assert_eq!(collections(10), 1);
+        assert_eq!(collections(10), 1);
+        // One in three.
+        assert_eq!(collections(3), 5);
     });
 }
 

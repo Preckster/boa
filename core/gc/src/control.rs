@@ -33,13 +33,16 @@ pub fn young() -> usize {
     YOUNG.with(Cell::get)
 }
 
-/// Sets how many new bytes start a young collection on the calling thread, `16 MiB` at the start.
+/// Sets how many new bytes start a young collection on the calling thread, `8 MiB` at the start.
 ///
 /// A young collection looks only at what was allocated since the last collection, of either kind,
 /// and frees what is unreachable of that. What survives it is old: only a full collection frees
 /// it, which is what [`force_collect`][crate::force_collect] runs, and an allocation when the
 /// threshold is passed (see [`set_growth`]). The new bytes are the allocations in the heap and
 /// what [`external_memory::allocated`][crate::external_memory::allocated] was told.
+///
+/// After a young collection that more than three quarters of the new bytes survived, there is none
+/// before the next full one.
 ///
 /// With 0, every allocation runs a collection first; with `usize::MAX` there are no young ones.
 /// There are none either while the growth rule is off, so that [`set_threshold`] alone says then
@@ -202,6 +205,8 @@ pub unsafe fn shutdown() {
         gc.runtime.bytes_allocated = 0;
         gc.runtime.new_bytes = 0;
         gc.runtime.outside_old = 0;
+        gc.runtime.outside_reported = 0;
+        gc.runtime.young_rests = false;
         crate::external_memory::count_after_shutdown(&mut gc);
     });
 }

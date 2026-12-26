@@ -209,6 +209,8 @@ fn a_threshold_stays_while_growth_is_off_and_is_raised_when_it_is_on_again() {
 #[test]
 fn a_higher_threshold_puts_the_first_collection_off() {
     on_a_new_thread(|| {
+        // Young collections would keep the heap below both thresholds.
+        control::set_young(usize::MAX);
         // The first threshold is 16 MiB: 20 MiB of garbage are collected on the way.
         for _ in 0..20_000 {
             drop(Block::new());
@@ -216,7 +218,7 @@ fn a_higher_threshold_puts_the_first_collection_off() {
         let collections = control::full_collections();
         assert_eq!(collections, 1);
 
-        // With 64 MiB, the same again is not, except by young collections.
+        // With 64 MiB, the same again is not.
         control::set_threshold(64 * MIB);
         for _ in 0..20_000 {
             drop(Block::new());

@@ -119,47 +119,47 @@ fn pattern() -> [State; 5] {
 const EXPECTED: [State; 5] = [
     // After the growing live set: the rule has raised the first threshold.
     State {
-        collections: 1,
+        collections: 3,
         full: 1,
-        threshold: 25_167_384,
-        bytes_allocated: 24_635_904,
-        strongs: 23_872,
+        threshold: 37_749_528,
+        bytes_allocated: 20_440_824,
+        strongs: 19_807,
         weaks: 0,
     },
     // After the cycles. A young collection falls between the two blocks of a pair: the first is
     // old then, and keeps the second until the next full collection.
     State {
-        collections: 5,
-        full: 2,
-        threshold: 49_536_000,
-        bytes_allocated: 23_308_752,
-        strongs: 22_586,
+        collections: 9,
+        full: 1,
+        threshold: 37_749_528,
+        bytes_allocated: 23_577_072,
+        strongs: 22_846,
         weaks: 0,
     },
     // After the live set was let go: what became old is still there, since the threshold was not
-    // passed again.
+    // passed again. Young collections keep the garbage below it.
     State {
-        collections: 8,
-        full: 2,
-        threshold: 49_536_000,
-        bytes_allocated: 22_513_080,
-        strongs: 21_815,
+        collections: 15,
+        full: 1,
+        threshold: 37_749_528,
+        bytes_allocated: 22_778_304,
+        strongs: 22_072,
         weaks: 0,
     },
     // After the weak references.
     State {
-        collections: 11,
+        collections: 21,
         full: 2,
-        threshold: 49_536_000,
-        bytes_allocated: 37_914_512,
-        strongs: 477_126,
-        weaks: 645_842,
+        threshold: 51_169_368,
+        bytes_allocated: 22_415_376,
+        strongs: 489_316,
+        weaks: 666_987,
     },
     // At the end.
     State {
-        collections: 12,
+        collections: 22,
         full: 3,
-        threshold: 49_536_000,
+        threshold: 51_169_368,
         bytes_allocated: 0,
         strongs: 0,
         weaks: 0,
