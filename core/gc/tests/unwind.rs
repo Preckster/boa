@@ -10,7 +10,7 @@ use crossbeam_channel as _;
 use hashbrown as _;
 
 use boa_gc::{Ephemeron, Finalize, Gc, Trace, Tracer, control, force_collect};
-use std::process::Command;
+use std::{io::Write, process::Command};
 
 const CHILD: &str = "BOA_GC_UNWIND_CHILD";
 const MESSAGE: &str = "a panic in the middle of a collection";
@@ -58,7 +58,12 @@ fn ends_the_process(test: &str, collect: fn()) {
     if std::env::var_os(CHILD).is_some() {
         let caught = std::panic::catch_unwind(collect);
         // Reached only if the panic got out of the collection, or there was none.
-        println!("the process went on: {}", caught.is_err());
+        // Not `println!`, whose text the test harness would keep to itself.
+        let _ = writeln!(
+            std::io::stdout(),
+            "the process went on: {}",
+            caught.is_err()
+        );
         std::process::exit(0);
     }
 

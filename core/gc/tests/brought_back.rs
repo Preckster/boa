@@ -276,3 +276,133 @@ fn what_does_not_come_back_loses_its_ephemerons_all_the_same() {
         kept.borrow_mut().clear();
     });
 }
+
+/// Keeps what it holds when it is finalized.
+#[derive(Trace)]
+struct Keeps<T: Trace + Clone + 'static> {
+    held: T,
+    #[unsafe_ignore_trace]
+    out: Outside<T>,
+}
+
+impl<T: Trace + Clone + 'static> Finalize for Keeps<T> {
+    fn finalize(&self) {
+        self.out.borrow_mut().push(self.held.clone());
+    }
+}
+
+#[test]
+fn the_value_of_a_dead_ephemeron_keeps_what_it_holds() {
+    with_each_kind(|kind| {
+        let out = Outside::default();
+        let key = Gc::new(1_u32);
+        let entry = Ephemeron::new(
+            &key,
+            Keeps {
+                held: Gc::new(7_u32),
+                out: out.clone(),
+            },
+        );
+
+        drop_and_collect(key, kind);
+        churn();
+
+        assert_eq!(out.borrow().len(), 1, "finalized once");
+        assert_eq!(*out.borrow()[0], 7);
+        assert!(!entry.has_value());
+
+        out.borrow_mut().clear();
+        drop(entry);
+        collect_all_three_times();
+        assert_eq!(live_allocations(), 0);
+    });
+}
+
+#[test]
+fn the_value_of_a_dead_entry_of_a_weak_map_keeps_what_it_holds() {
+    with_each_kind(|kind| {
+        let out = Outside::default();
+        let key = Gc::new(1_u32);
+        let mut map = WeakMap::new();
+        map.insert(
+            &key,
+            Keeps {
+                held: Gc::new(7_u32),
+                out: out.clone(),
+            },
+        );
+
+        drop_and_collect(key, kind);
+        churn();
+
+        assert_eq!(out.borrow().len(), 1, "finalized once");
+        assert_eq!(*out.borrow()[0], 7);
+
+        out.borrow_mut().clear();
+        drop(map);
+        collect_all_three_times();
+        assert_eq!(live_allocations(), 0);
+    });
+}
+
+#[test]
+fn a_shared_pointer_that_a_finalizer_keeps_keeps_its_target() {
+    with_each_kind(|kind| {
+        let out = Outside::default();
+        let held = Gc::new(7_u32);
+        let weak = WeakGc::new(&held);
+        let value = Gc::new(Keeps {
+            held: Rc::new(held),
+            out: out.clone(),
+        });
+
+        drop_and_collect(value, kind);
+        churn();
+
+        assert_eq!(**out.borrow()[0], 7);
+        assert!(weak.upgrade().is_some());
+
+        out.borrow_mut().clear();
+        drop(weak);
+        collect_all_three_times();
+        assert_eq!(live_allocations(), 0);
+    });
+}
+
+/// Brings back the key of an ephemeron that it holds.
+#[derive(Trace)]
+struct KeepsKey {
+    entry: Ephemeron<u32, Gc<u32>>,
+    #[unsafe_ignore_trace]
+    out: Outside<Gc<u32>>,
+}
+
+impl Finalize for KeepsKey {
+    fn finalize(&self) {
+        self.out.borrow_mut().extend(self.entry.key());
+    }
+}
+
+#[test]
+fn a_key_that_comes_back_through_a_dead_ephemeron_keeps_its_ephemerons() {
+    with_each_kind(|kind| {
+        let out = Outside::default();
+        let key = Gc::new(7_u32);
+        let other = Ephemeron::new(&key, Gc::new(8_u32));
+        let value = Gc::new(KeepsKey {
+            entry: Ephemeron::new(&key, Gc::new(9_u32)),
+            out: out.clone(),
+        });
+
+        drop_and_collect((key, value), kind);
+        churn();
+
+        assert_eq!(*out.borrow()[0], 7);
+        assert_eq!(other.value().map(|v| **v), Some(8));
+
+        out.borrow_mut().clear();
+        drop(other);
+        collect_all_three_times();
+        assert_eq!(live_allocations(), 0);
+    });
+}

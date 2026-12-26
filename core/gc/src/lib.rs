@@ -310,7 +310,7 @@ struct Unreachables {
 /// Mark -> Finalize -> Sweep
 ///
 /// 1. Mark nodes as reachable.
-/// 2. Finalize the unreachable nodes, then empty their ephemerons.
+/// 2. Finalize the unreachable nodes and the values of the dead ephemerons, then empty those.
 /// 3. Sweep and drop all dead nodes.
 ///
 /// A panic anywhere in a collection, from a `Trace`, a [`Finalize`] or a `Drop`, ends the process:
@@ -445,6 +445,11 @@ impl Collector {
             // Finalize all the unreachable nodes.
             // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
             unsafe { Self::finalize(&unreachables.strong) };
+            // All finalizers run before the count below, those of ephemeron values too.
+            for eph in &unreachables.weak {
+                // SAFETY: as above.
+                unsafe { eph.as_ref() }.run_finalizer();
+            }
 
             // SAFETY: as above.
             let dead_ephemerons = if unsafe { Self::brought_back(&unreachables) } {
@@ -461,7 +466,12 @@ impl Collector {
                 unreachables.weak
             };
 
+            #[cfg(debug_assertions)]
+            check::nothing_reachable_is_dead(gc);
+
             // Only now: a key that a finalizer has brought back keeps its ephemerons.
+            // The values are finalized already, so their `Drop` must not do it again.
+            let _guard = DropGuard::new();
             for eph in dead_ephemerons {
                 // SAFETY: as above.
                 unsafe { eph.as_ref() }.finalize_and_clear();
