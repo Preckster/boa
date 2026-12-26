@@ -320,8 +320,9 @@ struct Unreachables {
 /// A build with debug assertions checks each of these (`check.rs`).
 ///
 /// There is no second marking after the finalizers, because a finalizer makes no handle (see
-/// [`Finalize::finalize`]): the counts can only fall, so no dead node comes back to life. A build
-/// with debug assertions marks again and stops if that finds one.
+/// [`Finalize::finalize`]): no count rises, so no dead node comes back to life. A build with debug
+/// assertions marks again and stops if that finds one. The counts fall later, in the sweep, when
+/// the dead values are dropped: those of old nodes too, which a full collection then finds dead.
 ///
 /// A better approach in a more concurrent structure may be to reorder.
 ///
@@ -656,6 +657,28 @@ impl Collector {
     ) {
         let _guard = DropGuard::new();
 
+        // First the values of all dead boxes are dropped, then the boxes are freed: a value
+        // gives back its handles when it is dropped, which writes to the header of the target,
+        // and the target may be dead too. The old nodes are marked and stay.
+        for node in &strong[old.strongs..] {
+            // SAFETY: The caller must ensure the validity of every node of `heap_start`.
+            let node_ref = unsafe { node.as_ref() };
+            if !node_ref.is_marked() {
+                let drop_value_fn = node_ref.drop_value_fn();
+
+                // SAFETY: The function is of this node's type, the node is unreachable, and its
+                // value is dropped only here.
+                unsafe { drop_value_fn(*node) };
+            }
+        }
+        for eph in &weak[old.weaks..] {
+            // SAFETY: The caller must ensure the validity of every node of `heap_start`.
+            let eph_ref = unsafe { eph.as_ref() };
+            if !eph_ref.header().is_marked() {
+                eph_ref.finalize_and_clear();
+            }
+        }
+
         retain_from(strong, old.strongs, |node| {
             // SAFETY: The caller must ensure the validity of every node of `heap_start`.
             let node_ref = unsafe { node.as_ref() };
@@ -667,13 +690,13 @@ impl Collector {
             } else {
                 // SAFETY: The algorithm ensures only unmarked/unreachable pointers are dropped.
                 // The caller must ensure all pointers were allocated by `Box::into_raw(Box::new(..))`.
-                let drop_fn = node_ref.drop_fn();
+                let free_fn = node_ref.free_fn();
                 let size = node_ref.size();
                 *total_allocated -= size;
 
                 // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
                 unsafe {
-                    drop_fn(*node);
+                    free_fn(*node);
                 }
 
                 false
@@ -717,19 +740,32 @@ impl Collector {
         // Not initializing a dropguard since this should only be invoked when BOA_GC is being dropped.
         let _guard = DropGuard::new();
 
-        for node in mem::take(&mut gc.strongs) {
+        // As in `sweep`: all values first, then the memory.
+        let strongs = mem::take(&mut gc.strongs);
+        let weaks = mem::take(&mut gc.weaks);
+        for node in &strongs {
             // SAFETY:
             // The `Allocator` must always ensure its start node is a valid, non-null pointer that
             // was allocated by `Box::from_raw(Box::new(..))`.
-            let drop_fn = unsafe { node.as_ref() }.drop_fn();
+            let drop_value_fn = unsafe { node.as_ref() }.drop_value_fn();
 
-            // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
-            unsafe {
-                drop_fn(node);
-            }
+            // SAFETY: The function is of this node's type, and its value is dropped only here.
+            unsafe { drop_value_fn(*node) };
+        }
+        for node in &weaks {
+            // SAFETY: as above; nothing is freed yet.
+            unsafe { node.as_ref() }.finalize_and_clear();
         }
 
-        for node in mem::take(&mut gc.weaks) {
+        for node in strongs {
+            // SAFETY: as above.
+            let free_fn = unsafe { node.as_ref() }.free_fn();
+
+            // SAFETY: The value is dropped, and no handle is dropped after this loop starts.
+            unsafe { free_fn(node) };
+        }
+
+        for node in weaks {
             // SAFETY:
             // The `Allocator` must always ensure its start node is a valid, non-null pointer that
             // was allocated by `Box::from_raw(Box::new(..))`.

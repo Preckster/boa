@@ -115,15 +115,8 @@ impl<K: Trace + ?Sized, V: Trace> Ephemeron<K, V> {
     }
 }
 
-impl<K: Trace + ?Sized, V: Trace> Finalize for Ephemeron<K, V> {
-    fn finalize(&self) {
-        // SAFETY: inner_ptr should be alive when calling finalize.
-        // We don't call inner_ptr() to avoid overhead of calling finalizer_safe().
-        unsafe {
-            self.inner_ptr.as_ref().dec_ref_count();
-        }
-    }
-}
+/// A handle is given back when it is dropped, and only then: nothing is left to do here.
+impl<K: Trace + ?Sized, V: Trace> Finalize for Ephemeron<K, V> {}
 
 // SAFETY: `Ephemeron`s trace implementation only marks its inner box because we want to stop
 // tracing through weakly held pointers.
@@ -156,8 +149,10 @@ impl<K: Trace + ?Sized, V: Trace> Clone for Ephemeron<K, V> {
 
 impl<K: Trace + ?Sized, V: Trace> Drop for Ephemeron<K, V> {
     fn drop(&mut self) {
-        if finalizer_safe() {
-            Finalize::finalize(self);
+        // SAFETY: as for `Gc`'s `drop`: a box is freed only after the values of all dead
+        // boxes are dropped.
+        unsafe {
+            (*self.inner_ptr.as_ptr()).header.dec_ref_count();
         }
     }
 }

@@ -547,3 +547,36 @@ fn a_new_object_in_an_rc_that_an_old_one_shares_stays() {
         assert_eq!(old.0.borrow().as_ref().map(|value| ***value), Some(9));
     });
 }
+
+/// Holds a handle that its `Trace` does not report.
+#[derive(Trace, Finalize)]
+struct Unreported {
+    #[unsafe_ignore_trace]
+    _target: Gc<Node>,
+}
+
+#[test]
+fn a_young_collection_gives_back_the_unreported_handle_of_a_dead_owner() {
+    run_test(|| {
+        let counts = Rc::<Counts>::default();
+        let old = node(0, &counts);
+        collect_young();
+
+        drop(Gc::new(Unreported {
+            _target: old.clone(),
+        }));
+        // The target of the second one is new, and dies one collection after its owner.
+        drop(Gc::new(Unreported {
+            _target: node(1, &counts),
+        }));
+        collect_young();
+        assert_eq!(counts.dropped.get(), 0);
+
+        // Only this handle holds the old one now.
+        drop(old);
+        force_collect();
+        assert_eq!(counts.dropped.get(), 2);
+        assert_eq!(counts.finalized.get(), 2);
+        Harness::assert_empty_gc();
+    });
+}

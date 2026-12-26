@@ -320,15 +320,8 @@ impl<T: Trace + ?Sized> Gc<T> {
     }
 }
 
-impl<T: Trace + ?Sized> Finalize for Gc<T> {
-    fn finalize(&self) {
-        // SAFETY: inner_ptr should be alive when calling finalize.
-        // We don't call inner_ptr() to avoid overhead of calling finalizer_safe().
-        unsafe {
-            self.inner_ptr.as_ref().dec_ref_count();
-        }
-    }
-}
+/// A handle is given back when it is dropped, and only then: nothing is left to do here.
+impl<T: Trace + ?Sized> Finalize for Gc<T> {}
 
 // SAFETY: `Gc` maintains it's own rootedness and implements all methods of
 // Trace. It is not possible to root an already rooted `Gc` and vice versa.
@@ -369,8 +362,13 @@ impl<T: Trace + ?Sized> Deref for Gc<T> {
 
 impl<T: Trace + ?Sized> Drop for Gc<T> {
     fn drop(&mut self) {
-        if finalizer_safe() {
-            Finalize::finalize(self);
+        // Also while the collector drops the values of dead boxes: a handle that the `Trace`
+        // of its owner does not report is found by nothing else, and its target would count as
+        // held from outside for ever.
+        // SAFETY: a box is freed only after the values of all dead boxes are dropped, so the
+        // header is there. The value may be dropped already, so no reference to the box is made.
+        unsafe {
+            (*self.inner_ptr.as_ptr()).header.dec_ref_count();
         }
     }
 }
