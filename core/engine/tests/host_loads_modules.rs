@@ -220,3 +220,119 @@ fn a_chain_beyond_the_limit_is_a_range_error() {
         assert!(error.to_string().starts_with("RangeError"), "{error}");
     });
 }
+
+const WAIT: &str = "await new Promise(r => globalThis.go = r);";
+const DONE: PromiseState = PromiseState::Fulfilled(JsValue::undefined());
+
+fn run(context: &mut Context, text: &str) {
+    context
+        .eval(Source::from_bytes(text))
+        .expect("the script runs");
+    context.run_jobs().expect("no job fails");
+}
+
+fn ran(context: &mut Context) -> String {
+    let order = context
+        .eval(Source::from_bytes("order.join()"))
+        .expect("the script runs");
+    order
+        .as_string()
+        .expect("a string")
+        .to_std_string_escaped()
+}
+
+#[test]
+fn a_member_evaluated_while_its_cycle_root_waits_keeps_the_roots_promise() {
+    let context = &mut Context::default();
+    let a = parse(context, &format!("import 'b'; {WAIT}"));
+    let b = parse(context, "import 'a';");
+    connect(&a, &[("b", &b)]);
+    connect(&b, &[("a", &a)]);
+    a.link(context).expect("the graph links");
+
+    let first = a.evaluate(context).expect("the graph evaluates");
+    context.run_jobs().expect("no job fails");
+    let second = b.evaluate(context).expect("the member evaluates");
+    context.run_jobs().expect("no job fails");
+    assert_eq!(second.state(), PromiseState::Pending);
+
+    run(context, "go()");
+    assert_eq!(first.state(), DONE);
+    assert_eq!(second.state(), DONE);
+}
+
+/// `a` and `b` import each other; each module adds its name to `order` when its body ends.
+fn waiting_cycle(context: &mut Context, a: &str, b: &str) -> [Module; 2] {
+    run(context, "globalThis.order = [];");
+    let a = parse(context, a);
+    let b = parse(context, b);
+    connect_cycle(context, &a, &b);
+    [a, b]
+}
+
+fn connect_cycle(context: &mut Context, a: &Module, b: &Module) {
+    let d = parse(context, "await 1; order.push('d');");
+    let e = parse(context, &format!("{WAIT} order.push('e');"));
+    for module in [a, b] {
+        for request in module.requested_modules() {
+            let imported = match request.specifier().to_std_string_escaped().as_str() {
+                "a" => a,
+                "b" => b,
+                "d" => &d,
+                _ => &e,
+            };
+            module.set_imported_module(request, imported);
+        }
+    }
+}
+
+#[test]
+fn a_cycle_member_that_waits_for_more_than_its_root_runs_last() {
+    let context = &mut Context::default();
+    let [a, _b] = waiting_cycle(
+        context,
+        "import 'b'; order.push('a');",
+        "import 'a'; import 'd'; import 'e'; order.push('b');",
+    );
+    a.link(context).expect("the graph links");
+    let promise = a.evaluate(context).expect("the graph evaluates");
+    context.run_jobs().expect("no job fails");
+    assert_eq!(ran(context), "d");
+
+    run(context, "go()");
+    assert_eq!(ran(context), "d,e,b,a");
+    assert_eq!(promise.state(), DONE);
+}
+
+#[test]
+fn a_cycle_root_that_waits_for_more_than_its_member_runs_last() {
+    let context = &mut Context::default();
+    let [a, _b] = waiting_cycle(
+        context,
+        "import 'b'; import 'e'; order.push('a');",
+        "import 'a'; import 'd'; order.push('b');",
+    );
+    a.link(context).expect("the graph links");
+    let promise = a.evaluate(context).expect("the graph evaluates");
+    context.run_jobs().expect("no job fails");
+    assert_eq!(ran(context), "d,b");
+
+    run(context, "go()");
+    assert_eq!(ran(context), "d,b,e,a");
+    assert_eq!(promise.state(), DONE);
+}
+
+#[test]
+fn an_error_after_a_waiting_import_rejects_the_promise() {
+    let context = &mut Context::default();
+    let top = parse(context, "import 'dep'; throw 1;");
+    let dep = parse(context, "await 1;");
+    connect(&top, &[("dep", &dep)]);
+    top.link(context).expect("the graph links");
+    let promise = top.evaluate(context).expect("the graph evaluates");
+    context.run_jobs().expect("no job fails");
+    assert_eq!(
+        promise.state(),
+        PromiseState::Rejected(JsValue::from(1))
+    );
+}
