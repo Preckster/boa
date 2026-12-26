@@ -25,9 +25,8 @@
 //!   their allocations stay alive for as long as the shared owner does. Nothing is freed that
 //!   anyone can still reach; what is lost is that a cycle through a shared owner is not freed
 //!   while the owner is shared. When the owners of a shared pointer all die in one collection,
-//!   the handles inside it are dropped in the sweep, which does not count a handle back, so
-//!   their allocations keep one count too many and are never freed. That is a leak and not a use
-//!   after free.
+//!   the sweep drops the last of them and with it the handles inside, which give their counts
+//!   back, so a later collection frees their allocations.
 //!
 //! The count cannot change while a collection runs: no code of the program runs between the
 //! phases, except `Finalize::finalize` of unreachable objects, which must not clone or drop a
