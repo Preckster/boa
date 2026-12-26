@@ -121,6 +121,10 @@ pub(crate) trait ErasedEphemeronBox {
 
     fn trace_non_roots(&self);
 
+    /// Traces the held value, whether or not anything is marked.
+    #[cfg(debug_assertions)]
+    fn trace_value(&self, tracer: &mut Tracer);
+
     /// Runs the finalization logic of the `EphemeronBox`'s held value, if the key is still live,
     /// and clears its contents.
     fn finalize_and_clear(&self);
@@ -168,6 +172,16 @@ impl<K: Trace + ?Sized, V: Trace> ErasedEphemeronBox for EphemeronBox<K, V> {
         unsafe {
             if let Some(value) = self.value() {
                 value.trace_non_roots();
+            }
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    fn trace_value(&self, tracer: &mut Tracer) {
+        // SAFETY: as in `trace_non_roots`.
+        unsafe {
+            if let Some(value) = self.value() {
+                value.trace(tracer);
             }
         }
     }

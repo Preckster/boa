@@ -91,6 +91,54 @@ fn a_realm_whose_objects_were_used_is_collected() {
     assert_eq!(alive(&globals), 0);
 }
 
+/// Every service of `Intl` is used, and only the realm itself holds what it gave.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn a_realm_that_used_intl_is_collected() {
+    let context = &mut Context::default();
+    for script in [
+        "var f = new Intl.DateTimeFormat('en-US'); f.format(0);",
+        "new Intl.DateTimeFormat('en-US').format(0);",
+        "var f = new Intl.DateTimeFormat('en-US'); f.resolvedOptions();",
+        "var f = new Intl.DateTimeFormat('en-US'); f.format(0); f.resolvedOptions();",
+        "new Date(0).toLocaleDateString('en-US');",
+        "var f = new Intl.NumberFormat('en-US'); f.format(1); f.resolvedOptions();",
+        "var f = new Intl.Collator('en-US'); f.compare('a', 'b'); f.resolvedOptions();",
+        "var f = new Intl.ListFormat('en-US'); f.format(['a', 'b']); f.resolvedOptions();",
+        "var f = new Intl.PluralRules('en-US'); f.select(1); f.resolvedOptions();",
+        "var f = new Intl.RelativeTimeFormat('en-US'); f.format(1, 'day'); f.resolvedOptions();",
+        "var f = new Intl.DisplayNames('en-US', { type: 'region' }); f.of('US'); f.resolvedOptions();",
+        "var f = new Intl.DurationFormat('en-US'); f.format({ hours: 1 }); f.resolvedOptions();",
+        "var f = new Intl.Segmenter('en-US'); var s = [...f.segment('a b')]; f.resolvedOptions();",
+    ] {
+        let globals: Vec<_> = (0..5).map(|_| frame(context, script, None)).collect();
+        collect(context);
+        assert_eq!(alive(&globals), 0, "{script}");
+    }
+}
+
+/// A date format that is alive keeps the function that it gave through a collection.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn a_date_format_keeps_what_it_gave() {
+    let context = &mut Context::default();
+    context
+        .eval(Source::from_bytes(
+            "var f = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC' });
+             f.format.mark = 1;
+             f.resolvedOptions();",
+        ))
+        .unwrap();
+    collect(context);
+    let kept = context
+        .eval(Source::from_bytes(
+            "f.format.mark === 1 && f.format(0) === '1/1/1970'
+             && f.resolvedOptions().timeZone === 'UTC'",
+        ))
+        .unwrap();
+    assert_eq!(kept, JsValue::new(true));
+}
+
 #[test]
 fn a_realm_is_collected_after_another_let_go_of_its_object() {
     let context = &mut Context::default();
