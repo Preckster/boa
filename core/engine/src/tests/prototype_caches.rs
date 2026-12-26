@@ -87,6 +87,95 @@ fn a_define_on_the_prototype() {
     ]);
 }
 
+/// The property is further up than the direct prototype, and something changes on the way to it.
+#[test]
+fn a_property_further_up() {
+    const CHAIN: &str = "const make = top => { const c = top, b = { __proto__: c }, a = { __proto__: b }; \
+         return { a, b, c, o: { __proto__: a }, o2: { __proto__: a, own: 1 } }; }; \
+         const many = f => { let v; for (let i = 0; i < 5; i++) v = f(); return v; };";
+    for script in [
+        // Hidden by the object, by each prototype on the way, and seen again.
+        "const { a, b, o } = make({ x: 'c' }); const get = () => o.x; const log = [many(get)]; \
+         b.x = 'b'; log.push(many(get)); a.x = 'a'; log.push(many(get)); o.x = 'o'; log.push(many(get)); \
+         delete o.x; log.push(many(get)); delete a.x; log.push(many(get)); delete b.x; log.push(many(get)); \
+         log.join() === 'c,b,a,o,a,b,c'",
+        // A new value, and another property that goes.
+        "const { c, o } = make({ w: 0, x: 1 }); const get = () => o.x; many(get); c.x = 2; const n = many(get); \
+         delete c.w; n === 2 && many(get) === 2",
+        // Other prototypes in the middle and at the top.
+        "const { a, b, o } = make({ x: 1 }); const get = () => o.x; many(get); \
+         Object.setPrototypeOf(b, { y: 0, x: 2 }); const n = many(get); \
+         Object.setPrototypeOf(a, { __proto__: { z: 0, y: 0, x: 3 } }); n === 2 && many(get) === 3",
+        "const { b, o } = make({ x: 1 }); const get = () => o.x; many(get); \
+         Object.setPrototypeOf(b, null); many(get) === undefined",
+        // A proxy comes into the chain.
+        "const { b, c, o } = make({ x: 1 }); const get = () => o.x; many(get); \
+         Object.setPrototypeOf(b, new Proxy(c, { get: () => 'p' })); many(get) === 'p'",
+        // Getter, setter and method, with the right receiver.
+        "const { o, o2 } = make({ get x() { return this; } }); const get = o => o.x; \
+         many(() => get(o)) === o && many(() => get(o2)) === o2 && many(() => get(o)) === o",
+        "const seen = []; const { c, o, o2 } = make({ set x(v) { seen.push(this === o ? 1 : 2, v); } }); \
+         const put = (o, v) => { o.x = v; }; put(o, 5); put(o, 6); put(o2, 7); put(o, 8); \
+         Object.defineProperty(c, 'x', { value: 0, writable: true }); put(o, 9); \
+         seen.join() === '1,5,1,6,2,7,1,8' && o.x === 9 && c.x === 0",
+        "const { b, o } = make({ m() { return 'c'; } }); const call = () => o.m(); many(call); \
+         b.m = () => 'b'; many(call) === 'b'",
+        // A write of a value goes to the object, also when the site has been used often.
+        "const { c, o, o2 } = make({ x: 1 }); const put = (o, v) => { o.x = v; }; put(o, 2); put(o, 3); put(o2, 4); \
+         c.x === 1 && o.x === 3 && o2.x === 4",
+        // `super.x = v` finds data above and writes to the receiver, which is then the object of the lookup.
+        "const { a, c, o } = make({ x: 1 }); const h = { __proto__: a, put(v) { super.x = v; } }; \
+         for (let i = 0; i < 3; i++) h.put.call({ __proto__: a }, 5); \
+         h.put.call(a, 7); c.x === 1 && a.x === 7 && Object.hasOwn(a, 'x') && o.x === 7",
+        // A frozen object on the way has no property to hide it with, a getter without a setter refuses.
+        "const { b, o } = make({ get x() { return 1; } }); Object.freeze(b); const put = v => { 'use strict'; o.x = v; }; \
+         let n = 0; for (let i = 0; i < 4; i++) try { put(i); } catch (e) { n += e instanceof TypeError; } \
+         n === 4 && o.x === 1",
+        // The accessor changes the way to itself.
+        "const { b, o } = make({ get x() { Object.defineProperty(b, 'x', { value: 'b' }); return 'c'; } }); \
+         const get = () => o.x; get() === 'c' && get() === 'b' && get() === 'b'",
+        "const { a, c, o } = make({ get x() { Object.setPrototypeOf(a, { __proto__: { x: 'new' } }); return 'c'; } }); \
+         const get = () => o.x; get() === 'c' && get() === 'new' && get() === 'new'",
+        // Arrays, functions and built-in objects on the way.
+        "class A extends Array {} class B extends A {} const o = new B(); const get = () => o.q; many(get); \
+         Array.prototype.q = 1; const n = many(get); delete Array.prototype.q; n === 1 && many(get) === undefined",
+        "class A { static x = 1; static get y() { return this.name; } } class B extends A {} class C extends B {} \
+         const x = () => C.x, y = () => C.y; const n = many(x) + many(y); B.x = 2; n === '1C' && many(x) === 2",
+        // More levels than an entry can reach.
+        "let o = { x: 1 }; const top = o; for (let i = 0; i < 20; i++) o = { __proto__: o }; const get = () => o.x; \
+         const n = many(get); top.x = 2; n === 1 && many(get) === 2",
+    ] {
+        run_test_actions([TestAction::assert(format!("{{ {CHAIN} {script} }}"))]);
+    }
+}
+
+/// The cache is used for a property further up: the site has an entry for it.
+#[test]
+fn a_property_further_up_is_cached() {
+    run_test_actions([
+        TestAction::run(
+            "const top = { x: 1, get y() { return 2; } }; \
+             const o = { __proto__: { __proto__: { __proto__: top } } }; \
+             function get() { return o.x + o.y; } get(); get();",
+        ),
+        TestAction::inspect_context(|context| {
+            let get = context
+                .eval(Source::from_bytes("get"))
+                .expect("get is there")
+                .as_object()
+                .expect("get is a function");
+            let code = get
+                .downcast_ref::<crate::builtins::function::OrdinaryFunction>()
+                .expect("get is an ordinary function")
+                .code
+                .clone();
+            for ic in code.ic.iter().filter(|ic| ic.name == "x" || ic.name == "y") {
+                assert_eq!(ic.entries.borrow().len(), 1, "{ic}");
+            }
+        }),
+    ]);
+}
+
 /// The object gets another prototype, or the prototype does.
 #[test]
 fn a_new_prototype() {
@@ -268,6 +357,10 @@ impl Random {
     }
 }
 
+/// The objects that a random program changes, the more often the more often they stand here.
+#[rustfmt::skip]
+const TARGETS: &[&str] = &["p", "p", "p", "p", "o", "o2", "g", "g", "f", "f", "Object.prototype"];
+
 /// A program that changes objects and their prototypes and looks at them after every change,
 /// always at the same places of the code, so that their caches are used. Its value is the list
 /// of everything that it saw.
@@ -282,7 +375,7 @@ fn random_program(seed: u64) -> String {
     let o = random.one_of(&["{}", "{}", "{}", "big({})"]);
     write!(
         program,
-        "const g = {{ y: 'gy' }}, p = {p}, q = {{ x: 'qx', a: 'qa' }}, o = {o}, o2 = {{ own: 1 }};
+        "const f = {{ z: 'fz', y: 'fy' }}, g = {{ __proto__: f, y: 'gy' }}, p = {p}, q = {{ x: 'qx', a: 'qa' }}, o = {o}, o2 = {{ own: 1 }};
          p.a = 'pa'; p.x = 'px'; p.m = function () {{ return 'pm'; }};
          if (p !== Object.prototype) Object.setPrototypeOf(p, g);
          Object.setPrototypeOf(o, p); Object.setPrototypeOf(o2, p);
@@ -293,6 +386,7 @@ fn random_program(seed: u64) -> String {
              () => o.x, () => o.a, () => o.y, () => o.m(), () => o2.x, () => o2.y,
              v => {{ o.x = v; return o.x; }}, v => {{ o2.a = v; return o2.a; }},
              () => h.x(), () => h.y(), () => h.m(), v => {{ const r = {{}}; h.w.call(r, v); return r.x; }},
+             () => o.z, () => o2.z, () => h.z, v => {{ o2.z = v; const r = o2.z; delete o2.z; return r; }},
              () => globalThis.x, () => x, () => 'text'.x, v => {{ p.a = v; return p.a; }},
          ];
          const look = n => {{
@@ -306,8 +400,8 @@ fn random_program(seed: u64) -> String {
     .expect("a String takes any text");
 
     for step in 2..40 {
-        let target = random.one_of(&["p", "p", "p", "p", "o", "o2", "g", "Object.prototype"]);
-        let name = random.one_of(&["a", "x", "x", "y", "m"]);
+        let target = random.one_of(TARGETS);
+        let name = random.one_of(&["a", "x", "x", "y", "m", "z", "z"]);
         let change = match random.below(16) {
             0 | 1 => format!("delete {target}.{name}"),
             2 => format!("{target}.{name} = 'n{step}'"),
@@ -338,8 +432,8 @@ fn random_program(seed: u64) -> String {
             ),
             9 => format!(
                 "Object.setPrototypeOf({}, {})",
-                random.one_of(&["o", "o2", "h"]),
-                random.one_of(&["p", "p", "q", "g"]),
+                random.one_of(&["o", "o2", "h", "p", "g"]),
+                random.one_of(&["p", "p", "q", "g", "f"]),
             ),
             10 if random.below(4) == 0 => format!("Object.freeze({target})"),
             11 => format!(

@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use crate::{
     Context, JsExpect, JsNativeError, JsResult, JsString, JsValue,
     builtins::array_buffer::{BufferObject, BufferRef},
+    native_function::NativeFunctionObject,
     object::{
         JsData, JsObject,
         internal_methods::{
@@ -18,7 +19,7 @@ use crate::{
 use boa_gc::{Finalize, Trace};
 use boa_macros::js_str;
 
-use super::{TypedArrayKind, is_valid_integer_index};
+use super::{BuiltinTypedArray, TypedArrayKind, is_valid_integer_index};
 
 /// A `TypedArray` object is an exotic object that performs special handling of integer
 /// index property keys.
@@ -194,6 +195,15 @@ impl TypedArray {
         (buf_byte_len - byte_offset) / elem_size
     }
 
+    /// What the getter `length` gives: 0 if the buffer is detached or has become too short.
+    pub(crate) fn current_length(&self) -> u64 {
+        let buffer = self.viewed_array_buffer().as_buffer();
+        buffer
+            .bytes(Ordering::SeqCst)
+            .filter(|bytes| !self.is_out_of_bounds(bytes.len()))
+            .map_or(0, |bytes| self.array_length(bytes.len()))
+    }
+
     /// Abstract operation [`ValidateTypedArray ( O, order )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/sec-validatetypedarray
@@ -336,7 +346,7 @@ pub(crate) fn typed_array_exotic_prevent_extensions(
 ///  - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-canonicalnumericindexstring
-fn canonical_numeric_index_string(argument: &JsString) -> Option<f64> {
+pub(crate) fn canonical_numeric_index_string(argument: &JsString) -> Option<f64> {
     // OPTIMIZATION: A text that `ToString` gives for a number starts with a digit, a minus sign, or the first
     // letter of `Infinity` or `NaN`. Names like `length` and `subarray` are not turned into a number and back.
     let first = argument.code_unit_at(0)?;
@@ -727,6 +737,18 @@ fn typed_array_get_element(obj: &JsObject, index: f64) -> JsResult<Option<JsValu
     };
 
     Ok(Some(value.into()))
+}
+
+/// `obj.length` for a typed array, if `getter` is what the lookup found: the getter of `%TypedArray%.prototype`, of
+/// any realm, is not called for it. `None` if it is another case.
+pub(crate) fn typed_array_length_at_once(obj: &JsObject, getter: &JsValue) -> Option<JsValue> {
+    let array = obj.downcast_ref::<TypedArray>()?;
+    let ours = getter.with_object(|getter| {
+        getter
+            .downcast_ref::<NativeFunctionObject>()
+            .is_some_and(|function| function.f.is_pointer_to(BuiltinTypedArray::length))
+    });
+    (ours == Some(true)).then(|| array.current_length().into())
 }
 
 /// The usual case of `O[index]`: `obj` is a typed array of numbers over a buffer that is not shared. No script runs

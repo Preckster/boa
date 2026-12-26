@@ -41,7 +41,10 @@ pub(crate) use builtin::{BuiltinTypedArray, is_valid_integer_index};
 pub(crate) use element::Float16;
 pub(crate) use element::{Atomic, ClampedU8, Element};
 pub use object::TypedArray;
-pub(crate) use object::{typed_array_get_at_once, typed_array_set_at_once};
+pub(crate) use object::{
+    canonical_numeric_index_string, typed_array_get_at_once, typed_array_length_at_once,
+    typed_array_set_at_once,
+};
 
 pub(crate) trait TypedArrayMarker {
     type Element: Element;

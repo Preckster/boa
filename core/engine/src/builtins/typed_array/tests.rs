@@ -326,6 +326,41 @@ fn elements_names_and_prototypes() {
     ]);
 }
 
+/// `length` is a getter two prototypes up: what stands in its way counts, also after it was found often.
+#[test]
+fn the_length_and_what_hides_it() {
+    run_test_actions([
+        TestAction::run(
+            r"
+            const size = a => a.length;
+            const often = a => { let n; for (let i = 0; i < 5; i++) n = size(a); return n; };
+            const a = new Uint8Array(3), b = new Uint8Array(4), c = new Float32Array(5);
+            const log = [often(a), often(b), often(c)];
+            Object.defineProperty(a, 'length', { value: 'own' }); log.push(often(a), often(b));
+            Object.defineProperty(Uint8Array.prototype, 'length', { value: 'kind', configurable: true });
+            log.push(often(a), often(b), often(c));
+            delete Uint8Array.prototype.length; log.push(often(b));
+            const All = Object.getPrototypeOf(Uint8Array.prototype), old = Object.getOwnPropertyDescriptor(All, 'length');
+            Object.defineProperty(All, 'length', { get() { return 'getter ' + (this === b || this === c); } });
+            log.push(often(b), often(c));
+            Object.defineProperty(All, 'length', old); log.push(often(b));
+            Object.setPrototypeOf(b, { __proto__: null, length: 'other' }); log.push(often(b), often(c));
+            class Sub extends Uint8Array { get length() { return super.length + 100; } }
+            log.push(often(new Sub(2)));
+            ",
+        ),
+        TestAction::assert_eq(
+            "log.join()",
+            js_string!("3,4,5,own,4,own,kind,5,4,getter true,getter true,4,other,5,102"),
+        ),
+        TestAction::assert_native_error(
+            "size(Uint8Array.prototype)",
+            JsNativeErrorKind::Type,
+            "`this` is not a typed array object",
+        ),
+    ]);
+}
+
 /// The integer kinds take the lowest bits also of a number above 2^63.
 #[test]
 fn integers_of_very_large_numbers() {

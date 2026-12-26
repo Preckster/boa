@@ -74,6 +74,15 @@ impl Slot {
         self.attributes.is_cacheable()
     }
 
+    /// Whether a lookup found the property, but not on the object or its direct prototype.
+    pub(crate) const fn is_found_further_up(self) -> bool {
+        self.attributes.contains(
+            SlotAttributes::FOUND
+                .union(SlotAttributes::PROTOTYPE)
+                .union(SlotAttributes::NOT_CACHEABLE),
+        )
+    }
+
     #[cfg(test)]
     pub(crate) const fn in_prototype(self) -> bool {
         self.attributes.in_prototype()
