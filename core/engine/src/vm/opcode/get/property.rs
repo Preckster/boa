@@ -1,7 +1,9 @@
 use boa_string::StaticJsStrings;
 
 use crate::{
-    Context, JsResult, JsValue, js_string,
+    Context, JsResult, JsValue,
+    builtins::typed_array::typed_array_length_at_once,
+    js_string,
     object::internal_methods::{InternalMethodPropertyContext, get_at_once},
     property::PropertyKey,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
@@ -48,6 +50,13 @@ fn get_by_name<const LENGTH: bool>(
         };
 
         drop(object_borrowed);
+        if LENGTH
+            && slot.attributes.has_get()
+            && let Some(length) = typed_array_length_at_once(&object, &result)
+        {
+            context.vm.set_register(dst.into(), length);
+            return Ok(());
+        }
         if slot.attributes.has_get() && result.is_object() {
             result =
                 result

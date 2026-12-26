@@ -4,7 +4,7 @@
 
 use num_bigint::BigInt;
 use num_integer::Integer;
-use num_traits::{ToPrimitive, Zero};
+use num_traits::ToPrimitive;
 use std::{ops::Sub, sync::LazyLock};
 
 use boa_gc::{Finalize, Trace};
@@ -29,7 +29,7 @@ use crate::{
     Context, JsBigInt, JsResult, JsString,
     builtins::{
         Number, Promise,
-        number::{f64_to_int32, f64_to_uint32},
+        number::{clamp_to_u8, f64_to_int32, f64_to_uint32},
     },
     error::JsNativeError,
     js_string,
@@ -353,6 +353,20 @@ impl JsValue {
     #[inline(always)]
     pub(crate) fn with_property_key<R>(&self, f: impl FnOnce(&PropertyKey) -> R) -> Option<R> {
         self.0.with_property_key(f)
+    }
+
+    /// The index that a number is as a property key, if it is an integer from 0 to 2^31 - 1 (and not `-0`).
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn as_element_index(&self) -> Option<u32> {
+        self.as_i32().and_then(|n| u32::try_from(n).ok())
+    }
+
+    /// The number, if it is stored as an integer.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn as_integer32(&self) -> Option<i32> {
+        self.0.as_integer32()
     }
 
     /// Consumes the value and return the inner object if it was an object.
@@ -1172,25 +1186,9 @@ impl JsValue {
     /// [spec]: https://tc39.es/ecma262/#sec-toint8
     pub fn to_int8(&self, context: &mut Context) -> JsResult<i8> {
         // 1. Let number be ? ToNumber(argument).
-        let number = self.to_number(context)?;
-
-        // 2. If number is NaN, +0𝔽, -0𝔽, +∞𝔽, or -∞𝔽, return +0𝔽.
-        if number.is_nan() || number.is_zero() || number.is_infinite() {
-            return Ok(0);
-        }
-
-        // 3. Let int be the mathematical value whose sign is the sign of number and whose magnitude is floor(abs(ℝ(number))).
-        let int = number.abs().floor().copysign(number) as i64;
-
-        // 4. Let int8bit be int modulo 2^8.
-        let int_8_bit = int % 2i64.pow(8);
-
-        // 5. If int8bit ≥ 2^7, return 𝔽(int8bit - 2^8); otherwise return 𝔽(int8bit).
-        if int_8_bit >= 2i64.pow(7) {
-            Ok((int_8_bit - 2i64.pow(8)) as i8)
-        } else {
-            Ok(int_8_bit as i8)
-        }
+        // 2. to 5.: The integer part of the number modulo a power of two. These are the lowest bits of what
+        // `ToInt32` gives, which has the same steps with 2^32.
+        self.to_i32(context).map(|number| number as i8)
     }
 
     /// `7.1.11 ToUint8 ( argument )`
@@ -1201,21 +1199,9 @@ impl JsValue {
     /// [spec]: https://tc39.es/ecma262/#sec-touint8
     pub fn to_uint8(&self, context: &mut Context) -> JsResult<u8> {
         // 1. Let number be ? ToNumber(argument).
-        let number = self.to_number(context)?;
-
-        // 2. If number is NaN, +0𝔽, -0𝔽, +∞𝔽, or -∞𝔽, return +0𝔽.
-        if number.is_nan() || number.is_zero() || number.is_infinite() {
-            return Ok(0);
-        }
-
-        // 3. Let int be the mathematical value whose sign is the sign of number and whose magnitude is floor(abs(ℝ(number))).
-        let int = number.abs().floor().copysign(number) as i64;
-
-        // 4. Let int8bit be int modulo 2^8.
-        let int_8_bit = int % 2i64.pow(8);
-
-        // 5. Return 𝔽(int8bit).
-        Ok(int_8_bit as u8)
+        // 2. to 5.: The integer part of the number modulo a power of two. These are the lowest bits of what
+        // `ToInt32` gives, which has the same steps with 2^32.
+        self.to_i32(context).map(|number| number as u8)
     }
 
     /// `7.1.12 ToUint8Clamp ( argument )`
@@ -1225,44 +1211,7 @@ impl JsValue {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-touint8clamp
     pub fn to_uint8_clamp(&self, context: &mut Context) -> JsResult<u8> {
-        // 1. Let number be ? ToNumber(argument).
-        let number = self.to_number(context)?;
-
-        // 2. If number is NaN, return +0𝔽.
-        if number.is_nan() {
-            return Ok(0);
-        }
-
-        // 3. If ℝ(number) ≤ 0, return +0𝔽.
-        if number <= 0.0 {
-            return Ok(0);
-        }
-
-        // 4. If ℝ(number) ≥ 255, return 255𝔽.
-        if number >= 255.0 {
-            return Ok(255);
-        }
-
-        // 5. Let f be floor(ℝ(number)).
-        let f = number.floor();
-
-        // 6. If f + 0.5 < ℝ(number), return 𝔽(f + 1).
-        if f + 0.5 < number {
-            return Ok(f as u8 + 1);
-        }
-
-        // 7. If ℝ(number) < f + 0.5, return 𝔽(f).
-        if number < f + 0.5 {
-            return Ok(f as u8);
-        }
-
-        // 8. If f is odd, return 𝔽(f + 1).
-        if !(f as u8).is_multiple_of(2) {
-            return Ok(f as u8 + 1);
-        }
-
-        // 9. Return 𝔽(f).
-        Ok(f as u8)
+        self.to_number(context).map(clamp_to_u8)
     }
 
     /// `7.1.8 ToInt16 ( argument )`
@@ -1273,25 +1222,9 @@ impl JsValue {
     /// [spec]: https://tc39.es/ecma262/#sec-toint16
     pub fn to_int16(&self, context: &mut Context) -> JsResult<i16> {
         // 1. Let number be ? ToNumber(argument).
-        let number = self.to_number(context)?;
-
-        // 2. If number is NaN, +0𝔽, -0𝔽, +∞𝔽, or -∞𝔽, return +0𝔽.
-        if number.is_nan() || number.is_zero() || number.is_infinite() {
-            return Ok(0);
-        }
-
-        // 3. Let int be the mathematical value whose sign is the sign of number and whose magnitude is floor(abs(ℝ(number))).
-        let int = number.abs().floor().copysign(number) as i64;
-
-        // 4. Let int16bit be int modulo 2^16.
-        let int_16_bit = int % 2i64.pow(16);
-
-        // 5. If int16bit ≥ 2^15, return 𝔽(int16bit - 2^16); otherwise return 𝔽(int16bit).
-        if int_16_bit >= 2i64.pow(15) {
-            Ok((int_16_bit - 2i64.pow(16)) as i16)
-        } else {
-            Ok(int_16_bit as i16)
-        }
+        // 2. to 5.: The integer part of the number modulo a power of two. These are the lowest bits of what
+        // `ToInt32` gives, which has the same steps with 2^32.
+        self.to_i32(context).map(|number| number as i16)
     }
 
     /// `7.1.9 ToUint16 ( argument )`
@@ -1302,21 +1235,9 @@ impl JsValue {
     /// [spec]: https://tc39.es/ecma262/#sec-touint16
     pub fn to_uint16(&self, context: &mut Context) -> JsResult<u16> {
         // 1. Let number be ? ToNumber(argument).
-        let number = self.to_number(context)?;
-
-        // 2. If number is NaN, +0𝔽, -0𝔽, +∞𝔽, or -∞𝔽, return +0𝔽.
-        if number.is_nan() || number.is_zero() || number.is_infinite() {
-            return Ok(0);
-        }
-
-        // 3. Let int be the mathematical value whose sign is the sign of number and whose magnitude is floor(abs(ℝ(number))).
-        let int = number.abs().floor().copysign(number) as i64;
-
-        // 4. Let int16bit be int modulo 2^16.
-        let int_16_bit = int % 2i64.pow(16);
-
-        // 5. Return 𝔽(int16bit).
-        Ok(int_16_bit as u16)
+        // 2. to 5.: The integer part of the number modulo a power of two. These are the lowest bits of what
+        // `ToInt32` gives, which has the same steps with 2^32.
+        self.to_i32(context).map(|number| number as u16)
     }
 
     /// `7.1.15 ToBigInt64 ( argument )`

@@ -699,7 +699,7 @@ impl JsValue {
     /// Converts the value to a number if possible, using fast bit operations. This is
     /// used for the fast operations to allow mixed i32/f64 values.
     #[inline]
-    fn as_number_cheap(&self) -> Option<f64> {
+    pub(crate) fn as_number_cheap(&self) -> Option<f64> {
         if let Some(i) = self.0.as_integer32() {
             Some(f64::from(i))
         } else {

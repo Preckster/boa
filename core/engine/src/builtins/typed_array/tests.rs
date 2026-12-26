@@ -1,4 +1,4 @@
-use crate::{JsNativeErrorKind, TestAction, run_test_actions};
+use crate::{JsNativeErrorKind, TestAction, js_string, run_test_actions};
 
 #[test]
 fn uint8array_constructor_length() {
@@ -181,4 +181,185 @@ fn typedarray_exotic_prevent_extensions() {
         TestAction::assert("!Object.isExtensible(fixedLength1)"),
         TestAction::assert("!Object.isExtensible(fixedLengthWithOffset1)"),
     ]);
+}
+
+/// Reads and writes of elements in the loop of the machine give what `Reflect.get` and `Reflect.set` give, which go
+/// the long way.
+#[test]
+fn elements_in_the_loop_and_by_reflect() {
+    run_test_actions([
+        TestAction::run(
+            r"
+            const kinds = [Int8Array, Uint8Array, Uint8ClampedArray, Int16Array, Uint16Array, Int32Array,
+                           Uint32Array, Float32Array, Float64Array, BigInt64Array, BigUint64Array];
+            if (typeof Float16Array === 'function') kinds.push(Float16Array);
+            const values = [0, -0, 1, -1, 0.5, 1.5, 2.5, 126.5, 127, 128, 254.5, 254.6, 255, 255.5, 256, -128, -129,
+                            32767, 32768, 65535, 65536, 2147483647, 2147483648, 4294967295, 4294967296, -2147483648,
+                            -2147483649, 1e10, 2 ** 53, 2 ** 63, 2 ** 64, 2 ** 64 + 2 ** 12, -(2 ** 70), 1e300,
+                            3.4e38, 3.5e38, 1e-46, 0.1, NaN, Infinity, -Infinity, 5n, -5n, 2n ** 64n + 3n, '7', ' 8 ',
+                            'x', '', true, false, null, undefined, Symbol(), {}, [], [9], { valueOf() { return 77; } },
+                            { valueOf() { throw new RangeError('no'); } }];
+            const keys = [0, 1, 2, 3, 4, 5, -1, -0, 1.5, 2.0, 1e9, 4294967295, 4294967296, NaN, Infinity,
+                          '1', '-0', '-1', '1.5', '01', '3', 'NaN', 'Infinity', '+1', '1e1'];
+            const get = (a, k) => a[k];
+            const set = (a, k, v) => { 'use strict'; a[k] = v; };
+            const attempt = f => { try { return f(); } catch (e) { return e.constructor.name; } };
+            const same = (x, y) => Object.is(x, y);
+            const bytes = a => String(new Uint8Array(a.buffer));
+            const wrong = [];
+            const compare = (make, name) => {
+                for (const key of keys) for (const value of values) {
+                    const short = make(), long = make();
+                    const one = attempt(() => set(short, key, value));
+                    const two = attempt(() => { Reflect.set(long, key, value); });
+                    if (!same(one, two) || bytes(short) !== bytes(long)) wrong.push([name, 'set', key, String(value)]);
+                    if (!same(attempt(() => get(short, key)), attempt(() => Reflect.get(short, key))))
+                        wrong.push([name, 'get', key, String(value)]);
+                }
+            };
+            for (const Kind of kinds) {
+                const size = Kind.BYTES_PER_ELEMENT;
+                compare(() => new Kind(4), Kind.name);
+                compare(() => new Kind(new ArrayBuffer(size * 6), size, 4), Kind.name + ' in the middle');
+                compare(() => new Kind(new SharedArrayBuffer(size * 4)), Kind.name + ' shared');
+                compare(() => new Kind(new ArrayBuffer(size * 4, { maxByteLength: size * 8 })), Kind.name + ' resizable');
+            }
+            ",
+        ),
+        TestAction::assert_eq("wrong.slice(0, 5).join('; ')", js_string!("")),
+    ]);
+}
+
+/// The bounds are those of the buffer at the time of the access.
+#[test]
+fn elements_of_a_buffer_that_changes() {
+    run_test_actions([
+        TestAction::run(
+            r"
+            const get = (a, k) => a[k];
+            const set = (a, k, v) => { a[k] = v; };
+            const size = a => a.length;
+            const seen = [];
+            const look = (...arrays) => { for (const a of arrays) seen.push([size(a), get(a, 0), get(a, 1), get(a, 3)].join()); };
+            ",
+        ),
+        // Shorter, longer again: a fixed view is out of bounds as a whole, one that follows is not.
+        TestAction::run(
+            r"
+            const buffer = new ArrayBuffer(8, { maxByteLength: 16 });
+            const fixed = new Uint16Array(buffer, 0, 4), follows = new Uint16Array(buffer), behind = new Uint16Array(buffer, 4);
+            for (let i = 0; i < 4; i++) set(fixed, i, i + 1);
+            look(fixed, follows, behind);
+            buffer.resize(5); look(fixed, follows, behind);
+            set(fixed, 0, 9); set(behind, 0, 9); set(follows, 0, 8);
+            buffer.resize(2); look(fixed, follows, behind);
+            buffer.resize(16); look(fixed, follows, behind);
+            ",
+        ),
+        TestAction::assert_eq(
+            "seen.join(' | ')",
+            js_string!(
+                "4,1,2,4 | 4,1,2,4 | 2,3,4, | 0,,, | 2,1,2, | 0,,, | 0,,, | 1,8,, | 0,,, | \
+                 4,8,0,0 | 8,8,0,0 | 6,0,0,0"
+            ),
+        ),
+        // Detached: nothing is read or written, and the conversion of the value still runs.
+        TestAction::run(
+            r"
+            const gone = new Uint8Array(4); set(gone, 0, 1); structure = gone.buffer.transfer(); seen.length = 0;
+            let ran = 0; set(gone, 0, 5); set(gone, 0, { valueOf() { ran++; return 1; } }); look(gone);
+            ",
+        ),
+        TestAction::assert_eq("seen.join() + ran", js_string!("0,,,1")),
+        // The conversion of a value detaches the buffer it is written to.
+        TestAction::run(
+            r"
+            const own = new Uint8Array(4);
+            set(own, 0, { valueOf() { own.buffer.transfer(); return 1; } });
+            ",
+        ),
+        TestAction::assert_eq("size(own)", 0),
+        TestAction::assert("get(own, 0) === undefined"),
+    ]);
+}
+
+/// The elements have no part in the prototypes; the names do.
+#[test]
+fn elements_names_and_prototypes() {
+    run_test_actions([
+        TestAction::run(
+            r"
+            const get = (a, k) => a[k];
+            const set = (a, k, v) => { a[k] = v; };
+            const a = new Uint8Array([10, 20, 30]);
+            Object.prototype[7] = 'seven'; Object.prototype[1.5] = 'x'; Object.prototype['-0'] = 'y';
+            Object.prototype.Infinity = 'z'; Object.prototype.INF = 'name'; Object.prototype.N = 'n';
+            const inherits = Object.create(a);
+            ",
+        ),
+        TestAction::assert(
+            "get(a, 7) === undefined && a[1.5] === undefined && a['-0'] === undefined",
+        ),
+        TestAction::assert("a.Infinity === undefined && a.INF === 'name' && a.N === 'n'"),
+        TestAction::assert(
+            "get([], 7) === 'seven' && get(inherits, 1) === 20 && get(inherits, 7) === undefined",
+        ),
+        TestAction::run("set(inherits, 1, 99); set(inherits, 7, 1);"),
+        TestAction::assert("a[1] === 20 && Object.keys(inherits).join() === '1'"),
+        TestAction::run(
+            "a.name = 'n'; class Sub extends Uint8Array { read(i) { return super[i]; } put(i, v) { super[i] = v; } }",
+        ),
+        TestAction::run("const sub = new Sub([1, 2, 3]); sub.put(1, 5);"),
+        TestAction::assert("a.name === 'n' && sub.read(1) === undefined"),
+        TestAction::assert("sub[1] === 5 && sub.length === 3"),
+        TestAction::run(
+            "delete Object.prototype[7]; delete Object.prototype[1.5]; delete Object.prototype['-0']; \
+             delete Object.prototype.Infinity; delete Object.prototype.INF; delete Object.prototype.N;",
+        ),
+    ]);
+}
+
+/// `length` is a getter two prototypes up: what stands in its way counts, also after it was found often.
+#[test]
+fn the_length_and_what_hides_it() {
+    run_test_actions([
+        TestAction::run(
+            r"
+            const size = a => a.length;
+            const often = a => { let n; for (let i = 0; i < 5; i++) n = size(a); return n; };
+            const a = new Uint8Array(3), b = new Uint8Array(4), c = new Float32Array(5);
+            const log = [often(a), often(b), often(c)];
+            Object.defineProperty(a, 'length', { value: 'own' }); log.push(often(a), often(b));
+            Object.defineProperty(Uint8Array.prototype, 'length', { value: 'kind', configurable: true });
+            log.push(often(a), often(b), often(c));
+            delete Uint8Array.prototype.length; log.push(often(b));
+            const All = Object.getPrototypeOf(Uint8Array.prototype), old = Object.getOwnPropertyDescriptor(All, 'length');
+            Object.defineProperty(All, 'length', { get() { return 'getter ' + (this === b || this === c); } });
+            log.push(often(b), often(c));
+            Object.defineProperty(All, 'length', old); log.push(often(b));
+            Object.setPrototypeOf(b, { __proto__: null, length: 'other' }); log.push(often(b), often(c));
+            class Sub extends Uint8Array { get length() { return super.length + 100; } }
+            log.push(often(new Sub(2)));
+            ",
+        ),
+        TestAction::assert_eq(
+            "log.join()",
+            js_string!("3,4,5,own,4,own,kind,5,4,getter true,getter true,4,other,5,102"),
+        ),
+        TestAction::assert_native_error(
+            "size(Uint8Array.prototype)",
+            JsNativeErrorKind::Type,
+            "`this` is not a typed array object",
+        ),
+    ]);
+}
+
+/// The integer kinds take the lowest bits also of a number above 2^63.
+#[test]
+fn integers_of_very_large_numbers() {
+    run_test_actions([TestAction::assert_eq(
+        "[Int8Array, Uint8Array, Int16Array, Uint16Array, Int32Array, Uint32Array] \
+             .map(K => [2 ** 63, 2 ** 64, 2 ** 80, -(2 ** 70), 1e300].map(n => K.of(n)[0]).join()).join('|')",
+        js_string!("0,0,0,0,0|0,0,0,0,0|0,0,0,0,0|0,0,0,0,0|0,0,0,0,0|0,0,0,0,0"),
+    )]);
 }

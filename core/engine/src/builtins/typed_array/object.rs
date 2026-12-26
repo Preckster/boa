@@ -5,6 +5,7 @@ use std::sync::atomic::Ordering;
 use crate::{
     Context, JsExpect, JsNativeError, JsResult, JsString, JsValue,
     builtins::array_buffer::{BufferObject, BufferRef},
+    native_function::NativeFunctionObject,
     object::{
         JsData, JsObject,
         internal_methods::{
@@ -18,7 +19,7 @@ use crate::{
 use boa_gc::{Finalize, Trace};
 use boa_macros::js_str;
 
-use super::{TypedArrayKind, is_valid_integer_index};
+use super::{BuiltinTypedArray, TypedArrayKind, is_valid_integer_index};
 
 /// A `TypedArray` object is an exotic object that performs special handling of integer
 /// index property keys.
@@ -194,6 +195,15 @@ impl TypedArray {
         (buf_byte_len - byte_offset) / elem_size
     }
 
+    /// What the getter `length` gives: 0 if the buffer is detached or has become too short.
+    pub(crate) fn current_length(&self) -> u64 {
+        let buffer = self.viewed_array_buffer().as_buffer();
+        buffer
+            .bytes(Ordering::SeqCst)
+            .filter(|bytes| !self.is_out_of_bounds(bytes.len()))
+            .map_or(0, |bytes| self.array_length(bytes.len()))
+    }
+
     /// Abstract operation [`ValidateTypedArray ( O, order )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/sec-validatetypedarray
@@ -337,6 +347,13 @@ pub(crate) fn typed_array_exotic_prevent_extensions(
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-canonicalnumericindexstring
 pub(crate) fn canonical_numeric_index_string(argument: &JsString) -> Option<f64> {
+    // OPTIMIZATION: A text that `ToString` gives for a number starts with a digit, a minus sign, or the first
+    // letter of `Infinity` or `NaN`. Names like `length` and `subarray` are not turned into a number and back.
+    let first = argument.code_unit_at(0)?;
+    if !matches!(u8::try_from(first), Ok(b'0'..=b'9' | b'-' | b'I' | b'N')) {
+        return None;
+    }
+
     // 1. If argument is "-0", return -0𝔽.
     if argument == &js_str!("-0") {
         return Some(-0.0);
@@ -720,6 +737,63 @@ fn typed_array_get_element(obj: &JsObject, index: f64) -> JsResult<Option<JsValu
     };
 
     Ok(Some(value.into()))
+}
+
+/// `obj.length` for a typed array, if `getter` is what the lookup found: the getter of `%TypedArray%.prototype`, of
+/// any realm, is not called for it. `None` if it is another case.
+pub(crate) fn typed_array_length_at_once(obj: &JsObject, getter: &JsValue) -> Option<JsValue> {
+    let array = obj.downcast_ref::<TypedArray>()?;
+    let ours = getter.with_object(|getter| {
+        getter
+            .downcast_ref::<NativeFunctionObject>()
+            .is_some_and(|function| function.f.is_pointer_to(BuiltinTypedArray::length))
+    });
+    (ours == Some(true)).then(|| array.current_length().into())
+}
+
+/// The usual case of `O[index]`: `obj` is a typed array of numbers over a buffer that is not shared. No script runs
+/// and nothing is allocated. `None` if it is another case; nothing was done.
+pub(crate) fn typed_array_get_at_once(obj: &JsObject, index: u32) -> Option<JsValue> {
+    let array = obj.downcast_ref::<TypedArray>()?;
+    let BufferObject::Buffer(buffer) = array.viewed_array_buffer() else {
+        return None;
+    };
+    let buffer = buffer.borrow();
+
+    // An index that is not valid gives `undefined`: the prototypes are not asked.
+    let Some(bytes) = buffer.data().bytes() else {
+        return Some(JsValue::undefined());
+    };
+    let Some(index) = array.validate_index_u64(index.into(), bytes.len()) else {
+        return Some(JsValue::undefined());
+    };
+    let start = (index * array.kind.element_size() + array.byte_offset) as usize;
+    array.kind.read_number(bytes.get(start..)?)
+}
+
+/// The usual case of `O[index] = value`, where `O` is the receiver too: `obj` is a typed array of numbers over a
+/// buffer that is not shared, and `value` is a number. No script runs and nothing is allocated. `false` if it is
+/// another case; nothing was done.
+pub(crate) fn typed_array_set_at_once(obj: &JsObject, index: u32, value: &JsValue) -> bool {
+    let Some(array) = obj.downcast_ref::<TypedArray>() else {
+        return false;
+    };
+    let BufferObject::Buffer(buffer) = array.viewed_array_buffer() else {
+        return false;
+    };
+    let mut buffer = buffer.borrow_mut();
+    let Some(bytes) = buffer.data_mut().bytes_mut() else {
+        // Nothing is written to a detached buffer. What `value` is still decides whether this is the usual case:
+        // the conversion of an object runs script, that of a BigInt throws.
+        return array.kind.write_number(value, None);
+    };
+    let place = array
+        .validate_index_u64(index.into(), bytes.len())
+        .and_then(|index| {
+            let start = (index * array.kind.element_size() + array.byte_offset) as usize;
+            bytes.get_mut(start..)
+        });
+    array.kind.write_number(value, place)
 }
 
 /// Abstract operation `TypedArraySetElement ( O, index, value )`.

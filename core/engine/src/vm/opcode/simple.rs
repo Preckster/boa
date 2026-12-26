@@ -9,7 +9,11 @@
 //! throw, run code of the script, allocate on the heap of the collector or change the frames.
 
 use super::{Opcode, PutLexicalValue, args::read};
-use crate::{Context, JsValue, vm::CallFrame};
+use crate::{
+    Context, JsValue,
+    builtins::typed_array::{typed_array_get_at_once, typed_array_set_at_once},
+    vm::CallFrame,
+};
 
 impl Context {
     /// Runs the simple opcodes that come next. Returns the first other one and its place; `None` at the end of
@@ -146,6 +150,52 @@ impl Context {
                         JsValue::undefined()
                     };
                     set!(dst, value);
+                    pc = next;
+                }
+                // An element of a typed array, by a number: the loop over the pixels of a picture.
+                Opcode::GetPropertyByValue | Opcode::GetPropertyByValuePush => {
+                    let ([dst, key, _receiver, object], next) = read::<[u32; 4]>(code, pc + 1);
+                    let Some(index) = register!(key).as_element_index() else {
+                        return Some((opcode, pc));
+                    };
+                    let value = register!(object)
+                        .with_object(|object| typed_array_get_at_once(object, index));
+                    let Some(Some(value)) = value else {
+                        return Some((opcode, pc));
+                    };
+                    set!(dst, value);
+                    pc = next;
+                }
+                Opcode::SetPropertyByValue => {
+                    let ([value, key, receiver, object], next) = read::<[u32; 4]>(code, pc + 1);
+                    let Some(index) = register!(key).as_element_index() else {
+                        return Some((opcode, pc));
+                    };
+                    let value: *const JsValue = register!(value);
+                    // SAFETY: As in `binary`.
+                    let value = unsafe { &*value };
+                    // With `super[key] = value` the two differ.
+                    let done = receiver == object
+                        && register!(object)
+                            .with_object(|object| typed_array_set_at_once(object, index, value))
+                            == Some(true);
+                    if !done {
+                        return Some((opcode, pc));
+                    }
+                    pc = next;
+                }
+                // The `length` of an array stands first in its storage.
+                Opcode::GetLengthProperty => {
+                    let ([dst, object, _index], next) = read::<[u32; 3]>(code, pc + 1);
+                    let length = register!(object).with_object(|object| {
+                        object
+                            .is_array()
+                            .then(|| object.borrow().properties().storage[0].clone())
+                    });
+                    let Some(Some(length)) = length else {
+                        return Some((opcode, pc));
+                    };
+                    set!(dst, length);
                     pc = next;
                 }
                 Opcode::GetName => {
