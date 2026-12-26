@@ -4,7 +4,7 @@
 #![allow(unused_crate_dependencies)]
 
 use boa_engine::{
-    Context, Source,
+    Context, JsValue, Source,
     object::builtins::{AlignedVec, JsArrayBuffer},
 };
 
@@ -43,7 +43,6 @@ fn shared_array_buffers_are_reported() {
     assert_collected("for (let i = 0; i < 200; i++) { new SharedArrayBuffer(1 << 20); }");
 }
 
-#[cfg(feature = "experimental")]
 #[test]
 fn transferred_array_buffers_are_reported() {
     assert_collected("for (let i = 0; i < 200; i++) { new ArrayBuffer(8).transfer(1 << 20); }");
@@ -60,6 +59,32 @@ fn array_buffers_from_the_embedder_are_reported() {
     }
     let collections = boa_gc::control::collections() - before;
     assert!((2..100).contains(&collections), "{collections} collections");
+}
+
+/// Moving bytes from buffer to buffer allocates nothing, so they are reported once. A byte stream of
+/// the browser moves its reader's buffer at every read.
+#[test]
+fn array_buffers_that_the_embedder_moves_are_reported_once() {
+    const LEN: usize = 20 << 20;
+    let mut context = Context::default();
+    boa_gc::force_collect();
+    let before = boa_gc::control::collections();
+    let mut buffer = JsArrayBuffer::new(LEN, &mut context).unwrap();
+    for _ in 0..200 {
+        let block = buffer.detach(&JsValue::undefined()).unwrap();
+        buffer = JsArrayBuffer::from_detached(block, &mut context).unwrap();
+    }
+    assert_eq!(buffer.byte_length(), LEN);
+    let collections = boa_gc::control::collections() - before;
+    assert!(collections <= 1, "{collections} collections");
+}
+
+#[test]
+fn array_buffers_that_a_script_moves_are_reported_once() {
+    let collections = collections_during(
+        "let b = new ArrayBuffer(20 << 20); for (let i = 0; i < 200; i++) { b = b.transfer(); }",
+    );
+    assert!(collections <= 1, "{collections} collections");
 }
 
 #[test]
