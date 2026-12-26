@@ -712,14 +712,15 @@ impl BuiltInFunctionObject {
             return Err(js_error!(SyntaxError: "failed to analyze function scope: {}", reason));
         }
 
-        let in_with = context.vm.frame().environments.has_object_environment();
         let spanned_source_text = SpannedSourceText::new_empty();
 
         let code = FunctionCompiler::new(spanned_source_text)
             .name(js_string!("anonymous"))
             .generator(generator)
             .r#async(r#async)
-            .in_with(in_with)
+            // The function sees the global scope alone, also while a `with` is running: the analysis
+            // above knows of none, and has kept variables in registers.
+            .in_with(false)
             .force_function_scope(true)
             .compile(
                 function.parameters(),

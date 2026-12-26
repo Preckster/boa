@@ -22,6 +22,7 @@ mod job;
 #[cfg(feature = "annex-b")]
 mod late;
 mod loop_close;
+mod made_in_with;
 mod open_environments;
 mod operators;
 mod own_write;
