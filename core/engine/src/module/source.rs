@@ -1,19 +1,24 @@
-use std::cell::{Cell, RefCell};
-use std::collections::HashSet;
-use std::hash::BuildHasherDefault;
-use std::mem::MaybeUninit;
-use std::path::PathBuf;
-use std::rc::Rc;
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+    hash::BuildHasherDefault,
+    mem::MaybeUninit,
+    path::PathBuf,
+    rc::Rc,
+};
 
-use boa_ast::declaration::{
-    ExportEntry, ImportEntry, ImportName, IndirectExportEntry, LocalExportEntry, ReExportImportName,
+use boa_ast::{
+    declaration::{
+        ExportEntry, ImportEntry, ImportName, IndirectExportEntry, LocalExportEntry,
+        ReExportImportName,
+    },
+    operations::{
+        ContainsSymbol, LexicallyScopedDeclaration, bound_names, contains,
+        lexically_scoped_declarations, var_scoped_declarations,
+    },
+    scope::BindingLocator,
+    stack::DeepTree,
 };
-use boa_ast::operations::{
-    ContainsSymbol, LexicallyScopedDeclaration, bound_names, contains,
-    lexically_scoped_declarations, var_scoped_declarations,
-};
-use boa_ast::scope::BindingLocator;
-use boa_ast::stack::DeepTree;
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_interner::Interner;
 use boa_macros::js_str;
@@ -21,25 +26,26 @@ use dynify::Dynify;
 use indexmap::IndexSet;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
 
+use crate::{
+    Context, JsArgs, JsError, JsExpect, JsNativeError, JsObject, JsResult, JsString, JsValue,
+    NativeFunction, SpannedSourceText,
+    builtins::{Promise, promise::PromiseCapability},
+    bytecompiler::{BindingAccessOpcode, ByteCompiler, FunctionSpec, ToJsString},
+    environments::{ClosedEnvironments, DeclarativeEnvironment, EnvironmentStack},
+    job::NativeAsyncJob,
+    js_string,
+    module::ModuleKind,
+    object::{FunctionObjectBuilder, JsPromise},
+    realm::Realm,
+    vm::{
+        ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock, CompletionRecord,
+        create_function_object_fast,
+    },
+};
+
 use super::{
     BindingName, GraphLoadingState, Module, Referrer, ResolveExportError, ResolvedBinding,
     SourceText,
-};
-use crate::builtins::Promise;
-use crate::builtins::promise::PromiseCapability;
-use crate::bytecompiler::{BindingAccessOpcode, ByteCompiler, FunctionSpec, ToJsString};
-use crate::environments::{ClosedEnvironments, DeclarativeEnvironment, EnvironmentStack};
-use crate::job::NativeAsyncJob;
-use crate::module::ModuleKind;
-use crate::object::{FunctionObjectBuilder, JsPromise};
-use crate::realm::Realm;
-use crate::vm::{
-    ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock, CompletionRecord,
-    create_function_object_fast,
-};
-use crate::{
-    Context, JsArgs, JsError, JsExpect, JsNativeError, JsObject, JsResult, JsString, JsValue,
-    NativeFunction, SpannedSourceText, js_string,
 };
 
 /// Current status of a [`SourceTextModule`].
@@ -121,10 +127,10 @@ impl ModuleStatus {
     const fn ancestor_index(&self) -> Option<usize> {
         match *self {
             Self::Unlinked { .. } | Self::EvaluatingAsync { .. } | Self::Evaluated { .. } => None,
-            Self::Linking { ancestor_index, .. } |
-            Self::PreLinked { ancestor_index, .. } |
-            Self::Linked { ancestor_index, .. } |
-            Self::Evaluating { ancestor_index, .. } => Some(ancestor_index),
+            Self::Linking { ancestor_index, .. }
+            | Self::PreLinked { ancestor_index, .. }
+            | Self::Linked { ancestor_index, .. }
+            | Self::Evaluating { ancestor_index, .. } => Some(ancestor_index),
         }
     }
 
@@ -137,16 +143,16 @@ impl ModuleStatus {
             Self::Linking {
                 ancestor_index: info,
                 ..
-            } |
-            Self::PreLinked {
+            }
+            | Self::PreLinked {
                 ancestor_index: info,
                 ..
-            } |
-            Self::Linked {
+            }
+            | Self::Linked {
                 ancestor_index: info,
                 ..
-            } |
-            Self::Evaluating {
+            }
+            | Self::Evaluating {
                 ancestor_index: info,
                 ..
             } => Some(info),
@@ -157,19 +163,19 @@ impl ModuleStatus {
     /// level capability.
     const fn top_level_capability(&self) -> Option<&PromiseCapability> {
         match &self {
-            Self::Unlinked { .. } |
-            Self::Linking { .. } |
-            Self::PreLinked { .. } |
-            Self::Linked { .. } => None,
+            Self::Unlinked { .. }
+            | Self::Linking { .. }
+            | Self::PreLinked { .. }
+            | Self::Linked { .. } => None,
             Self::Evaluating {
                 top_level_capability,
                 ..
-            } |
-            Self::EvaluatingAsync {
+            }
+            | Self::EvaluatingAsync {
                 top_level_capability,
                 ..
-            } |
-            Self::Evaluated {
+            }
+            | Self::Evaluated {
                 top_level_capability,
                 ..
             } => top_level_capability.as_ref(),
@@ -187,9 +193,9 @@ impl ModuleStatus {
     /// If this module is in the evaluating state, gets its cycle root.
     const fn cycle_root(&self) -> Option<&Module> {
         match &self {
-            Self::Evaluating { cycle_root, .. } |
-            Self::EvaluatingAsync { cycle_root, .. } |
-            Self::Evaluated { cycle_root, .. } => Some(cycle_root),
+            Self::Evaluating { cycle_root, .. }
+            | Self::EvaluatingAsync { cycle_root, .. }
+            | Self::Evaluated { cycle_root, .. } => Some(cycle_root),
             _ => None,
         }
     }
@@ -198,11 +204,11 @@ impl ModuleStatus {
     fn environment(&self) -> Option<Gc<DeclarativeEnvironment>> {
         match self {
             ModuleStatus::Unlinked { .. } | ModuleStatus::Linking { .. } => None,
-            ModuleStatus::PreLinked { environment, .. } |
-            ModuleStatus::Linked { environment, .. } |
-            ModuleStatus::Evaluating { environment, .. } |
-            ModuleStatus::EvaluatingAsync { environment, .. } |
-            ModuleStatus::Evaluated { environment, .. } => Some(environment.clone()),
+            ModuleStatus::PreLinked { environment, .. }
+            | ModuleStatus::Linked { environment, .. }
+            | ModuleStatus::Evaluating { environment, .. }
+            | ModuleStatus::EvaluatingAsync { environment, .. }
+            | ModuleStatus::Evaluated { environment, .. } => Some(environment.clone()),
         }
     }
 
@@ -212,8 +218,8 @@ impl ModuleStatus {
             ModuleStatus::Unlinked {
                 source,
                 source_text,
-            } |
-            ModuleStatus::Linking {
+            }
+            | ModuleStatus::Linking {
                 source,
                 source_text,
                 ..
@@ -406,7 +412,7 @@ impl SourceTextModule {
                                     entry.export_name(),
                                     ie.attributes().to_vec().into_boxed_slice(),
                                 ));
-                            },
+                            }
                             // 4. Else,
                             ImportName::Name(import) => {
                                 // a. NOTE: This is a re-export of a single name.
@@ -422,14 +428,14 @@ impl SourceTextModule {
                                     entry.export_name(),
                                     ie.attributes().to_vec().into_boxed_slice(),
                                 ));
-                            },
+                            }
                         }
                     } else {
                         // i. If importedBoundNames does not contain ee.[[LocalName]], then
                         //    1. Append ee to localExportEntries.
                         local_export_entries.push(entry);
                     }
-                },
+                }
                 // b. Else if ee.[[ImportName]] is all-but-default, then
                 ExportEntry::StarReExport {
                     module_request,
@@ -443,7 +449,7 @@ impl SourceTextModule {
                         &attributes,
                         interner,
                     ));
-                },
+                }
                 // c. Else,
                 //    i. Append ee to indirectExportEntries.
                 ExportEntry::ReExport(entry) => indirect_export_entries.push(entry),
@@ -498,8 +504,8 @@ impl SourceTextModule {
         // 2. If module is a Cyclic Module Record, module.[[Status]] is new, and state.[[Visited]] does not contain
         //    module, then
         // a. Append module to state.[[Visited]].
-        if matches!(&*self.status.borrow(), ModuleStatus::Unlinked { .. }) &&
-            state.visited.borrow_mut().insert(module_self.clone())
+        if matches!(&*self.status.borrow(), ModuleStatus::Unlinked { .. })
+            && state.visited.borrow_mut().insert(module_self.clone())
         {
             // b. Let requestedModulesCount be the number of elements in module.[[RequestedModules]].
             let count = self.code.requested_modules.len();
@@ -587,7 +593,7 @@ impl SourceTextModule {
                 Ok(m) => {
                     // a. Perform InnerModuleLoading(state, moduleCompletion.[[Value]]).
                     m.inner_load(&state, &mut context.borrow_mut());
-                },
+                }
                 // 3. Else,
                 Err(err) => {
                     // a. Set state.[[IsLoading]] to false.
@@ -601,7 +607,7 @@ impl SourceTextModule {
                         .reject()
                         .call(&JsValue::undefined(), &[err], &mut context.borrow_mut())
                         .js_expect("cannot fail for the default reject function")?;
-                },
+                }
             }
 
             // 4. Return unused.
@@ -676,7 +682,7 @@ impl SourceTextModule {
                     let mut names = FxHashSet::default();
                     src.add_own_export_names(&mut names, interner);
                     names
-                },
+                }
                 ModuleKind::Synthetic(synth) => synth.get_exported_names(),
             };
 
@@ -779,7 +785,7 @@ impl SourceTextModule {
                     ReExportImportName::Name(name) => {
                         let name = name.to_js_string(interner);
                         imported_module.resolve_export(&name, resolve_set, interner)
-                    },
+                    }
                 };
             }
         }
@@ -807,7 +813,7 @@ impl SourceTextModule {
                     // c. If resolution is ambiguous, return ambiguous.
                     Err(e @ (ResolveExportError::Ambiguous | ResolveExportError::TooDeep)) => {
                         return Err(e);
-                    },
+                    }
                     Err(ResolveExportError::NotFound) => continue,
                 };
 
@@ -827,16 +833,16 @@ impl SourceTextModule {
                 //    String, and SameValue(resolution.[[BindingName]], starResolution.[[BindingName]])
                 //    is false, return ambiguous.
                 match (resolution.binding_name(), star_resolution.binding_name()) {
-                    (BindingName::Namespace, BindingName::Name(_)) |
-                    (BindingName::Name(_), BindingName::Namespace) => {
+                    (BindingName::Namespace, BindingName::Name(_))
+                    | (BindingName::Name(_), BindingName::Namespace) => {
                         // See step 3 above.
                         return Err(ResolveExportError::Ambiguous);
-                    },
+                    }
                     (BindingName::Name(res), BindingName::Name(star)) if res != star => {
                         // See step 4 above.
                         return Err(ResolveExportError::Ambiguous);
-                    },
-                    _ => {},
+                    }
+                    _ => {}
                 }
             } else {
                 // ii. If starResolution is null, then
@@ -856,10 +862,10 @@ impl SourceTextModule {
         // 1. Assert: module.[[Status]] is one of unlinked, linked, evaluating-async, or evaluated.
         debug_assert!(matches!(
             &*self.status.borrow(),
-            ModuleStatus::Unlinked { .. } |
-                ModuleStatus::Linked { .. } |
-                ModuleStatus::EvaluatingAsync { .. } |
-                ModuleStatus::Evaluated { .. }
+            ModuleStatus::Unlinked { .. }
+                | ModuleStatus::Linked { .. }
+                | ModuleStatus::EvaluatingAsync { .. }
+                | ModuleStatus::Evaluated { .. }
         ));
 
         // 2. Let stack be a new empty List.
@@ -878,8 +884,8 @@ impl SourceTextModule {
                         source,
                         source_text,
                         ..
-                    } |
-                    ModuleStatus::PreLinked {
+                    }
+                    | ModuleStatus::PreLinked {
                         source,
                         source_text,
                         ..
@@ -902,9 +908,9 @@ impl SourceTextModule {
         // 5. Assert: module.[[Status]] is one of linked, evaluating-async, or evaluated.
         debug_assert!(matches!(
             &*self.status.borrow(),
-            ModuleStatus::Linked { .. } |
-                ModuleStatus::EvaluatingAsync { .. } |
-                ModuleStatus::Evaluated { .. }
+            ModuleStatus::Linked { .. }
+                | ModuleStatus::EvaluatingAsync { .. }
+                | ModuleStatus::Evaluated { .. }
         ));
         // 6. Assert: stack is empty.
         assert!(stack.is_empty());
@@ -926,11 +932,11 @@ impl SourceTextModule {
         // 2. If module.[[Status]] is one of linking, linked, evaluating-async, or evaluated, then
         if matches!(
             &*self.status.borrow(),
-            ModuleStatus::Linking { .. } |
-                ModuleStatus::PreLinked { .. } |
-                ModuleStatus::Linked { .. } |
-                ModuleStatus::EvaluatingAsync { .. } |
-                ModuleStatus::Evaluated { .. }
+            ModuleStatus::Linking { .. }
+                | ModuleStatus::PreLinked { .. }
+                | ModuleStatus::Linked { .. }
+                | ModuleStatus::EvaluatingAsync { .. }
+                | ModuleStatus::Evaluated { .. }
         ) {
             // a. Return index.
             return Ok(index);
@@ -971,10 +977,10 @@ impl SourceTextModule {
                 // i. Assert: requiredModule.[[Status]] is one of linking, linked, evaluating-async, or evaluated.
                 // ii. Assert: requiredModule.[[Status]] is linking if and only if stack contains requiredModule.
                 debug_assert!(match &*required_module_src.status.borrow() {
-                    ModuleStatus::PreLinked { .. } |
-                    ModuleStatus::Linked { .. } |
-                    ModuleStatus::EvaluatingAsync { .. } |
-                    ModuleStatus::Evaluated { .. } => true,
+                    ModuleStatus::PreLinked { .. }
+                    | ModuleStatus::Linked { .. }
+                    | ModuleStatus::EvaluatingAsync { .. }
+                    | ModuleStatus::Evaluated { .. } => true,
                     ModuleStatus::Linking { .. } if stack.contains(&required_module) => true,
                     _ => false,
                 });
@@ -1014,8 +1020,8 @@ impl SourceTextModule {
             self.status
                 .borrow()
                 .ancestor_index()
-                .expect("should be linking") <=
-                module_index
+                .expect("should be linking")
+                <= module_index
         });
 
         let ancestor_index = self.status.borrow().ancestor_index();
@@ -1050,7 +1056,7 @@ impl SourceTextModule {
                             unreachable!(
                                 "can only transition to `Linked` from the `PreLinked` state"
                             )
-                        },
+                        }
                     });
 
                 //    v. If requiredModule and module are the same Module Record, set done to true.
@@ -1058,7 +1064,7 @@ impl SourceTextModule {
                     break;
                 }
             },
-            _ => {},
+            _ => {}
         }
 
         // 14. Return index.
@@ -1075,18 +1081,18 @@ impl SourceTextModule {
     ) -> JsResult<JsPromise> {
         // 1. Assert: This call to Evaluate is not happening at the same time as another call to Evaluate within the surrounding agent.
         let module = match &*self.status.borrow() {
-            ModuleStatus::Unlinked { .. } |
-            ModuleStatus::Linking { .. } |
-            ModuleStatus::PreLinked { .. } |
-            ModuleStatus::Evaluating { .. } => {
+            ModuleStatus::Unlinked { .. }
+            | ModuleStatus::Linking { .. }
+            | ModuleStatus::PreLinked { .. }
+            | ModuleStatus::Evaluating { .. } => {
                 unreachable!(
                     "2. Assert: module.[[Status]] is one of linked, evaluating-async, or evaluated."
                 )
-            },
+            }
             ModuleStatus::Linked { .. } => module_self.clone(),
             // 3. If module.[[Status]] is either evaluating-async or evaluated, set module to module.[[CycleRoot]].
-            ModuleStatus::EvaluatingAsync { cycle_root, .. } |
-            ModuleStatus::Evaluated { cycle_root, .. } => cycle_root.clone(),
+            ModuleStatus::EvaluatingAsync { cycle_root, .. }
+            | ModuleStatus::Evaluated { cycle_root, .. } => cycle_root.clone(),
         };
         let ModuleKind::SourceText(module_src) = module.kind() else {
             unreachable!("module must be a source text module");
@@ -1118,8 +1124,8 @@ impl SourceTextModule {
         if let ModuleStatus::EvaluatingAsync {
             top_level_capability,
             ..
-        } |
-        ModuleStatus::Evaluated {
+        }
+        | ModuleStatus::Evaluated {
             top_level_capability,
             ..
         } = &mut *module_src.status.borrow_mut()
@@ -1152,7 +1158,7 @@ impl SourceTextModule {
 
                 //     d. Assert: stack is empty.
                 assert!(stack.is_empty());
-            },
+            }
             // 9. If result is an abrupt completion, then
             Err(err) => {
                 // a. For each Cyclic Module Record m of stack, do
@@ -1195,7 +1201,7 @@ impl SourceTextModule {
                     .reject()
                     .call(&JsValue::undefined(), &[err.into_opaque(context)?], context)
                     .js_expect("cannot fail for the default reject function")?;
-            },
+            }
         }
 
         // 11. Return capability.[[Promise]].
@@ -1245,14 +1251,14 @@ impl SourceTextModule {
             // 3. If module.[[Status]] is evaluating, return index.
             ModuleStatus::Evaluating { .. } | ModuleStatus::EvaluatingAsync { .. } => {
                 return Ok(index);
-            },
+            }
             //     a. If module.[[EvaluationError]] is empty, return index.
             //     b. Otherwise, return ? module.[[EvaluationError]].
             ModuleStatus::Evaluated { error, .. } => return error.clone().map_or(Ok(index), Err),
             ModuleStatus::Linked { .. } => {
                 // 4. Assert: module.[[Status]] is linked.
                 // evaluate a linked module
-            },
+            }
             _ => unreachable!(
                 "2. Assert: module.[[Status]] is one of linked, evaluating-async, or evaluated."
             ),
@@ -1320,10 +1326,10 @@ impl SourceTextModule {
                             async_evaluation_order.is_some(),
                             Some(*ancestor_index),
                         )
-                    },
+                    }
                     // iv. Else,
-                    ModuleStatus::EvaluatingAsync { cycle_root, .. } |
-                    ModuleStatus::Evaluated { cycle_root, .. } => {
+                    ModuleStatus::EvaluatingAsync { cycle_root, .. }
+                    | ModuleStatus::Evaluated { cycle_root, .. } => {
                         // 1. Set requiredModule to requiredModule.[[CycleRoot]].
                         let ModuleKind::SourceText(cycle_root_src) = cycle_root.kind() else {
                             unreachable!("cycle_root must be a source text module");
@@ -1333,7 +1339,7 @@ impl SourceTextModule {
                         match &*cycle_root_src.status.borrow() {
                             ModuleStatus::EvaluatingAsync { .. } => {
                                 (cycle_root.clone(), true, None)
-                            },
+                            }
                             // 3. If requiredModule.[[EvaluationError]] is not empty, return ? requiredModule.[[EvaluationError]].
                             ModuleStatus::Evaluated {
                                 error: Some(error), ..
@@ -1343,7 +1349,7 @@ impl SourceTextModule {
                                 "2. Assert: requiredModule.[[Status]] is either evaluating-async or evaluated."
                             ),
                         }
-                    },
+                    }
                     _ => unreachable!(
                         "i. Assert: requiredModule.[[Status]] is one of evaluating, evaluating-async, or evaluated."
                     ),
@@ -1665,19 +1671,19 @@ impl SourceTextModule {
                     .map_err(|err| match err {
                         ResolveExportError::TooDeep => {
                             JsNativeError::range().with_message("Maximum call stack size exceeded")
-                        },
+                        }
                         ResolveExportError::NotFound => {
                             JsNativeError::syntax().with_message(format!(
                                 "could not find export `{}`",
                                 context.interner().resolve_expect(e.export_name())
                             ))
-                        },
+                        }
                         ResolveExportError::Ambiguous => {
                             JsNativeError::syntax().with_message(format!(
                                 "could not resolve ambiguous export `{}`",
                                 context.interner().resolve_expect(e.export_name())
                             ))
-                        },
+                        }
                     })?;
                 // c. Assert: resolution is a ResolvedBinding Record.
             }
@@ -1745,7 +1751,7 @@ impl SourceTextModule {
                                     "could not resolve ambiguous export `{}`",
                                     name.to_std_string_escaped()
                                 ))
-                            },
+                            }
                         })?;
 
                     // 2. Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
@@ -1840,30 +1846,30 @@ impl SourceTextModule {
                         let locator = env.get_binding(&name).js_expect("binding must exist")?;
 
                         (f.into(), locator)
-                    },
+                    }
                     LexicallyScopedDeclaration::GeneratorDeclaration(g) => {
                         let name = bound_names(g)[0].to_js_string(compiler.interner());
                         let locator = env.get_binding(&name).js_expect("binding must exist")?;
 
                         (g.into(), locator)
-                    },
+                    }
                     LexicallyScopedDeclaration::AsyncFunctionDeclaration(af) => {
                         let name = bound_names(af)[0].to_js_string(compiler.interner());
                         let locator = env.get_binding(&name).js_expect("binding must exist")?;
 
                         (af.into(), locator)
-                    },
+                    }
                     LexicallyScopedDeclaration::AsyncGeneratorDeclaration(ag) => {
                         let name = bound_names(ag)[0].to_js_string(compiler.interner());
                         let locator = env.get_binding(&name).js_expect("binding must exist")?;
 
                         (ag.into(), locator)
-                    },
-                    LexicallyScopedDeclaration::ClassDeclaration(_) |
-                    LexicallyScopedDeclaration::LexicalDeclaration(_) |
-                    LexicallyScopedDeclaration::AssignmentExpression(_) => {
+                    }
+                    LexicallyScopedDeclaration::ClassDeclaration(_)
+                    | LexicallyScopedDeclaration::LexicalDeclaration(_)
+                    | LexicallyScopedDeclaration::AssignmentExpression(_) => {
                         continue;
-                    },
+                    }
                 };
 
                 functions.push((spec, locator));
@@ -1921,7 +1927,7 @@ impl SourceTextModule {
                             global,
                         );
                     }
-                },
+                }
                 ImportBinding::Single {
                     locator,
                     export_locator,
@@ -1940,7 +1946,7 @@ impl SourceTextModule {
                                 export_locator.module().clone(),
                                 name.clone(),
                             );
-                    },
+                    }
                     BindingName::Namespace => {
                         let namespace = export_locator.module.namespace(context);
                         let frame = context.vm.frame_mut();
@@ -1951,7 +1957,7 @@ impl SourceTextModule {
                             namespace.into(),
                             global,
                         );
-                    },
+                    }
                 },
             }
         }
@@ -2027,8 +2033,8 @@ impl SourceTextModule {
             environments,
             realm,
         } = match &*self.status.borrow() {
-            ModuleStatus::Evaluating { context, .. } |
-            ModuleStatus::EvaluatingAsync { context, .. } => context.clone(),
+            ModuleStatus::Evaluating { context, .. }
+            | ModuleStatus::EvaluatingAsync { context, .. } => context.clone(),
             _ => unreachable!("`execute` should only be called for evaluating modules."),
         };
 

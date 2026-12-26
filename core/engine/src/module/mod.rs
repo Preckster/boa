@@ -27,6 +27,8 @@ use std::hash::Hash;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use rustc_hash::FxHashSet;
+
 use boa_ast::declaration::ImportAttribute as AstImportAttribute;
 use boa_engine::js_string;
 use boa_engine::property::PropertyKey;
@@ -35,22 +37,23 @@ use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_interner::Interner;
 use boa_parser::source::ReadChar;
 use boa_parser::{Parser, Source};
+
+pub use crate::vm::opcode::DynamicImport;
 pub use loader::*;
 pub use namespace::ModuleNamespace;
-use rustc_hash::FxHashSet;
 use source::SourceTextModule;
 pub use synthetic::{SyntheticModule, SyntheticModuleInitializer};
 
-use crate::builtins::promise::{PromiseCapability, PromiseState};
 use crate::bytecompiler::ToJsString;
-use crate::environments::DeclarativeEnvironment;
-use crate::object::{JsObject, JsPromise, TypedJsFunction};
-use crate::realm::Realm;
+use crate::object::TypedJsFunction;
 use crate::spanned_source_text::SourceText;
-pub use crate::vm::opcode::DynamicImport;
 use crate::{
     Context, HostDefined, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction,
     builtins,
+    builtins::promise::{PromiseCapability, PromiseState},
+    environments::DeclarativeEnvironment,
+    object::{JsObject, JsPromise},
+    realm::Realm,
 };
 
 mod loader;
@@ -485,7 +488,7 @@ impl Module {
                 // 5. Return pc.[[Promise]].
                 JsPromise::from_object(pc.promise().clone())
                     .expect("promise created from the %Promise% intrinsic is always native")
-            },
+            }
             ModuleKind::Synthetic(_) => SyntheticModule::load(context),
         }
     }
@@ -597,7 +600,7 @@ impl Module {
         boa_ast::stack::guard(|| match self.kind() {
             ModuleKind::SourceText(src) => {
                 src.resolve_export(self, export_name, resolve_set, interner)
-            },
+            }
             ModuleKind::Synthetic(synth) => synth.resolve_export(self, export_name),
         })
         .unwrap_or(Err(ResolveExportError::TooDeep))
@@ -621,7 +624,7 @@ impl Module {
             ModuleKind::Synthetic(synth) => {
                 synth.link(self, context);
                 Ok(())
-            },
+            }
         }
     }
 
@@ -642,7 +645,7 @@ impl Module {
                 synth.link(self, context);
                 // b. Return index.
                 Ok(index)
-            },
+            }
         })
     }
 
@@ -685,14 +688,14 @@ impl Module {
                 match state {
                     PromiseState::Pending => {
                         unreachable!("b. Assert: promise.[[PromiseState]] is not pending.")
-                    },
+                    }
                     // d. Return index.
                     PromiseState::Fulfilled(_) => Ok(index),
                     // c. If promise.[[PromiseState]] is rejected, then
                     //    i. Return ThrowCompletion(promise.[[PromiseResult]]).
                     PromiseState::Rejected(err) => Err(JsError::from_opaque(err)),
                 }
-            },
+            }
         })
     }
 
@@ -885,14 +888,13 @@ impl<T: IntoIterator<Item = (JsString, NativeFunction)> + Clone> IntoJsModule fo
 #[test]
 #[allow(clippy::missing_panics_doc)]
 fn into_js_module() {
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
     use boa_engine::interop::{ContextData, JsRest};
     use boa_engine::{
         Context, IntoJsFunctionCopied, JsValue, Module, Source, UnsafeIntoJsFunction, js_string,
     };
     use boa_gc::{Gc, GcRefCell};
+    use std::cell::RefCell;
+    use std::rc::Rc;
 
     type ResultType = Gc<GcRefCell<JsValue>>;
 
@@ -999,11 +1001,10 @@ fn into_js_module() {
 
 #[test]
 fn can_throw_exception() {
-    use std::rc::Rc;
-
     use boa_engine::{
         Context, IntoJsFunctionCopied, JsError, JsResult, JsValue, Module, Source, js_string,
     };
+    use std::rc::Rc;
 
     let loader = Rc::new(MapModuleLoader::default());
     let mut context = Context::builder()
