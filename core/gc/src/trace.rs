@@ -15,22 +15,64 @@ use std::{
 };
 
 use crate::GcErasedPointer;
+#[cfg(debug_assertions)]
+use crate::internals::GcHeader;
 
 /// A queue used to trace [`crate::Gc<T>`] non-recursively.
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
 pub struct Tracer {
     queue: VecDeque<GcErasedPointer>,
+    /// `Some` in a tracer that only compares, see [`Tracer::comparing`].
+    #[cfg(debug_assertions)]
+    not_counted: Option<usize>,
 }
 
 impl Tracer {
     pub(crate) fn new() -> Self {
         Self {
             queue: VecDeque::default(),
+            #[cfg(debug_assertions)]
+            not_counted: None,
         }
     }
 
+    /// A tracer that marks and queues nothing. It takes each handle that it is given out of the
+    /// target's count of handles found in the heap.
+    #[cfg(debug_assertions)]
+    pub(crate) fn comparing() -> Self {
+        Self {
+            queue: VecDeque::default(),
+            not_counted: Some(0),
+        }
+    }
+
+    /// How many handles a [`Tracer::comparing`] was given beyond those in the counts.
+    #[cfg(debug_assertions)]
+    pub(crate) fn not_counted(&self) -> usize {
+        self.not_counted.unwrap_or(0)
+    }
+
+    /// Whether this tracer only compares. Then the handle to the node of `header` is dealt with.
+    #[cfg(debug_assertions)]
+    pub(crate) fn compares(&mut self, header: &GcHeader) -> bool {
+        let Some(not_counted) = &mut self.not_counted else {
+            return false;
+        };
+        *not_counted += usize::from(!header.take_from_non_root_count());
+        true
+    }
+
     pub(crate) fn enqueue(&mut self, node: GcErasedPointer) {
+        #[cfg(debug_assertions)]
+        {
+            // SAFETY: the target of a handle is valid while the collector traces.
+            let header = unsafe { &node.as_ref().header };
+            if self.compares(header) {
+                return;
+            }
+        }
+
         self.queue.push_back(node);
     }
 
@@ -62,6 +104,12 @@ impl Tracer {
 /// Substitute for the [`Drop`] trait for garbage collected types.
 pub trait Finalize {
     /// Cleanup logic for a type.
+    ///
+    /// It must not make a handle ([`Gc`][crate::Gc], [`WeakGc`][crate::WeakGc] or
+    /// [`Ephemeron`][crate::Ephemeron]) to anything in the heap, by cloning one or by upgrading a
+    /// weak one, and must not drop one that this value does not own. The collector frees the value
+    /// after this call, whatever refers to it by then. A build with debug assertions stops at a
+    /// finalizer that brings a value back.
     fn finalize(&self) {}
 }
 

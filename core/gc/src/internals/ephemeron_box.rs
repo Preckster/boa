@@ -121,9 +121,17 @@ pub(crate) trait ErasedEphemeronBox {
 
     fn trace_non_roots(&self);
 
+    /// Traces the held value, whether or not anything is marked.
+    #[cfg(debug_assertions)]
+    fn trace_value(&self, tracer: &mut Tracer);
+
     /// Runs the finalization logic of the `EphemeronBox`'s held value, if the key is still live,
     /// and clears its contents.
     fn finalize_and_clear(&self);
+
+    /// Whether there is a key and it is not marked.
+    #[cfg(debug_assertions)]
+    fn has_a_dead_key(&self) -> bool;
 }
 
 impl<K: Trace + ?Sized, V: Trace> ErasedEphemeronBox for EphemeronBox<K, V> {
@@ -168,9 +176,26 @@ impl<K: Trace + ?Sized, V: Trace> ErasedEphemeronBox for EphemeronBox<K, V> {
         }
     }
 
+    #[cfg(debug_assertions)]
+    fn trace_value(&self, tracer: &mut Tracer) {
+        // SAFETY: as in `trace_non_roots`.
+        unsafe {
+            if let Some(value) = self.value() {
+                value.trace(tracer);
+            }
+        }
+    }
+
     fn finalize_and_clear(&self) {
         // SAFETY: the invariants of the garbage collector ensures this is only executed when
         // there are no remaining references to the inner data.
         unsafe { (*self.data.get()).take() };
+    }
+
+    #[cfg(debug_assertions)]
+    fn has_a_dead_key(&self) -> bool {
+        // SAFETY: the collector calls this before the sweep, when all keys are valid, and nothing
+        // else uses the data meanwhile.
+        unsafe { self.key() }.is_some_and(|key| !key.is_marked())
     }
 }

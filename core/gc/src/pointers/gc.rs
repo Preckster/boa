@@ -202,6 +202,9 @@ impl<T: Trace + ?Sized> Gc<T> {
         //   collect it since `weak` is still live.
         unsafe { weak.inner().inner_ptr().as_mut().set(&gc, ()) }
 
+        // A collection may have run since `weak` was made, which is old then while `gc` is new.
+        Allocator::key_came_late(weak.inner().inner_ptr());
+
         gc
     }
 
