@@ -29,6 +29,7 @@ use std::{
 #[cfg(test)]
 mod tests;
 
+pub mod host;
 pub(crate) mod internal_methods;
 
 pub mod builtins;
