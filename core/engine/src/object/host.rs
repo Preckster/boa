@@ -23,7 +23,7 @@ use boa_gc::{Finalize, Trace};
 use super::{
     JsData, JsObject, JsPrototype,
     internal_methods::{
-        InternalMethodPropertyContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
+        self, InternalMethodPropertyContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
         ordinary_define_own_property, ordinary_delete, ordinary_get, ordinary_get_own_property,
         ordinary_get_prototype_of, ordinary_has_property, ordinary_is_extensible,
         ordinary_own_property_keys, ordinary_prevent_extensions, ordinary_set,
@@ -55,6 +55,18 @@ pub trait HostExotic: Trace + Sized + 'static {
         context: &mut Context,
     ) -> JsResult<bool> {
         ordinary_set_prototype_of(object, prototype, context)
+    }
+
+    /// The prototype of `object`, if its `[[GetPrototypeOf]]` is what the specification calls the ordinary one, however
+    /// it is written: it gives what is stored somewhere, to everybody, and runs no script. `None`, which is what the
+    /// one written here says, if it is not.
+    ///
+    /// `[[SetPrototypeOf]]` of another object follows a chain of prototypes through `object` only with this, and so
+    /// finds a circle that goes through it. A host that writes this refuses a circle in its own `set_prototype_of`
+    /// too, with [`would_make_a_circle`](self::would_make_a_circle).
+    #[must_use]
+    fn prototype_if_ordinary(_object: &JsObject) -> Option<JsPrototype> {
+        None
     }
 
     /// `[[IsExtensible]]`
@@ -218,6 +230,7 @@ impl<T: HostExotic> JsData for Exotic<T> {
                 __set__: set_of::<T>,
                 __delete__: delete_of::<T>,
                 __own_property_keys__: own_property_keys_of::<T>,
+                __prototype_if_ordinary__: T::prototype_if_ordinary,
                 ..ORDINARY_INTERNAL_METHODS
             }
         }
@@ -346,6 +359,14 @@ pub fn set_prototype_of(
     context: &mut Context,
 ) -> JsResult<bool> {
     object.__set_prototype_of__(prototype, context)
+}
+
+/// Whether `object` would be on its own chain of prototypes with the prototype `prototype`: the question of
+/// `OrdinarySetPrototypeOf` (steps 6 to 8), which refuses it then. As there, the chain ends at an object whose
+/// `[[GetPrototypeOf]]` is not the ordinary one (a `Proxy`). No script runs.
+#[must_use]
+pub fn would_make_a_circle(object: &JsObject, prototype: &JsPrototype) -> bool {
+    internal_methods::would_make_a_circle(object, prototype)
 }
 
 /// `object.[[IsExtensible]]()`
