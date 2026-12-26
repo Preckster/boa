@@ -530,6 +530,30 @@ fn searches_for_a_long_needle() {
     stops(setup, "text.lastIndexOf(last)");
 }
 
+/// `Object.defineProperties` has two loops. The first ends by itself, and does not leave it to the
+/// second: the getter of the last property is not reached.
+#[test]
+fn the_loop_that_reads_descriptors() {
+    fn reach(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        let global = context.global_object();
+        global.set(js_string!("reached"), true, true, context)?;
+        Ok(this.clone())
+    }
+    let mut context = with_stop("var reached = false;");
+    context
+        .register_global_callable(js_string!("reach"), 0, NativeFunction::from_fn_ptr(reach))
+        .expect("registers");
+    let setup = "var many = {}; for (let i = 0; i < 5000; i++) many['p' + i] = {};
+        Object.defineProperty(many, 'late', { get: reach, enumerable: true });
+        var props = new Proxy(many, { get ownKeys() { stop(); } });";
+    run(&mut context, setup).expect("runs");
+    let error = run(&mut context, "Object.defineProperties({}, props)").expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+    context.interrupt_flag().store(false, Ordering::SeqCst);
+    let reached = run(&mut context, "reached").expect("runs");
+    assert_eq!(reached.as_boolean(), Some(false));
+}
+
 /// Loops over the properties of an object that call no function. The handler has no traps; its
 /// getter asks to stop when the built-in looks for the first one, before the loop.
 #[test]
