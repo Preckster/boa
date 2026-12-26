@@ -48,7 +48,10 @@ fn links_and_evaluates_a_cycle_without_load() {
     let promise = a.evaluate(context).expect("the graph evaluates");
     context.run_jobs().expect("no job fails");
 
-    assert_eq!(promise.state(), PromiseState::Fulfilled(JsValue::undefined()));
+    assert_eq!(
+        promise.state(),
+        PromiseState::Fulfilled(JsValue::undefined())
+    );
     let sum = context
         .global_object()
         .get(js_string!("sum"), context)
