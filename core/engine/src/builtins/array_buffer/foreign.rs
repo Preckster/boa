@@ -20,7 +20,19 @@ impl Block {
     pub(crate) fn into_vec(self) -> AlignedVec<u8> {
         match self {
             Self::Owned(vec) => vec,
-            Self::Foreign(foreign) => AlignedVec::from_slice(64, &foreign),
+            Self::Foreign(foreign) => {
+                let vec = AlignedVec::from_slice(64, &foreign);
+                boa_gc::external_memory::allocated(vec.capacity());
+                vec
+            }
+        }
+    }
+
+    /// How many of the bytes Boa has allocated, and told the collector of.
+    pub(crate) fn owned_len(&self) -> usize {
+        match self {
+            Self::Owned(vec) => vec.len(),
+            Self::Foreign(_) => 0,
         }
     }
 

@@ -101,6 +101,21 @@ impl JsArrayBuffer {
     /// # }
     /// ```
     pub fn from_byte_block(byte_block: AlignedVec<u8>, context: &mut Context) -> JsResult<Self> {
+        boa_gc::external_memory::allocated(byte_block.capacity());
+        Self::from_detached(byte_block, context)
+    }
+
+    /// As [`Self::from_byte_block`], for a block that [`Self::detach`] gave: the bytes move from one
+    /// buffer to another.
+    ///
+    /// The collector was told of them when they were allocated and is not told again. With
+    /// [`Self::from_byte_block`], moving a large block brings a collection each time, although
+    /// nothing became garbage.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::from_byte_block`].
+    pub fn from_detached(byte_block: AlignedVec<u8>, context: &mut Context) -> JsResult<Self> {
         let constructor = context
             .intrinsics()
             .constructors()
@@ -120,7 +135,6 @@ impl JsArrayBuffer {
         // NOTE: We skip step 2. because we already have the block
         // that is passed to us as a function argument.
         let block = byte_block;
-        boa_gc::external_memory::allocated(block.capacity());
 
         // 3. Set obj.[[ArrayBufferData]] to block.
         // 4. Set obj.[[ArrayBufferByteLength]] to byteLength.
