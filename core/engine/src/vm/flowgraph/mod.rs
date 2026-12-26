@@ -1,6 +1,6 @@
 //! This module is responsible for generating the vm instruction flowgraph.
 
-use crate::vm::CodeBlock;
+use crate::vm::{CodeBlock, opcode::JUMP_SIZE};
 
 mod color;
 mod edge;
@@ -264,6 +264,18 @@ impl CodeBlock {
                     graph.add_node(previous_pc, NodeShape::None, label.into(), Color::None);
                     graph.add_edge(previous_pc, pc, None, Color::None, EdgeStyle::Line);
                 }
+                Instruction::SwitchTable { count, .. } => {
+                    graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::None);
+                    for entry in 0..=count {
+                        graph.add_edge(
+                            previous_pc,
+                            pc + (entry * JUMP_SIZE) as usize,
+                            Some(format!("{entry}").into()),
+                            Color::None,
+                            EdgeStyle::Line,
+                        );
+                    }
+                }
                 Instruction::JumpTable {
                     index: _,
                     addresses,
@@ -383,8 +395,7 @@ impl CodeBlock {
                 Instruction::Return => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Reserved8
-                | Instruction::Reserved9
+                Instruction::Instruction::Reserved9
                 | Instruction::Reserved10
                 | Instruction::Reserved11
                 | Instruction::Reserved12
