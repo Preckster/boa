@@ -256,11 +256,13 @@ impl Collector {
         if !unreachables.strong.is_empty() || !unreachables.weak.is_empty() {
             // Finalize all the unreachable nodes.
             // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
-            unsafe { Self::finalize(unreachables) };
+            unsafe { Self::finalize(&unreachables) };
 
             // Reuse the tracer's already allocated capacity.
-            let _final_unreachables =
-                Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+            Self::mark_resurrected(&mut tracer, &unreachables);
+
+            #[cfg(debug_assertions)]
+            Self::check_second_marking(&mut tracer, gc);
         }
 
         // SAFETY: The head of our linked list is always valid per the invariants of our GC.
@@ -437,21 +439,77 @@ impl Collector {
         }
     }
 
+    /// Marks again after the finalizers, which may have brought dead nodes back to life.
+    ///
+    /// Only the nodes that the first marking found dead are looked at:
+    ///
+    /// - Every other node is marked already, with all that it reached, and the marking stops at a
+    ///   marked node. A finalizer that stores a handle to a dead node in a live one raises the
+    ///   count of the dead node, which is a root then.
+    /// - No node is new: the heap is borrowed while the finalizers run, so they cannot allocate.
+    /// - The ephemerons whose value was not traced are all in the list, and `finalize` has emptied
+    ///   them. One that is reachable again only has to be kept itself.
+    /// - The box in a weak map's `WeakGc` was marked by the first marking.
+    fn mark_resurrected(tracer: &mut Tracer, unreachables: &Unreachables) {
+        for node in &unreachables.strong {
+            // SAFETY: node must be valid as this phase cannot drop any node.
+            if unsafe { node.as_ref() }.is_rooted() {
+                tracer.enqueue(*node);
+
+                // SAFETY: all nodes must be valid as this phase cannot drop any node.
+                unsafe {
+                    tracer.trace_until_empty();
+                }
+            }
+        }
+
+        for eph in &unreachables.weak {
+            // SAFETY: node must be valid as this phase cannot drop any node.
+            let header = unsafe { eph.as_ref() }.header();
+            if header.is_rooted() {
+                header.mark();
+            }
+        }
+    }
+
+    /// Checks that a marking of the whole heap finds nothing that [`Self::mark_resurrected`] has
+    /// left out.
+    #[cfg(debug_assertions)]
+    fn check_second_marking(tracer: &mut Tracer, gc: &BoaGc) {
+        let marked = || {
+            // SAFETY: the nodes are valid as nothing was dropped yet.
+            let strongs = gc
+                .strongs
+                .iter()
+                .filter(|n| unsafe { n.as_ref() }.is_marked());
+            // SAFETY: as above.
+            let weaks = gc
+                .weaks
+                .iter()
+                .filter(|e| unsafe { e.as_ref() }.header().is_marked());
+            (strongs.count(), weaks.count())
+        };
+
+        let before = marked();
+        Self::mark_heap(tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+        assert_eq!(before, marked(), "the second marking left out a live node");
+    }
+
     /// # Safety
     ///
     /// Passing a `strong` or a `weak` vec with invalid pointers will result in Undefined Behaviour.
-    unsafe fn finalize(unreachables: Unreachables) {
-        for node in unreachables.strong {
+    unsafe fn finalize(unreachables: &Unreachables) {
+        for node in &unreachables.strong {
             // SAFETY: The caller must ensure all pointers inside `unreachables.strong` are valid.
             let node_ref = unsafe { node.as_ref() };
             let run_finalizer_fn = node_ref.run_finalizer_fn();
 
             // SAFETY: The function pointer is appropriate for this node type because we extract it from it's VTable.
             unsafe {
-                run_finalizer_fn(node);
+                run_finalizer_fn(*node);
             }
         }
-        for node in unreachables.weak {
+        for node in &unreachables.weak {
             // SAFETY: The caller must ensure all pointers inside `unreachables.weak` are valid.
             let node = unsafe { node.as_ref() };
             node.finalize_and_clear();
