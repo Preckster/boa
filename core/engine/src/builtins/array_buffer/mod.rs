@@ -352,7 +352,6 @@ impl IntrinsicObject for ArrayBuffer {
             .name(js_string!("get maxByteLength"))
             .build();
 
-        #[cfg(feature = "experimental")]
         let get_detached = BuiltInBuilder::callable(realm, Self::get_detached)
             .name(js_string!("get detached"))
             .build();
@@ -391,7 +390,6 @@ impl IntrinsicObject for ArrayBuffer {
                 Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
             );
 
-        #[cfg(feature = "experimental")]
         let builder = builder
             .accessor(
                 js_string!("detached"),
@@ -578,7 +576,6 @@ impl ArrayBuffer {
     /// [`get ArrayBuffer.prototype.detached`][spec].
     ///
     /// [spec]: https://tc39.es/proposal-arraybuffer-transfer/#sec-get-arraybuffer.prototype.detached
-    #[cfg(feature = "experimental")]
     fn get_detached(
         this: &JsValue,
         _args: &[JsValue],
@@ -756,7 +753,6 @@ impl ArrayBuffer {
     ///
     /// [transfer]: https://tc39.es/proposal-arraybuffer-transfer/#sec-arraybuffer.prototype.transfer
     /// [transferFL]: https://tc39.es/proposal-arraybuffer-transfer/#sec-arraybuffer.prototype.transfertofixedlength
-    #[cfg(feature = "experimental")]
     fn transfer<const TO_FIXED_LENGTH: bool>(
         this: &JsValue,
         args: &[JsValue],
@@ -819,6 +815,15 @@ impl ArrayBuffer {
                 .into());
         }
 
+        // `AllocateArrayBuffer` throws for a length that no buffer may have. The bytes go back, so that the
+        // buffer is left as it was.
+        if new_len > context.host_hooks().max_buffer_size(context) {
+            buf.borrow_mut().data_mut().data = Some(bytes);
+            return Err(JsNativeError::range()
+                .with_message("cannot allocate a buffer that exceeds the maximum buffer size")
+                .into());
+        }
+
         // Effectively, the next steps only create a new object for the same vec, so we can skip all
         // those steps and just make a single check + trigger the realloc.
 
@@ -831,6 +836,19 @@ impl ArrayBuffer {
         //     observable. Implementations may implement this method as a zero-copy move or a realloc.
         // 15. Perform ! DetachArrayBuffer(arrayBuffer).
         // 16. Return newBuffer.
+        // Growing may ask for more memory than there is: that is a `RangeError`, and `resize` alone
+        // would end the process.
+        if new_max_len.is_none_or(|max| new_len <= max)
+            && bytes
+                .try_reserve_exact((new_len as usize).saturating_sub(bytes.len()))
+                .is_err()
+        {
+            buf.borrow_mut().data_mut().data = Some(bytes);
+            return Err(JsNativeError::range()
+                .with_message("couldn't allocate the data block")
+                .into());
+        }
+
         if let Some(new_max_len) = new_max_len {
             if new_len > new_max_len {
                 buf.borrow_mut().data_mut().data = Some(bytes);

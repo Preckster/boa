@@ -1,5 +1,5 @@
 use crate::object::JsArrayBuffer;
-use crate::{TestAction, run_test_actions};
+use crate::{JsNativeErrorKind, TestAction, run_test_actions};
 
 #[test]
 fn create_byte_data_block() {
@@ -307,5 +307,36 @@ fn shared_array_buffer_slice_empty() {
         "#,
         ),
         TestAction::assert("result.length === 0"),
+    ]);
+}
+
+#[test]
+fn transfer_and_detached_are_there_without_a_feature() {
+    run_test_actions([
+        TestAction::run(
+            "var a = new Uint8Array([1, 2, 3]).buffer; var b = a.transfer(); var c = b.transferToFixedLength(2);",
+        ),
+        TestAction::assert("a.detached && b.detached && !c.detached"),
+        TestAction::assert("new Uint8Array(c).join() === '1,2'"),
+    ]);
+}
+
+#[test]
+fn transfer_to_a_length_no_buffer_may_have_leaves_the_buffer() {
+    run_test_actions([
+        TestAction::run("var a = new ArrayBuffer(4);"),
+        TestAction::assert_native_error(
+            "a.transfer(2 ** 52)",
+            JsNativeErrorKind::Range,
+            "cannot allocate a buffer that exceeds the maximum buffer size",
+        ),
+        TestAction::assert("!a.detached && a.byteLength === 4"),
+        // A detached buffer is refused as one, whatever the length.
+        TestAction::run("a.transfer();"),
+        TestAction::assert_native_error(
+            "a.transfer(2 ** 52)",
+            JsNativeErrorKind::Type,
+            "cannot transfer a detached buffer",
+        ),
     ]);
 }
