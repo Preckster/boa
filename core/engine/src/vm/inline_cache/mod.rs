@@ -7,10 +7,10 @@ use boa_gc::GcRefCell;
 use boa_macros::{Finalize, Trace};
 
 use crate::{
-    JsObject, JsString,
+    JsObject, JsString, JsValue,
     object::{
         Object,
-        internal_methods::finds_names_by_shape,
+        internal_methods::{adds_in_the_ordinary_way, finds_names_by_shape, passes_writes_on},
         shape::{
             Shape, WeakShape,
             slot::{Slot, SlotAttributes},
@@ -68,6 +68,11 @@ const MAX_DEPTH: usize = 8;
 // has very many properties (`Shape::TRANSITION_COUNT_MAX`). A new value of the same property,
 // `preventExtensions` and a new prototype of the prototype change nothing that an entry says.
 //
+// An entry can also say that a write adds the property (`Holder::Nowhere`): no object of the chain of
+// prototypes, of any length up to `MAX_DEPTH`, has it. It is valid while the object has the shape of the
+// entry and every prototype its shape, and while all of them write in the ordinary way
+// (`adds_in_the_ordinary_way`, `passes_writes_on`), which the shapes do not say. Reads skip it.
+//
 // An entry is made after the property was read or written, and a getter or setter may have
 // changed either object by then. So the shapes of the two objects are kept from before the call
 // (`InlineCache::before`), and `InlineCache::set` takes an entry of an accessor only if both
@@ -116,6 +121,17 @@ pub(crate) enum Holder {
     Prototype(WeakShape),
     /// An object further up: the shapes of all prototypes from the first one to that object.
     Further(ThinVec<WeakShape>),
+    /// No object has it: a write adds the property to the object.
+    Nowhere(Box<Addition>),
+}
+
+/// What an entry knows about a write that adds its property.
+#[derive(Clone, Debug, Trace, Finalize)]
+pub(crate) struct Addition {
+    /// The shape that the object has afterwards.
+    next: WeakShape,
+    /// The shapes of all prototypes, from the first one to the last.
+    chain: ThinVec<WeakShape>,
 }
 
 /// The object at the end of `chain`, if all prototypes from the one of `shape` up to it have the shapes
@@ -285,6 +301,107 @@ impl InlineCache {
         });
     }
 
+    /// Writes `value` as a new property of `object`, if an entry says that the write does nothing else.
+    pub(crate) fn add_property(&self, object: &JsObject, value: &JsValue) -> bool {
+        #[cfg(test)]
+        if SWITCHED_OFF.get() {
+            return false;
+        }
+
+        let next = {
+            let entries = self.entries.borrow();
+            if entries.is_empty() {
+                return false;
+            }
+            let shape = object.borrow().shape().clone();
+            let Some(addition) = entries.iter().find_map(|entry| match &entry.holder {
+                Holder::Nowhere(addition)
+                    if entry.shape.to_addr_usize() == shape.to_addr_usize() =>
+                {
+                    Some(addition)
+                }
+                _ => None,
+            }) else {
+                return false;
+            };
+            if !adds_in_the_ordinary_way(object) {
+                return false;
+            }
+            let mut prototype = shape.prototype();
+            for expected in &addition.chain {
+                let Some(current) = prototype else {
+                    return false;
+                };
+                if !passes_writes_on(&current) {
+                    return false;
+                }
+                let current = current.borrow();
+                if current.shape().to_addr_usize() != expected.to_addr_usize() {
+                    return false;
+                }
+                prototype = current.shape().prototype();
+            }
+            if prototype.is_some() {
+                return false;
+            }
+            let Some(next) = addition.next.upgrade() else {
+                return false;
+            };
+            next
+        };
+        object
+            .borrow_mut()
+            .properties_mut()
+            .add_data_property_with_shape(next, value.clone());
+        true
+    }
+
+    /// After a write to `object`, which `before` was taken of: caches it, if all that it did was to add the
+    /// property.
+    pub(crate) fn set_added(&self, object: &JsObject, before: Option<Before>) {
+        let Some(before) = before else {
+            return;
+        };
+        if self.megamorphic.get() || !adds_in_the_ordinary_way(object) {
+            return;
+        }
+        let key = PropertyKey::from(self.name.clone());
+        let next = object.borrow().shape().clone();
+        if !next.is_addition_to(&before.shape, &key) {
+            return;
+        }
+
+        let mut chain = ThinVec::new();
+        let mut shapes = Vec::new();
+        let mut prototype = before.shape.prototype();
+        while let Some(current) = prototype {
+            if chain.len() == MAX_DEPTH || !passes_writes_on(&current) {
+                return;
+            }
+            let current = current.borrow();
+            if current.properties().contains_key(&key) {
+                return;
+            }
+            let shape = current.shape().clone();
+            chain.push(WeakShape::from(&shape));
+            prototype = shape.prototype();
+            shapes.push(shape);
+        }
+
+        // A new property of any of these would take the write.
+        for shape in &shapes {
+            shape.set_inherited_cached();
+        }
+        self.add(CacheEntry {
+            shape: WeakShape::from(&before.shape),
+            holder: Holder::Nowhere(Box::new(Addition {
+                next: WeakShape::from(&next),
+                chain,
+            })),
+            slot: Slot::new(),
+        });
+    }
+
     fn add(&self, entry: CacheEntry) {
         let mut entries = self.entries.borrow_mut();
 
@@ -292,7 +409,17 @@ impl InlineCache {
         // the shapes that are too many for this site.
         entries.retain(|entry| entry.shape.upgrade().is_some_and(|s| !s.is_retired()));
 
-        // Add a new entry if there's space.
+        // Add a new entry if there's space. An addition never takes the place of another entry, and does not make
+        // the site megamorphic; an entry of another kind takes the place of an addition first.
+        if entries.is_full() {
+            let addition = |entry: &CacheEntry| matches!(entry.holder, Holder::Nowhere(_));
+            if addition(&entry) {
+                return;
+            }
+            if let Some(place) = entries.iter().position(addition) {
+                entries.swap_remove(place);
+            }
+        }
         if entries.try_push(entry).is_err() {
             // Polymorphic cache is full, transition to megamorphic.
             self.megamorphic.set(true);
@@ -331,6 +458,11 @@ impl InlineCache {
 
             let slot = entries[i].slot;
             let holder = match &entries[i].holder {
+                // Only for a write: see `add_property`.
+                Holder::Nowhere(_) => {
+                    i += 1;
+                    continue;
+                }
                 Holder::Object => return Some((None, slot)),
                 Holder::Prototype(holder) => walk(shape, std::slice::from_ref(holder)),
                 Holder::Further(chain) => walk(shape, chain),

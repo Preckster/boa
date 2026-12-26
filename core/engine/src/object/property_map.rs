@@ -890,6 +890,14 @@ impl PropertyMap {
         report_storage(&self.storage, capacity);
     }
 
+    /// [`Self::add_data_property`] for a named property, with the shape that it comes to, which the caller knows.
+    pub(crate) fn add_data_property_with_shape(&mut self, shape: Shape, value: JsValue) {
+        self.shape = shape;
+        let capacity = self.storage.capacity();
+        self.storage.push(value);
+        report_storage(&self.storage, capacity);
+    }
+
     /// [`Self::add_data_property`] for the properties of an array, whose `length` grows with its elements.
     /// Nothing is done and the result is `false` if the `length` would have to grow and is not writable.
     pub(crate) fn add_to_array(&mut self, key: &PropertyKey, value: &JsValue) -> bool {

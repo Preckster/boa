@@ -8,6 +8,7 @@ use crate::{
     object::{
         JsObject,
         internal_methods::{InternalMethodPropertyContext, set_at_once},
+        shape::slot::SlotAttributes,
     },
     property::{PropertyDescriptor, PropertyKey},
     vm::opcode::Operation,
@@ -67,6 +68,12 @@ fn set_by_name(
         drop(object_borrowed);
     }
 
+    // A primitive is not the object that the lookup starts at: its wrapper is.
+    let to_itself = !separate_receiver && value_object.is_object();
+    if to_itself && ic.add_property(&object, &value) {
+        return Ok(());
+    }
+
     let name: PropertyKey = ic.name.clone().into();
 
     // A setter runs inside `__set__` and can change both objects: see `InlineCache::set`.
@@ -92,6 +99,9 @@ fn set_by_name(
     } else if succeeded && slot.is_found_further_up() {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         ic.set_further(&object, true);
+    } else if succeeded && to_itself && !slot.attributes.contains(SlotAttributes::FOUND) {
+        let ic = &context.vm.frame().code_block.ic[usize::from(index)];
+        ic.set_added(&object, before);
     }
 
     Ok(())

@@ -1,0 +1,112 @@
+//! An inline cache entry for a write that adds a property ends when the write would do something
+//! else: a setter or a read-only property comes onto the chain of prototypes, or the object can
+//! get no new properties. The rule is in `vm/inline_cache/mod.rs`. All values are those of V8.
+
+use boa_gc::control;
+use boa_parser::Source;
+
+use crate::{Context, TestAction, run_test_actions};
+
+/// `add(o)` writes `o.x`, and has done it often enough for its cache to know the way.
+const SITE: &str = "const add = o => { 'use strict'; o.x = 1; }; \
+     const warm = make => { for (let i = 0; i < 3; i++) add(make()); return make(); }; \
+     const refused = o => { try { add(o); return false; } catch (e) { return e instanceof TypeError; } }; \
+     const P = { p: 0 }, M = { __proto__: P, m: 0 }, make = () => ({ __proto__: M });";
+
+const SCRIPTS: &[&str] = &[
+    "const o = warm(make); add(o); o.x === 1 && Object.keys(o).join() === 'x' && \
+     Object.getOwnPropertyDescriptor(o, 'x').writable",
+    // Several properties, in their order, at objects of one constructor.
+    "function C(a) { this.a = a; this.b = a + 1; this.c = a + 2; } let s = ''; \
+     for (let i = 0; i < 4; i++) { const o = new C(i); s += Object.keys(o).join('') + o.a + o.b + o.c; } \
+     s === 'abc012abc123abc234abc345'",
+    // A setter comes onto a prototype, near and far.
+    "const o = warm(make); let got; Object.defineProperty(M, 'x', { set(v) { got = v; }, configurable: true }); \
+     add(o); got === 1 && !Object.hasOwn(o, 'x')",
+    "const o = warm(make); let got; Object.defineProperty(P, 'x', { set(v) { got = v; }, configurable: true }); \
+     add(o); got === 1 && !Object.hasOwn(o, 'x')",
+    // The same on a built-in object, which keeps its own list of properties.
+    "const o = warm(make); let got; Object.defineProperty(Object.prototype, 'x', { set(v) { got = v; }, configurable: true }); \
+     add(o); delete Object.prototype.x; got === 1 && !Object.hasOwn(o, 'x')",
+    // A read-only property refuses the write.
+    "const o = warm(make); Object.defineProperty(P, 'x', { value: 9, configurable: true }); \
+     refused(o) && !Object.hasOwn(o, 'x') && o.x === 9",
+    "const o = warm(make); Object.defineProperty(Object.prototype, 'x', { value: 9, configurable: true }); \
+     const r = refused(o); delete Object.prototype.x; r && !Object.hasOwn(o, 'x')",
+    // The object can get no new property: its shape is the same.
+    "const o = warm(make); Object.preventExtensions(o); refused(o) && !Object.hasOwn(o, 'x')",
+    "const o = warm(make); Object.seal(o); refused(o) && !Object.hasOwn(o, 'x')",
+    // Without strict mode it does nothing.
+    "const put = o => { o.x = 1; }; put({}); put({}); const o = Object.preventExtensions({}); put(o); \
+     !Object.hasOwn(o, 'x')",
+    // Another prototype somewhere on the way.
+    "const o = warm(make); let got; Object.setPrototypeOf(M, { set x(v) { got = v; } }); \
+     add(o); got === 1 && !Object.hasOwn(o, 'x')",
+    "const o = warm(make); Object.setPrototypeOf(P, new Proxy({}, { set: () => false })); \
+     refused(o) && !Object.hasOwn(o, 'x')",
+    // A write to a primitive is refused also when its wrapper could take the property.
+    "add(new Number(1)); add(new Number(2)); add(new Number(3)); refused(4)",
+    // Objects of other kinds with the shape of an ordinary one.
+    "const put = o => { o.x = 1; }; const a = Object.create(Int8Array.prototype); put(a); put(a); \
+     const t = new Int8Array(1); put(t); put(new Int8Array(1)); t.x === 1 && t[0] === 0",
+    "const put = o => { o.x = 1; }; put({}); put({}); let n = 0; \
+     const p = new Proxy({}, { set() { n++; return true; } }); put(p); put(p); n === 2",
+    // More shapes than a site keeps: the additions do not make the writes of the others miss.
+    "const put = o => { o.x = 1; return o.x; }; let ok = true; \
+     for (let i = 0; i < 12; i++) ok = put({ ['k' + (i % 6)]: 0 }) === 1 && ok; ok",
+    // Elements and `length` are not properties of a shape.
+    "const put = o => { o.x = 1; }; const a = [1]; put(a); put([2]); const b = [3]; put(b); \
+     b.x === 1 && b.length === 1",
+];
+
+fn script(body: &str) -> String {
+    format!("{{ {SITE} {body} }}")
+}
+
+#[test]
+fn additions_do_what_a_write_does() {
+    for body in SCRIPTS {
+        run_test_actions([TestAction::assert(script(body))]);
+    }
+}
+
+/// The collector runs at every allocation, so nothing that an entry says is kept by luck.
+#[test]
+fn additions_under_a_collection_at_every_allocation() {
+    for body in SCRIPTS {
+        std::thread::spawn(move || {
+            let mut context = Context::default();
+            control::set_threshold(0);
+            control::set_growth(false);
+            let value = context
+                .eval(Source::from_bytes(&script(body)))
+                .expect("the script runs");
+            assert_eq!(value.as_boolean(), Some(true), "{body}");
+        })
+        .join()
+        .expect("the script holds");
+    }
+}
+
+/// The site has an entry for the addition, and keeps it for the next object.
+#[test]
+fn an_addition_is_cached() {
+    run_test_actions([
+        TestAction::run("function put(o) { o.x = 1; } put({}); put({});"),
+        TestAction::inspect_context(|context| {
+            let put = context
+                .eval(Source::from_bytes("put"))
+                .expect("put is there")
+                .as_object()
+                .expect("put is a function");
+            let code = put
+                .downcast_ref::<crate::builtins::function::OrdinaryFunction>()
+                .expect("put is an ordinary function")
+                .code
+                .clone();
+            let ic = code.ic.iter().find(|ic| ic.name == "x").expect("a cache");
+            assert_eq!(ic.entries.borrow().len(), 1, "{ic}");
+            assert!(!ic.megamorphic.get(), "{ic}");
+        }),
+    ]);
+}

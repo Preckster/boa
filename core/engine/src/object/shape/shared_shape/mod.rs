@@ -148,6 +148,23 @@ impl SharedShape {
             .expect("There should be a property");
         (key.clone(), *slot)
     }
+    /// See [`super::Shape::is_addition_to`].
+    pub(crate) fn is_addition_to(&self, before: &Self, key: &PropertyKey) -> bool {
+        if !self.flags().is_insert_transition_type()
+            || !self
+                .previous()
+                .is_some_and(|previous| previous.to_addr_usize() == before.to_addr_usize())
+        {
+            return false;
+        }
+        let (added, slot) = self.property();
+        added == *key
+            && slot.attributes
+                == SlotAttributes::WRITABLE
+                    | SlotAttributes::ENUMERABLE
+                    | SlotAttributes::CONFIGURABLE
+    }
+
     /// Get the flags of the shape.
     fn flags(&self) -> ShapeFlags {
         self.inner.flags

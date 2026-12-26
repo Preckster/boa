@@ -1008,6 +1008,28 @@ pub(crate) fn can_add_at_once(obj: &JsObject, key: &PropertyKey) -> bool {
     true
 }
 
+/// Whether a write to `obj` that adds a property may come from an inline cache: `obj` writes and defines in the
+/// ordinary way or as an array does, and can get new properties. The shape says nothing about these: objects of
+/// several kinds share one, and `preventExtensions` keeps it.
+pub(crate) fn adds_in_the_ordinary_way(obj: &JsObject) -> bool {
+    let methods = obj.vtable();
+    (has_ordinary_properties(obj) || obj.is_array())
+        && methods.__set__ as usize == ordinary_set as *const () as usize
+        && methods.__get_prototype_of__ as usize == ordinary_get_prototype_of as *const () as usize
+        && methods.__is_extensible__ as usize == ordinary_is_extensible as *const () as usize
+        && obj.borrow().extensible
+}
+
+/// Whether a write that looks for a property in `proto` does so in the ordinary way, without running a script.
+pub(crate) fn passes_writes_on(proto: &JsObject) -> bool {
+    let methods = proto.vtable();
+    methods.__set__ as usize == ordinary_set as *const () as usize
+        && methods.__get_own_property__ as usize
+            == ordinary_get_own_property as *const () as usize
+        && methods.__get_prototype_of__ as usize
+            == ordinary_get_prototype_of as *const () as usize
+}
+
 /// Abstract operation `OrdinarySet`.
 ///
 /// More information:

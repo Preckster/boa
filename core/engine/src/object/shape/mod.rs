@@ -196,6 +196,15 @@ impl Shape {
         }
     }
 
+    /// Whether this is the shape that `before` comes to when the writable, enumerable and configurable data
+    /// property `key` is added to it. Both are shared shapes then.
+    pub(crate) fn is_addition_to(&self, before: &Self, key: &PropertyKey) -> bool {
+        match (&self.inner, &before.inner) {
+            (Inner::Shared(shape), Inner::Shared(before)) => shape.is_addition_to(before, key),
+            _ => false,
+        }
+    }
+
     /// Lookup a property in the shape
     #[inline]
     pub(crate) fn lookup(&self, key: &PropertyKey) -> Option<Slot> {
