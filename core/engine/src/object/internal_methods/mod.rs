@@ -13,7 +13,8 @@ use super::{
     shape::slot::{Slot, SlotAttributes},
 };
 use crate::{
-    Context, JsNativeError, JsResult,
+    Context, JsNativeError, JsResult, JsString,
+    builtins::typed_array::{TypedArray, canonical_numeric_index_string},
     context::intrinsics::{StandardConstructor, StandardConstructors},
     object::JsObject,
     property::{PropertyDescriptor, PropertyKey},
@@ -931,6 +932,19 @@ fn has_ordinary_properties(obj: &JsObject) -> bool {
     methods.__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
         && methods.__define_own_property__ as usize
             == ordinary_define_own_property as *const () as usize
+}
+
+/// Whether `obj` finds a property with a name (no index) by its shape, or does not have it, and then asks the
+/// prototype of its shape. This is so for ordinary objects and functions, for arrays, and for typed arrays if the
+/// name is not a number's (`Infinity`, `NaN`).
+pub(crate) fn finds_names_by_shape(obj: &JsObject, name: &JsString) -> bool {
+    let methods = obj.vtable();
+    methods.__get_prototype_of__ as usize == ordinary_get_prototype_of as *const () as usize
+        && (methods.__get__ as usize == ordinary_get as *const () as usize
+            && methods.__set__ as usize == ordinary_set as *const () as usize
+            && methods.__get_own_property__ as usize
+                == ordinary_get_own_property as *const () as usize
+            || obj.is::<TypedArray>() && canonical_numeric_index_string(name).is_none())
 }
 
 /// Whether `[[DefineOwnProperty]]` of `obj` has nothing to refuse for `key` and runs no script: the object can get

@@ -1,6 +1,7 @@
 use arrayvec::ArrayVec;
 use itertools::Itertools;
 use std::{cell::Cell, fmt};
+use thin_vec::ThinVec;
 
 use boa_gc::GcRefCell;
 use boa_macros::{Finalize, Trace};
@@ -9,6 +10,7 @@ use crate::{
     JsObject, JsString,
     object::{
         Object,
+        internal_methods::finds_names_by_shape,
         shape::{
             Shape, WeakShape,
             slot::{Slot, SlotAttributes},
@@ -28,18 +30,24 @@ thread_local! {
 
 pub(crate) const PIC_CAPACITY: usize = 4;
 
+/// How many prototypes above the object an entry can reach: a `div` of the DOM has six.
+const MAX_DEPTH: usize = 8;
+
 // # When an entry is valid
 //
 // An entry says where in a storage a property stands, and which attributes it has. It is found
 // by the shape of the object at which the lookup starts (the object, the home object's
 // prototype for `super`, or the prototype of a primitive). The property is one of that object,
-// or one of its direct prototype (`SlotAttributes::PROTOTYPE`). Nothing further up is cached.
+// or one of its chain of prototypes (`SlotAttributes::PROTOTYPE`), up to `MAX_DEPTH` above it.
 //
 // * An entry for an own property is valid while the object has the shape of the entry.
 // * An entry for a property of the prototype also needs the prototype to still have the shape it
 //   had when the entry was made (`CacheEntry::holder`). The shape of the object says which
 //   object the prototype is, and that the object has no property of this name; it says nothing
 //   about what was done to the prototype since.
+// * An entry for a property further up needs every prototype on the way, and the one that has the
+//   property, to still have its shape (`Holder::Further`). Each shape on the way says for its
+//   object what the shape of the object says in the point before.
 //
 // So every change that moves a property, changes its attributes, hides it or takes it away has
 // to give the object that changed a shape at another address:
@@ -67,6 +75,11 @@ pub(crate) const PIC_CAPACITY: usize = 4;
 // shape itself, so its entry is always taken. One change keeps the shape: a new property of a
 // unique shape that has no note yet. It can only hide the property of the prototype, so `set`
 // also looks that the object still has none of this name.
+//
+// An entry for a property further up is not made from what the lookup found but from a look at the
+// chain after it (`InlineCache::set_further`), so nothing that ran in between can make it wrong. All
+// objects of the chain have to look names up by their shape for it (`finds_names_by_shape`): not a
+// proxy, an object of the host with methods of its own, a module or the object of a string.
 
 /// The shapes of an object and of its prototype before a property of it is read or written. The
 /// shapes themselves are kept, not only their addresses, which a new shape could get.
@@ -93,13 +106,43 @@ impl Before {
     }
 }
 
+/// Which object has the property of an entry. The shapes are the ones that the objects had when the
+/// entry was made.
+#[derive(Clone, Debug, Trace, Finalize)]
+pub(crate) enum Holder {
+    /// The object at which the lookup starts.
+    Object,
+    /// Its prototype.
+    Prototype(WeakShape),
+    /// An object further up: the shapes of all prototypes from the first one to that object.
+    Further(ThinVec<WeakShape>),
+}
+
+/// The object at the end of `chain`, if all prototypes from the one of `shape` up to it have the shapes
+/// of `chain`.
+fn walk(shape: &Shape, chain: &[WeakShape]) -> Option<JsObject> {
+    let (last, between) = chain.split_last()?;
+    let mut object = shape.prototype()?;
+    for expected in between {
+        let next = {
+            let object = object.borrow();
+            if object.shape().to_addr_usize() != expected.to_addr_usize() {
+                return None;
+            }
+            object.shape().prototype()?
+        };
+        object = next;
+    }
+    let same = object.borrow().shape().to_addr_usize() == last.to_addr_usize();
+    same.then_some(object)
+}
+
 /// A cached shape-to-slot mapping for a polymorphic inline cache.
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) struct CacheEntry {
     /// A weak reference is kept to the shape to avoid the shape preventing deallocation.
     pub(crate) shape: WeakShape,
-    /// The shape of the prototype, for a property of the prototype.
-    pub(crate) holder: Option<WeakShape>,
+    pub(crate) holder: Holder,
     #[unsafe_ignore_trace]
     pub(crate) slot: Slot,
 }
@@ -183,11 +226,66 @@ impl InlineCache {
                 return;
             };
             shape.set_inherited_cached();
-            Some(WeakShape::from(prototype.borrow().shape()))
+            Holder::Prototype(WeakShape::from(prototype.borrow().shape()))
         } else {
-            None
+            Holder::Object
         };
+        self.add(CacheEntry {
+            shape: shape.into(),
+            holder,
+            slot,
+        });
+    }
 
+    /// Caches where a prototype further up than the direct one has the property, if that is so. `object` is
+    /// where the lookup started. With `accessors_only`, for a write, a data property is not cached: the
+    /// write goes to the receiver and not to the prototype.
+    pub(crate) fn set_further(&self, object: &JsObject, accessors_only: bool) {
+        if self.megamorphic.get() || !finds_names_by_shape(object, &self.name) {
+            return;
+        }
+        let key = PropertyKey::from(self.name.clone());
+        let start = object.borrow().shape().clone();
+        if start.lookup(&key).is_some() {
+            return;
+        }
+
+        let mut chain = ThinVec::new();
+        let mut shapes = Vec::new();
+        let mut next = start.prototype();
+        let slot = loop {
+            let Some(prototype) = next.take() else {
+                return;
+            };
+            if chain.len() == MAX_DEPTH || !finds_names_by_shape(&prototype, &self.name) {
+                return;
+            }
+            let shape = prototype.borrow().shape().clone();
+            chain.push(WeakShape::from(&shape));
+            if let Some(slot) = shape.lookup(&key) {
+                break slot;
+            }
+            next = shape.prototype();
+            shapes.push(shape);
+        };
+        // The direct prototype is the case of `set`.
+        if chain.len() < 2 || (accessors_only && !slot.attributes.is_accessor_descriptor()) {
+            return;
+        }
+
+        // A new property of any of these can hide the one that was found.
+        start.set_inherited_cached();
+        for shape in &shapes {
+            shape.set_inherited_cached();
+        }
+        self.add(CacheEntry {
+            shape: WeakShape::from(&start),
+            holder: Holder::Further(chain),
+            slot,
+        });
+    }
+
+    fn add(&self, entry: CacheEntry) {
         let mut entries = self.entries.borrow_mut();
 
         // A shape that was replaced is never looked up again: its entry does not count towards
@@ -195,22 +293,15 @@ impl InlineCache {
         entries.retain(|entry| entry.shape.upgrade().is_some_and(|s| !s.is_retired()));
 
         // Add a new entry if there's space.
-        if entries
-            .try_push(CacheEntry {
-                shape: shape.into(),
-                holder,
-                slot,
-            })
-            .is_err()
-        {
+        if entries.try_push(entry).is_err() {
             // Polymorphic cache is full, transition to megamorphic.
             self.megamorphic.set(true);
             entries.clear();
         }
     }
 
-    /// Returns the cached slot for an object of this shape, and the prototype if the slot is
-    /// one of the prototype's storage.
+    /// Returns the cached slot for an object of this shape, and the object of its chain of prototypes
+    /// if the slot is one of that object's storage.
     ///
     /// Opportunistically cleans up stale weak shape references during lookup.
     pub(crate) fn get(&self, shape: &Shape) -> Option<(Option<JsObject>, Slot)> {
@@ -239,15 +330,15 @@ impl InlineCache {
             }
 
             let slot = entries[i].slot;
-            let Some(holder) = &entries[i].holder else {
-                return Some((None, slot));
+            let holder = match &entries[i].holder {
+                Holder::Object => return Some((None, slot)),
+                Holder::Prototype(holder) => walk(shape, std::slice::from_ref(holder)),
+                Holder::Further(chain) => walk(shape, chain),
             };
-            if let Some(prototype) = shape.prototype()
-                && holder.to_addr_usize() == prototype.borrow().shape().to_addr_usize()
-            {
-                return Some((Some(prototype), slot));
+            if holder.is_some() {
+                return Some((holder, slot));
             }
-            // The prototype has changed since.
+            // A prototype has changed since.
             entries.swap_remove(i);
             break;
         }
