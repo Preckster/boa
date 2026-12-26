@@ -89,9 +89,7 @@ impl TemplateCreate {
             cooked = !cooked;
         }
 
-        raw_obj
-            .set_integrity_level(IntegrityLevel::Frozen, context)
-            .js_expect("should never fail per spec")?;
+        raw_obj.set_integrity_level(IntegrityLevel::Frozen, context)?;
         template
             .define_property_or_throw(
                 js_string!("raw"),
@@ -103,9 +101,7 @@ impl TemplateCreate {
                 context,
             )
             .js_expect("should never fail per spec")?;
-        template
-            .set_integrity_level(IntegrityLevel::Frozen, context)
-            .js_expect("should never fail per spec")?;
+        template.set_integrity_level(IntegrityLevel::Frozen, context)?;
 
         context.realm().push_template(site, template.clone());
 

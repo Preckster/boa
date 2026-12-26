@@ -517,3 +517,46 @@ fn slow_native_calls() {
         "many.forEach(s.indexOf.bind(s, 'b'))",
     );
 }
+
+/// A search compares the whole needle at nearly every position, which takes minutes.
+#[test]
+fn searches_for_a_long_needle() {
+    let setup = "var text = 'a'.repeat(4000000), last = 'a'.repeat(2000000) + 'b';";
+    stops(setup, "text.indexOf(last)");
+    stops(setup, "text.includes(last)");
+    stops(setup, "text.split(last)");
+    stops(setup, "text.replace(last, '')");
+    stops(setup, "text.replaceAll(last, '')");
+    stops(setup, "text.lastIndexOf(last)");
+}
+
+/// Loops over the properties of an object that call no function. The handler has no traps; its
+/// getter asks to stop when the built-in looks for the first one, before the loop.
+#[test]
+fn loops_over_properties() {
+    let setup = "var many = {}; for (let i = 0; i < 5000; i++) many['p' + i] = {};
+        var frozen = Object.freeze({ ...many });
+        var on = (target, trap) => new Proxy(target, { get [trap]() { stop(); } });";
+    for script in [
+        "Object.freeze(on(many, 'preventExtensions'))",
+        "Object.seal(on(many, 'preventExtensions'))",
+        "Object.isFrozen(on(frozen, 'isExtensible'))",
+        "Object.keys(on(many, 'ownKeys'))",
+        "Object.entries(on(many, 'ownKeys'))",
+        "Object.assign({}, on(many, 'ownKeys'))",
+        "({ ...on(many, 'ownKeys') })",
+        "Object.getOwnPropertyDescriptors(on(many, 'ownKeys'))",
+        "Object.defineProperties({}, on(many, 'ownKeys'))",
+        // Asked for after the descriptors were read, so only the loop that defines can notice.
+        "var late = { get() { stop(); return {}; }, enumerable: true };
+         Object.defineProperties({}, Object.defineProperty({ ...many }, 'late', late))",
+    ] {
+        let mut context = with_stop(setup);
+        match run(&mut context, script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+        context.interrupt_flag().store(false, Ordering::SeqCst);
+        run(&mut context, "Object.keys({ ...many }).length").expect(script);
+    }
+}

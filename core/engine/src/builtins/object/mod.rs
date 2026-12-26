@@ -535,7 +535,8 @@ impl OrdinaryObject {
         let descriptors = JsObject::with_object_proto(context.intrinsics());
 
         // 4. For each element key of ownKeys, do
-        for key in own_keys {
+        for (step, key) in own_keys.into_iter().enumerate() {
+            context.check_interrupt_every(step as u64)?;
             // a. Let desc be ? obj.[[GetOwnProperty]](key).
 
             let desc =
@@ -983,7 +984,8 @@ impl OrdinaryObject {
                 let keys =
                     from.__own_property_keys__(&mut InternalMethodPropertyContext::new(context))?;
                 // 3.a.iii. For each element nextKey of keys, do
-                for key in keys {
+                for (step, key) in keys.into_iter().enumerate() {
+                    context.check_interrupt_every(step as u64)?;
                     // 3.a.iii.1. Let desc be ? from.[[GetOwnProperty]](nextKey).
 
                     if let Some(desc) = from.__get_own_property__(
@@ -1453,7 +1455,8 @@ fn object_define_properties(
     let mut descriptors: Vec<(PropertyKey, PropertyDescriptor)> = Vec::new();
 
     // 5. For each element nextKey of keys, do
-    for next_key in keys {
+    for (step, next_key) in keys.into_iter().enumerate() {
+        context.check_interrupt_every(step as u64)?;
         // a. Let propDesc be ? props.[[GetOwnProperty]](nextKey).
         // b. If propDesc is not undefined and propDesc.[[Enumerable]] is true, then
 
@@ -1475,7 +1478,8 @@ fn object_define_properties(
     // 6. For each element pair of descriptors, do
     // a. Let P be the first element of pair.
     // b. Let desc be the second element of pair.
-    for (p, d) in descriptors {
+    for (step, (p, d)) in descriptors.into_iter().enumerate() {
+        context.check_interrupt_every(step as u64)?;
         // c. Perform ? DefinePropertyOrThrow(O, P, desc).
         object.define_property_or_throw(p, d, context)?;
     }
