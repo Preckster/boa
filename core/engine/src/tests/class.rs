@@ -1,7 +1,6 @@
+use crate::{TestAction, run_test_actions};
 use boa_macros::js_str;
 use indoc::indoc;
-
-use crate::{TestAction, run_test_actions};
 
 #[test]
 fn class_field_initializer_name_static() {
