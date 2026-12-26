@@ -1674,14 +1674,16 @@ impl SourceTextModule {
                         }
                         ResolveExportError::NotFound => {
                             JsNativeError::syntax().with_message(format!(
-                                "could not find export `{}`",
-                                context.interner().resolve_expect(e.export_name())
+                                "could not find export `{}` in module `{}`",
+                                context.interner().resolve_expect(e.export_name()),
+                                context.interner().resolve_expect(e.module_request())
                             ))
                         }
                         ResolveExportError::Ambiguous => {
                             JsNativeError::syntax().with_message(format!(
-                                "could not resolve ambiguous export `{}`",
-                                context.interner().resolve_expect(e.export_name())
+                                "could not resolve ambiguous export `{}` in module `{}`",
+                                context.interner().resolve_expect(e.export_name()),
+                                context.interner().resolve_expect(e.module_request())
                             ))
                         }
                     })?;
@@ -1743,13 +1745,18 @@ impl SourceTextModule {
                         .map_err(|err| match err {
                             ResolveExportError::TooDeep => JsNativeError::range()
                                 .with_message("Maximum call stack size exceeded"),
-                            ResolveExportError::NotFound => JsNativeError::syntax().with_message(
-                                format!("could not find export `{}`", name.to_std_string_escaped()),
-                            ),
+                            ResolveExportError::NotFound => {
+                                JsNativeError::syntax().with_message(format!(
+                                    "could not find export `{}` in module `{}`",
+                                    name.to_std_string_escaped(),
+                                    compiler.interner().resolve_expect(entry.module_request())
+                                ))
+                            }
                             ResolveExportError::Ambiguous => {
                                 JsNativeError::syntax().with_message(format!(
-                                    "could not resolve ambiguous export `{}`",
-                                    name.to_std_string_escaped()
+                                    "could not resolve ambiguous export `{}` in module `{}`",
+                                    name.to_std_string_escaped(),
+                                    compiler.interner().resolve_expect(entry.module_request())
                                 ))
                             }
                         })?;

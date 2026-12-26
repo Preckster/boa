@@ -346,3 +346,39 @@ fn a_parent_of_a_module_that_fails_after_a_wait_does_not_run() {
     assert_eq!(ran(context), "dep,mid");
     assert_eq!(promise.state(), PromiseState::Rejected(JsValue::from(1)));
 }
+
+#[test]
+fn a_link_error_names_the_module_that_was_asked() {
+    let context = &mut Context::default();
+    let leaf = parse(context, "export const a = 1;");
+    let import = parse(context, "import { x } from './leaf.js';");
+    connect(&import, &[("./leaf.js", &leaf)]);
+    let reexport = parse(context, "export { y } from './other.js';");
+    connect(&reexport, &[("./other.js", &leaf)]);
+    let other_leaf = parse(context, "export const a = 2;");
+    let both = parse(
+        context,
+        "export * from './first.js'; export * from './second.js';",
+    );
+    connect(&both, &[("./first.js", &leaf), ("./second.js", &other_leaf)]);
+    let ambiguous_import = parse(context, "import { a } from './both.js';");
+    connect(&ambiguous_import, &[("./both.js", &both)]);
+    let ambiguous_reexport = parse(context, "export { a } from './twice.js';");
+    connect(&ambiguous_reexport, &[("./twice.js", &both)]);
+
+    for (module, expected) in [
+        (&import, "could not find export `x` in module `./leaf.js`"),
+        (&reexport, "could not find export `y` in module `./other.js`"),
+        (
+            &ambiguous_import,
+            "could not resolve ambiguous export `a` in module `./both.js`",
+        ),
+        (
+            &ambiguous_reexport,
+            "could not resolve ambiguous export `a` in module `./twice.js`",
+        ),
+    ] {
+        let error = module.link(context).expect_err("the link fails");
+        assert_eq!(error.to_string(), format!("SyntaxError: {expected}"));
+    }
+}
