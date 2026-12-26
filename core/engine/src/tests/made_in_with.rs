@@ -158,7 +158,7 @@ fn a_script_of_the_host_sees_the_global_scope_alone() {
     ]);
 }
 
-/// Nor does such code see the private names of a class around the call.
+/// Nor does a direct `eval` in such code see the private names of a class around the call.
 #[test]
 fn private_names_around_are_not_seen() {
     run_test_actions([
@@ -166,7 +166,7 @@ fn private_names_around_are_not_seen() {
             r#"class A {
                 #x = 1;
                 static direct(o) { return eval("o.#x") }
-                static indirect() { return (0, eval)("(o) => o.#x") }
+                static indirect() { return (0, eval)("eval('(o) => o.#x')") }
                 static made(o) { return new Function("o", "return eval('o.#x')")(o) }
                 static after(o) { try { A.indirect() } catch {} new Function("")(); return o.#x + eval("o.#x") }
             }"#,
