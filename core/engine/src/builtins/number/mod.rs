@@ -35,7 +35,7 @@ mod conversions;
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
 use crate::value::JsVariant;
-pub(crate) use conversions::{f64_to_int32, f64_to_uint32};
+pub(crate) use conversions::{clamp_to_u8, f64_to_int32, f64_to_uint32};
 
 #[cfg(test)]
 mod tests;
