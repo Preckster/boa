@@ -9,30 +9,24 @@
 
 use std::sync::atomic::Ordering;
 
-use crate::{
-    Context, JsArgs, JsData, JsResult, JsString,
-    builtins::BuiltInObject,
-    context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
-    error::JsNativeError,
-    js_string,
-    object::{JsObject, internal_methods::get_prototype_from_constructor},
-    property::Attribute,
-    realm::Realm,
-    string::StaticJsStrings,
-    symbol::JsSymbol,
-    value::JsValue,
-};
 use boa_gc::{Finalize, Trace};
 use bytemuck::{bytes_of, bytes_of_mut};
 
-use super::{
-    BuiltInBuilder, BuiltInConstructor, IntrinsicObject,
-    array_buffer::{
-        BufferObject,
-        utils::{BytesConstPtr, BytesMutPtr, memcpy},
-    },
-    typed_array::{self, TypedArrayElement},
-};
+use super::array_buffer::BufferObject;
+use super::array_buffer::utils::{BytesConstPtr, BytesMutPtr, memcpy};
+use super::typed_array::{self, TypedArrayElement};
+use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
+use crate::builtins::BuiltInObject;
+use crate::context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors};
+use crate::error::JsNativeError;
+use crate::object::JsObject;
+use crate::object::internal_methods::get_prototype_from_constructor;
+use crate::property::Attribute;
+use crate::realm::Realm;
+use crate::string::StaticJsStrings;
+use crate::symbol::JsSymbol;
+use crate::value::JsValue;
+use crate::{Context, JsArgs, JsData, JsResult, JsString, js_string};
 
 /// The internal representation of a `DataView` object.
 #[derive(Debug, Clone, Trace, Finalize, JsData)]
@@ -43,6 +37,18 @@ pub struct DataView {
 }
 
 impl DataView {
+    /// The `[[ByteOffset]]` internal slot.
+    #[must_use]
+    pub fn byte_offset(&self) -> u64 {
+        self.byte_offset
+    }
+
+    /// Whether `[[ByteLength]]` is auto: the view follows the length of its resizable buffer.
+    #[must_use]
+    pub fn is_auto_length(&self) -> bool {
+        self.byte_length.is_none()
+    }
+
     /// Abstract operation [`GetViewByteLength ( viewRecord )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-getviewbytelength
@@ -285,9 +291,9 @@ impl BuiltInConstructor for DataView {
 
         // 14. If byteLength is not undefined, then
         //     a. If offset + viewByteLength > bufferByteLength, throw a RangeError exception.
-        if !byte_len.is_undefined()
-            && let Some(view_byte_len) = view_byte_len
-            && offset + view_byte_len > buf_byte_len
+        if !byte_len.is_undefined() &&
+            let Some(view_byte_len) = view_byte_len &&
+            offset + view_byte_len > buf_byte_len
         {
             return Err(JsNativeError::range()
                 .with_message("DataView offset outside of buffer array bounds")
