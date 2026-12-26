@@ -21,6 +21,7 @@ use std::ops::{Deref, DerefMut};
 
 use aligned_vec::{ABox, AVec, ConstAlign};
 use foreign::Block;
+pub use foreign::HostResize;
 pub use shared::SharedArrayBuffer;
 use std::sync::atomic::Ordering;
 
@@ -228,6 +229,60 @@ impl ArrayBuffer {
             max_byte_len: None,
             detach_key,
         }
+    }
+
+    /// A buffer over memory of the host that script can resize, up to `max_byte_len`.
+    pub(crate) fn from_resizable_foreign_block(
+        mut block: foreign::ForeignBlock,
+        max_byte_len: u64,
+        resize: HostResize,
+        detach_key: JsValue,
+    ) -> Self {
+        block.set_host_resize(resize);
+        Self {
+            data: Some(Block::Foreign(block)),
+            max_byte_len: Some(max_byte_len),
+            detach_key,
+        }
+    }
+
+    /// The host's way to resize the buffer, the key that it gets, and the buffer's maximum, if
+    /// this is a resizable buffer over memory of the host that is not detached.
+    fn host_resize(&self) -> Option<(HostResize, JsValue, u64)> {
+        let Some(Block::Foreign(block)) = &self.data else {
+            return None;
+        };
+        Some((
+            block.host_resize()?,
+            self.detach_key.clone(),
+            self.max_byte_len?,
+        ))
+    }
+
+    /// As [`JsArrayBuffer::set_foreign_len`](crate::object::builtins::JsArrayBuffer::set_foreign_len).
+    ///
+    /// # Safety
+    /// As there.
+    pub(crate) unsafe fn set_foreign_len(&mut self, len: usize, key: &JsValue) -> JsResult<()> {
+        if !JsValue::same_value(&self.detach_key, key) {
+            return Err(JsNativeError::typ()
+                .with_message("Cannot resize array buffer with different key")
+                .into());
+        }
+        let (Some(Block::Foreign(block)), Some(max_byte_len)) = (&mut self.data, self.max_byte_len)
+        else {
+            return Err(JsNativeError::typ()
+                .with_message("not a resizable buffer over memory of the host")
+                .into());
+        };
+        if len as u64 > max_byte_len {
+            return Err(JsNativeError::range()
+                .with_message("the length exceeds buffer's maximum byte length")
+                .into());
+        }
+        // SAFETY: the caller's promise.
+        unsafe { block.set_len(len) };
+        Ok(())
     }
 
     pub(crate) fn len(&self) -> usize {
@@ -654,14 +709,26 @@ impl ArrayBuffer {
         // 4. Let newByteLength be ? ToIndex(newLength).
         let new_byte_length = args.get_or_undefined(0).to_index(context)?;
 
+        // 7. Let hostHandled be ? HostResizeArrayBuffer(O, newByteLength).
+        // 8. If hostHandled is handled, return undefined.
+        // Only the host's memory is handled. The host is called without a borrow of the buffer,
+        // after the checks of steps 5 and 6.
+        let host = buf.borrow().data().host_resize();
+        if let Some((resize, key, max_byte_len)) = host {
+            if new_byte_length > max_byte_len {
+                return Err(JsNativeError::range()
+                    .with_message(
+                        "ArrayBuffer.resize: new byte length exceeds buffer's maximum byte length",
+                    )
+                    .into());
+            }
+            resize(&key, new_byte_length, context)?;
+            return Ok(JsValue::undefined());
+        }
+
         // These steps are performed in the `Self::resize` method.
         // 5. If IsDetachedBuffer(O) is true, throw a TypeError exception.
         // 6. If newByteLength > O.[[ArrayBufferMaxByteLength]], throw a RangeError exception.
-
-        // TODO: 7. Let hostHandled be ? HostResizeArrayBuffer(O, newByteLength).
-        // 8. If hostHandled is handled, return undefined.
-        // Used in engines to handle Wasm buffers in a special way, but we don't
-        // have a Wasm interpreter in place yet.
 
         // 9. Let oldBlock be O.[[ArrayBufferData]].
         // 10. Let newBlock be ? CreateByteDataBlock(newByteLength).
