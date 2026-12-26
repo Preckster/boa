@@ -145,9 +145,12 @@ impl JsArrayBuffer {
     ///
     /// The buffer cannot be resized, and a copy of it (`slice`, `transfer`) owns its bytes.
     ///
+    /// With a `len` of 0, `start` is not used and may be any pointer that is not null, such as that
+    /// of an empty `Vec`.
+    ///
     /// # Errors
     ///
-    /// Throws a `TypeError` if `start` is not aligned to 8 bytes.
+    /// Throws a `TypeError` if `len` is not 0 and `start` is not aligned to 8 bytes.
     ///
     /// # Safety
     ///
@@ -165,7 +168,14 @@ impl JsArrayBuffer {
         detach_key: JsValue,
         context: &mut Context,
     ) -> JsResult<Self> {
-        // SAFETY: the caller's promise. Made first, so that every way out of here releases.
+        // No bytes: nothing is read through `start`, which may then have any alignment.
+        let start = if len == 0 {
+            NonNull::<u64>::dangling().cast()
+        } else {
+            start
+        };
+        // SAFETY: the caller's promise, or no bytes at an aligned address. Made first, so that every
+        // way out of here releases.
         let block = unsafe { ForeignBlock::new(start, len, Box::new(release)) };
 
         // The typed arrays read their elements in place.

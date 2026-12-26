@@ -189,6 +189,37 @@ fn a_collected_buffer_gives_the_bytes_back() {
     assert_eq!(released.get(), 1);
 }
 
+/// An empty `Vec` or slice gives an address that is not aligned to 8 bytes.
+#[test]
+fn empty_memory_of_any_address_is_taken_and_given_back_once() {
+    collect_always();
+    let context = &mut Context::default();
+    let empty: Vec<u8> = Vec::new();
+    let start = NonNull::new(empty.as_ptr().cast_mut()).expect("not null");
+    let released = Rc::new(Cell::new(0));
+    let release = {
+        let released = released.clone();
+        move || released.set(released.get() + 1)
+    };
+    // SAFETY: there are no bytes.
+    let buffer =
+        unsafe { JsArrayBuffer::from_foreign(start, 0, release, JsValue::undefined(), context) }
+            .expect("a buffer");
+    expose(&buffer, context);
+
+    assert_eq!(
+        eval(
+            "[buffer.byteLength, new Uint8Array(buffer).length, new Float64Array(buffer).length, \
+             new DataView(buffer).byteLength, buffer.slice().byteLength].join()",
+            context
+        ),
+        "0,0,0,0,0"
+    );
+    assert_eq!(released.get(), 0);
+    buffer.discard(&JsValue::undefined()).expect("no key");
+    assert_eq!(released.get(), 1);
+}
+
 #[test]
 fn memory_that_is_not_aligned_is_refused_and_given_back() {
     let context = &mut Context::default();
