@@ -584,3 +584,107 @@ fn loops_over_properties() {
         run(&mut context, "Object.keys({ ...many }).length").expect(script);
     }
 }
+
+/// Each takes many seconds or minutes if it is not stopped.
+#[test]
+fn arithmetic_on_large_integers() {
+    stops("", "3n ** 400000000n");
+    stops("var large = 3n ** 20000000n;", "for (;;) large * large");
+    stops(
+        "var large = 3n ** 40000000n, half = 7n ** 10000000n;",
+        "for (;;) large / half",
+    );
+    stops(
+        "var large = 3n ** 40000000n, half = 7n ** 10000000n;",
+        "for (;;) large % half",
+    );
+    stops("var large = 3n ** 40000000n;", "for (;;) String(large)");
+    stops("var large = 3n ** 40000000n;", "for (;;) large.toString(7)");
+    stops(
+        "var digits = '7'.repeat(20000000);",
+        "for (;;) BigInt(digits)",
+    );
+}
+
+/// The flag is set after the check of the call or of the loop, so only the arithmetic can notice.
+#[test]
+fn arithmetic_notices_by_itself() {
+    let setup = "var large = 3n ** 3000000n, half = 7n ** 500000n;
+        var digits = '7'.repeat(300000);
+        var then = value => ({ valueOf() { stop(); return value; }, toString: undefined });";
+    for script in [
+        "large * then(large)",
+        "large / then(half)",
+        // A divisor that is shorter than one part.
+        "large / then(3n ** 100000n)",
+        "large % then(half)",
+        "3n ** then(3000000n)",
+        "large.toString(then(7))",
+        "BigInt(then(digits))",
+        "BigInt(then('0' + digits))",
+        "1n == then('0' + digits)",
+        "1n == then(digits)",
+        "then(digits) == 1n",
+        "1n < then(digits)",
+        "`${{ toString() { stop(); return large; } }}`",
+        "BigInt.asUintN(2000000, then(large))",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+}
+
+/// The option that is read last asks to stop, or the value itself.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn large_integers_in_a_locale() {
+    let setup = "var large = 3n ** 3000000n;";
+    for script in [
+        "large.toLocaleString('en', { get signDisplay() { stop(); } })",
+        "new Intl.NumberFormat('en').format({ valueOf() { stop(); return large; } })",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+    // Too large for a Number, so its digits are not worked out.
+    stops(
+        "var text = '0x' + '7'.repeat(10000000), format = new Intl.NumberFormat('en');",
+        "for (;;) format.format(text)",
+    );
+}
+
+/// Loops over the characters of a text, of one and of two code units.
+#[test]
+fn escapes_of_long_texts() {
+    let setup = "var then = text => ({ toString() { stop(); return text; } });
+        var plain = 'a'.repeat(5000), wide = '\u{1F600}'.repeat(5000), escaped = '%41'.repeat(5000);";
+    for script in [
+        "encodeURIComponent(then(plain))",
+        "encodeURI(then(wide))",
+        "decodeURIComponent(then(plain))",
+        "decodeURI(then(escaped))",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+}
+
+#[cfg(feature = "annex-b")]
+#[test]
+fn escape_of_a_long_text() {
+    let script = "escape({ toString() { stop(); return 'a'.padEnd(5000); } })";
+    let error = run(&mut with_stop(""), script).expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+}
+
+#[test]
+fn a_back_reference_to_a_long_capture() {
+    // Each start position compares the rest of the text with itself.
+    stops("var a = 'a'.repeat(30000000);", "/(?=(a*))\\1b/.test(a)");
+}

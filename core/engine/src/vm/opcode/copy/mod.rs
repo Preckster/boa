@@ -20,10 +20,7 @@ impl CopyDataProperties {
         let mut excluded_keys = Vec::with_capacity(keys.len());
         for key in keys {
             let key = context.vm.get_register(key.into()).clone();
-            excluded_keys.push(
-                key.to_property_key(context)
-                    .expect("key must be property key"),
-            );
+            excluded_keys.push(key.to_property_key(context)?);
         }
         let object = object.as_object().expect("not an object");
         object.copy_data_properties(&source, excluded_keys, context)?;
