@@ -1,4 +1,4 @@
-use std::any::TypeId;
+use std::{any::TypeId, mem::ManuallyDrop};
 
 use crate::{GcBox, GcErasedPointer, Trace, Tracer};
 
@@ -34,13 +34,23 @@ pub(crate) const fn vtable_of<T: Trace + 'static>() -> &'static VTable {
             Self::run_finalizer(value);
         }
 
-        // SAFETY: The caller must ensure that the passed erased pointer is `GcBox<Self>`.
-        unsafe fn drop_fn(this: GcErasedPointer) {
-            // SAFETY: The caller must ensure that the passed erased pointer is `GcBox<Self>`.
+        // SAFETY: The caller must ensure that the passed erased pointer is `GcBox<Self>`, and
+        // that its value was not dropped before.
+        unsafe fn drop_value_fn(this: GcErasedPointer) {
             let this = this.cast::<GcBox<Self>>();
 
-            // SAFETY: The caller must ensure the erased pointer is not dropped or deallocated.
-            let _value = unsafe { Box::from_raw(this.as_ptr()) };
+            // SAFETY: The caller must ensure the pointer is valid. The header stays as it is.
+            unsafe { std::ptr::drop_in_place(&raw mut (*this.as_ptr()).value) };
+        }
+
+        // SAFETY: The caller must ensure that the passed erased pointer is `GcBox<Self>`, that
+        // its value was dropped, and that nothing reads its header afterwards.
+        unsafe fn free_fn(this: GcErasedPointer) {
+            // `ManuallyDrop` has the layout of what it holds and does not drop it again.
+            let this = this.cast::<ManuallyDrop<GcBox<Self>>>();
+
+            // SAFETY: The box was made by `Box::into_raw` and is freed once.
+            drop(unsafe { Box::from_raw(this.as_ptr()) });
         }
     }
 
@@ -49,7 +59,8 @@ pub(crate) const fn vtable_of<T: Trace + 'static>() -> &'static VTable {
             trace_fn: T::trace_fn,
             trace_non_roots_fn: T::trace_non_roots_fn,
             run_finalizer_fn: T::run_finalizer_fn,
-            drop_fn: T::drop_fn,
+            drop_value_fn: T::drop_value_fn,
+            free_fn: T::free_fn,
             type_id: TypeId::of::<T>(),
             size: size_of::<GcBox<T>>(),
         };
@@ -68,7 +79,8 @@ pub(crate) struct VTable {
     trace_fn: TraceFn,
     trace_non_roots_fn: TraceNonRootsFn,
     run_finalizer_fn: RunFinalizerFn,
-    drop_fn: DropFn,
+    drop_value_fn: DropFn,
+    free_fn: DropFn,
     type_id: TypeId,
     size: usize,
 }
@@ -86,8 +98,12 @@ impl VTable {
         self.run_finalizer_fn
     }
 
-    pub(crate) fn drop_fn(&self) -> DropFn {
-        self.drop_fn
+    pub(crate) fn drop_value_fn(&self) -> DropFn {
+        self.drop_value_fn
+    }
+
+    pub(crate) fn free_fn(&self) -> DropFn {
+        self.free_fn
     }
 
     pub(crate) const fn type_id(&self) -> TypeId {
