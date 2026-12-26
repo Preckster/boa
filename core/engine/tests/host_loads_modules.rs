@@ -330,3 +330,19 @@ fn an_error_after_a_waiting_import_rejects_the_promise() {
     context.run_jobs().expect("no job fails");
     assert_eq!(promise.state(), PromiseState::Rejected(JsValue::from(1)));
 }
+
+#[test]
+fn a_parent_of_a_module_that_fails_after_a_wait_does_not_run() {
+    let context = &mut Context::default();
+    run(context, "globalThis.order = []");
+    let top = parse(context, "import 'mid'; order.push('top');");
+    let mid = parse(context, "import 'dep'; order.push('mid'); throw 1;");
+    let dep = parse(context, "await 0; order.push('dep');");
+    connect(&top, &[("mid", &mid)]);
+    connect(&mid, &[("dep", &dep)]);
+    top.link(context).expect("the graph links");
+    let promise = top.evaluate(context).expect("the graph evaluates");
+    context.run_jobs().expect("no job fails");
+    assert_eq!(ran(context), "dep,mid");
+    assert_eq!(promise.state(), PromiseState::Rejected(JsValue::from(1)));
+}
