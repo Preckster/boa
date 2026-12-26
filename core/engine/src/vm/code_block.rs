@@ -124,6 +124,16 @@ pub(crate) struct GlobalFunctionBinding {
     pub(crate) function_index: u32,
 }
 
+/// A `let`, `const` or `class` that a script declares.
+#[derive(Copy, Clone, Debug, Trace, Finalize)]
+#[boa_gc(empty_trace)]
+pub(crate) struct GlobalLexicalBinding {
+    /// The index of the name in the constants array.
+    pub(crate) name_index: u32,
+    /// Whether it is not a `const`.
+    pub(crate) mutable: bool,
+}
+
 /// The internal representation of a JavaScript function.
 ///
 /// A `CodeBlock` is generated for each function compiled by the
@@ -172,9 +182,11 @@ pub struct CodeBlock {
     /// Bytecode to source code mapping.
     pub(crate) source_info: SourceInfo,
 
-    pub(crate) global_lexs: Box<[u32]>,
+    pub(crate) global_lexs: Box<[GlobalLexicalBinding]>,
     pub(crate) global_fns: Box<[GlobalFunctionBinding]>,
     pub(crate) global_vars: Box<[u32]>,
+    /// The names of functions in blocks of a script that are a `var` too, and nothing else that it declares.
+    pub(crate) global_block_fns: Box<[u32]>,
 
     // Used for identifying anonymous functions in compiled output and call frames.
     pub(crate) debug_id: u64,
@@ -215,6 +227,7 @@ impl CodeBlock {
             global_lexs: Box::default(),
             global_fns: Box::default(),
             global_vars: Box::default(),
+            global_block_fns: Box::default(),
             debug_id: CodeBlock::get_next_codeblock_id(),
             late: None,
             #[cfg(feature = "trace")]
