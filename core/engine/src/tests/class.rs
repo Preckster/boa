@@ -1,6 +1,7 @@
-use crate::{TestAction, run_test_actions};
 use boa_macros::js_str;
 use indoc::indoc;
+
+use crate::{TestAction, run_test_actions};
 
 #[test]
 fn class_field_initializer_name_static() {
@@ -275,5 +276,49 @@ fn class_name_has_its_value_in_static_elements_and_later() {
         TestAction::assert(
             "(function () { class E { m() { return E; } } return new E().m() === E; })()",
         ),
+    ]);
+}
+
+#[test]
+fn private_accessors_read_super_from_the_parent() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            class A {
+                m() { return 'A.m'; }
+                static m() { return 'static A.m'; }
+            }
+            class B extends A {
+                m() { return 'B.m'; }
+                static m() { return 'static B.m'; }
+                get #p() { return super.m(); }
+                set #s(v) { this.seen = super.m(); }
+                read() { return this.#p; }
+                write() { this.#s = 1; return this.seen; }
+                static get #q() { return super.m(); }
+                static set #t(v) { this.seen = super.m(); }
+                static read(self) { return self.#q; }
+                static write(self) { self.#t = 1; return self.seen; }
+            }
+        "#}),
+        TestAction::assert_eq("new B().read()", js_str!("A.m")),
+        TestAction::assert_eq("new B().write()", js_str!("A.m")),
+        TestAction::assert_eq("B.read(B)", js_str!("static A.m")),
+        TestAction::assert_eq("B.write(B)", js_str!("static A.m")),
+    ]);
+}
+
+#[test]
+fn static_private_method_reads_super_from_the_parent_class() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            class A { static m() { return 'static A.m'; } }
+            class B extends A {
+                static m() { return 'static B.m'; }
+                static #p() { return super.m(); }
+                static call(self) { return this.#p.call(self); }
+            }
+        "#}),
+        TestAction::assert_eq("B.call(B)", js_str!("static A.m")),
+        TestAction::assert_eq("B.call({})", js_str!("static A.m")),
     ]);
 }
