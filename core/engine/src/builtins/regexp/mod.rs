@@ -819,13 +819,37 @@ impl RegExp {
         } else {
             let mut s = StringBuf::with_capacity(src.len());
             let mut buf = [0; 2];
+            // What the pattern has escaped itself stays as it is, and so does a `/` in a
+            // class, which does not end a literal (as in SpiderMonkey and V8).
+            let mut escaped = false;
+            let mut in_class = false;
             for c in src.code_points() {
+                // The letters that stand for a line terminator after a `\`.
+                let line_terminator = match c {
+                    CodePoint::Unicode('\n') => Some("n"),
+                    CodePoint::Unicode('\r') => Some("r"),
+                    CodePoint::Unicode('\u{2028}') => Some("u2028"),
+                    CodePoint::Unicode('\u{2029}') => Some("u2029"),
+                    _ => None,
+                };
+                if let Some(letters) = line_terminator {
+                    if !escaped {
+                        s.push('\\' as u16)?;
+                    }
+                    for unit in letters.encode_utf16() {
+                        s.push(unit)?;
+                    }
+                    escaped = false;
+                    continue;
+                }
                 match c {
-                    CodePoint::Unicode('/') => s.push_units(utf16!(r"\/"))?,
-                    CodePoint::Unicode('\n') => s.push_units(utf16!(r"\n"))?,
-                    CodePoint::Unicode('\r') => s.push_units(utf16!(r"\r"))?,
-                    CodePoint::Unicode('\u{2028}') => s.push_units(utf16!(r"\u2028"))?,
-                    CodePoint::Unicode('\u{2029}') => s.push_units(utf16!(r"\u2029"))?,
+                    CodePoint::Unicode('/') if !escaped && !in_class => s.push('\\' as u16)?,
+                    CodePoint::Unicode('[') if !escaped => in_class = true,
+                    CodePoint::Unicode(']') if !escaped => in_class = false,
+                    _ => {}
+                }
+                escaped = !escaped && c.as_u32() == u32::from('\\');
+                match c {
                     CodePoint::Unicode(c) => s.push_units(c.encode_utf16(&mut buf))?,
                     CodePoint::UnpairedSurrogate(surr) => s.push(surr)?,
                 }
