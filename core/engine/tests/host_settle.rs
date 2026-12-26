@@ -71,7 +71,10 @@ fn the_reactions_of_the_script_run() {
     one.resolve_from_host(1, context).unwrap();
     two.reject_from_host(2, context).unwrap();
     context.run_jobs().unwrap();
-    assert_eq!(eval(context, "seen.sort().join()"), js_string!("f1,r2").into());
+    assert_eq!(
+        eval(context, "seen.sort().join()"),
+        js_string!("f1,r2").into()
+    );
 }
 
 /// The promise follows another that never settles, before and after the job that calls that one's `then`.

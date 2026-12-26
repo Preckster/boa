@@ -1,6 +1,6 @@
-//! Collections while buffers are made, moved and dropped. 200 rounds of 1 MiB: new memory must give at least
-//! two collections, moved memory of 20 MiB at most one.
-#![allow(unused_crate_dependencies)]
+//! Collections while buffers are made, moved and dropped. 200 rounds of 1 `MiB`: new memory must give at least
+//! two collections, moved memory of 20 `MiB` at most one.
+#![allow(unused_crate_dependencies, clippy::print_stdout)]
 
 use std::ptr::NonNull;
 
@@ -32,7 +32,8 @@ fn foreign(len: usize, context: &mut Context) -> JsArrayBuffer {
     // SAFETY: the memory lives until the release, which runs once.
     let release = move || drop(unsafe { Box::from_raw(memory) });
     // SAFETY: as above; nothing else uses the memory.
-    unsafe { JsArrayBuffer::from_foreign(start, len, release, JsValue::undefined(), context) }.unwrap()
+    unsafe { JsArrayBuffer::from_foreign(start, len, release, JsValue::undefined(), context) }
+        .unwrap()
 }
 
 fn script(source: &str) -> impl FnOnce(&mut Context) {
