@@ -156,9 +156,12 @@ impl JsArrayBuffer {
     ///
     /// - `start` must be valid for reads and writes of `len` bytes until `release` is called, and
     ///   `len` must not be above `isize::MAX`.
-    /// - While the engine runs or a borrow of the buffer is held ([`Self::data`],
-    ///   [`Self::data_mut`]), nothing else may read or write the bytes, and no other buffer may be
-    ///   made over any of them.
+    /// - While a borrow of the buffer is held ([`Self::data`], [`Self::data_mut`]) or a built-in of
+    ///   the engine works on the bytes, nothing else may read or write them, on this thread or
+    ///   another. Code of the host that script calls may, if it holds no borrow of the buffer: a
+    ///   built-in holds none across a call into script.
+    /// - No two buffers that are not detached may cover the same bytes. After one is detached, a
+    ///   new one may be made over them.
     /// - `release` may run while the collector sweeps: it must not panic, use the context or the
     ///   collector's heap, or hold any value of them.
     pub unsafe fn from_foreign(
@@ -204,11 +207,24 @@ impl JsArrayBuffer {
     /// # Errors
     ///
     /// Throws an error if the provided detach key is invalid.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a borrow of the buffer is held ([`Self::data`], [`Self::data_mut`]).
     pub fn discard(&self, detach_key: &JsValue) -> JsResult<()> {
         self.inner.borrow_mut().data_mut().discard(detach_key)
     }
 
+    /// Whether the buffer has a detach key, that is, `[[ArrayBufferDetachKey]]` is not `undefined`.
+    /// A detached buffer says `false`.
+    #[must_use]
+    pub fn has_detach_key(&self) -> bool {
+        self.inner.borrow().data().has_detach_key()
+    }
+
     /// Set a maximum length for the underlying array buffer.
+    ///
+    /// A buffer over memory of the host ([`Self::from_foreign`]) cannot be resized and stays as it is.
     #[inline]
     #[must_use]
     pub fn with_max_byte_length(self, max_byte_len: u64) -> Self {

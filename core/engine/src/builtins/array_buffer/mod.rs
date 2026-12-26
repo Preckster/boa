@@ -254,7 +254,16 @@ impl ArrayBuffer {
 
     /// Sets the maximum byte length of the buffer, returning the previous value if present.
     pub(crate) fn set_max_byte_length(&mut self, max_byte_len: u64) -> Option<u64> {
+        // Bytes of the host cannot be resized.
+        if matches!(self.data, Some(Block::Foreign(_))) {
+            return None;
+        }
         self.max_byte_len.replace(max_byte_len)
+    }
+
+    /// Whether a buffer that is not detached has a detach key.
+    pub(crate) fn has_detach_key(&self) -> bool {
+        !self.is_detached() && !self.detach_key.is_undefined()
     }
 
     /// Gets the inner bytes of the buffer without accessing the current atomic length.

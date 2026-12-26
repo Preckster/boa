@@ -6,7 +6,8 @@
 use std::{cell::Cell, ptr::NonNull, rc::Rc};
 
 use boa_engine::{
-    Context, JsValue, Source, js_string, object::builtins::JsArrayBuffer, property::Attribute,
+    Context, JsNativeErrorKind, JsResult, JsValue, NativeFunction, Source, js_string,
+    object::builtins::JsArrayBuffer, property::Attribute,
 };
 
 /// Sixteen bytes of the host: 0, 1, ... 15. `released` counts the calls of `release`, which frees
@@ -16,11 +17,7 @@ fn host_buffer(
     len: usize,
     key: JsValue,
     context: &mut Context,
-) -> (
-    boa_engine::JsResult<JsArrayBuffer>,
-    NonNull<u8>,
-    Rc<Cell<u32>>,
-) {
+) -> (JsResult<JsArrayBuffer>, NonNull<u8>, Rc<Cell<u32>>) {
     let memory: Box<[u64; 2]> = Box::new([
         u64::from_le_bytes([0, 1, 2, 3, 4, 5, 6, 7]),
         u64::from_le_bytes([8, 9, 10, 11, 12, 13, 14, 15]),
@@ -226,4 +223,164 @@ fn memory_that_is_not_aligned_is_refused_and_given_back() {
     let (buffer, _, released) = host_buffer(1, 4, JsValue::undefined(), context);
     assert!(buffer.is_err());
     assert_eq!(released.get(), 1);
+}
+
+#[test]
+fn the_host_can_ask_for_a_detach_key() {
+    let context = &mut Context::default();
+    let key = JsValue::from(js_string!("the host's"));
+    let (keyed, _, _) = host_buffer(0, 8, key.clone(), context);
+    let keyed = keyed.expect("a buffer");
+    let (plain, _, _) = host_buffer(0, 8, JsValue::undefined(), context);
+    let owned = JsArrayBuffer::new(8, context).expect("a buffer");
+
+    assert!(keyed.has_detach_key());
+    assert!(!plain.expect("a buffer").has_detach_key());
+    assert!(!owned.has_detach_key());
+    keyed.discard(&key).expect("the key");
+    assert!(!keyed.has_detach_key());
+}
+
+#[test]
+fn a_buffer_of_the_host_does_not_become_resizable() {
+    let context = &mut Context::default();
+    let (buffer, _, _) = host_buffer(0, 8, JsValue::undefined(), context);
+    expose(&buffer.expect("a buffer").with_max_byte_length(64), context);
+    assert_eq!(eval("buffer.resizable", context), "false");
+}
+
+/// What `WebAssembly` does with its memory: code that script calls writes the bytes, and after the
+/// memory grew, the old buffer is detached and a new one is made over the same bytes.
+#[test]
+fn code_that_script_calls_may_write_and_a_later_buffer_may_cover_the_bytes() {
+    collect_always();
+    let memory = Box::into_raw(Box::new([0_u64; 2]));
+    let start = NonNull::new(memory.cast::<u8>()).expect("a box");
+    {
+        let context = &mut Context::default();
+        // SAFETY: sixteen bytes that live to the end of the test, under one attached buffer.
+        let make = |context: &mut Context| unsafe {
+            JsArrayBuffer::from_foreign(start, 16, || {}, JsValue::undefined(), context)
+                .expect("a buffer")
+        };
+        let write = NativeFunction::from_copy_closure(move |_, _, _| {
+            // SAFETY: inside the sixteen bytes, and no borrow of the buffer is held.
+            unsafe { start.write(42) };
+            Ok(JsValue::undefined())
+        });
+        context
+            .register_global_builtin_callable(js_string!("write"), 0, write)
+            .expect("a new global");
+        let first = make(context);
+        expose(&first, context);
+        assert_eq!(
+            eval(
+                "var old = new Uint8Array(buffer); [old[0], (write(), old[0])].join()",
+                context
+            ),
+            "0,42"
+        );
+
+        first.discard(&JsValue::undefined()).expect("no key");
+        let second = make(context);
+        context
+            .global_object()
+            .set(js_string!("buffer"), second, true, context)
+            .expect("writable");
+        assert_eq!(
+            eval(
+                "[new Uint8Array(buffer)[0], old[0], old.length].join()",
+                context
+            ),
+            "42,,0"
+        );
+    }
+    // SAFETY: the box of above; the engine is gone.
+    drop(unsafe { Box::from_raw(memory) });
+}
+
+/// The `unmap` of the tests below: the host takes its bytes back.
+fn unmap(_: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+    let buffer = context
+        .global_object()
+        .get(js_string!("hostBuffer"), context)?;
+    let buffer = buffer.as_object().expect("an object").clone();
+    JsArrayBuffer::from_object(buffer)?.discard(&JsValue::undefined())?;
+    Ok(JsValue::undefined())
+}
+
+/// The host detaches from script that a built-in calls in the middle of its work. `release` frees
+/// the memory, so a later use of it is a use after a free.
+#[test]
+fn a_built_in_whose_callback_detaches_reads_no_given_back_byte() {
+    collect_always();
+    let cases = [
+        (
+            "var t = new Uint8Array(hostBuffer); t.sort((a, b) => { unmap(); return b - a }); t.length",
+            "0",
+        ),
+        (
+            "new Uint8Array(hostBuffer).fill({ valueOf() { unmap(); return 7 } })",
+            "TypeError",
+        ),
+        (
+            "var t = new Uint8Array(hostBuffer); \
+             t.set({ length: 8, get 0() { unmap(); return 1 }, 1: 2 }); t.length",
+            "0",
+        ),
+        (
+            "new DataView(hostBuffer).setFloat64(0, { valueOf() { unmap(); return 1 } })",
+            "TypeError",
+        ),
+        (
+            "Atomics.store(new Int32Array(hostBuffer), 0, { valueOf() { unmap(); return 1 } })",
+            "TypeError",
+        ),
+        (
+            "hostBuffer.constructor = { [Symbol.species]: function (n) { \
+             unmap(); return new ArrayBuffer(n) } }; hostBuffer.slice(0, 8)",
+            "TypeError",
+        ),
+        (
+            "var t = new Uint8Array(hostBuffer); \
+             t.constructor = { [Symbol.species]: function (n) { unmap(); return new Uint8Array(n) } }; \
+             t.slice(0, 8)",
+            "TypeError",
+        ),
+        (
+            "new Uint8Array(hostBuffer).copyWithin({ valueOf() { unmap(); return 0 } }, 8)",
+            "TypeError",
+        ),
+    ];
+    for (script, expected) in cases {
+        let context = &mut Context::default();
+        let (buffer, _, released) = host_buffer(0, 16, JsValue::undefined(), context);
+        context
+            .register_global_property(
+                js_string!("hostBuffer"),
+                buffer.expect("a buffer"),
+                Attribute::all(),
+            )
+            .expect("a new global");
+        context
+            .register_global_builtin_callable(
+                js_string!("unmap"),
+                0,
+                NativeFunction::from_fn_ptr(unmap),
+            )
+            .expect("a new global");
+
+        let out = match context.eval(Source::from_bytes(script)) {
+            Ok(value) => value
+                .to_string(context)
+                .expect("a string")
+                .to_std_string_escaped(),
+            Err(error) => match error.try_native(context) {
+                Ok(e) if matches!(e.kind(), JsNativeErrorKind::Type) => "TypeError".into(),
+                _ => "another error".into(),
+            },
+        };
+        assert_eq!(out, expected, "{script}");
+        assert_eq!(released.get(), 1, "{script}");
+    }
 }
