@@ -25,6 +25,9 @@ use core::sync::atomic::{AtomicBool, Ordering};
 /// failed start position ends in one) or an iteration of a loop, and may itself scan the whole text.
 const STEPS_BETWEEN_LOOKS: u32 = 256;
 
+/// A back reference to a capture counts as one more step for each so many units of the capture.
+const UNITS_OF_A_STEP: usize = 4096;
+
 #[derive(Clone, Debug)]
 enum BacktrackInsn<Input: InputIndexer> {
     /// Nothing more to backtrack.
@@ -899,6 +902,10 @@ impl<'a, Input: InputIndexer> MatchAttempter<'a, Input> {
                         // Note we may be in the capture group we are examining, e.g. /(abc\1)/.
                         let matched;
                         if let Some(orig_range) = cg.as_range() {
+                            let units = input.pos_to_offset(orig_range.end)
+                                - input.pos_to_offset(orig_range.start);
+                            self.ticks =
+                                self.ticks.saturating_add((units / UNITS_OF_A_STEP) as u32);
                             if icase {
                                 matched = matchers::backref_icase(input, dir, orig_range, &mut pos);
                             } else {

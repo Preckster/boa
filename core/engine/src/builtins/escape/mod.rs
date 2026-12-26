@@ -62,7 +62,8 @@ fn escape(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsVa
     // 5. Let k be 0.
     // 6. Repeat, while k < len,
     //     a. Let C be the code unit at index k within string.
-    for cp in &string {
+    for (k, cp) in string.iter().enumerate() {
+        context.check_interrupt_every(k as u64)?;
         // b. If unescapedSet contains C, then
         if is_unescaped(cp) {
             // i. Let S be C.

@@ -184,7 +184,11 @@ pub(crate) fn decode_uri(
     let reserved_uri_set = is_uri_reserved_or_number_sign;
 
     // 3. Return ? Decode(uriString, reservedURISet).
-    Ok(JsValue::from(decode(&uri_string, reserved_uri_set)?))
+    Ok(JsValue::from(decode(
+        &uri_string,
+        reserved_uri_set,
+        context,
+    )?))
 }
 /// Builtin JavaScript `decodeURIComponent ( encodedURIComponent )` function.
 ///
@@ -215,6 +219,7 @@ pub(crate) fn decode_uri_component(
     Ok(JsValue::from(decode(
         &component_string,
         reserved_uri_component_set,
+        context,
     )?))
 }
 
@@ -244,7 +249,11 @@ pub(crate) fn encode_uri(
     let unescaped_uri_set = is_uri_reserved_or_uri_unescaped_or_number_sign;
 
     // 3. Return ? Encode(uriString, unescapedURISet).
-    Ok(JsValue::from(encode(&uri_string, unescaped_uri_set)?))
+    Ok(JsValue::from(encode(
+        &uri_string,
+        unescaped_uri_set,
+        context,
+    )?))
 }
 
 /// Builtin JavaScript `encodeURIComponent ( uriComponent )` function.
@@ -276,6 +285,7 @@ pub(crate) fn encode_uri_component(
     Ok(JsValue::from(encode(
         &component_string,
         unescaped_uri_component_set,
+        context,
     )?))
 }
 
@@ -289,7 +299,7 @@ pub(crate) fn encode_uri_component(
 ///  - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-encode
-fn encode<F>(string: &JsString, unescaped_set: F) -> JsResult<JsString>
+fn encode<F>(string: &JsString, unescaped_set: F, context: &Context) -> JsResult<JsString>
 where
     F: Fn(u16) -> bool,
 {
@@ -302,7 +312,11 @@ where
     // 3. Let k be 0.
     let mut k = 0;
     // 4. Repeat,
+    // `k` can go up by more than one, so the steps are counted apart.
+    let mut step = 0;
     loop {
+        context.check_interrupt_every(step)?;
+        step += 1;
         // a. If k = strLen, return R.
         if k == str_len {
             return Ok(r.build());
@@ -363,7 +377,7 @@ where
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-decode
 #[allow(clippy::many_single_char_names)]
-fn decode<F>(string: &JsString, reserved_set: F) -> JsResult<JsString>
+fn decode<F>(string: &JsString, reserved_set: F, context: &Context) -> JsResult<JsString>
 where
     F: Fn(u16) -> bool,
 {
@@ -377,7 +391,11 @@ where
     // 3. Let k be 0.
     let mut k = 0;
     // 4. Repeat,
+    // `k` can go up by more than one, so the steps are counted apart.
+    let mut step = 0;
     loop {
+        context.check_interrupt_every(step)?;
+        step += 1;
         // a. If k = strLen, return R.
         // b. Let C be the code unit at index k within string.
         let Some(c) = string.code_unit_at(k) else {
@@ -583,7 +601,8 @@ mod tests {
     fn decode_uri_reports_uri_error_on_incomplete_sequence() {
         // "%E7%9A%8" is an incomplete 3-byte UTF-8 sequence and must error with Uri kind
         let s = js_string!("%E7%9A%8");
-        let err = decode(&s, |_| false).expect_err("should error on incomplete escape");
+        let err = decode(&s, |_| false, &Context::default())
+            .expect_err("should error on incomplete escape");
         let native = err.as_native().expect("error should be native");
         assert!(matches!(native.kind(), JsNativeErrorKind::Uri));
     }
@@ -591,14 +610,15 @@ mod tests {
     #[test]
     fn decode_preserves_non_bmp_characters() {
         let s = js_string!("\u{1F600}");
-        let decoded = decode(&s, |_| false).expect("decode should succeed");
+        let decoded = decode(&s, |_| false, &Context::default()).expect("decode should succeed");
         assert_eq!(decoded, s);
     }
 
     #[test]
     fn decode_preserves_non_bmp_characters_for_decode_uri_set() {
         let s = js_string!("\u{1F600}");
-        let decoded = decode(&s, is_uri_reserved_or_number_sign).expect("decode should succeed");
+        let decoded = decode(&s, is_uri_reserved_or_number_sign, &Context::default())
+            .expect("decode should succeed");
         assert_eq!(decoded, s);
     }
 }

@@ -517,3 +517,174 @@ fn slow_native_calls() {
         "many.forEach(s.indexOf.bind(s, 'b'))",
     );
 }
+
+/// A search compares the whole needle at nearly every position, which takes minutes.
+#[test]
+fn searches_for_a_long_needle() {
+    let setup = "var text = 'a'.repeat(4000000), last = 'a'.repeat(2000000) + 'b';";
+    stops(setup, "text.indexOf(last)");
+    stops(setup, "text.includes(last)");
+    stops(setup, "text.split(last)");
+    stops(setup, "text.replace(last, '')");
+    stops(setup, "text.replaceAll(last, '')");
+    stops(setup, "text.lastIndexOf(last)");
+}
+
+/// `Object.defineProperties` has two loops. The first ends by itself, and does not leave it to the
+/// second: the getter of the last property is not reached.
+#[test]
+fn the_loop_that_reads_descriptors() {
+    fn reach(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        let global = context.global_object();
+        global.set(js_string!("reached"), true, true, context)?;
+        Ok(this.clone())
+    }
+    let mut context = with_stop("var reached = false;");
+    context
+        .register_global_callable(js_string!("reach"), 0, NativeFunction::from_fn_ptr(reach))
+        .expect("registers");
+    let setup = "var many = {}; for (let i = 0; i < 5000; i++) many['p' + i] = {};
+        Object.defineProperty(many, 'late', { get: reach, enumerable: true });
+        var props = new Proxy(many, { get ownKeys() { stop(); } });";
+    run(&mut context, setup).expect("runs");
+    let error = run(&mut context, "Object.defineProperties({}, props)").expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+    context.interrupt_flag().store(false, Ordering::SeqCst);
+    let reached = run(&mut context, "reached").expect("runs");
+    assert_eq!(reached.as_boolean(), Some(false));
+}
+
+/// Loops over the properties of an object that call no function. The handler has no traps; its
+/// getter asks to stop when the built-in looks for the first one, before the loop.
+#[test]
+fn loops_over_properties() {
+    let setup = "var many = {}; for (let i = 0; i < 5000; i++) many['p' + i] = {};
+        var frozen = Object.freeze({ ...many });
+        var on = (target, trap) => new Proxy(target, { get [trap]() { stop(); } });";
+    for script in [
+        "Object.freeze(on(many, 'preventExtensions'))",
+        "Object.seal(on(many, 'preventExtensions'))",
+        "Object.isFrozen(on(frozen, 'isExtensible'))",
+        "Object.keys(on(many, 'ownKeys'))",
+        "Object.entries(on(many, 'ownKeys'))",
+        "Object.assign({}, on(many, 'ownKeys'))",
+        "({ ...on(many, 'ownKeys') })",
+        "Object.getOwnPropertyDescriptors(on(many, 'ownKeys'))",
+        "Object.defineProperties({}, on(many, 'ownKeys'))",
+        // Asked for after the descriptors were read, so only the loop that defines can notice.
+        "var late = { get() { stop(); return {}; }, enumerable: true };
+         Object.defineProperties({}, Object.defineProperty({ ...many }, 'late', late))",
+    ] {
+        let mut context = with_stop(setup);
+        match run(&mut context, script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+        context.interrupt_flag().store(false, Ordering::SeqCst);
+        run(&mut context, "Object.keys({ ...many }).length").expect(script);
+    }
+}
+
+/// Each takes many seconds or minutes if it is not stopped.
+#[test]
+fn arithmetic_on_large_integers() {
+    stops("", "3n ** 400000000n");
+    stops("var large = 3n ** 20000000n;", "for (;;) large * large");
+    stops(
+        "var large = 3n ** 40000000n, half = 7n ** 10000000n;",
+        "for (;;) large / half",
+    );
+    stops(
+        "var large = 3n ** 40000000n, half = 7n ** 10000000n;",
+        "for (;;) large % half",
+    );
+    stops("var large = 3n ** 40000000n;", "for (;;) String(large)");
+    stops("var large = 3n ** 40000000n;", "for (;;) large.toString(7)");
+    stops(
+        "var digits = '7'.repeat(20000000);",
+        "for (;;) BigInt(digits)",
+    );
+}
+
+/// The flag is set after the check of the call or of the loop, so only the arithmetic can notice.
+#[test]
+fn arithmetic_notices_by_itself() {
+    let setup = "var large = 3n ** 3000000n, half = 7n ** 500000n;
+        var digits = '7'.repeat(300000);
+        var then = value => ({ valueOf() { stop(); return value; }, toString: undefined });";
+    for script in [
+        "large * then(large)",
+        "large / then(half)",
+        // A divisor that is shorter than one part.
+        "large / then(3n ** 100000n)",
+        "large % then(half)",
+        "3n ** then(3000000n)",
+        "large.toString(then(7))",
+        "BigInt(then(digits))",
+        "BigInt(then('0' + digits))",
+        "1n == then('0' + digits)",
+        "1n == then(digits)",
+        "then(digits) == 1n",
+        "1n < then(digits)",
+        "`${{ toString() { stop(); return large; } }}`",
+        "BigInt.asUintN(2000000, then(large))",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+}
+
+/// The option that is read last asks to stop, or the value itself.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn large_integers_in_a_locale() {
+    let setup = "var large = 3n ** 3000000n;";
+    for script in [
+        "large.toLocaleString('en', { get signDisplay() { stop(); } })",
+        "new Intl.NumberFormat('en').format({ valueOf() { stop(); return large; } })",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+    // Too large for a Number, so its digits are not worked out.
+    stops(
+        "var text = '0x' + '7'.repeat(10000000), format = new Intl.NumberFormat('en');",
+        "for (;;) format.format(text)",
+    );
+}
+
+/// Loops over the characters of a text, of one and of two code units.
+#[test]
+fn escapes_of_long_texts() {
+    let setup = "var then = text => ({ toString() { stop(); return text; } });
+        var plain = 'a'.repeat(5000), wide = '\u{1F600}'.repeat(5000), escaped = '%41'.repeat(5000);";
+    for script in [
+        "encodeURIComponent(then(plain))",
+        "encodeURI(then(wide))",
+        "decodeURIComponent(then(plain))",
+        "decodeURI(then(escaped))",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+}
+
+#[cfg(feature = "annex-b")]
+#[test]
+fn escape_of_a_long_text() {
+    let script = "escape({ toString() { stop(); return 'a'.padEnd(5000); } })";
+    let error = run(&mut with_stop(""), script).expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+}
+
+#[test]
+fn a_back_reference_to_a_long_capture() {
+    // Each start position compares the rest of the text with itself.
+    stops("var a = 'a'.repeat(30000000);", "/(?=(a*))\\1b/.test(a)");
+}
