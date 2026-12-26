@@ -692,6 +692,7 @@ impl Vm {
         unsafe { self.frames.last_mut().unwrap_unchecked() }
     }
 
+    #[inline(always)]
     pub(crate) fn push_frame(&mut self, mut frame: CallFrame) {
         // Each function call starts with an implicit `undefined` return value.
         self.return_value = JsValue::undefined();
@@ -741,6 +742,7 @@ impl Vm {
     }
 
     /// Like [`Vm::pop_frame`] for a frame that nobody needs any more: it is dropped where it is.
+    #[inline(always)]
     fn drop_frame(&mut self) {
         // Don't drop the dummy frame (index 0).
         assert!(self.frames.len() > 1, "frame must exist");
@@ -990,6 +992,7 @@ impl Context {
         self.handle_throw()
     }
 
+    #[inline(always)]
     fn handle_return(&mut self) -> ControlFlow<CompletionRecord> {
         let exit_early = self.vm.frame().exit_early();
         let frame = self.vm.frames.last().expect("frame must exist");

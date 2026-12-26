@@ -344,7 +344,7 @@ impl JsObject {
     }
 
     /// `self.__call__(argument_count).resolve(context)`, without a second reference to the function object.
-    #[inline]
+    #[inline(always)]
     #[track_caller]
     pub(crate) fn call_and_resolve(
         &self,
