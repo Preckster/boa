@@ -2780,6 +2780,10 @@ impl<'ctx> ByteCompiler<'ctx> {
                 compiler.constants.push(Constant::Scope(lexical_scope));
                 // A direct `eval` is at its name, as SpiderMonkey has it, not at the `(`: this
                 // is the place that a content security policy reports when it refuses the text.
+                // The range of the call ends first: a range inside it that ends where it ends
+                // would leave the range around the call unsplit. The guard ends this one, after
+                // the instruction that takes the result, where the frame is.
+                compiler.pop_source_position();
                 compiler.push_source_position(call.function().flatten().span().start());
                 if contains_spread {
                     compiler.bytecode.emit_call_eval_spread(scope_index.into());
@@ -2804,11 +2808,6 @@ impl<'ctx> ByteCompiler<'ctx> {
             CallResultDest::Register(dst) => compiler.pop_into_register(dst),
             CallResultDest::Discard => compiler.bytecode.emit_pop(),
             CallResultDest::Stack => {} // leave result on stack
-        }
-        // Only here: a frame is at the instruction after the one that runs, so the range of the
-        // `eval` has to take in the one that takes its result.
-        if kind == CallKind::CallEval {
-            compiler.pop_source_position();
         }
     }
 
