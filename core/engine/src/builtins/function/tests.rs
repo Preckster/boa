@@ -211,7 +211,7 @@ fn to_string_of_an_arrow_function_that_ends_in_a_template() {
     ]);
 }
 
-/// The [[SourceText]] of a class constructor is the whole class, with or without a `constructor` of its own.
+/// The `[[SourceText]]` of a class constructor is the whole class, with or without a `constructor` of its own.
 /// Libraries ask `/\bclass\b/.test(class {}.toString())` to learn whether the engine has classes.
 #[test]
 fn to_string_of_a_class_is_the_class() {
