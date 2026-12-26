@@ -42,8 +42,8 @@ const SCRIPTS: &[&str] = &[
      o[0] === 1 && o.y === 2 && Object.keys(o).join() === '0,y'",
     // At the most properties of a shared shape the object gets a list of its own, which no entry may hand
     // to another object.
-    "const make = () => { const o = {}; for (let i = 0; i < 1023; i++) o['p' + i] = i; return o; }; \
-     const a = make(); add(a); const b = make(); add(b); a.y = 1; b.z = 2; \
+    "const full = () => { const o = {}; for (let i = 0; i < 1023; i++) o['p' + i] = i; return o; }; \
+     const a = full(); add(a); const b = full(); add(b); a.y = 1; b.z = 2; \
      a.x === 1 && b.x === 1 && !('y' in b) && !('z' in a) && a.y === 1 && b.z === 2",
     // A read-only property refuses the write.
     "const o = warm(make); Object.defineProperty(P, 'x', { value: 9, configurable: true }); \
