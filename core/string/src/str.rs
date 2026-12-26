@@ -240,21 +240,17 @@ impl<'a> JsStr<'a> {
         // 8. Return -1.
         let text = self.get(from_index..)?;
         let found = match (text.variant(), search_value.variant()) {
-            // `memmem` prepares the whole of `search` first, which is lost work for a long one that is not there.
-            // It is asked only when the comparisons have cost as much as going over both texts.
             (JsStrVariant::Latin1(text), JsStrVariant::Latin1(search)) => {
-                find_units(text, search, text.len()).unwrap_or_else(|place| {
-                    memchr::memmem::find(&text[place..], search).map(|i| i + place)
-                })
-            }
-            (JsStrVariant::Latin1(text), JsStrVariant::Utf16(search)) => {
-                find_units(text, search, usize::MAX).unwrap_or(None)
-            }
-            (JsStrVariant::Utf16(text), JsStrVariant::Latin1(search)) => {
-                find_units(text, search, usize::MAX).unwrap_or(None)
+                find_units(text, search, |part, search| part == search)
             }
             (JsStrVariant::Utf16(text), JsStrVariant::Utf16(search)) => {
-                find_units(text, search, usize::MAX).unwrap_or(None)
+                find_units(text, search, |part, search| part == search)
+            }
+            (JsStrVariant::Latin1(text), JsStrVariant::Utf16(search)) => {
+                find_units(text, search, same_units)
+            }
+            (JsStrVariant::Utf16(text), JsStrVariant::Latin1(search)) => {
+                find_units(text, search, same_units)
             }
         };
         found.map(|i| i + from_index)
@@ -474,29 +470,25 @@ impl Ord for JsStr<'_> {
 impl Eq for JsStr<'_> {}
 
 /// The first place where `text` holds `search`, which is not empty. The two can be stored with units of different
-/// widths.
+/// widths; `same` compares two parts of one length.
 ///
 /// A place is compared as a whole only if the first and the last unit of `search` stand there. Looking for these
 /// two goes over a block of places without a branch, which the compiler turns into vector instructions.
-///
-/// `Err` with the place that it has come to, if the comparisons went over more than `most` units until there.
-fn find_units<T, S>(text: &[T], search: &[S], most: usize) -> Result<Option<usize>, usize>
+fn find_units<T, S>(
+    text: &[T],
+    search: &[S],
+    same: impl Fn(&[T], &[S]) -> bool,
+) -> Option<usize>
 where
     T: Copy + Into<u16>,
     S: Copy + Into<u16>,
 {
     const BLOCK: usize = 32;
 
-    let (Some(&first), Some(&last)) = (search.first(), search.last()) else {
-        return Ok(Some(0));
-    };
-    let (first, last): (u16, u16) = (first.into(), last.into());
+    let (first, last): (u16, u16) = ((*search.first()?).into(), (*search.last()?).into());
     // What stands at the first and at the last unit of each place, for all places.
-    let Some(ends) = text.get(search.len() - 1..) else {
-        return Ok(None);
-    };
+    let ends = text.get(search.len() - 1..)?;
     let starts = &text[..ends.len()];
-    let mut compared = 0_usize;
 
     let may_be = |start: T, end: T| (start.into() == first) & (end.into() == last);
     for (block, (starts, ends)) in starts.chunks(BLOCK).zip(ends.chunks(BLOCK)).enumerate() {
@@ -509,24 +501,32 @@ where
         }
         for (i, (&start, &end)) in starts.iter().zip(ends).enumerate() {
             let place = block * BLOCK + i;
-            if !may_be(start, end) {
-                continue;
+            if may_be(start, end) && same(&text[place..place + search.len()], search) {
+                return Some(place);
             }
-            if compared > most {
-                return Err(place);
-            }
-            let same = text[place..]
-                .iter()
-                .zip(search)
-                .take_while(|&(&a, &b)| a.into() == b.into())
-                .count();
-            if same == search.len() {
-                return Ok(Some(place));
-            }
-            compared = compared.saturating_add(same);
         }
     }
-    Ok(None)
+    None
+}
+
+/// Whether two parts of one length hold the same units, stored with different widths. It goes over them in blocks,
+/// for the same reason as `find_units`.
+fn same_units<T, S>(part: &[T], search: &[S]) -> bool
+where
+    T: Copy + Into<u16>,
+    S: Copy + Into<u16>,
+{
+    const BLOCK: usize = 64;
+
+    part.chunks(BLOCK)
+        .zip(search.chunks(BLOCK))
+        .all(|(part, search)| {
+            let differs = part
+                .iter()
+                .zip(search)
+                .fold(0, |differs, (&a, &b)| differs | (a.into() ^ b.into()));
+            differs == 0
+        })
 }
 
 impl PartialEq for JsStr<'_> {

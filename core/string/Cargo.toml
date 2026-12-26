@@ -19,7 +19,6 @@ ryu-js.workspace = true
 static_assertions.workspace = true
 pastey.workspace = true
 fast-float2.workspace = true
-memchr.workspace = true
 
 [lints]
 workspace = true

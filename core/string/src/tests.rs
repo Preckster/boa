@@ -656,8 +656,8 @@ fn index_of_finds_what_a_comparison_at_every_place_finds() {
     assert!(found_some > 5_000, "{found_some}");
 }
 
-/// Many places that nearly match, so that the rest is left to the prepared search, with the match before the
-/// change, after it, at the end and nowhere; and texts that are longer than the one they are searched in.
+/// Many places that nearly match, with the match at the start, in the middle, at the end and nowhere; and texts that
+/// are longer than the one they are searched in.
 #[test]
 fn index_of_with_many_near_matches() {
     for length in [2, 33, 100, 1000] {
