@@ -439,7 +439,7 @@ fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
         s
     };
     let inner = |r: &mut Rng| code(r, strict);
-    let kind = match r.below(37) {
+    let kind = match r.below(38) {
         // Neither `with` nor `delete` of a name parses in strict code.
         18 | 24 if strict => 8,
         kind => kind,
@@ -548,6 +548,18 @@ fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
         }
         34 => thrown_update(r),
         35 => class_own_name(r),
+        // A function made from a text: it sees the global scope alone, and is sloppy.
+        36 => {
+            let code = code(r, false)
+                .cow_replace("\n", " ")
+                .cow_replace("\\", "\\\\")
+                .cow_replace("'", "\\'")
+                .into_owned();
+            let form = r.pick(&["function", "function*", "async function"]);
+            format!(
+                "try {{ L.push(typeof new ({form} () {{}}).constructor('G(); var g = () => {k}; {code} L.push(g());')().next); }} catch (e) {{ L.push(e.name); }}"
+            )
+        }
         _ => format!(
             "try {{ (class {d} {{ static x = {n}; static m() {{ {} }} }}).m(); }} catch (e) {{ L.push(e.name); }}",
             code(r, true)
