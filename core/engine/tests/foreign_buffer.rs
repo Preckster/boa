@@ -6,8 +6,11 @@
 use std::{cell::Cell, ptr::NonNull, rc::Rc};
 
 use boa_engine::{
-    Context, JsNativeErrorKind, JsResult, JsValue, NativeFunction, Source, js_string,
-    object::builtins::JsArrayBuffer, property::Attribute,
+    Context, JsNativeErrorKind, JsResult, JsValue, NativeFunction, Source,
+    context::{ContextBuilder, HostHooks},
+    js_string,
+    object::builtins::JsArrayBuffer,
+    property::Attribute,
 };
 
 /// Sixteen bytes of the host: 0, 1, ... 15. `released` counts the calls of `release`, which frees
@@ -297,6 +300,53 @@ fn code_that_script_calls_may_write_and_a_later_buffer_may_cover_the_bytes() {
     }
     // SAFETY: the box of above; the engine is gone.
     drop(unsafe { Box::from_raw(memory) });
+}
+
+/// `transfer` of script gives a buffer that owns its bytes, shorter or longer, and the bytes of the
+/// host go back.
+#[test]
+fn a_transfer_of_script_copies_and_gives_the_bytes_back() {
+    collect_always();
+    for (script, expected) in [
+        ("new Uint8Array(buffer.transfer()).join()", "0,1,2,3"),
+        ("new Uint8Array(buffer.transfer(2)).join()", "0,1"),
+        ("new Uint8Array(buffer.transfer(6)).join()", "0,1,2,3,0,0"),
+    ] {
+        let context = &mut Context::default();
+        let (buffer, _, released) = host_buffer(0, 4, JsValue::undefined(), context);
+        expose(&buffer.expect("a buffer"), context);
+        assert_eq!(eval(script, context), expected, "{script}");
+        assert_eq!(released.get(), 1, "{script}");
+        assert_eq!(eval("buffer.detached", context), "true");
+    }
+}
+
+/// Hooks of a host that sets no limit to the length of a buffer.
+struct NoLimit;
+
+impl HostHooks for NoLimit {
+    fn max_buffer_size(&self, _: &mut Context) -> u64 {
+        u64::MAX
+    }
+}
+
+#[test]
+fn a_transfer_that_cannot_be_done_leaves_the_bytes_of_the_host() {
+    let context = &mut ContextBuilder::new()
+        .host_hooks(Rc::new(NoLimit))
+        .build()
+        .expect("a context");
+    let (buffer, _, released) = host_buffer(0, 4, JsValue::undefined(), context);
+    expose(&buffer.expect("a buffer"), context);
+    assert_eq!(
+        eval(
+            "try { buffer.transfer(2 ** 52) } catch (e) { e.constructor.name }",
+            context
+        ),
+        "RangeError"
+    );
+    assert_eq!(released.get(), 0);
+    assert_eq!(eval("new Uint8Array(buffer).join()", context), "0,1,2,3");
 }
 
 /// The `unmap` of the tests below: the host takes its bytes back.

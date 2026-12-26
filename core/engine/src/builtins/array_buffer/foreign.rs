@@ -24,6 +24,25 @@ impl Block {
         }
     }
 
+    /// As [`Self::into_vec`], with room for `len` bytes. If there is not the memory for that, the
+    /// block comes back as it was: bytes of the host are not given back to it.
+    pub(crate) fn try_into_vec(self, len: usize) -> Result<AlignedVec<u8>, Self> {
+        match self {
+            Self::Owned(mut vec) => match vec.try_reserve_exact(len.saturating_sub(vec.len())) {
+                Ok(()) => Ok(vec),
+                Err(_) => Err(Self::Owned(vec)),
+            },
+            Self::Foreign(foreign) => {
+                let mut vec = AlignedVec::new(64);
+                if vec.try_reserve_exact(len).is_err() {
+                    return Err(Self::Foreign(foreign));
+                }
+                vec.extend_from_slice(&foreign[..len.min(foreign.len())]);
+                Ok(vec)
+            }
+        }
+    }
+
     /// The vector, for a resize. Bytes of the host cannot be resized.
     pub(crate) fn vec_mut(&mut self) -> Option<&mut AlignedVec<u8>> {
         match self {
