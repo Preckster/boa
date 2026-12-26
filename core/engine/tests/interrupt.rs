@@ -245,6 +245,9 @@ fn built_ins_notice_by_themselves() {
         "new Int32Array(5000).indexOf(1, { valueOf: stop })",
         "JSON.parse({ toString() { stop(); return text } })",
         "'x'.repeat({ valueOf() { stop(); return 5000 } })",
+        "new Uint8Array(5000).toBase64({ get omitPadding() { stop() } })",
+        "Uint8Array.fromBase64('A'.repeat(8000), { get alphabet() { stop() } })",
+        "Uint8Array.fromBase64(' '.repeat(8000), { get alphabet() { stop() } })",
     ] {
         match run(&mut with_stop(setup), script) {
             Err(error) => assert!(interrupted(&error), "{script}: {error}"),

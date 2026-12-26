@@ -14,7 +14,10 @@
 
 use crate::{
     Context, JsArgs, JsResult, JsString,
-    builtins::{BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject},
+    builtins::{
+        BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject,
+        builder::BuiltInConstructorWithPrototype,
+    },
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
     js_string,
@@ -27,6 +30,7 @@ use crate::{
 };
 use boa_gc::{Finalize, Trace};
 
+mod base64;
 mod builtin;
 mod element;
 mod object;
@@ -40,6 +44,18 @@ pub use object::TypedArray;
 pub(crate) trait TypedArrayMarker {
     type Element: Element;
     const ERASED: TypedArrayKind;
+
+    /// How many methods of its own [`Self::init_methods`] adds to the constructor.
+    const STATIC_METHODS: usize = 0;
+    /// How many methods of its own [`Self::init_methods`] adds to the prototype.
+    const METHODS: usize = 0;
+
+    /// Adds the methods that only this kind of typed array has.
+    fn init_methods(
+        builder: BuiltInConstructorWithPrototype<'_>,
+    ) -> BuiltInConstructorWithPrototype<'_> {
+        builder
+    }
 }
 
 impl<T: TypedArrayMarker> IntrinsicObject for T {
@@ -52,7 +68,7 @@ impl<T: TypedArrayMarker> IntrinsicObject for T {
             .name(js_string!("get [Symbol.species]"))
             .build();
 
-        BuiltInBuilder::from_standard_constructor::<Self>(realm)
+        let builder = BuiltInBuilder::from_standard_constructor::<Self>(realm)
             .prototype(
                 realm
                     .intrinsics()
@@ -78,8 +94,8 @@ impl<T: TypedArrayMarker> IntrinsicObject for T {
                 js_string!("BYTES_PER_ELEMENT"),
                 size_of::<T::Element>(),
                 Attribute::READONLY | Attribute::NON_ENUMERABLE | Attribute::PERMANENT,
-            )
-            .build();
+            );
+        Self::init_methods(builder).build();
     }
 }
 
@@ -92,8 +108,8 @@ impl<T: TypedArrayMarker> BuiltInObject for T {
 
 impl<T: TypedArrayMarker> BuiltInConstructor for T {
     const CONSTRUCTOR_ARGUMENTS: usize = 3;
-    const PROTOTYPE_STORAGE_SLOTS: usize = 1;
-    const CONSTRUCTOR_STORAGE_SLOTS: usize = 3;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 1 + <Self as TypedArrayMarker>::METHODS;
+    const CONSTRUCTOR_STORAGE_SLOTS: usize = 3 + <Self as TypedArrayMarker>::STATIC_METHODS;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
         <Self as TypedArrayMarker>::ERASED.standard_constructor();
@@ -238,6 +254,15 @@ impl TypedArrayMarker for Uint8Array {
     type Element = u8;
 
     const ERASED: TypedArrayKind = TypedArrayKind::Uint8;
+
+    const STATIC_METHODS: usize = base64::STATIC_METHODS;
+    const METHODS: usize = base64::METHODS;
+
+    fn init_methods(
+        builder: BuiltInConstructorWithPrototype<'_>,
+    ) -> BuiltInConstructorWithPrototype<'_> {
+        base64::init(builder)
+    }
 }
 
 /// JavaScript `Uint8ClampedArray` built-in implementation.
