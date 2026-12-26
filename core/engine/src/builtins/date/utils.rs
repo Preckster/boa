@@ -323,13 +323,31 @@ pub(super) fn local_time(t: f64, hooks: &dyn HostHooks) -> f64 {
 /// - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-utc-t
+// The offsets are whole seconds, so they are compared as they are.
+#[allow(clippy::float_cmp)]
 pub(super) fn utc_t(t: f64, hooks: &dyn HostHooks) -> f64 {
     // 1. If t is not finite, return NaN.
     if !t.is_finite() {
         return f64::NAN;
     }
 
-    t - f64::from(local_timezone_offset_seconds(t, hooks)) * MS_PER_SECOND
+    // The host says the offset at a moment, and `t` is a local time: the offsets a day before and
+    // after it are the two that it can have been written with. Around a change of the offset (to or
+    // from summer time) they differ.
+    let offset = |at: f64| f64::from(local_timezone_offset_seconds(at, hooks)) * MS_PER_SECOND;
+    let before = offset(t - MS_PER_DAY);
+    let after = offset(t + MS_PER_DAY);
+    let earlier = t - before;
+    if before == after || offset(earlier) == before {
+        // A time that the clock showed twice is the first of the two.
+        return earlier;
+    }
+    let later = t - after;
+    if offset(later) == after {
+        return later;
+    }
+    // A time that the clock skipped is read with the offset from before the change.
+    earlier
 }
 
 /// Abstract operation `MakeTime ( hour, min, sec, ms )`
