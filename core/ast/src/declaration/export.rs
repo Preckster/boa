@@ -11,7 +11,7 @@
 
 use super::{ImportAttribute, ModuleSpecifier, VarDeclaration};
 use crate::{
-    Declaration, Expression,
+    Declaration, Expression, Position,
     function::{
         AsyncFunctionDeclaration, AsyncGeneratorDeclaration, ClassDeclaration, FunctionDeclaration,
         GeneratorDeclaration,
@@ -196,12 +196,24 @@ impl VisitWith for ExportDeclaration {
 /// [spec]: https://tc39.es/ecma262/#prod-ExportSpecifier
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
-#[derive(Clone, Debug, Copy, PartialEq, Eq)]
+#[derive(Clone, Debug, Copy)]
 pub struct ExportSpecifier {
     alias: Sym,
     private_name: Sym,
     string_literal: bool,
+    #[cfg_attr(feature = "arbitrary", arbitrary(default))]
+    position: Option<Position>,
 }
+
+/// The position does not count: two specifiers that say the same are equal.
+impl PartialEq for ExportSpecifier {
+    fn eq(&self, other: &Self) -> bool {
+        (self.alias, self.private_name, self.string_literal)
+            == (other.alias, other.private_name, other.string_literal)
+    }
+}
+
+impl Eq for ExportSpecifier {}
 
 impl ExportSpecifier {
     /// Creates a new [`ExportSpecifier`].
@@ -212,7 +224,23 @@ impl ExportSpecifier {
             alias,
             private_name,
             string_literal,
+            position: None,
         }
+    }
+
+    /// Sets where the specifier starts in the source.
+    #[inline]
+    #[must_use]
+    pub const fn with_position(mut self, position: Position) -> Self {
+        self.position = Some(position);
+        self
+    }
+
+    /// Gets where the specifier starts in the source, if the parser made it.
+    #[inline]
+    #[must_use]
+    pub const fn position(self) -> Option<Position> {
+        self.position
     }
 
     /// Gets the original alias.
@@ -335,6 +363,7 @@ pub struct IndirectExportEntry {
     import_name: ReExportImportName,
     export_name: Sym,
     attributes: Box<[ImportAttribute]>,
+    position: Option<Position>,
 }
 
 impl IndirectExportEntry {
@@ -351,7 +380,21 @@ impl IndirectExportEntry {
             import_name,
             export_name,
             attributes,
+            position: None,
         }
+    }
+
+    /// Sets where the entry is written in the source.
+    #[must_use]
+    pub fn with_position(mut self, position: Option<Position>) -> Self {
+        self.position = position;
+        self
+    }
+
+    /// Gets where the entry is written in the source, if that is known.
+    #[must_use]
+    pub const fn position(&self) -> Option<Position> {
+        self.position
     }
 
     /// Gets the module from where this entry reexports.
