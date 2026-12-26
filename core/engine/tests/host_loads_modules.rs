@@ -142,7 +142,7 @@ fn a_dependency_that_waits_can_be_evaluated_itself() {
     assert_eq!(second.state(), done);
 }
 
-/// Runs `f` on a thread with a stack of 2 MiB, which no recursion over a long chain fits.
+/// Runs `f` on a thread with a stack of 2 `MiB`, which no recursion over a long chain fits.
 fn on_a_small_stack(f: impl FnOnce() + Send + 'static) {
     std::thread::Builder::new()
         .stack_size(2 * 1024 * 1024)
