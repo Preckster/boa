@@ -1026,7 +1026,9 @@ impl Array {
     ) -> JsResult<JsValue> {
         // 1. Let O be ? ToObject(this value).
         let o = this.to_object(context)?;
-        Self::unless_joining(&o, context, |context| Self::join_elements(&o, args, context))
+        Self::unless_joining(&o, context, |context| {
+            Self::join_elements(&o, args, context)
+        })
     }
 
     /// Runs `join`, the rest of a `join` or `toLocaleString` of `object`, or gives the empty string if one

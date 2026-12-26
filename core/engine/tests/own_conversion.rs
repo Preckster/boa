@@ -10,10 +10,7 @@ use std::fmt::Write as _;
 fn run(code: &str, context: &mut Context) -> String {
     let source = format!("try {{ String((() => {{ {code} }})()) }} catch (e) {{ e.name }}");
     match context.eval(Source::from_bytes(&source)) {
-        Ok(value) => value
-            .as_string()
-            .expect("a string")
-            .to_std_string_escaped(),
+        Ok(value) => value.as_string().expect("a string").to_std_string_escaped(),
         Err(error) => format!("not caught: {error}"),
     }
 }
@@ -96,7 +93,11 @@ fn a_conversion_that_never_ends_throws() {
                 limits.set_stack_size_limit(100_000_000);
                 stack::set_budget(stack::DEFAULT_BUDGET);
                 assert_eq!(run(code, context), "RangeError", "{code}");
-                assert_eq!(run("return [1, [2]].join()", context), "1,2", "after {code}");
+                assert_eq!(
+                    run("return [1, [2]].join()", context),
+                    "1,2",
+                    "after {code}"
+                );
             }
         })
         .expect("a thread")
