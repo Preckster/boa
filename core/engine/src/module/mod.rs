@@ -377,6 +377,43 @@ impl Module {
         &self.inner.host_defined
     }
 
+    /// The `[[RequestedModules]]` of a source text module, in the order of the source, each once.
+    /// A synthetic module requests none.
+    ///
+    /// For a host that loads the graph itself and tells the engine each step with
+    /// [`Module::set_imported_module`], in place of [`Module::load`].
+    #[must_use]
+    pub fn requested_modules(&self) -> Vec<ModuleRequest> {
+        match self.kind() {
+            ModuleKind::SourceText(src) => src.requested_modules(),
+            ModuleKind::Synthetic(_) => Vec::new(),
+        }
+    }
+
+    /// The part of [`FinishLoadingImportedModule`][spec] that records `module` as what `request` of
+    /// this module stands for. A request that already has a module keeps it.
+    ///
+    /// [`Module::link`] may be called once every request of this module and of the modules that it
+    /// reaches has a module.
+    ///
+    /// # Panics
+    /// If `request` is not one of [`Module::requested_modules`].
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-FinishLoadingImportedModule
+    pub fn set_imported_module(&self, request: ModuleRequest, module: &Module) {
+        let ModuleKind::SourceText(src) = self.kind() else {
+            panic!("a synthetic module requests no module");
+        };
+        assert!(
+            src.requested_modules().contains(&request),
+            "the module does not request this module"
+        );
+        src.loaded_modules()
+            .borrow_mut()
+            .entry(request)
+            .or_insert_with(|| module.clone());
+    }
+
     /// Gets the kind of this `Module`.
     pub(crate) fn kind(&self) -> &ModuleKind {
         &self.inner.kind
