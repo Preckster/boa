@@ -313,6 +313,27 @@ fn a_handle_in_an_arc_that_two_heap_objects_and_the_stack_share_is_not_freed() {
     });
 }
 
+#[test]
+fn a_handle_in_an_rc_whose_owners_die_in_one_collection_is_given_back() {
+    on_a_new_thread(|| {
+        let log = Rc::new(Log::default());
+        let shared = Rc::new(Probe::new(&log, 14));
+        let first = Gc::new(SharesRc {
+            probe: shared.clone(),
+        });
+        let second = Gc::new(SharesRc { probe: shared });
+        collect();
+        assert_eq!(log.finalized.get(), 0, "the two heap objects hold it");
+
+        drop((first, second));
+        for _ in 0..3 {
+            force_collect();
+        }
+        assert_eq!(log.finalized.get(), 1, "nothing holds the probe now");
+        assert_eq!(control::live_allocations(), 0);
+    });
+}
+
 // ---- A `Cell` of a type without a `Default`
 
 /// A type that is `Copy`, has no `Default`, and holds nothing in the heap.

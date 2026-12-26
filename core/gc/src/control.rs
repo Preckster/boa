@@ -139,7 +139,8 @@ pub fn live_allocations() -> usize {
 /// using it in any way is undefined behaviour, dropping it included.
 ///
 /// Handles inside values of the heap are fine, also those that their owner's
-/// [`Trace`][crate::Trace] does not report: they are dropped with their owner and touch nothing.
+/// [`Trace`][crate::Trace] does not report: they are dropped with their owner, before any of the
+/// heap's memory is freed.
 pub unsafe fn shutdown() {
     BOA_GC.with(|current| {
         let mut gc = current.borrow_mut();
