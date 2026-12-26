@@ -43,7 +43,7 @@ use icu_calendar::{Iso, preferences::CalendarAlgorithm};
 use icu_datetime::{
     DateTimeFormatter, DateTimeFormatterPreferences,
     fieldsets::{
-        builder::{DateFields, FieldSetBuilder},
+        builder::{DateFields, FieldSetBuilder, ZoneStyle},
         enums::CompositeFieldSet,
     },
     input::{Date, DateTime, Time, TimeZone, UtcOffset},
@@ -1110,6 +1110,70 @@ fn pattern_hour_cycle(
         }))
 }
 
+/// What writes the long name of the host's time zone.
+#[derive(Debug)]
+pub(crate) struct ZoneName {
+    zone: TimeZone,
+    id: TimeZoneId,
+    formatter: DateTimeFormatter<CompositeFieldSet>,
+}
+
+impl ZoneName {
+    fn try_new(name: &str, context: &Context) -> Option<Self> {
+        let provider = context.intl_provider().erased_provider();
+        let zone = IanaParser::try_new_with_buffer_provider(provider)
+            .ok()?
+            .as_borrowed()
+            .parse(name);
+        let id = context.timezone_provider().get(name.as_bytes()).ok()?;
+        let locale = context.intl_provider().default_locale().ok()?;
+        let mut builder = FieldSetBuilder::default();
+        builder.zone_style = Some(ZoneStyle::SpecificLong);
+        let formatter = DateTimeFormatter::try_new_with_buffer_provider(
+            provider,
+            DateTimeFormatterPreferences::from(&locale),
+            builder.build_composite().ok()?,
+        )
+        .ok()?;
+        Some(Self {
+            zone,
+            id,
+            formatter,
+        })
+    }
+}
+
+/// The long name, at the time value `tv`, of the time zone that the host says is the default one, in
+/// the default locale: `Central European Summer Time`. `None` if the host names no zone or `tv` is `NaN`.
+pub(crate) fn host_time_zone_name(tv: f64, context: &mut Context) -> Option<String> {
+    if tv.is_nan() {
+        return None;
+    }
+    let intl = context.intl_provider();
+    let name = intl.host_time_zone()?;
+    let zone_name = intl
+        .zone_name()
+        .get_or_init(|| ZoneName::try_new(name, context))
+        .as_ref()?;
+    let offset = context
+        .timezone_provider()
+        .transition_nanoseconds_for_utc_epoch_nanoseconds(zone_name.id, tv as i128 * 1_000_000)
+        .ok()?
+        .0 as i32;
+    let fields =
+        ToLocalTime::from_local_epoch_milliseconds(tv + f64::from(offset) * 1_000.0).ok()?;
+    let dt = fields.to_formattable_datetime().ok()?;
+    let zdt = ZonedDateTime {
+        date: dt.date,
+        time: dt.time,
+        zone: zone_name
+            .zone
+            .with_offset(UtcOffset::try_from_seconds(offset).ok())
+            .at_date_time_iso(dt),
+    };
+    Some(zone_name.formatter.format(&zdt).to_string())
+}
+
 /// Formats a timestamp (epoch milliseconds) using the given [`DateTimeFormat`] internals.
 ///
 /// It corresponds the logic from [`PartitionDateTimePattern`][11.5.6] and [`ToLocalTime`][11.5.12].
@@ -1184,7 +1248,14 @@ fn format_timestamp_to_buffer(
     let tz = x + f64::from(time_zone_offset_seconds * 1_000);
     let fields = ToLocalTime::from_local_epoch_milliseconds(tz)?;
     let dt = fields.to_formattable_datetime()?;
-    let tz_info = time_zone.to_time_zone_info();
+    // With the offset of this moment: ICU4X picks the standard or the summer name by it, and writes
+    // `GMT+?` without it.
+    let tz_info = match time_zone {
+        FormatTimeZone::Identifier((tz, _, _)) => {
+            tz.with_offset(UtcOffset::try_from_seconds(time_zone_offset_seconds).ok())
+        }
+        FormatTimeZone::UtcOffset(_) => time_zone.to_time_zone_info(),
+    };
     let tz_info_at_time = tz_info.at_date_time_iso(dt);
     let zdt = ZonedDateTime {
         date: dt.date,

@@ -5,7 +5,8 @@
 
 use boa_macros::js_str;
 
-use crate::{Context, TestAction, run_test_actions, run_test_actions_with};
+use crate::{Context, TestAction, context::HostHooks, run_test_actions, run_test_actions_with};
+use std::rc::Rc;
 
 #[test]
 fn compact_notation_has_its_data() {
@@ -119,4 +120,123 @@ fn a_default_that_is_not_valid_makes_the_build_fail() {
             .build()
             .is_err()
     );
+}
+
+/// The offsets of `Europe/Stockholm` in 2026: summer time from 29 March 01:00 to 25 October 01:00 UTC.
+struct Stockholm;
+
+impl HostHooks for Stockholm {
+    fn local_timezone_offset_seconds(&self, unix_time_seconds: i64) -> i32 {
+        if (1_774_746_000..1_792_890_000).contains(&unix_time_seconds) {
+            7200
+        } else {
+            3600
+        }
+    }
+}
+
+fn stockholm(locale: &str) -> Context {
+    Context::builder()
+        .default_locale(locale)
+        .default_time_zone("Europe/Stockholm")
+        .host_hooks(Rc::new(Stockholm))
+        .build()
+        .expect("a context")
+}
+
+#[test]
+fn a_local_time_around_a_change_to_or_from_summer_time() {
+    run_test_actions_with(
+        [
+            // The clock goes from 02:00 to 03:00.
+            TestAction::assert_eq(
+                "new Date(2026, 2, 29, 1, 30).getTime() === Date.UTC(2026, 2, 29, 0, 30)",
+                true,
+            ),
+            TestAction::assert_eq(
+                "new Date(2026, 2, 29, 2, 30).getTime() === Date.UTC(2026, 2, 29, 1, 30)",
+                true,
+            ),
+            TestAction::assert_eq(
+                "new Date(2026, 2, 29, 3, 30).getTime() === Date.UTC(2026, 2, 29, 1, 30)",
+                true,
+            ),
+            // The clock goes from 03:00 back to 02:00: the first 02:30 is meant.
+            TestAction::assert_eq(
+                "new Date(2026, 9, 25, 1, 30).getTime() === Date.UTC(2026, 9, 24, 23, 30)",
+                true,
+            ),
+            TestAction::assert_eq(
+                "new Date(2026, 9, 25, 2, 30).getTime() === Date.UTC(2026, 9, 25, 0, 30)",
+                true,
+            ),
+            TestAction::assert_eq(
+                "new Date(2026, 9, 25, 3, 30).getTime() === Date.UTC(2026, 9, 25, 2, 30)",
+                true,
+            ),
+        ],
+        &mut stockholm("en-US"),
+    );
+}
+
+#[test]
+fn the_texts_of_a_date_end_with_the_name_of_the_zone_of_the_host() {
+    run_test_actions_with(
+        [
+            TestAction::assert_eq(
+                "new Date(Date.UTC(2026, 0, 15, 12)).toString()",
+                js_str!("Thu Jan 15 2026 13:00:00 GMT+0100 (Central European Standard Time)"),
+            ),
+            TestAction::assert_eq(
+                "new Date(Date.UTC(2026, 6, 15, 12)).toString()",
+                js_str!("Wed Jul 15 2026 14:00:00 GMT+0200 (Central European Summer Time)"),
+            ),
+            // The offset and the name are those of the moment, not of the local time read as UTC.
+            TestAction::assert_eq(
+                "new Date(Date.UTC(2026, 2, 29, 0, 30)).toTimeString()",
+                js_str!("01:30:00 GMT+0100 (Central European Standard Time)"),
+            ),
+            TestAction::assert_eq(
+                "new Intl.DateTimeFormat('en-US', { timeZoneName: 'long' }).formatToParts(Date.UTC(2026, 6, 15)).find(p => p.type === 'timeZoneName').value",
+                js_str!("Central European Summer Time"),
+            ),
+        ],
+        &mut stockholm("en-US"),
+    );
+}
+
+#[test]
+fn the_name_of_utc_and_of_a_zone_with_a_quarter_of_an_hour() {
+    let mut utc = Context::builder()
+        .default_locale("en-US")
+        .default_time_zone("UTC")
+        .build()
+        .expect("a context");
+    run_test_actions_with(
+        [TestAction::assert_eq(
+            "new Date(0).toString().endsWith('(Coordinated Universal Time)')",
+            true,
+        )],
+        &mut utc,
+    );
+    let mut kathmandu = Context::builder()
+        .default_locale("en-US")
+        .default_time_zone("Asia/Kathmandu")
+        .build()
+        .expect("a context");
+    run_test_actions_with(
+        [TestAction::assert_eq(
+            "new Date(0).toString().endsWith('(Nepal Time)')",
+            true,
+        )],
+        &mut kathmandu,
+    );
+}
+
+#[test]
+fn a_date_of_a_context_without_a_zone_of_the_host_names_none() {
+    run_test_actions([TestAction::assert_eq(
+        "/GMT[+-]\\d{4}$/.test(new Date(0).toString())",
+        true,
+    )]);
 }

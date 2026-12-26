@@ -322,13 +322,31 @@ pub(super) fn local_time(t: f64, hooks: &dyn HostHooks) -> f64 {
 /// - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-utc-t
+// The offsets are whole seconds, so they are compared as they are.
+#[allow(clippy::float_cmp)]
 pub(super) fn utc_t(t: f64, hooks: &dyn HostHooks) -> f64 {
     // 1. If t is not finite, return NaN.
     if !t.is_finite() {
         return f64::NAN;
     }
 
-    t - f64::from(local_timezone_offset_seconds(t, hooks)) * MS_PER_SECOND
+    // The host says the offset at a moment, and `t` is a local time: the offsets a day before and
+    // after it are the two that it can have been written with. Around a change of the offset (to or
+    // from summer time) they differ.
+    let offset = |at: f64| f64::from(local_timezone_offset_seconds(at, hooks)) * MS_PER_SECOND;
+    let before = offset(t - MS_PER_DAY);
+    let after = offset(t + MS_PER_DAY);
+    let earlier = t - before;
+    if before == after || offset(earlier) == before {
+        // A time that the clock showed twice is the first of the two.
+        return earlier;
+    }
+    let later = t - after;
+    if offset(later) == after {
+        return later;
+    }
+    // A time that the clock skipped is read with the offset from before the change.
+    earlier
 }
 
 /// Abstract operation `MakeTime ( hour, min, sec, ms )`
@@ -613,15 +631,14 @@ pub(super) fn date_string(tv: f64) -> JsString {
 /// - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-timezoneestring
-pub(super) fn time_zone_string(t: f64, hooks: &dyn HostHooks) -> JsString {
+pub(super) fn time_zone_string(tv: f64, hooks: &dyn HostHooks, name: Option<&str>) -> JsString {
     // 1. Let systemTimeZoneIdentifier be SystemTimeZoneIdentifier().
     // 2. If IsTimeZoneOffsetString(systemTimeZoneIdentifier) is true, then
     //     a. Let offsetNs be ParseTimeZoneOffsetString(systemTimeZoneIdentifier).
     // 3. Else,
     //     a. Let offsetNs be GetNamedTimeZoneOffsetNanoseconds(systemTimeZoneIdentifier, ℤ(ℝ(tv) × 10**6)).
     // 4. Let offset be 𝔽(truncate(offsetNs / 10**6)).
-    let offset = f64::from(local_timezone_offset_seconds(t, hooks)) * MS_PER_SECOND;
-    //let offset = hooks.local_timezone_offset_seconds((t / MS_PER_SECOND).floor() as i64);
+    let offset = f64::from(local_timezone_offset_seconds(tv, hooks)) * MS_PER_SECOND;
 
     // 5. If offset is +0𝔽 or offset > +0𝔽, then
     let (offset_sign, abs_offset) = if offset >= 0.0 {
@@ -648,7 +665,14 @@ pub(super) fn time_zone_string(t: f64, hooks: &dyn HostHooks) -> JsString {
     // string-concatenation of the code unit 0x0020 (SPACE), the code unit 0x0028 (LEFT PARENTHESIS),
     // an implementation-defined timezone name, and the code unit 0x0029 (RIGHT PARENTHESIS).
     // 10. Return the string-concatenation of offsetSign, offsetHour, offsetMin, and tzName.
-    js_string!(offset_sign, offset_hour, offset_min)
+    let offset = js_string!(offset_sign, offset_hour, offset_min);
+    match name {
+        Some(name) => {
+            let name = JsString::from(name);
+            js_string!(&offset, js_str!(" ("), &name, js_str!(")"))
+        }
+        None => offset,
+    }
 }
 
 /// Abstract operation `ToDateString ( tv )`
@@ -657,7 +681,7 @@ pub(super) fn time_zone_string(t: f64, hooks: &dyn HostHooks) -> JsString {
 /// - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-todatestring
-pub(super) fn to_date_string_t(tv: f64, hooks: &dyn HostHooks) -> JsString {
+pub(super) fn to_date_string_t(tv: f64, hooks: &dyn HostHooks, name: Option<&str>) -> JsString {
     // 1. If tv is NaN, return "Invalid Date".
     if tv.is_nan() {
         return js_string!("Invalid Date");
@@ -675,7 +699,7 @@ pub(super) fn to_date_string_t(tv: f64, hooks: &dyn HostHooks) -> JsString {
         &date_string(t),
         js_str!(" "),
         &time_string(t),
-        &time_zone_string(t, hooks)
+        &time_zone_string(tv, hooks, name)
     )
 }
 

@@ -33,6 +33,8 @@ impl From<IcuError> for JsError {
     }
 }
 
+use crate::builtins::intl::date_time_format::ZoneName;
+
 /// Custom [`DataProvider`] for `Intl` that caches some utilities.
 pub(crate) struct IntlProvider {
     inner_provider: Box<dyn DynamicDryDataProvider<BufferMarker>>,
@@ -44,6 +46,8 @@ pub(crate) struct IntlProvider {
     host_locale: Option<Locale>,
     /// The time zone that the host says is the default one (`ContextBuilder::default_time_zone`).
     host_time_zone: Option<String>,
+    /// What writes the name of the host's time zone, made when a `Date` first needs it.
+    zone_name: OnceCell<Option<ZoneName>>,
 }
 
 impl<M> DataProvider<M> for IntlProvider
@@ -97,6 +101,7 @@ impl IntlProvider {
             case_mapper: OnceCell::new(),
             host_locale: None,
             host_time_zone: None,
+            zone_name: OnceCell::new(),
             inner_provider: Box::new(provider),
         }
     }
@@ -117,6 +122,16 @@ impl IntlProvider {
         Ok(crate::builtins::intl::locale::default_locale(
             self.locale_canonicalizer()?,
         ))
+    }
+
+    /// The default time zone, only if the host has said one.
+    pub(crate) fn host_time_zone(&self) -> Option<&str> {
+        self.host_time_zone.as_deref()
+    }
+
+    /// Where the writer of the host's time zone name is kept.
+    pub(crate) fn zone_name(&self) -> &OnceCell<Option<ZoneName>> {
+        &self.zone_name
     }
 
     /// The default time zone (`SystemTimeZoneIdentifier ( )`): the host's, if it has said one.
