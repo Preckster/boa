@@ -10,6 +10,7 @@
 //! [`MAX_TREE_DEPTH`].
 
 use std::cell::Cell;
+use std::thread::LocalKey;
 
 /// The largest depth of a syntax tree that the parser builds.
 ///
@@ -61,6 +62,7 @@ thread_local! {
     static BUDGET: Cell<usize> = const { Cell::new(DEFAULT_BUDGET) };
     static GROWN: Cell<usize> = const { Cell::new(0) };
     static LEVELS: Cell<usize> = const { Cell::new(0) };
+    static MODULE_LEVELS: Cell<usize> = const { Cell::new(0) };
     /// The end of the stack that was running at the last look, and where on it that look was.
     /// Between the two is that stack, so a check from there needs no new look. `(0, 0)`: none.
     static KNOWN: Cell<(usize, usize)> = const { Cell::new((0, 0)) };
@@ -183,20 +185,34 @@ pub fn guard<T>(f: impl FnOnce() -> T) -> Option<T> {
     guard_within(MAX_RECURSION, f)
 }
 
-/// [`guard`] that refuses a level when `levels` are running, of whichever kind.
+/// [`guard`] that refuses a level when `levels` are running.
 pub fn guard_within<T>(levels: usize, f: impl FnOnce() -> T) -> Option<T> {
+    counted(&LEVELS, levels, f)
+}
+
+/// [`guard`] for one module of a chain of imports. The modules have a count of their own: what runs
+/// deep in a long chain may still recurse as far as anywhere else.
+pub fn guard_module<T>(f: impl FnOnce() -> T) -> Option<T> {
+    counted(&MODULE_LEVELS, MAX_RECURSION, f)
+}
+
+fn counted<T>(
+    count: &'static LocalKey<Cell<usize>>,
+    levels: usize,
+    f: impl FnOnce() -> T,
+) -> Option<T> {
     /// Takes the level off the count again, also when `f` panics.
-    struct Level;
+    struct Level(&'static LocalKey<Cell<usize>>);
     impl Drop for Level {
         fn drop(&mut self) {
-            LEVELS.set(LEVELS.get() - 1);
+            self.0.set(self.0.get() - 1);
         }
     }
-    if LEVELS.get() >= levels {
+    if count.get() >= levels {
         return None;
     }
-    LEVELS.set(LEVELS.get() + 1);
-    let _level = Level;
+    count.set(count.get() + 1);
+    let _level = Level(count);
     within_budget(RED_ZONE, f)
 }
 
