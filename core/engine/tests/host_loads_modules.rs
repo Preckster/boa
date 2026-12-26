@@ -360,7 +360,10 @@ fn a_link_error_names_the_module_that_was_asked() {
         context,
         "export * from './first.js'; export * from './second.js';",
     );
-    connect(&both, &[("./first.js", &leaf), ("./second.js", &other_leaf)]);
+    connect(
+        &both,
+        &[("./first.js", &leaf), ("./second.js", &other_leaf)],
+    );
     let ambiguous_import = parse(context, "import { a } from './both.js';");
     connect(&ambiguous_import, &[("./both.js", &both)]);
     let ambiguous_reexport = parse(context, "export { a } from './twice.js';");
@@ -368,7 +371,10 @@ fn a_link_error_names_the_module_that_was_asked() {
 
     for (module, expected) in [
         (&import, "could not find export `x` in module `./leaf.js`"),
-        (&reexport, "could not find export `y` in module `./other.js`"),
+        (
+            &reexport,
+            "could not find export `y` in module `./other.js`",
+        ),
         (
             &ambiguous_import,
             "could not resolve ambiguous export `a` in module `./both.js`",

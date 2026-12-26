@@ -1739,27 +1739,26 @@ impl SourceTextModule {
                     let name = name.to_js_string(compiler.interner());
                     // c. Else,
                     //    i. Let resolution be importedModule.ResolveExport(in.[[ImportName]]).
-                    let resolution = imported_module
-                        .resolve_export(&name, &mut HashSet::default(), compiler.interner())
-                        // ii. If resolution is either null or ambiguous, throw a SyntaxError exception.
-                        .map_err(|err| match err {
-                            ResolveExportError::TooDeep => JsNativeError::range()
-                                .with_message("Maximum call stack size exceeded"),
-                            ResolveExportError::NotFound => {
-                                JsNativeError::syntax().with_message(format!(
-                                    "could not find export `{}` in module `{}`",
-                                    name.to_std_string_escaped(),
-                                    compiler.interner().resolve_expect(entry.module_request())
-                                ))
-                            }
-                            ResolveExportError::Ambiguous => {
-                                JsNativeError::syntax().with_message(format!(
-                                    "could not resolve ambiguous export `{}` in module `{}`",
-                                    name.to_std_string_escaped(),
-                                    compiler.interner().resolve_expect(entry.module_request())
-                                ))
-                            }
-                        })?;
+                    let resolution =
+                        imported_module
+                            .resolve_export(&name, &mut HashSet::default(), compiler.interner())
+                            // ii. If resolution is either null or ambiguous, throw a SyntaxError exception.
+                            .map_err(|err| match err {
+                                ResolveExportError::TooDeep => JsNativeError::range()
+                                    .with_message("Maximum call stack size exceeded"),
+                                ResolveExportError::NotFound => JsNativeError::syntax()
+                                    .with_message(format!(
+                                        "could not find export `{}` in module `{}`",
+                                        name.to_std_string_escaped(),
+                                        compiler.interner().resolve_expect(entry.module_request())
+                                    )),
+                                ResolveExportError::Ambiguous => JsNativeError::syntax()
+                                    .with_message(format!(
+                                        "could not resolve ambiguous export `{}` in module `{}`",
+                                        name.to_std_string_escaped(),
+                                        compiler.interner().resolve_expect(entry.module_request())
+                                    )),
+                            })?;
 
                     // 2. Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
                     // 3. Perform ! env.InitializeBinding(in.[[LocalName]], namespace).
