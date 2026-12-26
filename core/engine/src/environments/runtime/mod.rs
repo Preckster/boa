@@ -107,11 +107,12 @@ impl From<ClosedEnvironments> for EnvironmentStack {
 }
 
 /// Saved environment state for `pop_to_global` / `restore_from_saved`.
-/// Used by indirect `eval` and `Function.prototype.toString` recompilation.
+/// Used by indirect `eval` and by the `Function` constructors.
 pub(crate) struct SavedEnvironments {
     tip: Option<Gc<EnvironmentNode>>,
     depth: u32,
     open: ThinVec<DeclarativeEnvironment>,
+    private_stack: ThinVec<Gc<PrivateEnvironment>>,
 }
 
 /// A runtime environment.
@@ -189,13 +190,14 @@ impl EnvironmentStack {
         None
     }
 
-    /// Save all current environments and clear the stack.
-    /// Used by indirect eval and `Function.prototype.toString` recompilation.
+    /// Save all current environments and clear the stack, with the private names of the classes
+    /// around. Used by indirect `eval` and by the `Function` constructors.
     pub(crate) fn pop_to_global(&mut self) -> SavedEnvironments {
         SavedEnvironments {
             tip: self.closed.tip.take(),
             depth: std::mem::replace(&mut self.closed.depth, 0),
             open: std::mem::take(&mut self.open),
+            private_stack: std::mem::take(&mut self.closed.private_stack),
         }
     }
 
@@ -204,6 +206,7 @@ impl EnvironmentStack {
         self.closed.tip = saved.tip;
         self.closed.depth = saved.depth;
         self.open = saved.open;
+        self.closed.private_stack = saved.private_stack;
     }
 
     /// Get the number of current environments (not counting global).
