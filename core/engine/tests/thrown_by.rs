@@ -17,6 +17,8 @@ fn run(context: &mut Context, path: &str, code: &str) -> JsResult<JsValue> {
     parse(context, path, code).evaluate(context)
 }
 
+// Written as the answer of `thrown_by` is, to be compared with it.
+#[allow(clippy::unnecessary_wraps)]
 fn script(path: &str) -> Option<ThrownBy> {
     Some(ThrownBy::Script(Some(Path::new(path).into())))
 }
