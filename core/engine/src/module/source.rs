@@ -1573,7 +1573,7 @@ impl SourceTextModule {
         // 1. For each Cyclic Module Record m of module.[[AsyncParentModules]], do
         // The specification recurses in step 2; a chain of parents has any length, and the order
         // of the walk does not matter, as the caller sorts the list.
-        let mut waiting = std::mem::take(&mut *self.async_parent_modules.borrow_mut());
+        let mut waiting = self.async_parent_modules.borrow().clone();
         while let Some(m) = waiting.pop() {
             let ModuleKind::SourceText(m_src) = m.kind() else {
                 continue;
@@ -1624,7 +1624,7 @@ impl SourceTextModule {
                 exec_list.insert(m.clone());
                 // 2. If m.[[HasTLA]] is false, perform GatherAvailableAncestors(m, execList).
                 if !has_tla {
-                    waiting.append(&mut m_src.async_parent_modules.borrow_mut());
+                    waiting.extend(m_src.async_parent_modules.borrow().iter().cloned());
                 }
             }
         }
