@@ -40,11 +40,6 @@ const SCRIPTS: &[&str] = &[
     // A name that is an index is an element: the next property has its own place.
     "const put = o => { o['0'] = 1; }; put({}); put({}); const o = {}; put(o); o.y = 2; \
      o[0] === 1 && o.y === 2 && Object.keys(o).join() === '0,y'",
-    // At the most properties of a shared shape the object gets a list of its own, which no entry may hand
-    // to another object.
-    "const full = () => { const o = {}; for (let i = 0; i < 1023; i++) o['p' + i] = i; return o; }; \
-     const a = full(); add(a); const b = full(); add(b); a.y = 1; b.z = 2; \
-     a.x === 1 && b.x === 1 && !('y' in b) && !('z' in a) && a.y === 1 && b.z === 2",
     // A read-only property refuses the write.
     "const o = warm(make); Object.defineProperty(P, 'x', { value: 9, configurable: true }); \
      refused(o) && !Object.hasOwn(o, 'x') && o.x === 9",
@@ -85,6 +80,18 @@ fn additions_do_what_a_write_does() {
     for body in SCRIPTS {
         run_test_actions([TestAction::assert(script(body))]);
     }
+}
+
+/// At the most properties of a shared shape the object gets a list of its own, which no entry may hand to
+/// another object. Where that is, is tried around the number.
+#[test]
+fn an_object_with_a_list_of_its_own_keeps_it_to_itself() {
+    run_test_actions([TestAction::assert(
+        "{ let ok = true; for (let n = 1018; n < 1028; n++) { \
+         const full = () => { const o = {}; for (let i = 0; i < n; i++) o['p' + i] = i; return o; }; \
+         const add = o => { o.x = 1; }; const a = full(); add(a); const b = full(); add(b); a.y = 1; b.z = 2; \
+         ok = ok && a.x === 1 && b.x === 1 && !('y' in b) && !('z' in a) && a.y === 1 && b.z === 2; } ok }",
+    )]);
 }
 
 /// The collector runs at every allocation, so nothing that an entry says is kept by luck.
