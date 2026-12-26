@@ -896,8 +896,13 @@ impl ArrayBuffer {
             // Only what is new: the bytes that move were reported when they were allocated.
             boa_gc::external_memory::allocated((new_len as usize).saturating_sub(moved));
 
-            // Realloc the vec to fit onto the new exact length.
-            bytes.shrink_to_fit();
+            // Realloc the vec to fit onto the new exact length. An empty block is a new one:
+            // `shrink_to_fit` would reallocate to zero bytes, which is not allowed.
+            if bytes.is_empty() {
+                bytes = AlignedVec::new(64);
+            } else {
+                bytes.shrink_to_fit();
+            }
         }
 
         let prototype = context
