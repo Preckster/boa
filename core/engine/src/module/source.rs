@@ -1661,8 +1661,9 @@ impl SourceTextModule {
                     )
                     // b. If resolution is either null or ambiguous, throw a SyntaxError exception.
                     .map_err(|err| match err {
-                        ResolveExportError::TooDeep => JsNativeError::range()
-                            .with_message("Maximum call stack size exceeded"),
+                        ResolveExportError::TooDeep => {
+                            JsNativeError::range().with_message("Maximum call stack size exceeded")
+                        }
                         ResolveExportError::NotFound => {
                             JsNativeError::syntax().with_message(format!(
                                 "could not find export `{}`",
