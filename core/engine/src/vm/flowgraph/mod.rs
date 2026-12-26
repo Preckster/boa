@@ -395,7 +395,7 @@ impl CodeBlock {
                 Instruction::Return => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Instruction::Reserved9
+                Instruction::Reserved9
                 | Instruction::Reserved10
                 | Instruction::Reserved11
                 | Instruction::Reserved12
