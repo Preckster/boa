@@ -1121,19 +1121,23 @@ pub(crate) fn function_call(
     let context = context.context();
 
     // `OrdinaryCallBindThis`: in sloppy code `this` is always an object. Most often it is one already.
-    if !lexical_this && !strict && !context.vm.stack.this_ref(context.vm.frame()).is_object() {
-        let this = context.vm.stack.get_this(context.vm.frame());
-        // The frame is pushed, so the realm is the one of the function.
-        let this = if this.is_null_or_undefined() {
-            context.realm().global_this().clone()
-        } else {
-            this.to_object(context)
-                .js_expect("conversion cannot fail")?
-        };
-        context.vm.stack.set_this(
-            context.vm.frames.last().js_expect("frame must exist")?,
-            this.into(),
-        );
+    if !lexical_this && !strict {
+        let frame = context.vm.frame();
+        let this = context.vm.stack.this_ref(frame);
+        if !this.is_object() {
+            // The frame is pushed, so the realm is the one of the function.
+            let this = if this.is_null_or_undefined() {
+                frame.realm.global_this().clone()
+            } else {
+                this.clone()
+                    .to_object(context)
+                    .js_expect("conversion cannot fail")?
+            };
+            context.vm.stack.set_this(
+                context.vm.frames.last().js_expect("frame must exist")?,
+                this.into(),
+            );
+        }
     }
 
     if !has_binding_identifier && !has_function_scope {

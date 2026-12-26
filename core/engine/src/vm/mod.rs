@@ -310,7 +310,9 @@ impl Stack {
     pub(crate) fn pop_arguments(&mut self, argument_count: usize) -> Arguments {
         if argument_count <= FEW_ARGUMENTS {
             let index = self.stack.len() - argument_count;
-            Arguments::Few(self.stack.drain(index..).collect())
+            let few = self.stack[index..].iter_mut().map(std::mem::take).collect();
+            self.stack.truncate(index);
+            Arguments::Few(few)
         } else {
             Arguments::Many(self.calling_convention_pop_arguments(argument_count))
         }
@@ -705,7 +707,7 @@ impl Vm {
             frame.rp = self.stack.stack.len() as u32;
             self.stack
                 .stack
-                .resize_with(self.stack.stack.len() + register_count, JsValue::undefined);
+                .extend((0..register_count).map(|_| JsValue::undefined()));
         }
 
         // Keep carrying the last active runnable in case the current callframe

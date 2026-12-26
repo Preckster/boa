@@ -340,16 +340,19 @@ pub(crate) fn native_function_call(
     }
     let this_function_object = obj.clone();
 
-    let NativeFunctionObject {
-        f: function,
-        name,
-        constructor,
-        realm,
-        takes_global_object: _,
-    } = obj
+    let object = obj
         .downcast_ref::<NativeFunctionObject>()
-        .expect("the object should be a native function object")
-        .clone();
+        .expect("the object should be a native function object");
+    let function = object.f.clone();
+    let name = object.name.clone();
+    let constructor = object.constructor.is_some();
+    // Most often the function is of the realm that calls it: then there is nothing to swap.
+    let mut realm = object
+        .realm
+        .as_ref()
+        .filter(|realm| **realm != context.vm.frame().realm)
+        .cloned();
+    drop(object);
 
     let frames = context.vm.frames.len();
     let native_source_info = context.native_source_info();
@@ -358,12 +361,12 @@ pub(crate) fn native_function_call(
         .shadow_stack
         .push_native(frames, name, native_source_info);
 
-    let mut realm = realm.unwrap_or_else(|| context.realm().clone());
-
-    context.swap_realm(&mut realm);
+    if let Some(realm) = &mut realm {
+        context.swap_realm(realm);
+    }
     context.vm.native_active_function = Some(this_function_object);
 
-    let result = if constructor.is_some() {
+    let result = if constructor {
         function.call(&JsValue::undefined(), &args, context)
     } else {
         function.call(&this, &args, context)
@@ -371,7 +374,9 @@ pub(crate) fn native_function_call(
     .map_err(|err| err.inject_realm(context.realm().clone()));
 
     context.vm.native_active_function = None;
-    context.swap_realm(&mut realm);
+    if let Some(realm) = &mut realm {
+        context.swap_realm(realm);
+    }
 
     context.vm.shadow_stack.pop_native();
 
