@@ -637,7 +637,7 @@ impl Module {
         index: usize,
         context: &mut Context,
     ) -> JsResult<usize> {
-        crate::recursion::guard(|| match self.kind() {
+        crate::recursion::guard_module(|| match self.kind() {
             ModuleKind::SourceText(src) => src.inner_link(self, stack, index, context),
             // If module is not a Cyclic Module Record, then
             ModuleKind::Synthetic(synth) => {
@@ -678,7 +678,7 @@ impl Module {
         index: usize,
         context: &mut Context,
     ) -> JsResult<usize> {
-        crate::recursion::guard(|| match self.kind() {
+        crate::recursion::guard_module(|| match self.kind() {
             ModuleKind::SourceText(src) => src.inner_evaluate(self, stack, index, None, context),
             // 1. If module is not a Cyclic Module Record, then
             ModuleKind::Synthetic(synth) => {
