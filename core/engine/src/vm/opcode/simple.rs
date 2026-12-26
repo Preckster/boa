@@ -181,8 +181,8 @@ impl Context {
                     let Some(index) = register!(key).as_element_index() else {
                         return Some((opcode, pc));
                     };
-                    let value = register!(object)
-                        .with_object(|object| element_at_once(object, index));
+                    let value =
+                        register!(object).with_object(|object| element_at_once(object, index));
                     let Some(Some(value)) = value else {
                         return Some((opcode, pc));
                     };
