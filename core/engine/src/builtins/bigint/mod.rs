@@ -287,7 +287,12 @@ impl BigInt {
         let (modulo, bits) = Self::calculate_as_uint_n(args, context)?;
 
         if bits > 0
-            && modulo >= JsBigInt::pow_in(&JsBigInt::new(2), &JsBigInt::new(i64::from(bits) - 1), context)?
+            && modulo
+                >= JsBigInt::pow_in(
+                    &JsBigInt::new(2),
+                    &JsBigInt::new(i64::from(bits) - 1),
+                    context,
+                )?
         {
             Ok(JsValue::new(JsBigInt::sub(
                 &modulo,

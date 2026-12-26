@@ -109,10 +109,14 @@ impl JsValue {
             //    a. Let n be ! StringToBigInt(y).
             //    b. If n is NaN, return false.
             //    c. Return the result of the comparison x == n.
-            (JsVariant::BigInt(a), JsVariant::String(b)) => JsBigInt::from_js_string(&b, context)? == Some(a),
+            (JsVariant::BigInt(a), JsVariant::String(b)) => {
+                JsBigInt::from_js_string(&b, context)? == Some(a)
+            }
 
             // 7. If Type(x) is String and Type(y) is BigInt, return the result of the comparison y == x.
-            (JsVariant::String(a), JsVariant::BigInt(b)) => JsBigInt::from_js_string(&a, context)? == Some(b),
+            (JsVariant::String(a), JsVariant::BigInt(b)) => {
+                JsBigInt::from_js_string(&a, context)? == Some(b)
+            }
 
             // 8. If Type(x) is Boolean, return the result of the comparison ! ToNumber(x) == y.
             (JsVariant::Boolean(x), _) => {
@@ -133,9 +137,7 @@ impl JsValue {
                 | JsVariant::Symbol(_),
             ) => {
                 let primitive = self.to_primitive(context, PreferredType::Default)?;
-                return Ok(primitive
-                    .equals(other, context)
-                    .expect("should not fail according to spec"));
+                return primitive.equals(other, context);
             }
 
             // 11. If Type(x) is Object and Type(y) is either String, Number, BigInt, or Symbol, return the result
@@ -149,9 +151,7 @@ impl JsValue {
                 JsVariant::Object(_),
             ) => {
                 let primitive = other.to_primitive(context, PreferredType::Default)?;
-                return Ok(primitive
-                    .equals(self, context)
-                    .expect("should not fail according to spec"));
+                return primitive.equals(self, context);
             }
 
             // 12. If Type(x) is BigInt and Type(y) is Number, or if Type(x) is Number and Type(y) is BigInt, then

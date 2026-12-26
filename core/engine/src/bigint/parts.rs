@@ -39,11 +39,7 @@ pub(super) fn mul(x: &RawBigInt, y: &RawBigInt, context: &Context) -> JsResult<R
 
 fn mul_parts(x: &RawBigInt, y: &RawBigInt, context: &Context) -> JsResult<RawBigInt> {
     context.check_interrupt()?;
-    let (short, long) = if x.bits() <= y.bits() {
-        (x, y)
-    } else {
-        (y, x)
-    };
+    let (short, long) = if x.bits() <= y.bits() { (x, y) } else { (y, x) };
     if short.bits() <= SHORT || long.bits() <= PART {
         return Ok(short * long);
     }
@@ -142,11 +138,7 @@ fn divide(x: &RawBigInt, y: &RawBigInt, context: &Context) -> JsResult<(RawBigIn
     let digits = x.magnitude().to_u32_digits();
     let mut quotient = vec![0; digits.len().next_multiple_of(units)];
     let mut rest = RawBigInt::zero();
-    for (digit, place) in digits
-        .chunks(units)
-        .zip(quotient.chunks_mut(units))
-        .rev()
-    {
+    for (digit, place) in digits.chunks(units).zip(quotient.chunks_mut(units)).rev() {
         let number = (rest << size) + RawBigInt::from_slice(Sign::Plus, digit);
         let (q, r) = if y.bits() <= PART {
             context.check_interrupt()?;

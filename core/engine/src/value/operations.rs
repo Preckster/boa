@@ -98,12 +98,16 @@ impl JsValue {
             (JsVariant::Integer32(x), JsVariant::Float64(y)) => Self::new(f64::from(x) * y),
             (JsVariant::Float64(x), JsVariant::Integer32(y)) => Self::new(x * f64::from(y)),
 
-            (JsVariant::BigInt(x), JsVariant::BigInt(y)) => Self::new(JsBigInt::mul_in(&x, &y, context)?),
+            (JsVariant::BigInt(x), JsVariant::BigInt(y)) => {
+                Self::new(JsBigInt::mul_in(&x, &y, context)?)
+            }
 
             // Slow path:
             (_, _) => match (self.to_numeric(context)?, other.to_numeric(context)?) {
                 (Numeric::Number(a), Numeric::Number(b)) => Self::new(a * b),
-                (Numeric::BigInt(ref x), Numeric::BigInt(ref y)) => Self::new(JsBigInt::mul_in(x, y, context)?),
+                (Numeric::BigInt(ref x), Numeric::BigInt(ref y)) => {
+                    Self::new(JsBigInt::mul_in(x, y, context)?)
+                }
                 (_, _) => {
                     return Err(JsNativeError::typ()
                         .with_message("cannot mix BigInt and other types, use explicit conversions")
@@ -232,7 +236,9 @@ impl JsValue {
                 }
             }
             (JsVariant::Float64(x), JsVariant::Integer32(y)) => Self::new(x.powi(y)),
-            (JsVariant::BigInt(a), JsVariant::BigInt(b)) => Self::new(JsBigInt::pow_in(&a, &b, context)?),
+            (JsVariant::BigInt(a), JsVariant::BigInt(b)) => {
+                Self::new(JsBigInt::pow_in(&a, &b, context)?)
+            }
 
             // Slow path:
             (_, _) => match (self.to_numeric(context)?, other.to_numeric(context)?) {
@@ -243,7 +249,9 @@ impl JsValue {
                         Self::new(a.powf(b))
                     }
                 }
-                (Numeric::BigInt(ref a), Numeric::BigInt(ref b)) => Self::new(JsBigInt::pow_in(a, b, context)?),
+                (Numeric::BigInt(ref a), Numeric::BigInt(ref b)) => {
+                    Self::new(JsBigInt::pow_in(a, b, context)?)
+                }
                 (_, _) => {
                     return Err(JsNativeError::typ()
                         .with_message("cannot mix BigInt and other types, use explicit conversions")
@@ -565,10 +573,14 @@ impl JsValue {
 
                 match (px.variant(), py.variant()) {
                     (JsVariant::String(x), JsVariant::String(y)) => (x < y).into(),
-                    (JsVariant::BigInt(x), JsVariant::String(y)) => JsBigInt::from_js_string(&y, context)?
-                        .map_or(AbstractRelation::Undefined, |y| (x < y).into()),
-                    (JsVariant::String(x), JsVariant::BigInt(y)) => JsBigInt::from_js_string(&x, context)?
-                        .map_or(AbstractRelation::Undefined, |x| (x < y).into()),
+                    (JsVariant::BigInt(x), JsVariant::String(y)) => {
+                        JsBigInt::from_js_string(&y, context)?
+                            .map_or(AbstractRelation::Undefined, |y| (x < y).into())
+                    }
+                    (JsVariant::String(x), JsVariant::BigInt(y)) => {
+                        JsBigInt::from_js_string(&x, context)?
+                            .map_or(AbstractRelation::Undefined, |x| (x < y).into())
+                    }
                     (_, _) => match (px.to_numeric(context)?, py.to_numeric(context)?) {
                         (Numeric::Number(x), Numeric::Number(y)) => Number::less_than(x, y),
                         (Numeric::BigInt(ref x), Numeric::BigInt(ref y)) => (x < y).into(),

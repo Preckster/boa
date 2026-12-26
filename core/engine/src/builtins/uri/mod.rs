@@ -184,7 +184,11 @@ pub(crate) fn decode_uri(
     let reserved_uri_set = is_uri_reserved_or_number_sign;
 
     // 3. Return ? Decode(uriString, reservedURISet).
-    Ok(JsValue::from(decode(&uri_string, reserved_uri_set, context)?))
+    Ok(JsValue::from(decode(
+        &uri_string,
+        reserved_uri_set,
+        context,
+    )?))
 }
 /// Builtin JavaScript `decodeURIComponent ( encodedURIComponent )` function.
 ///
@@ -245,7 +249,11 @@ pub(crate) fn encode_uri(
     let unescaped_uri_set = is_uri_reserved_or_uri_unescaped_or_number_sign;
 
     // 3. Return ? Encode(uriString, unescapedURISet).
-    Ok(JsValue::from(encode(&uri_string, unescaped_uri_set, context)?))
+    Ok(JsValue::from(encode(
+        &uri_string,
+        unescaped_uri_set,
+        context,
+    )?))
 }
 
 /// Builtin JavaScript `encodeURIComponent ( uriComponent )` function.
@@ -593,7 +601,8 @@ mod tests {
     fn decode_uri_reports_uri_error_on_incomplete_sequence() {
         // "%E7%9A%8" is an incomplete 3-byte UTF-8 sequence and must error with Uri kind
         let s = js_string!("%E7%9A%8");
-        let err = decode(&s, |_| false, &Context::default()).expect_err("should error on incomplete escape");
+        let err = decode(&s, |_| false, &Context::default())
+            .expect_err("should error on incomplete escape");
         let native = err.as_native().expect("error should be native");
         assert!(matches!(native.kind(), JsNativeErrorKind::Uri));
     }
@@ -608,7 +617,8 @@ mod tests {
     #[test]
     fn decode_preserves_non_bmp_characters_for_decode_uri_set() {
         let s = js_string!("\u{1F600}");
-        let decoded = decode(&s, is_uri_reserved_or_number_sign, &Context::default()).expect("decode should succeed");
+        let decoded = decode(&s, is_uri_reserved_or_number_sign, &Context::default())
+            .expect("decode should succeed");
         assert_eq!(decoded, s);
     }
 }

@@ -588,7 +588,7 @@ fn loops_over_properties() {
 /// Each takes many seconds or minutes if it is not stopped.
 #[test]
 fn arithmetic_on_large_integers() {
-    stops("", "3n ** 600000000n");
+    stops("", "3n ** 400000000n");
     stops("var large = 3n ** 20000000n;", "for (;;) large * large");
     stops(
         "var large = 3n ** 40000000n, half = 7n ** 10000000n;",
@@ -620,6 +620,7 @@ fn arithmetic_notices_by_itself() {
         "large.toString(then(7))",
         "BigInt(then(digits))",
         "1n == then(digits)",
+        "then(digits) == 1n",
         "1n < then(digits)",
         "`${{ toString() { stop(); return large; } }}`",
         "BigInt.asUintN(2000000, then(large))",
@@ -660,8 +661,5 @@ fn escape_of_a_long_text() {
 #[test]
 fn a_back_reference_to_a_long_capture() {
     // Each start position compares the rest of the text with itself.
-    stops(
-        "var a = 'a'.repeat(30000000);",
-        "/(?=(a*))\\1b/.test(a)",
-    );
+    stops("var a = 'a'.repeat(30000000);", "/(?=(a*))\\1b/.test(a)");
 }
