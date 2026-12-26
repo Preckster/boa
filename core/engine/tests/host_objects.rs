@@ -223,16 +223,17 @@ fn a_warm_read_site_asks_the_host() {
     run(context, "[1, 2, 3, 4].every(n => read(host) === n)");
 }
 
-/// Nor does a write site.
+/// Nor does a write site. The property is a setter of the prototype: that is the write which the engine keeps
+/// for a shape that has no such property of its own.
 #[test]
 fn a_warm_write_site_asks_the_host() {
     let context = &mut Context::default();
     run(
         context,
-        "var P = { x: 'P' };
+        "var P = { set x(v) {} };
          var write = (o, v) => { o.x = v; };
          for (let i = 0; i < 4; i++) write(Object.create(P), i);
-         P.x === 'P'",
+         true",
     );
     let prototype = context
         .global_object()
@@ -240,10 +241,7 @@ fn a_warm_write_site_asks_the_host() {
         .expect("declared")
         .as_object();
     let host = register(context, "host", prototype, Counted::default());
-    run(
-        context,
-        "for (let i = 0; i < 4; i++) write(host, i); P.x === 'P'",
-    );
+    run(context, "for (let i = 0; i < 4; i++) write(host, i); true");
     let data = host.downcast_ref::<Exotic<Counted>>().expect("its data");
     assert_eq!(data.host().sets.get(), 4);
 }
