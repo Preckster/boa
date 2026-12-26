@@ -39,7 +39,7 @@ fn links_and_evaluates_a_cycle_without_load() {
         .map(|request| request.specifier().to_std_string_escaped())
         .collect();
     assert_eq!(specifiers, ["b", "c"]);
-    assert!(c.requested_modules().is_empty());
+    assert_eq!(c.requested_modules().len(), 0);
 
     connect(&a, &[("b", &b), ("c", &c)]);
     connect(&b, &[("a", &a)]);
@@ -411,4 +411,34 @@ fn a_link_error_of_a_module_with_a_path_tells_the_place_of_the_import() {
         "SyntaxError: could not find export `x` in module `./leaf.js` \
          at line 3, col 18 of `/dir/root.js` (native)"
     );
+}
+
+#[test]
+fn a_link_error_of_a_re_export_tells_its_place() {
+    let context = &mut Context::default();
+    let leaf = parse(context, "export const a = 1;");
+    let at = |context: &mut Context, source: &str| {
+        let source = Source::from_bytes(source).with_path(std::path::Path::new("/dir/root.js"));
+        let root = Module::parse(source, None, context).expect("the module parses");
+        connect(&root, &[("./leaf.js", &leaf)]);
+        root.link(context).expect_err("the link fails").to_string()
+    };
+
+    // The place is the one of the name that is asked for, not of its alias.
+    for (source, place) in [
+        ("\nexport { a, x as y } from './leaf.js';", "line 2, col 13"),
+        // A re-export of an import is reported where the module imports it.
+        (
+            "\n\nimport { x } from './leaf.js';\nexport { x as y };",
+            "line 3, col 10",
+        ),
+    ] {
+        assert_eq!(
+            at(context, source),
+            format!(
+                "SyntaxError: could not find export `x` in module `./leaf.js` \
+                 at {place} of `/dir/root.js` (native)"
+            )
+        );
+    }
 }
