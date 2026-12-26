@@ -77,7 +77,7 @@ fn position() {
                     CallFrameLocation {
                         function_name: js_string!("myFunction"),
                         path: SourcePath::None,
-                        position: Some(Position::new(5, 9))
+                        position: Some(Position::new(5, 5))
                     }
                 );
                 assert_eq!(

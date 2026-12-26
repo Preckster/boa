@@ -333,3 +333,40 @@ fn the_stack_of_a_new_error_has_the_calls_around_it() {
     assert!(lines[1].starts_with("    at map (native"), "{stack}");
     assert!(lines[2].starts_with("    at <main> (test.js:4:"), "{stack}");
 }
+
+/// A direct `eval` is at its name, not at its `(`, whatever takes its result.
+#[test]
+fn a_direct_eval_is_at_its_name() {
+    for code in [
+        "1;\n  eval('missing');",
+        "1;\n  eval(...['missing']);",
+        "1;\n  eval\n('missing');",
+        "var v =\n  eval('missing');",
+    ] {
+        let mut context = Context::default();
+        let source = Source::from_bytes(code).with_path(Path::new("test.js"));
+        let error = context
+            .eval(source)
+            .expect_err("the code throws")
+            .to_string();
+        assert!(
+            error.contains("at <main> (test.js:2:3)"),
+            "{code:?}: {error}"
+        );
+    }
+}
+
+/// The call around a direct `eval` keeps its place after the `eval`.
+#[test]
+fn a_call_keeps_its_place_after_a_direct_eval() {
+    for call in ["f(eval('1'))", "f(eval())"] {
+        let code = format!("function f() {{ throw new Error('x') }}\n  {call};");
+        let mut context = Context::default();
+        let source = Source::from_bytes(&code).with_path(Path::new("test.js"));
+        let error = context
+            .eval(source)
+            .expect_err("the code throws")
+            .to_string();
+        assert!(error.contains("at <main> (test.js:2:4)"), "{call}: {error}");
+    }
+}
