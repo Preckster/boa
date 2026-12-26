@@ -32,6 +32,7 @@ pub(super) enum SemicolonResult<'s> {
 ///
 /// This internal structure gives basic testable operations to the parser.
 #[derive(Debug)]
+#[allow(clippy::struct_excessive_bools)] // Independent facts about where the parser is.
 pub(super) struct Cursor<R> {
     buffered_lexer: BufferedLexer<R>,
 
