@@ -2020,6 +2020,11 @@ impl SourceTextModule {
         }
     }
 
+    /// Gets the requested modules of this module, in source order.
+    pub(crate) fn requested_modules(&self) -> Vec<super::ModuleRequest> {
+        self.code.requested_modules.iter().cloned().collect()
+    }
+
     /// Gets the loaded modules of this module.
     pub(crate) fn loaded_modules(&self) -> &GcRefCell<FxHashMap<super::ModuleRequest, Module>> {
         &self.loaded_modules
