@@ -141,6 +141,26 @@ fn a_message_is_no_way_round() {
 }
 
 #[test]
+fn the_text_of_a_uint8_array() {
+    // The limit is 1022: 511 bytes are 1022 digits, 766 bytes are 1022 characters of base64
+    // without padding and 1024 with it, and 765 bytes are 1020.
+    for (script, length) in [
+        ("new Uint8Array(511).toHex()", 1022),
+        ("new Uint8Array(765).toBase64()", 1020),
+        ("new Uint8Array(766).toBase64({ omitPadding: true })", 1022),
+    ] {
+        assert_eq!(run(&format!("{script}.length")), length.to_string());
+    }
+    for script in [
+        "new Uint8Array(512).toHex()",
+        "new Uint8Array(766).toBase64()",
+        "new Uint8Array(767).toBase64({ omitPadding: true })",
+    ] {
+        assert_eq!(thrown(script), "\"RangeError\"", "{script}");
+    }
+}
+
+#[test]
 fn a_message_is_cut_between_characters() {
     TEST_MAX_LEN.set(3);
     let cut = ["abc", "abcd", "ab\u{1F600}", "a\u{1F600}b", "\u{e9}\u{e9}"].map(crate::string::cut);
