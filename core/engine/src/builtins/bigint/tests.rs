@@ -96,6 +96,12 @@ fn bigint_function_conversion_from_string() {
         TestAction::assert_eq("BigInt('0b1111')", JsBigInt::from(15)),
         TestAction::assert_eq("BigInt('0o70')", JsBigInt::from(56)),
         TestAction::assert_eq("BigInt('0xFF')", JsBigInt::from(255)),
+        TestAction::assert_eq("BigInt('0B11')", JsBigInt::from(3)),
+        TestAction::assert_eq("BigInt('0O17')", JsBigInt::from(15)),
+        TestAction::assert_eq("BigInt('0XfF')", JsBigInt::from(255)),
+        TestAction::assert_eq("BigInt('0')", JsBigInt::from(0)),
+        TestAction::assert_eq("BigInt(' 0017 ')", JsBigInt::from(17)),
+        TestAction::assert_eq("BigInt('-007')", JsBigInt::from(-7)),
     ]);
 }
 
@@ -321,5 +327,24 @@ fn as_uint_n_errors() {
             JsNativeErrorKind::Type,
             "argument must not be a bigint",
         ),
+    ]);
+}
+
+#[test]
+fn a_string_with_a_separator_is_no_bigint() {
+    run_test_actions([
+        TestAction::assert_native_error(
+            "BigInt('1_0')",
+            JsNativeErrorKind::Syntax,
+            "cannot convert string '1_0' to bigint primitive",
+        ),
+        TestAction::assert_native_error(
+            "BigInt('0x1_0')",
+            JsNativeErrorKind::Syntax,
+            "cannot convert string '0x1_0' to bigint primitive",
+        ),
+        TestAction::assert("!(10n == '1_0')"),
+        TestAction::assert_eq("BigInt(' -12 ')", JsBigInt::new(-12)),
+        TestAction::assert_eq("BigInt('0012')", JsBigInt::new(12)),
     ]);
 }
