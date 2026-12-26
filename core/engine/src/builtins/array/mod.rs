@@ -1026,6 +1026,33 @@ impl Array {
     ) -> JsResult<JsValue> {
         // 1. Let O be ? ToObject(this value).
         let o = this.to_object(context)?;
+        Self::unless_joining(&o, context, |context| Self::join_elements(&o, args, context))
+    }
+
+    /// Runs `join`, the rest of a `join` or `toLocaleString` of `object`, or gives the empty string if one
+    /// of the two is running for the same object already.
+    ///
+    /// The specification has no such rule: by it, the conversion of an array that holds itself never ends.
+    /// Every browser gives the empty string for the inner array, and pages rely on it. As in `SpiderMonkey`,
+    /// the two methods share one list, and the inner call reads neither the length nor the separator.
+    fn unless_joining(
+        object: &JsObject,
+        context: &mut Context,
+        join: impl FnOnce(&mut Context) -> JsResult<JsValue>,
+    ) -> JsResult<JsValue> {
+        // `object` lives until the end of the call, so no other object gets its address before.
+        let address = std::ptr::from_ref(object.as_ref()).cast::<()>().addr();
+        if context.joining.contains(&address) {
+            return Ok(js_string!().into());
+        }
+        context.joining.push(address);
+        let result = join(context);
+        context.joining.pop();
+        result
+    }
+
+    /// The steps of `join` after the first.
+    fn join_elements(o: &JsObject, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         // 2. Let len be ? LengthOfArrayLike(O).
         let len = o.length_of_array_like(context)?;
         // 3. If separator is undefined, let sep be the single-element String ",".
@@ -1049,8 +1076,8 @@ impl Array {
             }
             // b. Let element be ? Get(O, ! ToString(𝔽(k))).
             let element = o.get(k, context)?;
-            // c. If element is undefined, null or the array itself, let next be the empty String; otherwise, let next be ? ToString(element).
-            let next = if element.is_null_or_undefined() || &element == this {
+            // c. If element is neither undefined nor null, let next be ? ToString(element); otherwise the empty String.
+            let next = if element.is_null_or_undefined() {
                 js_string!()
             } else {
                 element.to_string(context)?
@@ -2241,6 +2268,17 @@ impl Array {
     ) -> JsResult<JsValue> {
         // 1. Let array be ? ToObject(this value).
         let array = this.to_object(context)?;
+        Self::unless_joining(&array, context, |context| {
+            Self::join_locale_elements(&array, args, context)
+        })
+    }
+
+    /// The steps of `toLocaleString` after the first.
+    fn join_locale_elements(
+        array: &JsObject,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
         // 2. Let len be ? ToLength(? Get(array, "length")).
         let len = array.length_of_array_like(context)?;
 
