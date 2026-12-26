@@ -200,36 +200,45 @@ fn a_script_that_threw_half_way_keeps_its_names() {
     check(rows);
 }
 
-/// A loop reads a `const` once. It may not do so for one that another script has not declared yet.
+/// A loop reads a `const` once. It may not do so for one that another script has not declared.
 #[test]
-fn a_loop_does_not_rely_on_a_const_that_was_only_parsed() {
+fn a_loop_does_not_rely_on_a_const_that_is_not_declared() {
     let mut rows = Vec::new();
     for late in [false, true] {
-        let context = &mut Context::default();
-        context.set_late_functions(late);
-        parse("const a = 9", context);
-        run(
-            "globalThis.steps = () => { let n = 0; while (a > n) { n++; if (n === 2) a = 0 } return n }; 0",
-            context,
-        );
-        rows.push((
-            format!("late: {late} | let"),
-            run("let a = 5; steps()", context),
-            "2",
-        ));
+        // The first is only parsed, the second is compiled too, and refused when it starts to run.
+        for other in ["const a = 9", "const a = 9; let undefined"] {
+            let make = || {
+                let mut context = Context::default();
+                context.set_late_functions(late);
+                let script = parse(other, &mut context);
+                if other.contains("undefined") {
+                    script.evaluate(&mut context).expect_err(other);
+                }
+                context
+            };
+            let what = format!("{other} | late: {late}");
 
-        // The global object has the name, and no script ever declares it.
-        let context = &mut Context::default();
-        context.set_late_functions(late);
-        parse("const a = 9", context);
-        rows.push((
-            format!("late: {late} | a property"),
+            let context = &mut make();
             run(
-                "globalThis.a = 5; let n = 0; while (a > n) { n++; if (n === 2) globalThis.a = 0 } n",
+                "globalThis.steps = () => { let n = 0; while (a > n) { n++; if (n === 2) a = 0 } return n }; 0",
                 context,
-            ),
-            "2",
-        ));
+            );
+            rows.push((
+                format!("{what} | let"),
+                run("let a = 5; steps()", context),
+                "2",
+            ));
+
+            // The global object has the name, and no script ever declares it.
+            rows.push((
+                format!("{what} | a property"),
+                run(
+                    "globalThis.a = 5; let n = 0; while (a > n) { n++; if (n === 2) globalThis.a = 0 } n",
+                    &mut make(),
+                ),
+                "2",
+            ));
+        }
     }
     check(rows);
 }
