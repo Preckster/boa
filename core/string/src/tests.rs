@@ -608,6 +608,55 @@ fn index_of_from_a_position() {
     }
 }
 
+/// Against a comparison at every place, with both widths of units on both sides. Few different units, so that
+/// there are many matches and near matches; lengths around the blocks of the search.
+#[test]
+fn index_of_finds_what_a_comparison_at_every_place_finds() {
+    let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+    let mut below = |n: usize| {
+        state ^= state << 13;
+        state ^= state >> 7;
+        state ^= state << 17;
+        (state % n as u64) as usize
+    };
+    let mut found_some = 0;
+    for round in 0..20_000 {
+        // `0x161` ends with the byte of `a`.
+        let units: &[u16] = if round % 2 == 0 {
+            &[0x61, 0x61, 0x62]
+        } else {
+            &[0x61, 0x61, 0x62, 0x161, 0x4e2d]
+        };
+        let mut text = |length: usize| -> Vec<u16> {
+            (0..length).map(|_| units[below(units.len())]).collect()
+        };
+        let (wide_text, wide_search) = (text(round % 131), text(1 + round % 7));
+        let from = round % 40;
+        let expected = (from..wide_text.len())
+            .find(|&i| wide_text[i..].starts_with(&wide_search));
+        found_some += usize::from(expected.is_some());
+
+        let narrow = |units: &[u16]| -> Option<Vec<u8>> {
+            units.iter().map(|&unit| u8::try_from(unit).ok()).collect()
+        };
+        let (narrow_text, narrow_search) = (narrow(&wide_text), narrow(&wide_search));
+        let mut texts = vec![JsStr::utf16(&wide_text)];
+        texts.extend(narrow_text.as_deref().map(JsStr::latin1));
+        let mut searches = vec![JsStr::utf16(&wide_search)];
+        searches.extend(narrow_search.as_deref().map(JsStr::latin1));
+        for text in &texts {
+            for search in &searches {
+                assert_eq!(
+                    text.index_of(*search, from),
+                    expected,
+                    "{wide_search:x?} in {wide_text:x?} from {from}"
+                );
+            }
+        }
+    }
+    assert!(found_some > 5_000, "{found_some}");
+}
+
 #[test]
 fn slice_of_a_slice_keeps_the_owner() {
     let base = JsString::from("x".repeat(100));
