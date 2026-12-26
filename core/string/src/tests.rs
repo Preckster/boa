@@ -665,7 +665,13 @@ fn index_of_with_many_near_matches() {
         let mut search = vec![b'a'; length];
         search[length / 2] = b'b';
         for size in [0, 1, length - 1, length, length + 1, 5000] {
-            for place in [None, Some(0), Some(1), Some(size / 2), size.checked_sub(length)] {
+            for place in [
+                None,
+                Some(0),
+                Some(1),
+                Some(size / 2),
+                size.checked_sub(length),
+            ] {
                 let mut text = vec![b'a'; size];
                 if let Some(place) = place
                     && place + length <= size
