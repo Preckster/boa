@@ -141,3 +141,45 @@ fn an_import_that_the_host_declines_is_loaded_as_before() {
         PromiseState::Fulfilled(js_string!("declined").into())
     );
 }
+
+/// Loading a graph that the host has loaded already takes no stack for each level: the promise is
+/// rejected with the `RangeError` that `link` gives, and nothing aborts.
+#[test]
+fn a_very_deep_loaded_graph_rejects_the_promise() {
+    let test = || {
+        let host = Rc::new(Host::default());
+        let context = &mut context(&host);
+        let promise = run(context, "import('a').catch(e => e.name)", "");
+        let (.., import) = take(&host);
+        let modules: Vec<Module> = (0..100_000)
+            .map(|i| {
+                let text = if i == 99_999 {
+                    "export {};"
+                } else {
+                    "import 'next';"
+                };
+                module(context, text)
+            })
+            .collect();
+        for pair in modules.windows(2) {
+            for request in pair[0].requested_modules() {
+                pair[0].set_imported_module(request, &pair[1]);
+            }
+        }
+        import
+            .finish(Ok(modules[0].clone()), context)
+            .expect("finishes");
+        context.run_jobs().expect("no job fails");
+        assert_eq!(
+            promise.state(),
+            PromiseState::Fulfilled(js_string!("RangeError").into())
+        );
+    };
+    // The size of the main thread's stack of the browser's processes on Linux.
+    std::thread::Builder::new()
+        .stack_size(8 << 20)
+        .spawn(test)
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+}
