@@ -88,8 +88,10 @@ impl ByteCompiler<'_> {
                 self.patch_jump(Label { index: exit });
             }
             BinaryOp::Comma => {
-                // Evaluate LHS for side effects, then RHS is the result.
-                self.compile_expr_operand(binary.lhs(), |_, _| {});
+                // Evaluate LHS for side effects (a literal has none), then RHS is the result.
+                if !matches!(binary.lhs().flatten(), Expression::Literal(_)) {
+                    self.compile_expr_operand(binary.lhs(), |_, _| {});
+                }
                 self.compile_expr(binary.rhs(), dst);
             }
         }
