@@ -18,6 +18,8 @@
 extern crate self as boa_gc;
 
 mod cell;
+#[cfg(debug_assertions)]
+mod check;
 mod from_ref;
 mod pointers;
 mod std_types;
@@ -225,14 +227,17 @@ struct Unreachables {
     weak: Vec<NonNull<dyn ErasedEphemeronBox>>,
 }
 
-/// This collector currently functions in four main phases
+/// This collector currently functions in three main phases
 ///
-/// Mark -> Finalize -> Mark -> Sweep
+/// Mark -> Finalize -> Sweep
 ///
 /// 1. Mark nodes as reachable.
 /// 2. Finalize the unreachable nodes.
-/// 3. Mark again because `Finalize::finalize` can potentially resurrect dead nodes.
-/// 4. Sweep and drop all dead nodes.
+/// 3. Sweep and drop all dead nodes.
+///
+/// There is no second marking after the finalizers, because a finalizer makes no handle (see
+/// [`Finalize::finalize`]): the counts can only fall, so no dead node comes back to life. A build
+/// with debug assertions marks again and stops if that finds one.
 ///
 /// A better approach in a more concurrent structure may be to reorder.
 ///
@@ -258,9 +263,8 @@ impl Collector {
             // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
             unsafe { Self::finalize(unreachables) };
 
-            // Reuse the tracer's already allocated capacity.
-            let _final_unreachables =
-                Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+            #[cfg(debug_assertions)]
+            check::finalizers_made_no_handle(&mut tracer, gc);
         }
 
         // SAFETY: The head of our linked list is always valid per the invariants of our GC.

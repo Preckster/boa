@@ -62,6 +62,12 @@ impl Tracer {
 /// Substitute for the [`Drop`] trait for garbage collected types.
 pub trait Finalize {
     /// Cleanup logic for a type.
+    ///
+    /// It must not make a handle ([`Gc`][crate::Gc], [`WeakGc`][crate::WeakGc] or
+    /// [`Ephemeron`][crate::Ephemeron]) to anything in the heap, by cloning one or by upgrading a
+    /// weak one, and must not drop one that this value does not own. The collector frees the value
+    /// after this call, whatever refers to it by then. A build with debug assertions stops at a
+    /// finalizer that brings a value back.
     fn finalize(&self) {}
 }
 
