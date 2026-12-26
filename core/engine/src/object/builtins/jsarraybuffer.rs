@@ -1,14 +1,14 @@
 //! A Rust API wrapper for Boa's `ArrayBuffer` Builtin ECMAScript Object
 use crate::{
     Context, JsResult, JsValue,
-    builtins::array_buffer::ArrayBuffer,
+    builtins::array_buffer::{ArrayBuffer, foreign::ForeignBlock},
     context::intrinsics::StandardConstructors,
     error::JsNativeError,
     object::{JsObject, internal_methods::get_prototype_from_constructor},
     value::TryFromJs,
 };
 use boa_gc::{Finalize, GcRef, GcRefMut, Trace};
-use std::ops::Deref;
+use std::{ops::Deref, ptr::NonNull};
 
 #[doc(inline)]
 pub use crate::builtins::array_buffer::AlignedVec;
@@ -131,6 +131,71 @@ impl JsArrayBuffer {
         );
 
         Ok(Self { inner: obj })
+    }
+
+    /// Create a new array buffer over `len` bytes that the host owns, without a copy.
+    ///
+    /// `release` is called exactly once, when the engine is done with the bytes: the buffer is
+    /// detached ([`Self::detach`], [`Self::discard`], `transfer` in script) or collected, the heap of
+    /// the thread is freed, or this function fails. After it ran, no code of the engine reads or writes
+    /// the bytes. A host whose memory is about to move or go away detaches the buffer first, with
+    /// [`Self::discard`].
+    ///
+    /// A `detach_key` other than `undefined` keeps script from detaching the buffer.
+    ///
+    /// The buffer cannot be resized, and a copy of it (`slice`, `transfer`) owns its bytes.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `TypeError` if `start` is not aligned to 8 bytes.
+    ///
+    /// # Safety
+    ///
+    /// - `start` must be valid for reads and writes of `len` bytes until `release` is called, and
+    ///   `len` must not be above `isize::MAX`.
+    /// - While the engine runs or a borrow of the buffer is held ([`Self::data`],
+    ///   [`Self::data_mut`]), nothing else may read or write the bytes, and no other buffer may be
+    ///   made over any of them.
+    /// - `release` may run while the collector sweeps: it must not panic, use the context or the
+    ///   collector's heap, or hold any value of them.
+    pub unsafe fn from_foreign(
+        start: NonNull<u8>,
+        len: usize,
+        release: impl FnOnce() + 'static,
+        detach_key: JsValue,
+        context: &mut Context,
+    ) -> JsResult<Self> {
+        // SAFETY: the caller's promise. Made first, so that every way out of here releases.
+        let block = unsafe { ForeignBlock::new(start, len, Box::new(release)) };
+
+        // The typed arrays read their elements in place.
+        if !start.as_ptr().addr().is_multiple_of(8) {
+            return Err(JsNativeError::typ()
+                .with_message("the memory of an array buffer must be aligned to 8 bytes")
+                .into());
+        }
+
+        let prototype = context
+            .intrinsics()
+            .constructors()
+            .array_buffer()
+            .prototype();
+        let obj = JsObject::new(
+            context.root_shape(),
+            prototype,
+            ArrayBuffer::from_foreign_block(block, detach_key),
+        );
+
+        Ok(Self { inner: obj })
+    }
+
+    /// Detaches the buffer and drops its bytes, without reading them. A detached buffer stays so.
+    ///
+    /// # Errors
+    ///
+    /// Throws an error if the provided detach key is invalid.
+    pub fn discard(&self, detach_key: &JsValue) -> JsResult<()> {
+        self.inner.borrow_mut().data_mut().discard(detach_key)
     }
 
     /// Set a maximum length for the underlying array buffer.

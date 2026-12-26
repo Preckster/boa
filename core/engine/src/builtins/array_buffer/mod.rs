@@ -10,6 +10,7 @@
 #![deny(unsafe_op_in_unsafe_fn)]
 #![deny(clippy::undocumented_unsafe_blocks)]
 
+pub(crate) mod foreign;
 pub(crate) mod shared;
 pub(crate) mod utils;
 
@@ -19,6 +20,7 @@ mod tests;
 use std::ops::{Deref, DerefMut};
 
 use aligned_vec::{ABox, AVec, ConstAlign};
+use foreign::Block;
 pub use shared::SharedArrayBuffer;
 use std::sync::atomic::Ordering;
 
@@ -202,7 +204,7 @@ impl BufferObject {
 pub struct ArrayBuffer {
     /// The `[[ArrayBufferData]]` internal slot.
     #[unsafe_ignore_trace]
-    data: Option<AlignedVec<u8>>,
+    data: Option<Block>,
 
     /// The `[[ArrayBufferMaxByteLength]]` internal slot.
     max_byte_len: Option<u64>,
@@ -214,14 +216,22 @@ pub struct ArrayBuffer {
 impl ArrayBuffer {
     pub(crate) fn from_data(data: AlignedVec<u8>, detach_key: JsValue) -> Self {
         Self {
-            data: Some(data),
+            data: Some(Block::Owned(data)),
+            max_byte_len: None,
+            detach_key,
+        }
+    }
+
+    pub(crate) fn from_foreign_block(block: foreign::ForeignBlock, detach_key: JsValue) -> Self {
+        Self {
+            data: Some(Block::Foreign(block)),
             max_byte_len: None,
             detach_key,
         }
     }
 
     pub(crate) fn len(&self) -> usize {
-        self.data.as_ref().map_or(0, AlignedVec::len)
+        self.data.as_deref().map_or(0, <[u8]>::len)
     }
 
     pub(crate) fn bytes(&self) -> Option<&[u8]> {
@@ -233,7 +243,7 @@ impl ArrayBuffer {
     }
 
     pub(crate) fn vec_mut(&mut self) -> Option<&mut AlignedVec<u8>> {
-        self.data.as_mut()
+        self.data.as_mut().and_then(Block::vec_mut)
     }
 
     /// Sets the maximum byte length of the buffer, returning the previous value if present.
@@ -306,7 +316,23 @@ impl ArrayBuffer {
                 .into());
         }
 
-        Ok(self.data.take())
+        Ok(self.data.take().map(Block::into_vec))
+    }
+
+    /// As [`Self::detach`], for a host that does not want the bytes: nothing is read or copied.
+    ///
+    /// # Errors
+    ///
+    /// Throws an error if the provided detach key is invalid.
+    pub fn discard(&mut self, key: &JsValue) -> JsResult<()> {
+        if !JsValue::same_value(&self.detach_key, key) {
+            return Err(JsNativeError::typ()
+                .with_message("Cannot detach array buffer with different key")
+                .into());
+        }
+
+        self.data = None;
+        Ok(())
     }
 
     /// `IsDetachedBuffer ( arrayBuffer )`
@@ -788,7 +814,7 @@ impl ArrayBuffer {
         };
 
         // 5. If IsDetachedBuffer(arrayBuffer) is true, throw a TypeError exception.
-        let Some(mut bytes) = buf.borrow_mut().data_mut().data.take() else {
+        let Some(bytes) = buf.borrow_mut().data_mut().data.take() else {
             return Err(JsNativeError::typ()
                 .with_message("cannot transfer a detached buffer")
                 .into());
@@ -825,7 +851,7 @@ impl ArrayBuffer {
         //     observable. Implementations may implement this method as a zero-copy move or a realloc.
         // 15. Perform ! DetachArrayBuffer(arrayBuffer).
         // 16. Return newBuffer.
-        if let Some(new_max_len) = new_max_len {
+        let bytes = if let Some(new_max_len) = new_max_len {
             if new_len > new_max_len {
                 buf.borrow_mut().data_mut().data = Some(bytes);
                 return Err(JsNativeError::range()
@@ -833,14 +859,18 @@ impl ArrayBuffer {
                     .into());
             }
             // Should only truncate without reallocating.
+            let mut bytes = bytes.into_vec();
             bytes.resize(new_len as usize, 0);
+            bytes
         } else {
+            let mut bytes = bytes.into_vec();
             bytes.resize(new_len as usize, 0);
             boa_gc::external_memory::allocated(new_len as usize);
 
             // Realloc the vec to fit onto the new exact length.
             bytes.shrink_to_fit();
-        }
+            bytes
+        };
 
         let prototype = context
             .intrinsics()
@@ -852,7 +882,7 @@ impl ArrayBuffer {
             context.root_shape(),
             prototype,
             ArrayBuffer {
-                data: Some(bytes),
+                data: Some(Block::Owned(bytes)),
                 max_byte_len: new_max_len,
                 detach_key: JsValue::undefined(),
             },
@@ -905,7 +935,7 @@ impl ArrayBuffer {
             Self {
                 // 6. Set obj.[[ArrayBufferData]] to block.
                 // 7. Set obj.[[ArrayBufferByteLength]] to byteLength.
-                data: Some(block),
+                data: Some(Block::Owned(block)),
                 // 8. If allocatingResizableBuffer is true, then
                 //    c. Set obj.[[ArrayBufferMaxByteLength]] to maxByteLength.
                 max_byte_len,

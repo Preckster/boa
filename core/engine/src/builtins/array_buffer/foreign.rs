@@ -1,0 +1,114 @@
+//! The data block of an `ArrayBuffer`: bytes that Boa owns, or bytes that the host lends it.
+
+use std::{
+    fmt,
+    ops::{Deref, DerefMut},
+    ptr::NonNull,
+};
+
+use super::AlignedVec;
+
+/// The `[[ArrayBufferData]]` of an `ArrayBuffer` that is not detached.
+#[derive(Debug)]
+pub(crate) enum Block {
+    Owned(AlignedVec<u8>),
+    Foreign(ForeignBlock),
+}
+
+impl Block {
+    /// The bytes as a vector that Boa owns. Bytes of the host are copied, and then given back to it.
+    pub(crate) fn into_vec(self) -> AlignedVec<u8> {
+        match self {
+            Self::Owned(vec) => vec,
+            Self::Foreign(foreign) => AlignedVec::from_slice(64, &foreign),
+        }
+    }
+
+    /// The vector, for a resize. Bytes of the host cannot be resized.
+    pub(crate) fn vec_mut(&mut self) -> Option<&mut AlignedVec<u8>> {
+        match self {
+            Self::Owned(vec) => Some(vec),
+            Self::Foreign(_) => None,
+        }
+    }
+}
+
+/// A copy of a block is always owned: there is one owner of the host's bytes.
+impl Clone for Block {
+    fn clone(&self) -> Self {
+        Self::Owned(AlignedVec::from_slice(64, self))
+    }
+}
+
+impl Deref for Block {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        match self {
+            Self::Owned(vec) => vec,
+            Self::Foreign(foreign) => foreign,
+        }
+    }
+}
+
+impl DerefMut for Block {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        match self {
+            Self::Owned(vec) => vec,
+            Self::Foreign(foreign) => foreign,
+        }
+    }
+}
+
+/// Bytes that the host lends to an `ArrayBuffer`. Dropping the block gives them back.
+pub(crate) struct ForeignBlock {
+    start: NonNull<u8>,
+    len: usize,
+    release: Option<Box<dyn FnOnce()>>,
+}
+
+impl ForeignBlock {
+    /// # Safety
+    /// As for [`JsArrayBuffer::from_foreign`](crate::object::builtins::JsArrayBuffer::from_foreign).
+    pub(crate) unsafe fn new(start: NonNull<u8>, len: usize, release: Box<dyn FnOnce()>) -> Self {
+        Self {
+            start,
+            len,
+            release: Some(release),
+        }
+    }
+}
+
+impl Deref for ForeignBlock {
+    type Target = [u8];
+
+    fn deref(&self) -> &[u8] {
+        // SAFETY: the caller of `new` promised that the bytes are valid until `release` runs, which is
+        // when `self` is dropped, and the slice cannot outlive `self`.
+        unsafe { std::slice::from_raw_parts(self.start.as_ptr(), self.len) }
+    }
+}
+
+impl DerefMut for ForeignBlock {
+    fn deref_mut(&mut self) -> &mut [u8] {
+        // SAFETY: as for `deref`; the caller of `new` also promised that nothing else touches the bytes
+        // while the engine does, and `&mut self` makes this the only slice of the engine.
+        unsafe { std::slice::from_raw_parts_mut(self.start.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for ForeignBlock {
+    fn drop(&mut self) {
+        if let Some(release) = self.release.take() {
+            release();
+        }
+    }
+}
+
+impl fmt::Debug for ForeignBlock {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ForeignBlock")
+            .field("len", &self.len)
+            .finish_non_exhaustive()
+    }
+}
