@@ -552,6 +552,7 @@ impl Scope {
     }
 
     /// Whether a direct `eval` added the binding `name` to this scope.
+    #[cfg(feature = "annex-b")]
     pub(crate) fn is_eval_binding(&self, name: &JsString) -> bool {
         let first = self.first_eval_binding();
         let bindings = self.inner.bindings.borrow();
