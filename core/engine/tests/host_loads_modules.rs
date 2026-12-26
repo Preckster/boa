@@ -99,3 +99,124 @@ fn another_request_is_refused() {
     let other = parse(context, "export {};");
     main.set_imported_module(ModuleRequest::from_specifier(js_string!("y")), &other);
 }
+
+/// `a` imports `b` and a name that `c` lacks, and `b` imports `a`: when `a` fails, `b` is finished
+/// but its cycle is not.
+#[test]
+fn a_cycle_that_fails_to_link_can_be_linked_again() {
+    let context = &mut Context::default();
+    let a = parse(context, "import 'b'; import { nope } from 'c';");
+    let b = parse(context, "import 'a';");
+    let c = parse(context, "export const x = 1;");
+    connect(&a, &[("b", &b), ("c", &c)]);
+    connect(&b, &[("a", &a)]);
+
+    for _ in 0..2 {
+        let error = a.link(context).expect_err("the export is missing");
+        assert!(error.to_string().starts_with("SyntaxError"), "{error}");
+    }
+    let error = b.link(context).expect_err("b needs a");
+    assert!(error.to_string().starts_with("SyntaxError"), "{error}");
+}
+
+#[test]
+fn a_dependency_that_waits_can_be_evaluated_itself() {
+    let context = &mut Context::default();
+    let top = parse(context, "import 'dep';");
+    let dep = parse(context, "await new Promise(r => globalThis.go = r);");
+    connect(&top, &[("dep", &dep)]);
+    top.link(context).expect("the graph links");
+
+    let first = top.evaluate(context).expect("the graph evaluates");
+    let second = dep.evaluate(context).expect("the dependency evaluates");
+    context.run_jobs().expect("no job fails");
+    assert_eq!(second.state(), PromiseState::Pending);
+
+    context
+        .eval(Source::from_bytes("go()"))
+        .expect("go resolves");
+    context.run_jobs().expect("no job fails");
+
+    let done = PromiseState::Fulfilled(JsValue::undefined());
+    assert_eq!(first.state(), done);
+    assert_eq!(second.state(), done);
+}
+
+/// Runs `f` on a thread with a stack of 2 MiB, which no recursion over a long chain fits.
+fn on_a_small_stack(f: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(2 * 1024 * 1024)
+        .spawn(f)
+        .expect("a thread")
+        .join()
+        .expect("no panic");
+}
+
+/// Modules that each have the text `link`, which imports from `next`, and then one with `last`.
+fn chain(context: &mut Context, n: usize, link: &str, last: &str) -> Vec<Module> {
+    let modules: Vec<Module> = (0..n)
+        .map(|i| parse(context, if i + 1 == n { last } else { link }))
+        .collect();
+    for pair in modules.windows(2) {
+        connect(&pair[0], &[("next", &pair[1])]);
+    }
+    modules
+}
+
+#[test]
+fn a_long_chain_links_and_evaluates() {
+    on_a_small_stack(|| {
+        let context = &mut Context::default();
+        let modules = chain(
+            context,
+            20_000,
+            "export * from 'next';",
+            "export const x = 1;",
+        );
+        modules[0].link(context).expect("the chain links");
+        let promise = modules[0].evaluate(context).expect("the chain evaluates");
+        context.run_jobs().expect("no job fails");
+        assert_eq!(
+            promise.state(),
+            PromiseState::Fulfilled(JsValue::undefined())
+        );
+        // The names of all `export *` in the chain.
+        let namespace = modules[0].namespace(context);
+        assert!(
+            namespace
+                .has_property(js_string!("x"), context)
+                .expect("a namespace")
+        );
+    });
+}
+
+#[test]
+fn a_long_chain_waits_and_fails() {
+    on_a_small_stack(|| {
+        for (last, fails) in [("await 1;", false), ("await 1; throw 1;", true)] {
+            let context = &mut Context::default();
+            let modules = chain(context, 20_000, "import 'next';", last);
+            modules[0].link(context).expect("the chain links");
+            let promise = modules[0].evaluate(context).expect("the chain evaluates");
+            context.run_jobs().expect("no job fails");
+            assert_eq!(
+                matches!(promise.state(), PromiseState::Rejected(_)),
+                fails,
+                "{:?}",
+                promise.state()
+            );
+            assert_ne!(promise.state(), PromiseState::Pending);
+        }
+    });
+}
+
+/// Beyond the limit of the engine, a `RangeError` and not the end of the process.
+#[test]
+fn a_chain_beyond_the_limit_is_a_range_error() {
+    on_a_small_stack(|| {
+        let context = &mut Context::default();
+        let modules = chain(context, 60_000, "import 'next';", "export {};");
+        let error = modules[0].link(context).expect_err("too deep");
+        assert!(error.to_string().starts_with("RangeError"), "{error}");
+    });
+}
