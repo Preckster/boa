@@ -235,10 +235,7 @@ fn ran(context: &mut Context) -> String {
     let order = context
         .eval(Source::from_bytes("order.join()"))
         .expect("the script runs");
-    order
-        .as_string()
-        .expect("a string")
-        .to_std_string_escaped()
+    order.as_string().expect("a string").to_std_string_escaped()
 }
 
 #[test]
@@ -331,8 +328,5 @@ fn an_error_after_a_waiting_import_rejects_the_promise() {
     top.link(context).expect("the graph links");
     let promise = top.evaluate(context).expect("the graph evaluates");
     context.run_jobs().expect("no job fails");
-    assert_eq!(
-        promise.state(),
-        PromiseState::Rejected(JsValue::from(1))
-    );
+    assert_eq!(promise.state(), PromiseState::Rejected(JsValue::from(1)));
 }
