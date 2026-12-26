@@ -29,14 +29,9 @@ pub struct ModuleNamespace {
     /// Cached binding resolutions for each export name.
     /// Populated once during namespace creation; bindings are immutable after linking.
     ///
-    /// SAFETY: Every `Module` inside a `ResolvedBinding` is a transitive dependency
-    /// of the parent `module` field (which IS traced). Those modules are reachable
-    /// through `SourceTextModule::loaded_modules` / `SyntheticModule`, so tracing
-    /// them again here would be redundant. Skipping the trace avoids walking the
-    /// entire hashmap on every GC cycle. This is a performance optimization:
-    /// our GC already ignores pointers that were already traced, but this avoids
-    /// a lookup to check if the pointer is alive. The logic is correct either way.
-    #[unsafe_ignore_trace]
+    /// These are traced, also where `module` reaches the same modules: the collector takes a handle that no
+    /// `Trace` reports for one from outside its heap, which is a root. A binding names the module that exports it,
+    /// so an untraced one would keep that module, and its realm, for as long as the thread lives.
     resolved_bindings: FxHashMap<JsString, ResolvedBinding>,
 }
 
@@ -526,4 +521,32 @@ fn module_namespace_exotic_own_property_keys(
         .map(|k| PropertyKey::String(k.clone()))
         .chain(symbol_keys)
         .collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use boa_gc::WeakGc;
+
+    use crate::builtins::promise::PromiseState;
+    use crate::{Context, Module, Source, js_string};
+
+    /// A module that has a namespace object is freed once the host has let go of it. The object's bindings name
+    /// the modules that export them, this module among them.
+    #[test]
+    fn a_module_with_a_namespace_is_freed() {
+        let context = &mut Context::default();
+        let weak = {
+            let source = Source::from_bytes("export const one = 1;");
+            let module = Module::parse(source, None, context).expect("the module parses");
+            let evaluated = module.load_link_evaluate(context);
+            context.run_jobs().expect("the jobs run");
+            assert!(matches!(evaluated.state(), PromiseState::Fulfilled(_)));
+            let namespace = module.namespace(context);
+            let one = namespace.get(js_string!("one"), context);
+            assert_eq!(one.expect("the export is read").as_number(), Some(1.0));
+            WeakGc::new(&module.inner)
+        };
+        boa_gc::force_collect();
+        assert!(weak.upgrade().is_none(), "the module is still alive");
+    }
 }
