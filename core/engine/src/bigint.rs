@@ -143,12 +143,16 @@ impl JsBigInt {
         let Ok(string) = string.to_std_string() else {
             return Ok(None);
         };
-        // Only decimal digits take longer than their number.
-        let decimal = string.trim();
-        if decimal.len() > 1 && !decimal.starts_with('0') && !decimal.contains('_') {
-            return Ok(parts::from_decimal(decimal, context)?.map(Self::new));
+        // Only decimal digits take longer than their number, also behind zeros.
+        let text = string.trim();
+        let other_base = matches!(
+            text.as_bytes(),
+            [b'0', b'b' | b'B' | b'o' | b'O' | b'x' | b'X', ..]
+        );
+        if text.is_empty() || other_base || text.contains('_') {
+            return Ok(JsBigInt::from_string(text));
         }
-        Ok(JsBigInt::from_string(&string))
+        Ok(parts::from_decimal(text, context)?.map(Self::new))
     }
 
     /// This function takes a string and converts it to `BigInt` type.

@@ -243,7 +243,7 @@ impl BigInt {
 
             // 2. Let numberFormat be ? Construct(%Intl.NumberFormat%, « locales, options »).
             let number_format = NumberFormat::new(&locales, &options, context)?;
-            let x = Decimal::try_from_str(&x.to_string())
+            let x = Decimal::try_from_str(&x.to_text(10, context)?)
                 .map_err(|err| JsNativeError::range().with_message(err.to_string()))?;
 
             // 3. Return FormatNumeric(numberFormat, ℝ(x)).

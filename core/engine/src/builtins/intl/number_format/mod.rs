@@ -1038,7 +1038,7 @@ pub(crate) fn to_intl_mathematical_value(
 
     match prim_value.variant() {
         // 2. If Type(primValue) is BigInt, return ℝ(primValue).
-        JsVariant::BigInt(bi) => Decimal::try_from_str(&bi.to_string())
+        JsVariant::BigInt(bi) => Decimal::try_from_str(&bi.to_text(10, context)?)
             .map(IntlMathematicalValue::Finite)
             .map_err(|err| JsNativeError::range().with_message(err.to_string()).into()),
         // 3. If Type(primValue) is String, then
@@ -1055,10 +1055,15 @@ pub(crate) fn to_intl_mathematical_value(
             //     d. If rounded is +0𝔽 and intlMV < 0, return negative-zero.
             //     e. If rounded is +0𝔽, return 0.
             let number = s.to_number();
+            // The exact value does not count then, and of a long text in another base it takes the
+            // square of its length to work out.
+            if !number.is_finite() {
+                return IntlMathematicalValue::from_f64(number);
+            }
             match js_string_to_fixed_decimal(&s) {
                 // The text has more digits than a Number keeps.
-                Some(exact) if number.is_finite() => Ok(IntlMathematicalValue::Finite(exact)),
-                _ => IntlMathematicalValue::from_f64(number),
+                Some(exact) => Ok(IntlMathematicalValue::Finite(exact)),
+                None => IntlMathematicalValue::from_f64(number),
             }
         }
         // 4. Else,

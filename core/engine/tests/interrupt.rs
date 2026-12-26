@@ -615,10 +615,14 @@ fn arithmetic_notices_by_itself() {
     for script in [
         "large * then(large)",
         "large / then(half)",
+        // A divisor that is shorter than one part.
+        "large / then(3n ** 100000n)",
         "large % then(half)",
         "3n ** then(3000000n)",
         "large.toString(then(7))",
         "BigInt(then(digits))",
+        "BigInt(then('0' + digits))",
+        "1n == then('0' + digits)",
         "1n == then(digits)",
         "then(digits) == 1n",
         "1n < then(digits)",
@@ -630,6 +634,27 @@ fn arithmetic_notices_by_itself() {
             Ok(_) => panic!("{script} was not stopped"),
         }
     }
+}
+
+/// The option that is read last asks to stop, or the value itself.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn large_integers_in_a_locale() {
+    let setup = "var large = 3n ** 3000000n;";
+    for script in [
+        "large.toLocaleString('en', { get signDisplay() { stop(); } })",
+        "new Intl.NumberFormat('en').format({ valueOf() { stop(); return large; } })",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
+    // Too large for a Number, so its digits are not worked out.
+    stops(
+        "var text = '0x' + '7'.repeat(10000000), format = new Intl.NumberFormat('en');",
+        "for (;;) format.format(text)",
+    );
 }
 
 /// Loops over the characters of a text, of one and of two code units.

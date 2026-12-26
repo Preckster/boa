@@ -96,6 +96,12 @@ fn bigint_function_conversion_from_string() {
         TestAction::assert_eq("BigInt('0b1111')", JsBigInt::from(15)),
         TestAction::assert_eq("BigInt('0o70')", JsBigInt::from(56)),
         TestAction::assert_eq("BigInt('0xFF')", JsBigInt::from(255)),
+        TestAction::assert_eq("BigInt('0B11')", JsBigInt::from(3)),
+        TestAction::assert_eq("BigInt('0O17')", JsBigInt::from(15)),
+        TestAction::assert_eq("BigInt('0XfF')", JsBigInt::from(255)),
+        TestAction::assert_eq("BigInt('0')", JsBigInt::from(0)),
+        TestAction::assert_eq("BigInt(' 0017 ')", JsBigInt::from(17)),
+        TestAction::assert_eq("BigInt('-007')", JsBigInt::from(-7)),
     ]);
 }
 
