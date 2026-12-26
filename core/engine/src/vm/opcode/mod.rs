@@ -61,6 +61,7 @@ pub(crate) use r#await::*;
 pub(crate) use binary_ops::*;
 #[doc(inline)]
 pub(crate) use call::*;
+pub use call::DynamicImport;
 #[doc(inline)]
 pub(crate) use concat::*;
 #[doc(inline)]
