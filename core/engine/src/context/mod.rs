@@ -1081,6 +1081,13 @@ impl Context {
             }
         }
 
+        // 12. NOTE: Annex B.3.2.2 adds additional steps at this point.
+        for name in &codeblock.global_block_fns {
+            // Perform ? env.CreateGlobalVarBinding(F, false).
+            let name = codeblock.constant_string(*name as usize);
+            self.create_global_var_binding(name, configurable_globals)?;
+        }
+
         // 16. For each Parse Node f of functionsToInitialize, do
         for fun in &codeblock.global_fns {
             // ...
@@ -1115,14 +1122,25 @@ impl Context {
     ) -> JsResult<()> {
         // 3. For each element name of lexNames, do
         for global_lex in &codeblock.global_lexs {
+            let name = codeblock.constant_string(global_lex.name_index as usize);
+            // a. If env.HasVarDeclaration(name) is true, throw a SyntaxError exception.
+            // Note: Such a name is a property that cannot be configured, which step d refuses.
+            // b. If env.HasLexicalDeclaration(name) is true, throw a SyntaxError exception.
+            self.refuse_declared_name(&name)?;
             // c. Let hasRestrictedGlobal be ? env.HasRestrictedGlobalProperty(name).
             // d. If hasRestrictedGlobal is true, throw a SyntaxError exception.
-            let name = codeblock.constant_string(*global_lex as usize);
             if self.has_restricted_global_property(&name)? {
                 return Err(
                     js_error!(SyntaxError: "cannot redefine non-configurable global property"),
                 );
             }
+        }
+
+        // 4. For each element name of varNames, do
+        let functions = codeblock.global_fns.iter().map(|f| f.name_index);
+        for name in functions.chain(codeblock.global_vars.iter().copied()) {
+            // a. If env.HasLexicalDeclaration(name) is true, throw a SyntaxError exception.
+            self.refuse_declared_name(&codeblock.constant_string(name as usize))?;
         }
 
         self.create_globals(codeblock, false)?;
@@ -1131,10 +1149,20 @@ impl Context {
         // Note: The specification does this before it creates the functions and variables, which runs no
         //       code of the program. After it, no name is declared by a script that fails here.
         for global_lex in &codeblock.global_lexs {
-            let name = codeblock.constant_string(*global_lex as usize);
-            self.realm().declare_global_name(&name);
+            let name = codeblock.constant_string(global_lex.name_index as usize);
+            self.realm().declare_global_name(&name, global_lex.mutable);
         }
 
+        Ok(())
+    }
+
+    /// Throws a `SyntaxError` if a script that has run declares `name` as a `let`, `const` or `class`.
+    fn refuse_declared_name(&self, name: &JsString) -> JsResult<()> {
+        if self.realm().scope().has_lex_binding(name) {
+            return Err(JsNativeError::syntax()
+                .with_message(format!("redeclaration of {}", name.to_std_string_escaped()))
+                .into());
+        }
         Ok(())
     }
 
