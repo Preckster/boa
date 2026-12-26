@@ -36,8 +36,16 @@ impl GcHeader {
         self.non_root_count.get() & NON_ROOTS_MASK
     }
 
-    /// Increments [`GcHeader`]'s non-roots count.
+    /// Increments [`GcHeader`]'s non-roots count, unless the node is marked.
+    ///
+    /// Handles are counted before anything is marked, so a marked node is an old one in a young
+    /// collection. Its count has to stay 0: a young collection does not sweep it and would not set
+    /// it back, and a later full collection would find fewer handles from outside than there are.
     pub(crate) fn inc_non_root_count(&self) {
+        if self.is_marked() {
+            return;
+        }
+
         let non_root_count = self.non_root_count.get() & NON_ROOTS_MASK;
 
         // `non_root_count` must not exceed `ref_count`.
@@ -117,10 +125,20 @@ impl GcHeader {
             .set(self.non_root_count.get() | MARK_MASK);
     }
 
-    /// Sets [`GcHeader`]'s mark bit to 0.
-    pub(crate) fn unmark(&self) {
-        self.non_root_count
-            .set(self.non_root_count.get() & !MARK_MASK);
+    /// Sets [`GcHeader`]'s mark bit and its non-roots count to 0.
+    pub(crate) fn clear(&self) {
+        self.non_root_count.set(0);
+    }
+
+    /// The mark bit and the non-roots count, for [`Self::set_state`].
+    #[cfg(debug_assertions)]
+    pub(crate) fn state(&self) -> u32 {
+        self.non_root_count.get()
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn set_state(&self, state: u32) {
+        self.non_root_count.set(state);
     }
 }
 
@@ -139,14 +157,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mark_bit_preserved() {
+    fn handles_to_a_marked_node_are_not_counted() {
         let header = GcHeader::new();
+        header.inc_ref_count();
+        header.inc_non_root_count();
         header.mark();
         assert!(header.is_marked());
-
-        header.inc_non_root_count();
-        assert!(header.is_marked());
-        assert_eq!(header.non_root_count(), 1);
 
         header.inc_non_root_count();
         assert!(header.is_marked());
@@ -200,13 +216,15 @@ mod tests {
     }
 
     #[test]
-    fn unmark_preserves_non_root_count() {
+    fn clear_takes_the_mark_and_the_count() {
         let header = GcHeader::new();
         header.inc_ref_count();
         header.inc_non_root_count();
         header.mark();
-        header.unmark();
-        assert_eq!(header.non_root_count(), 1);
+        header.clear();
+        assert!(!header.is_marked());
+        assert_eq!(header.non_root_count(), 0);
+        assert_eq!(header.ref_count(), 2);
     }
 
     /// Verifies `debug_assert!` panics if `inc_non_root_count` exceeds `ref_count`.

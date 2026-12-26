@@ -129,6 +129,10 @@ pub(crate) trait ErasedEphemeronBox {
     /// Runs the finalization logic of the `EphemeronBox`'s held value, if the key is still live,
     /// and clears its contents.
     fn finalize_and_clear(&self);
+
+    /// Whether there is a key and it is not marked.
+    #[cfg(debug_assertions)]
+    fn has_a_dead_key(&self) -> bool;
 }
 
 impl<K: Trace + ?Sized, V: Trace> ErasedEphemeronBox for EphemeronBox<K, V> {
@@ -177,5 +181,12 @@ impl<K: Trace + ?Sized, V: Trace> ErasedEphemeronBox for EphemeronBox<K, V> {
         // SAFETY: the invariants of the garbage collector ensures this is only executed when
         // there are no remaining references to the inner data.
         unsafe { (*self.data.get()).take() };
+    }
+
+    #[cfg(debug_assertions)]
+    fn has_a_dead_key(&self) -> bool {
+        // SAFETY: the collector calls this before the sweep, when all keys are valid, and nothing
+        // else uses the data meanwhile.
+        unsafe { self.key() }.is_some_and(|key| !key.is_marked())
     }
 }

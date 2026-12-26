@@ -42,7 +42,9 @@
 //! Where nobody can easily say when memory is freed, [`allocated`] reports the allocation alone.
 //! Those bytes are no part of [`control::bytes_allocated`][crate::control::bytes_allocated].
 //! With the growth rule on, the allocator adds what was reported since the last collection to the
-//! count when it compares it with the threshold, and every collection starts again from zero.
+//! count when it compares it with the threshold, and every full collection starts again from zero.
+//! A young collection keeps the part that its survivors are taken to hold, by their share of the
+//! new bytes in the heap; above `256 MiB` of that the next collection is a full one.
 //! Boa reports this way the data of array buffers, the elements and named properties of
 //! objects, the entries of maps and sets, the bindings of environments and big integers; the
 //! text of strings counts in the same way (with the feature `boa_string`).

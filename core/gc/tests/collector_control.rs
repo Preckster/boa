@@ -213,15 +213,15 @@ fn a_higher_threshold_puts_the_first_collection_off() {
         for _ in 0..20_000 {
             drop(Block::new());
         }
-        let collections = control::collections();
+        let collections = control::full_collections();
         assert_eq!(collections, 1);
 
-        // With 64 MiB, the same again is not.
+        // With 64 MiB, the same again is not, except by young collections.
         control::set_threshold(64 * MIB);
         for _ in 0..20_000 {
             drop(Block::new());
         }
-        assert_eq!(control::collections(), collections);
+        assert_eq!(control::full_collections(), collections);
         assert_eq!(control::threshold(), 64 * MIB);
     });
 }
@@ -272,6 +272,7 @@ fn the_threshold_comes_down_when_less_is_alive() {
 
         external_memory::subtract(100 * MIB);
         // Garbage up to the high threshold.
+        control::set_young(usize::MAX);
         let collections = control::collections();
         while control::collections() == collections {
             drop(Block::new());

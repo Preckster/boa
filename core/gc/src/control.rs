@@ -22,9 +22,52 @@ use crate::{BOA_GC, Collector};
 // has them. It has no destructor, so it can be read at any time in the life of the thread.
 thread_local!(static GROWTH_OFF: Cell<bool> = const { Cell::new(false) });
 
+// How many new bytes start a young collection on this thread, and what the young collections have
+// seen: the bytes that were new, and those of them that survived. No destructors, as above.
+thread_local!(static YOUNG: Cell<usize> = const { Cell::new(crate::YOUNG) });
+thread_local!(static YOUNG_BYTES: Cell<(usize, usize)> = const { Cell::new((0, 0)) });
+
+/// Returns how many new bytes start a young collection on the calling thread (see [`set_young`]).
+#[must_use]
+pub fn young() -> usize {
+    YOUNG.with(Cell::get)
+}
+
+/// Sets how many new bytes start a young collection on the calling thread, `16 MiB` at the start.
+///
+/// A young collection looks only at what was allocated since the last collection, of either kind,
+/// and frees what is unreachable of that. What survives it is old: only a full collection frees
+/// it, which is what [`force_collect`][crate::force_collect] runs, and an allocation when the
+/// threshold is passed (see [`set_growth`]). The new bytes are the allocations in the heap and
+/// what [`external_memory::allocated`][crate::external_memory::allocated] was told.
+///
+/// With 0, every allocation runs a collection first; with `usize::MAX` there are no young ones.
+/// There are none either while the growth rule is off, so that [`set_threshold`] alone says then
+/// when a collection runs, and each one covers the whole heap.
+pub fn set_young(bytes: usize) {
+    YOUNG.with(|young| young.set(bytes));
+}
+
+/// Returns the bytes in the heap that the young collections of the calling thread have looked at,
+/// and how many of them survived.
+#[must_use]
+pub fn young_bytes() -> (usize, usize) {
+    YOUNG_BYTES.with(Cell::get)
+}
+
+pub(crate) fn count_young(new: usize, survived: usize) {
+    YOUNG_BYTES.with(|bytes| {
+        let (all_new, all_survived) = bytes.get();
+        bytes.set((
+            all_new.wrapping_add(new),
+            all_survived.wrapping_add(survived),
+        ));
+    });
+}
+
 /// Returns the threshold of the calling thread's heap, in bytes.
 ///
-/// An allocation runs a collection first when more bytes than this are allocated. It starts at
+/// An allocation runs a full collection first when more bytes than this are allocated. It starts at
 /// `16 MiB`, and the growth rule (see [`set_growth`]) moves it.
 #[must_use]
 pub fn threshold() -> usize {
@@ -33,11 +76,12 @@ pub fn threshold() -> usize {
 
 /// Sets the threshold of the calling thread's heap, in bytes.
 ///
-/// From the next allocation on, a collection runs first whenever more than `bytes` bytes are
+/// From the next allocation on, a full collection runs first whenever more than `bytes` bytes are
 /// allocated. No collection runs in this call.
 ///
-/// While the growth rule is on (see [`set_growth`]), every collection that the allocator starts
-/// replaces the threshold that was set here.
+/// While the growth rule is on (see [`set_growth`]), every full collection that the allocator
+/// starts replaces the threshold that was set here, and young collections run too (see
+/// [`set_young`]).
 ///
 /// With a threshold of 0 and the growth rule off, every allocation runs a collection first,
 /// except an allocation into an empty heap, where there is nothing to collect.
@@ -53,7 +97,7 @@ pub fn growth() -> bool {
 
 /// Switches the growth rule of the calling thread's heap on or off. It is on at the start.
 ///
-/// The growth rule is what the allocator does after a collection that it started itself: the
+/// The growth rule is what the allocator does after a full collection that it started itself: the
 /// threshold becomes three times the bytes that are still allocated, but at most `64 MiB` more
 /// than them, and at least `16 MiB`. So it can also come down. With the rule off, the threshold
 /// stays what it is, whatever a collection frees.
@@ -89,10 +133,17 @@ pub fn bytes_allocated() -> usize {
 }
 
 /// Returns the number of collections that have run on the calling thread since it started,
-/// those of [`force_collect`][crate::force_collect] included.
+/// young and full, those of [`force_collect`][crate::force_collect] included.
 #[must_use]
 pub fn collections() -> usize {
     BOA_GC.with(|current| current.borrow().runtime.collections)
+}
+
+/// Returns the number of full collections among [`collections`]. Only after one of these is
+/// everything gone that was unreachable, whenever it was allocated.
+#[must_use]
+pub fn full_collections() -> usize {
+    BOA_GC.with(|current| current.borrow().runtime.full_collections)
 }
 
 /// Returns the number of allocations in the calling thread's heap that have not been freed:
@@ -149,6 +200,8 @@ pub unsafe fn shutdown() {
         // `dump` empties the lists but leaves the count as it was, because nothing reads it
         // after the heap is dropped. Here the heap goes on being used.
         gc.runtime.bytes_allocated = 0;
+        gc.runtime.new_bytes = 0;
+        gc.runtime.outside_old = 0;
         crate::external_memory::count_after_shutdown(&mut gc);
     });
 }

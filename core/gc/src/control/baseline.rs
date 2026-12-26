@@ -2,7 +2,8 @@
 //! pattern of allocations runs a fixed number of collections, and leaves a fixed threshold,
 //! bytes and allocations behind.
 //!
-//! The numbers in [`EXPECTED`] are those of the growth rule of the topic `gc-growth`. They are
+//! The numbers in [`EXPECTED`] are those of the growth rule of the topic `gc-growth` and of the
+//! young collections of `gc-young`. They are
 //! not those of Boa 0.22.0, which starts at `1 MiB` and never lowers the threshold. A change that
 //! is not meant to change when the collector runs leaves them as they are. The test prints them
 //! (`cargo test -p boa_gc baseline -- --nocapture`).
@@ -36,6 +37,7 @@ impl Block {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct State {
     collections: usize,
+    full: usize,
     threshold: usize,
     bytes_allocated: usize,
     strongs: usize,
@@ -47,6 +49,7 @@ fn state() -> State {
         let gc = current.borrow();
         State {
             collections: gc.runtime.collections,
+            full: gc.runtime.full_collections,
             threshold: gc.config.threshold,
             bytes_allocated: gc.runtime.bytes_allocated,
             strongs: gc.strongs.len(),
@@ -117,6 +120,7 @@ const EXPECTED: [State; 5] = [
     // After the growing live set: the rule has raised the first threshold.
     State {
         collections: 1,
+        full: 1,
         threshold: 25_167_384,
         bytes_allocated: 24_635_904,
         strongs: 23_872,
@@ -124,32 +128,37 @@ const EXPECTED: [State; 5] = [
     },
     // After the cycles.
     State {
-        collections: 3,
-        threshold: 49_539_096,
-        bytes_allocated: 32_491_488,
-        strongs: 31_484,
+        collections: 5,
+        full: 2,
+        threshold: 49_536_000,
+        bytes_allocated: 23_307_720,
+        strongs: 22_585,
         weaks: 0,
     },
-    // After the live set was let go: the threshold is back at the floor.
+    // After the live set was let go: what became old is still there, since the threshold was not
+    // passed again.
     State {
-        collections: 5,
-        threshold: 16_777_216,
-        bytes_allocated: 15_710_136,
-        strongs: 15_223,
+        collections: 8,
+        full: 2,
+        threshold: 49_536_000,
+        bytes_allocated: 22_512_048,
+        strongs: 21_814,
         weaks: 0,
     },
     // After the weak references.
     State {
-        collections: 8,
-        threshold: 37_621_920,
-        bytes_allocated: 29_189_136,
-        strongs: 677_476,
-        weaks: 808_107,
+        collections: 11,
+        full: 2,
+        threshold: 49_536_000,
+        bytes_allocated: 37_913_480,
+        strongs: 477_125,
+        weaks: 645_842,
     },
     // At the end.
     State {
-        collections: 9,
-        threshold: 37_621_920,
+        collections: 12,
+        full: 3,
+        threshold: 49_536_000,
         bytes_allocated: 0,
         strongs: 0,
         weaks: 0,
