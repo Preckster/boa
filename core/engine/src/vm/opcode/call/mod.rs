@@ -1,5 +1,6 @@
 use std::{cell::RefCell, mem::MaybeUninit};
 
+use boa_gc::{Finalize, Trace};
 use boa_string::JsString;
 use dynify::Dynify;
 
@@ -9,8 +10,9 @@ use crate::{
     builtins::{Promise, promise::PromiseCapability},
     error::JsNativeError,
     job::NativeAsyncJob,
-    module::{ImportAttribute, ModuleKind, ModuleRequest, Referrer},
+    module::{ImportAttribute, Module, ModuleKind, ModuleRequest, Referrer},
     object::FunctionObjectBuilder,
+    realm::Realm,
     vm::opcode::Operation,
 };
 
@@ -442,14 +444,24 @@ async fn load_dyn_import(
         return Ok(());
     }
 
+    evaluate_dyn_import(&module, &cap, &mut context.borrow_mut());
+
+    // 9. Return unused.
+    Ok(())
+}
+
+/// Steps 2 to 8 of [`ContinueDynamicImport ( promiseCapability, moduleCompletion )`][continue].
+///
+/// [continue]: https://tc39.es/ecma262/#sec-ContinueDynamicImport
+fn evaluate_dyn_import(module: &Module, cap: &PromiseCapability, context: &mut Context) {
     // 2. Let module be moduleCompletion.[[Value]].
     // 3. Let loadPromise be module.LoadRequestedModules().
-    let load = module.load(&mut context.borrow_mut());
+    let load = module.load(context);
 
     // 4. Let rejectedClosure be a new Abstract Closure with parameters (reason) that captures promiseCapability and performs the following steps when called:
     // 5. Let onRejected be CreateBuiltinFunction(rejectedClosure, 1, "", « »).
     let on_rejected = FunctionObjectBuilder::new(
-        context.borrow().realm(),
+        context.realm(),
         NativeFunction::from_copy_closure_with_captures(
             |_, args, cap, context| {
                 //     a. Perform ! Call(promiseCapability.[[Reject]], undefined, « reason »).
@@ -468,7 +480,7 @@ async fn load_dyn_import(
     // 6. Let linkAndEvaluateClosure be a new Abstract Closure with no parameters that captures module, promiseCapability, and onRejected and performs the following steps when called:
     // 7. Let linkAndEvaluate be CreateBuiltinFunction(linkAndEvaluateClosure, 0, "", « »).
     let link_evaluate = FunctionObjectBuilder::new(
-        context.borrow().realm(),
+        context.realm(),
         NativeFunction::from_copy_closure_with_captures(
             |_, _, (module, cap, on_rejected), context| {
                 // a. Let link be Completion(module.Link()).
@@ -526,16 +538,43 @@ async fn load_dyn_import(
     .build();
 
     // 8. Perform PerformPromiseThen(loadPromise, linkAndEvaluate, onRejected).
-    Promise::perform_promise_then(
-        &load,
-        Some(link_evaluate),
-        Some(on_rejected),
-        None,
-        &mut context.borrow_mut(),
-    );
+    Promise::perform_promise_then(&load, Some(link_evaluate), Some(on_rejected), None, context);
+}
 
-    // 9. Return unused.
-    Ok(())
+/// An `import()` that the host has taken with
+/// [`ModuleLoader::take_dynamic_import`](crate::module::ModuleLoader::take_dynamic_import): its promise waits for
+/// [`finish`](Self::finish). One that is dropped leaves the promise pending.
+#[derive(Debug, Trace, Finalize)]
+pub struct DynamicImport {
+    promise: PromiseCapability,
+    realm: Realm,
+}
+
+impl DynamicImport {
+    /// `FinishLoadingImportedModule` and `ContinueDynamicImport`, in the realm of the `import()`: an error rejects
+    /// the promise; a module is loaded, linked and evaluated, and the promise gets its namespace. A host that
+    /// gives a module has to give the same one to the same referrer and request from then on.
+    ///
+    /// # Errors
+    ///
+    /// The engine's own error if the error could not be made into a value.
+    pub fn finish(self, module: JsResult<Module>, context: &mut Context) -> JsResult<()> {
+        let old = context.enter_realm(self.realm.clone());
+        let result = match module {
+            Ok(module) => {
+                evaluate_dyn_import(&module, &self.promise, context);
+                Ok(())
+            }
+            Err(error) => error.into_opaque(context).and_then(|error| {
+                self.promise
+                    .reject()
+                    .call(&JsValue::undefined(), &[error], context)
+                    .map(drop)
+            }),
+        };
+        context.enter_realm(old);
+        result
+    }
 }
 
 /// `ImportCall` implements the Opcode Operation for `Opcode::ImportCall`
@@ -600,6 +639,21 @@ impl ImportCall {
         };
 
         // 8. Perform HostLoadImportedModule(referrer, specifierString, empty, promiseCapability).
+        let mut cap = cap;
+        if phase == 0 {
+            let import = DynamicImport {
+                promise: cap.clone(),
+                realm: context.realm().clone(),
+            };
+            let loader = context.module_loader();
+            match loader.take_dynamic_import(&referrer, &request, import, context) {
+                None => {
+                    context.vm.set_register(specifier_op.into(), promise.into());
+                    return Ok(());
+                }
+                Some(import) => cap = import.promise.clone(),
+            }
+        }
         let job = NativeAsyncJob::with_realm(
             async move |context| {
                 load_dyn_import(referrer, request, cap, phase, context).await?;

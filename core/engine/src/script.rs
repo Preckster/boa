@@ -60,6 +60,8 @@ struct Inner {
     host_defined: HostDefined,
     #[unsafe_ignore_trace]
     path: Option<Rc<Path>>,
+    #[unsafe_ignore_trace]
+    host_data: std::cell::OnceCell<Rc<dyn std::any::Any>>,
 }
 
 impl Script {
@@ -75,6 +77,18 @@ impl Script {
     #[must_use]
     pub fn host_defined(&self) -> &HostDefined {
         &self.inner.host_defined
+    }
+
+    /// Keeps `data` with the script, for a host that must find it again when the script is the referrer of an
+    /// `import()`. The first data stays. The collector does not look into it.
+    pub fn set_host_data(&self, data: Rc<dyn std::any::Any>) {
+        drop(self.inner.host_data.set(data));
+    }
+
+    /// What [`set_host_data`](Self::set_host_data) kept.
+    #[must_use]
+    pub fn host_data(&self) -> Option<Rc<dyn std::any::Any>> {
+        self.inner.host_data.get().cloned()
     }
 
     /// Gets the loaded modules of this script.
@@ -134,6 +148,7 @@ impl Script {
                 loaded_modules: GcRefCell::default(),
                 host_defined: HostDefined::default(),
                 path: path.map(Rc::from),
+                host_data: std::cell::OnceCell::new(),
             }),
         })
     }
