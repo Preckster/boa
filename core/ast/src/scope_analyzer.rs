@@ -1230,16 +1230,10 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
     }
 
     fn visit_script_mut(&mut self, node: &'ast mut Script) -> ControlFlow<Self::BreakTy> {
-        if self.eval {
-            self.visit_statement_list_mut(node.statements_mut())?;
-        } else {
-            match global_declaration_instantiation(node, &self.scope, self.interner) {
-                Ok(()) => {
-                    self.visit_statement_list_mut(node.statements_mut())?;
-                }
-                Err(e) => return ControlFlow::Break(e),
-            }
+        if !self.eval {
+            global_declaration_instantiation(node, &self.scope, self.interner);
         }
+        self.visit_statement_list_mut(node.statements_mut())?;
         ControlFlow::Continue(())
     }
 }
@@ -1885,47 +1879,14 @@ impl ScopeIndexVisitor {
 
 /// `GlobalDeclarationInstantiation ( script, env )`
 ///
+/// This makes only the bindings. Whether the script may declare its names depends on the scripts that
+/// have run before it, so the engine checks that when the script starts to run (steps 3 and 4).
+///
 /// More information:
 ///  - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-globaldeclarationinstantiation
-///
-/// # Errors
-///
-/// - If a duplicate lexical declaration is found.
-fn global_declaration_instantiation(
-    script: &Script,
-    env: &Scope,
-    interner: &Interner,
-) -> Result<(), &'static str> {
-    // 1. Let lexNames be the LexicallyDeclaredNames of script.
-    let lex_names = lexically_declared_names(script);
-
-    // 2. Let varNames be the VarDeclaredNames of script.
-    let var_names = var_declared_names(script);
-
-    // 3. For each element name of lexNames, do
-    for name in lex_names {
-        let name = name.to_js_string(interner);
-
-        // Note: Our implementation differs from the spec here.
-        // a. If env.HasVarDeclaration(name) is true, throw a SyntaxError exception.
-        // b. If env.HasLexicalDeclaration(name) is true, throw a SyntaxError exception.
-        if env.has_binding(&name) {
-            return Err("duplicate lexical declaration");
-        }
-    }
-
-    // 4. For each element name of varNames, do
-    for name in var_names {
-        let name = name.to_js_string(interner);
-
-        // a. If env.HasLexicalDeclaration(name) is true, throw a SyntaxError exception.
-        if env.has_lex_binding(&name) {
-            return Err("duplicate lexical declaration");
-        }
-    }
-
+fn global_declaration_instantiation(script: &Script, env: &Scope, interner: &Interner) {
     // 13. Let lexDeclarations be the LexicallyScopedDeclarations of script.
     // 14. Let privateEnv be null.
     // 15. For each element d of lexDeclarations, do
@@ -1940,28 +1901,23 @@ fn global_declaration_instantiation(
             match declaration.as_ref() {
                 Declaration::ClassDeclaration(class) => {
                     for name in bound_names(class.as_ref()) {
-                        let name = name.to_js_string(interner);
-                        drop(env.create_mutable_binding(name, false));
+                        env.create_script_binding(name.to_js_string(interner), true);
                     }
                 }
                 Declaration::Lexical(LexicalDeclaration::Let(declaration)) => {
                     for name in bound_names(declaration) {
-                        let name = name.to_js_string(interner);
-                        drop(env.create_mutable_binding(name, false));
+                        env.create_script_binding(name.to_js_string(interner), true);
                     }
                 }
                 Declaration::Lexical(LexicalDeclaration::Const(declaration)) => {
                     for name in bound_names(declaration) {
-                        let name = name.to_js_string(interner);
-                        env.create_immutable_binding(name, true);
+                        env.create_script_binding(name.to_js_string(interner), false);
                     }
                 }
                 _ => {}
             }
         }
     }
-
-    Ok(())
 }
 
 /// `BlockDeclarationInstantiation ( code, env )`
