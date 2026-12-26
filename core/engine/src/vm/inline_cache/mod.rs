@@ -68,8 +68,9 @@ const MAX_DEPTH: usize = 8;
 // has very many properties (`Shape::TRANSITION_COUNT_MAX`). A new value of the same property,
 // `preventExtensions` and a new prototype of the prototype change nothing that an entry says.
 //
-// An entry can also say that a write adds the property (`Holder::Nowhere`): no object of the chain of
-// prototypes, of any length up to `MAX_DEPTH`, has it. It is valid while the object has the shape of the
+// An entry can also say that a write adds the property (`Holder::Addition`): the object does not have it,
+// and no object of the chain of prototypes, of any length up to `MAX_DEPTH`, has it as an accessor or
+// read-only. It is valid while the object has the shape of the
 // entry and every prototype its shape, and while all of them write in the ordinary way
 // (`adds_in_the_ordinary_way`, `passes_writes_on`), which the shapes do not say. Reads skip it.
 //
@@ -121,8 +122,8 @@ pub(crate) enum Holder {
     Prototype(WeakShape),
     /// An object further up: the shapes of all prototypes from the first one to that object.
     Further(ThinVec<WeakShape>),
-    /// No object has it: a write adds the property to the object.
-    Nowhere(Box<Addition>),
+    /// The object does not have it: a write adds it there.
+    Addition(Box<Addition>),
 }
 
 /// What an entry knows about a write that adds its property.
@@ -315,7 +316,7 @@ impl InlineCache {
             }
             let shape = object.borrow().shape().clone();
             let Some(addition) = entries.iter().find_map(|entry| match &entry.holder {
-                Holder::Nowhere(addition)
+                Holder::Addition(addition)
                     if entry.shape.to_addr_usize() == shape.to_addr_usize() =>
                 {
                     Some(addition)
@@ -378,11 +379,15 @@ impl InlineCache {
             if chain.len() == MAX_DEPTH || !passes_writes_on(&current) {
                 return;
             }
-            let current = current.borrow();
-            if current.properties().contains_key(&key) {
+            let shape = current.borrow().shape().clone();
+            // Above a writable data property a write adds one to the object. An accessor can do anything, also
+            // add it itself.
+            if let Some(slot) = shape.lookup(&key)
+                && (slot.attributes.is_accessor_descriptor()
+                    || !slot.attributes.contains(SlotAttributes::WRITABLE))
+            {
                 return;
             }
-            let shape = current.shape().clone();
             chain.push(WeakShape::from(&shape));
             prototype = shape.prototype();
             shapes.push(shape);
@@ -394,7 +399,7 @@ impl InlineCache {
         }
         self.add(CacheEntry {
             shape: WeakShape::from(&before.shape),
-            holder: Holder::Nowhere(Box::new(Addition {
+            holder: Holder::Addition(Box::new(Addition {
                 next: WeakShape::from(&next),
                 chain,
             })),
@@ -412,7 +417,7 @@ impl InlineCache {
         // Add a new entry if there's space. An addition never takes the place of another entry, and does not make
         // the site megamorphic; an entry of another kind takes the place of an addition first.
         if entries.is_full() {
-            let addition = |entry: &CacheEntry| matches!(entry.holder, Holder::Nowhere(_));
+            let addition = |entry: &CacheEntry| matches!(entry.holder, Holder::Addition(_));
             if addition(&entry) {
                 return;
             }
@@ -459,7 +464,7 @@ impl InlineCache {
             let slot = entries[i].slot;
             let holder = match &entries[i].holder {
                 // Only for a write: see `add_property`.
-                Holder::Nowhere(_) => {
+                Holder::Addition(_) => {
                     i += 1;
                     continue;
                 }

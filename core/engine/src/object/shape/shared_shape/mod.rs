@@ -151,9 +151,9 @@ impl SharedShape {
     /// See [`super::Shape::is_addition_to`].
     pub(crate) fn is_addition_to(&self, before: &Self, key: &PropertyKey) -> bool {
         if !self.flags().is_insert_transition_type()
-            || !self
+            || self
                 .previous()
-                .is_some_and(|previous| previous.to_addr_usize() == before.to_addr_usize())
+                .is_none_or(|previous| previous.to_addr_usize() != before.to_addr_usize())
         {
             return false;
         }

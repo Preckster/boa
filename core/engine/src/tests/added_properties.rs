@@ -5,7 +5,7 @@
 use boa_gc::control;
 use boa_parser::Source;
 
-use crate::{Context, TestAction, run_test_actions};
+use crate::{Context, TestAction, run_test_actions, vm::Holder};
 
 /// `add(o)` writes `o.x`, and has done it often enough for its cache to know the way.
 const SITE: &str = "const add = o => { 'use strict'; o.x = 1; }; \
@@ -28,6 +28,17 @@ const SCRIPTS: &[&str] = &[
     // The same on a built-in object, which keeps its own list of properties.
     "const o = warm(make); let got; Object.defineProperty(Object.prototype, 'x', { set(v) { got = v; }, configurable: true }); \
      add(o); delete Object.prototype.x; got === 1 && !Object.hasOwn(o, 'x')",
+    // A setter that defines the property itself runs for each object.
+    "let n = 0; const Q = { set x(v) { n++; Object.defineProperty(this, 'x', \
+     { value: v, writable: true, enumerable: true, configurable: true }); } }; \
+     const put = o => { o.x = 1; }; for (let i = 0; i < 4; i++) put({ __proto__: Q }); n === 4",
+    // Above a writable property of a prototype the write adds one; then that one becomes read-only.
+    "const D = { x: 0 }, of = () => ({ __proto__: D }); const o = warm(of); add(o); \
+     const r = o.x === 1 && D.x === 0 && Object.hasOwn(o, 'x'); \
+     Object.defineProperty(D, 'x', { writable: false }); const p = of(); r && refused(p) && !Object.hasOwn(p, 'x')",
+    // A name that is an index is an element: the next property has its own place.
+    "const put = o => { o['0'] = 1; }; put({}); put({}); const o = {}; put(o); o.y = 2; \
+     o[0] === 1 && o.y === 2 && Object.keys(o).join() === '0,y'",
     // A read-only property refuses the write.
     "const o = warm(make); Object.defineProperty(P, 'x', { value: 9, configurable: true }); \
      refused(o) && !Object.hasOwn(o, 'x') && o.x === 9",
@@ -86,6 +97,41 @@ fn additions_under_a_collection_at_every_allocation() {
         .join()
         .expect("the script holds");
     }
+}
+
+/// Additions of more shapes than a site keeps do not make it megamorphic, and do not push out an entry
+/// for a property that is there.
+#[test]
+fn additions_do_not_fill_a_site() {
+    run_test_actions([
+        TestAction::run(
+            "function put(o) { o.x = 1; } \
+             for (let i = 0; i < 8; i++) put({ ['k' + i]: 0 }); \
+             for (let i = 0; i < 3; i++) put({ x: 0 }); \
+             for (let i = 0; i < 8; i++) put({ ['l' + i]: 0 });",
+        ),
+        TestAction::inspect_context(|context| {
+            let put = context
+                .eval(Source::from_bytes("put"))
+                .expect("put is there")
+                .as_object()
+                .expect("put is a function");
+            let code = put
+                .downcast_ref::<crate::builtins::function::OrdinaryFunction>()
+                .expect("put is an ordinary function")
+                .code
+                .clone();
+            let ic = code.ic.iter().find(|ic| ic.name == "x").expect("a cache");
+            assert!(!ic.megamorphic.get(), "{ic}");
+            let entries = ic.entries.borrow();
+            assert!(
+                entries
+                    .iter()
+                    .any(|entry| matches!(entry.holder, Holder::Object)),
+                "{ic}"
+            );
+        }),
+    ]);
 }
 
 /// The site has an entry for the addition, and keeps it for the next object.

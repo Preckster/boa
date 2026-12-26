@@ -60,6 +60,8 @@ mod completion_record;
 mod inline_cache;
 #[cfg(test)]
 pub(crate) use inline_cache::SWITCHED_OFF;
+#[cfg(test)]
+pub(crate) use inline_cache::Holder;
 mod runtime_limits;
 
 pub(crate) mod opcode;
