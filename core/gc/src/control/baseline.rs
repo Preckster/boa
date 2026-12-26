@@ -126,13 +126,14 @@ const EXPECTED: [State; 5] = [
         strongs: 23_872,
         weaks: 0,
     },
-    // After the cycles.
+    // After the cycles. A young collection falls between the two blocks of a pair: the first is
+    // old then, and keeps the second until the next full collection.
     State {
         collections: 5,
         full: 2,
         threshold: 49_536_000,
-        bytes_allocated: 23_307_720,
-        strongs: 22_585,
+        bytes_allocated: 23_308_752,
+        strongs: 22_586,
         weaks: 0,
     },
     // After the live set was let go: what became old is still there, since the threshold was not
@@ -141,8 +142,8 @@ const EXPECTED: [State; 5] = [
         collections: 8,
         full: 2,
         threshold: 49_536_000,
-        bytes_allocated: 22_512_048,
-        strongs: 21_814,
+        bytes_allocated: 22_513_080,
+        strongs: 21_815,
         weaks: 0,
     },
     // After the weak references.
@@ -150,8 +151,8 @@ const EXPECTED: [State; 5] = [
         collections: 11,
         full: 2,
         threshold: 49_536_000,
-        bytes_allocated: 37_913_480,
-        strongs: 477_125,
+        bytes_allocated: 37_914_512,
+        strongs: 477_126,
         weaks: 645_842,
     },
     // At the end.
