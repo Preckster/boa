@@ -64,6 +64,7 @@ pub trait HostExotic: Trace + Sized + 'static {
     /// `[[SetPrototypeOf]]` of another object follows a chain of prototypes through `object` only with this, and so
     /// finds a circle that goes through it. A host that writes this refuses a circle in its own `set_prototype_of`
     /// too, with [`would_make_a_circle`](self::would_make_a_circle).
+    #[must_use]
     fn prototype_if_ordinary(_object: &JsObject) -> Option<JsPrototype> {
         None
     }
