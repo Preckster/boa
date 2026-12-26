@@ -534,3 +534,41 @@ fn sticky_matches_only_at_last_index() {
         TestAction::assert_eq(r"'\u{1f600}-\u{1f600}'.split(/-/u).length", 2),
     ]);
 }
+
+#[test]
+fn source_escapes_what_would_end_the_literal() {
+    run_test_actions([
+        // A slash is escaped once, however the pattern came to be.
+        TestAction::assert_eq(r"new RegExp('/').source", js_str!(r"\/")),
+        TestAction::assert_eq(r"new RegExp('/').toString()", js_str!(r"/\//")),
+        TestAction::assert_eq(r"/a\//.source", js_str!(r"a\/")),
+        TestAction::assert_eq(r"/a\//g.toString()", js_str!(r"/a\//g")),
+        TestAction::assert_eq(r"new RegExp('\\/').source", js_str!(r"\/")),
+        // An escaped backslash does not escape the slash after it.
+        TestAction::assert_eq(r"new RegExp('\\\\/').source", js_str!(r"\\\/")),
+        TestAction::assert_eq(r"new RegExp(/a\//).source", js_str!(r"a\/")),
+        TestAction::assert_eq(r"new RegExp(new RegExp('/').source).source", js_str!(r"\/")),
+        // In a class a slash ends nothing.
+        TestAction::assert_eq(r"/[/]/.source", js_str!("[/]")),
+        TestAction::assert_eq(r"/[\/]/.toString()", js_str!(r"/[\/]/")),
+        TestAction::assert_eq(r"new RegExp('[\\]/]/').source", js_str!(r"[\]/]\/")),
+        TestAction::assert_eq(r"new RegExp('\\[/').source", js_str!(r"\[\/")),
+        TestAction::assert_eq(r"new RegExp('[[]/').source", js_str!(r"[[]\/")),
+        TestAction::assert_eq(r"new RegExp('').source", js_str!("(?:)")),
+        TestAction::assert_eq(r"new RegExp('').toString()", js_str!("/(?:)/")),
+    ]);
+}
+
+#[test]
+fn source_has_no_line_terminators() {
+    run_test_actions([
+        TestAction::assert_eq(r"new RegExp('\n').source", js_str!(r"\n")),
+        TestAction::assert_eq(r"new RegExp('\r').source", js_str!(r"\r")),
+        TestAction::assert_eq(r"new RegExp('\u2028').source", js_str!(r"\u2028")),
+        TestAction::assert_eq(r"new RegExp('[\u2029]').source", js_str!(r"[\u2029]")),
+        TestAction::assert_eq(r"new RegExp('\\\n').source", js_str!(r"\n")),
+        TestAction::assert_eq(r"new RegExp('\\\u2028').toString()", js_str!(r"/\u2028/")),
+        TestAction::assert_eq(r"new RegExp('\\\\\n').source", js_str!(r"\\\n")),
+        TestAction::assert("new RegExp(new RegExp('\\\\\\n').source).test('\\n')"),
+    ]);
+}
