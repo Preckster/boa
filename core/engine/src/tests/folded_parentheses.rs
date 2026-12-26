@@ -43,11 +43,11 @@ fn a_constant_in_parentheses_is_computed_once() {
 
 #[test]
 fn a_constant_before_a_comma_is_not_loaded() {
-    let loads = |source| code(source).matches("PushUndefined").count();
-    assert_eq!(
-        loads("var o = {}; (5 ^ (3 | 0), o);"),
-        loads("var o = {}; (o);")
-    );
+    // `StoreInt8` and its like. The empty object is one of them too.
+    let loads = |source| code(source).matches("Store").count();
+    assert_eq!(loads("var o = {}; (o);"), 1);
+    assert_eq!(loads("var o = {}; (5 ^ (3 | 0), o);"), 1);
+    assert_eq!(loads("var o = {}; (o, 6);"), 2);
 }
 
 #[test]
