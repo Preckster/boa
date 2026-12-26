@@ -660,10 +660,17 @@ fn index_of_finds_what_a_comparison_at_every_place_finds() {
 /// are longer than the one they are searched in.
 #[test]
 fn index_of_with_many_near_matches() {
-    for length in [2, 33, 100, 1000] {
-        // Starts and ends like every place of the text, and differs in the middle.
+    // Most of them start and end like every place of the text, and differ in the middle or just before the end.
+    for (length, odd) in [
+        (2, 1),
+        (33, 16),
+        (100, 50),
+        (100, 98),
+        (1000, 500),
+        (1000, 998),
+    ] {
         let mut search = vec![b'a'; length];
-        search[length / 2] = b'b';
+        search[odd] = b'b';
         for size in [0, 1, length - 1, length, length + 1, 5000] {
             for place in [
                 None,
@@ -682,7 +689,7 @@ fn index_of_with_many_near_matches() {
                 let wide: Vec<u16> = text.iter().copied().map(u16::from).collect();
                 for text in [JsStr::latin1(&text), JsStr::utf16(&wide)] {
                     let found = text.index_of(JsStr::latin1(&search), 0);
-                    assert_eq!(found, expected, "{length} in {size}, at {place:?}");
+                    assert_eq!(found, expected, "{length} ({odd}) in {size}, at {place:?}");
                 }
             }
         }
