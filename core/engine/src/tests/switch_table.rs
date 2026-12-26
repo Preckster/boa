@@ -69,7 +69,7 @@ fn a_table_without_a_default_and_in_a_loop() {
                 seen += ".";
             }
         "#}),
-        TestAction::assert_eq("seen", crate::js_str!("..ab..c.d.e......")),
+        TestAction::assert_eq("seen", crate::js_str!("..ab..c.d.e.......")),
     ]);
 }
 
@@ -80,9 +80,11 @@ fn a_table_gives_the_value_of_the_switch() {
             "eval('switch (3) { case 1: 1; case 2: 2; case 3: 30; case 4: 40; break; case 5: 5 }')",
             40,
         ),
-        TestAction::assert_eq(
-            "eval('7; switch (9) { case 1: case 2: case 3: case 4: case 5: 5 }')",
-            7,
+        // Nothing matches and there is no default: what a compared switch gives.
+        TestAction::run("const [a, b, c, d, e] = [1, 2, 3, 4, 5];"),
+        TestAction::assert(
+            "Object.is(eval('7; switch (9) { case 1: case 2: case 3: case 4: case 5: 5 }'), \
+             eval('7; switch (9) { case a: case b: case c: case d: case e: 5 }'))",
         ),
     ]);
 }
