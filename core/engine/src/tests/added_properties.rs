@@ -40,6 +40,9 @@ const SCRIPTS: &[&str] = &[
     // A name that is an index is an element: the next property has its own place.
     "const put = o => { o['0'] = 1; }; put({}); put({}); const o = {}; put(o); o.y = 2; \
      o[0] === 1 && o.y === 2 && Object.keys(o).join() === '0,y'",
+    // A setter further up that only takes itself away adds nothing: the next object's write adds the property.
+    "Object.defineProperty(P, 'x', { set() { delete P.x; }, configurable: true }); add(make()); \
+     const o = make(); add(o); o.x === 1 && Object.hasOwn(o, 'x')",
     // A read-only property refuses the write.
     "const o = warm(make); Object.defineProperty(P, 'x', { value: 9, configurable: true }); \
      refused(o) && !Object.hasOwn(o, 'x') && o.x === 9",

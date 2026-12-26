@@ -1024,10 +1024,8 @@ pub(crate) fn adds_in_the_ordinary_way(obj: &JsObject) -> bool {
 pub(crate) fn passes_writes_on(proto: &JsObject) -> bool {
     let methods = proto.vtable();
     methods.__set__ as usize == ordinary_set as *const () as usize
-        && methods.__get_own_property__ as usize
-            == ordinary_get_own_property as *const () as usize
-        && methods.__get_prototype_of__ as usize
-            == ordinary_get_prototype_of as *const () as usize
+        && methods.__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
+        && methods.__get_prototype_of__ as usize == ordinary_get_prototype_of as *const () as usize
 }
 
 /// Abstract operation `OrdinarySet`.
