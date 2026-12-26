@@ -380,11 +380,11 @@ impl InlineCache {
                 return;
             }
             let shape = current.borrow().shape().clone();
-            // Above a writable data property a write adds one to the object. An accessor can do anything, also
-            // add it itself.
-            if let Some(slot) = shape.lookup(&key)
-                && (slot.attributes.is_accessor_descriptor()
-                    || !slot.attributes.contains(SlotAttributes::WRITABLE))
+            // Above a writable data property a write adds one to the object, and above a read-only one it is
+            // refused and does not get here. An accessor can do anything, also add the property itself.
+            if shape
+                .lookup(&key)
+                .is_some_and(|slot| slot.attributes.is_accessor_descriptor())
             {
                 return;
             }

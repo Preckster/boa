@@ -99,6 +99,10 @@ fn set_by_name(
     } else if succeeded && slot.is_found_further_up() {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         ic.set_further(&object, true);
+        // A write of a value adds the property to the object, above a writable one as well.
+        if to_itself {
+            ic.set_added(&object, before);
+        }
     } else if succeeded && to_itself && !slot.attributes.contains(SlotAttributes::FOUND) {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         ic.set_added(&object, before);

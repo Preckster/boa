@@ -28,10 +28,11 @@ const SCRIPTS: &[&str] = &[
     // The same on a built-in object, which keeps its own list of properties.
     "const o = warm(make); let got; Object.defineProperty(Object.prototype, 'x', { set(v) { got = v; }, configurable: true }); \
      add(o); delete Object.prototype.x; got === 1 && !Object.hasOwn(o, 'x')",
-    // A setter that defines the property itself runs for each object.
-    "let n = 0; const Q = { set x(v) { n++; Object.defineProperty(this, 'x', \
-     { value: v, writable: true, enumerable: true, configurable: true }); } }; \
-     const put = o => { o.x = 1; }; for (let i = 0; i < 4; i++) put({ __proto__: Q }); n === 4",
+    // A setter that defines the property itself runs for each object, also from two levels up.
+    "let n = 0; const R = { set x(v) { n++; Object.defineProperty(this, 'x', \
+     { value: v, writable: true, enumerable: true, configurable: true }); } }, Q = { __proto__: R }; \
+     const put = o => { o.x = 1; }; for (let i = 0; i < 4; i++) put({ __proto__: Q }); \
+     for (let i = 0; i < 4; i++) put({ __proto__: R }); n === 8",
     // Above a writable property of a prototype the write adds one; then that one becomes read-only.
     "const D = { x: 0 }, of = () => ({ __proto__: D }); const o = warm(of); add(o); \
      const r = o.x === 1 && D.x === 0 && Object.hasOwn(o, 'x'); \
@@ -39,6 +40,11 @@ const SCRIPTS: &[&str] = &[
     // A name that is an index is an element: the next property has its own place.
     "const put = o => { o['0'] = 1; }; put({}); put({}); const o = {}; put(o); o.y = 2; \
      o[0] === 1 && o.y === 2 && Object.keys(o).join() === '0,y'",
+    // At the most properties of a shared shape the object gets a list of its own, which no entry may hand
+    // to another object.
+    "const make = () => { const o = {}; for (let i = 0; i < 1023; i++) o['p' + i] = i; return o; }; \
+     const a = make(); add(a); const b = make(); add(b); a.y = 1; b.z = 2; \
+     a.x === 1 && b.x === 1 && !('y' in b) && !('z' in a) && a.y === 1 && b.z === 2",
     // A read-only property refuses the write.
     "const o = warm(make); Object.defineProperty(P, 'x', { value: 9, configurable: true }); \
      refused(o) && !Object.hasOwn(o, 'x') && o.x === 9",
@@ -106,8 +112,7 @@ fn additions_do_not_fill_a_site() {
     run_test_actions([
         TestAction::run(
             "function put(o) { o.x = 1; } \
-             for (let i = 0; i < 8; i++) put({ ['k' + i]: 0 }); \
-             for (let i = 0; i < 3; i++) put({ x: 0 }); \
+             for (let i = 0; i < 4; i++) put({ ['k' + i]: 0, x: 0 }); \
              for (let i = 0; i < 8; i++) put({ ['l' + i]: 0 });",
         ),
         TestAction::inspect_context(|context| {
@@ -124,10 +129,43 @@ fn additions_do_not_fill_a_site() {
             let ic = code.ic.iter().find(|ic| ic.name == "x").expect("a cache");
             assert!(!ic.megamorphic.get(), "{ic}");
             let entries = ic.entries.borrow();
-            assert!(
+            assert_eq!(
                 entries
                     .iter()
-                    .any(|entry| matches!(entry.holder, Holder::Object)),
+                    .filter(|entry| matches!(entry.holder, Holder::Object))
+                    .count(),
+                4,
+                "{ic}"
+            );
+        }),
+    ]);
+}
+
+/// The site has an entry for an addition above a writable property of a prototype.
+#[test]
+fn an_addition_above_a_writable_property_is_cached() {
+    run_test_actions([
+        TestAction::run(
+            "const D = { x: 0 }; function put(o) { o.x = 1; } \
+             put({ __proto__: D }); put({ __proto__: D });",
+        ),
+        TestAction::inspect_context(|context| {
+            let put = context
+                .eval(Source::from_bytes("put"))
+                .expect("put is there")
+                .as_object()
+                .expect("put is a function");
+            let code = put
+                .downcast_ref::<crate::builtins::function::OrdinaryFunction>()
+                .expect("put is an ordinary function")
+                .code
+                .clone();
+            let ic = code.ic.iter().find(|ic| ic.name == "x").expect("a cache");
+            assert!(
+                ic.entries
+                    .borrow()
+                    .iter()
+                    .any(|entry| matches!(entry.holder, Holder::Addition(_))),
                 "{ic}"
             );
         }),
