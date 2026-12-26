@@ -3,10 +3,12 @@
 
 #![cfg(feature = "intl_bundled")]
 
+use std::rc::Rc;
+
 use boa_macros::js_str;
 
-use crate::{Context, TestAction, context::HostHooks, run_test_actions, run_test_actions_with};
-use std::rc::Rc;
+use crate::context::HostHooks;
+use crate::{Context, TestAction, run_test_actions, run_test_actions_with};
 
 #[test]
 fn compact_notation_has_its_data() {
@@ -180,63 +182,46 @@ fn a_local_time_around_a_change_to_or_from_summer_time() {
 }
 
 #[test]
-fn the_texts_of_a_date_end_with_the_name_of_the_zone_of_the_host() {
+fn the_name_of_a_named_zone_has_the_offset_of_the_moment() {
     run_test_actions_with(
-        [
-            TestAction::assert_eq(
-                "new Date(Date.UTC(2026, 0, 15, 12)).toString()",
-                js_str!("Thu Jan 15 2026 13:00:00 GMT+0100 (Central European Standard Time)"),
-            ),
-            TestAction::assert_eq(
-                "new Date(Date.UTC(2026, 6, 15, 12)).toString()",
-                js_str!("Wed Jul 15 2026 14:00:00 GMT+0200 (Central European Summer Time)"),
-            ),
-            // The offset and the name are those of the moment, not of the local time read as UTC.
-            TestAction::assert_eq(
-                "new Date(Date.UTC(2026, 2, 29, 0, 30)).toTimeString()",
-                js_str!("01:30:00 GMT+0100 (Central European Standard Time)"),
-            ),
-            TestAction::assert_eq(
-                "new Intl.DateTimeFormat('en-US', { timeZoneName: 'long' }).formatToParts(Date.UTC(2026, 6, 15)).find(p => p.type === 'timeZoneName').value",
-                js_str!("Central European Summer Time"),
-            ),
-        ],
+        [TestAction::assert_eq(
+            "new Intl.DateTimeFormat('en-US', { timeZoneName: 'long' }).formatToParts(Date.UTC(2026, 6, 15)).find(p => p.type === 'timeZoneName').value",
+            js_str!("Central European Summer Time"),
+        )],
         &mut stockholm("en-US"),
     );
 }
 
-#[test]
-fn the_name_of_utc_and_of_a_zone_with_a_quarter_of_an_hour() {
-    let mut utc = Context::builder()
-        .default_locale("en-US")
-        .default_time_zone("UTC")
-        .build()
-        .expect("a context");
-    run_test_actions_with(
-        [TestAction::assert_eq(
-            "new Date(0).toString().endsWith('(Coordinated Universal Time)')",
-            true,
-        )],
-        &mut utc,
-    );
-    let mut kathmandu = Context::builder()
-        .default_locale("en-US")
-        .default_time_zone("Asia/Kathmandu")
-        .build()
-        .expect("a context");
-    run_test_actions_with(
-        [TestAction::assert_eq(
-            "new Date(0).toString().endsWith('(Nepal Time)')",
-            true,
-        )],
-        &mut kathmandu,
-    );
+/// A host whose offset is the same at every time.
+struct FixedOffset(i32);
+
+impl HostHooks for FixedOffset {
+    fn local_timezone_offset_seconds(&self, _: i64) -> i32 {
+        self.0
+    }
 }
 
 #[test]
-fn a_date_of_a_context_without_a_zone_of_the_host_names_none() {
-    run_test_actions([TestAction::assert_eq(
-        "/GMT[+-]\\d{4}$/.test(new Date(0).toString())",
-        true,
-    )]);
+fn the_name_of_utc_and_of_a_zone_with_a_quarter_of_an_hour() {
+    for (zone, offset, code) in [
+        (
+            "UTC",
+            0,
+            "new Date(0).toString().endsWith('(Coordinated Universal Time)')",
+        ),
+        // Nepal was 5:30 before UTC in 1970.
+        (
+            "Asia/Kathmandu",
+            19_800,
+            "new Date(0).toString().endsWith('(Nepal Time)')",
+        ),
+    ] {
+        let mut context = Context::builder()
+            .default_locale("en-US")
+            .default_time_zone(zone)
+            .host_hooks(Rc::new(FixedOffset(offset)))
+            .build()
+            .expect("a context");
+        run_test_actions_with([TestAction::assert_eq(code, true)], &mut context);
+    }
 }

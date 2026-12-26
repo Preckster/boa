@@ -9,7 +9,10 @@ use thiserror::Error;
 use yoke::Yokeable;
 use zerofrom::ZeroFrom;
 
-use crate::{JsError, JsNativeError, builtins::string::StringNormalizers};
+use crate::{
+    JsError, JsNativeError,
+    builtins::{date::zone_name::ZoneNames, string::StringNormalizers},
+};
 
 /// Error thrown when the engine cannot initialize the ICU4X utilities from a data provider.
 #[derive(Debug, Error, Copy, Clone)]
@@ -33,8 +36,6 @@ impl From<IcuError> for JsError {
     }
 }
 
-use crate::builtins::intl::date_time_format::ZoneName;
-
 /// Custom [`DataProvider`] for `Intl` that caches some utilities.
 pub(crate) struct IntlProvider {
     inner_provider: Box<dyn DynamicDryDataProvider<BufferMarker>>,
@@ -46,8 +47,8 @@ pub(crate) struct IntlProvider {
     host_locale: Option<Locale>,
     /// The time zone that the host says is the default one (`ContextBuilder::default_time_zone`).
     host_time_zone: Option<String>,
-    /// What writes the name of the host's time zone, made when a `Date` first needs it.
-    zone_name: OnceCell<Option<ZoneName>>,
+    /// What names the default time zone in the text of a `Date`; `None` if it cannot be named.
+    zone_names: OnceCell<Option<ZoneNames>>,
 }
 
 impl<M> DataProvider<M> for IntlProvider
@@ -101,7 +102,7 @@ impl IntlProvider {
             case_mapper: OnceCell::new(),
             host_locale: None,
             host_time_zone: None,
-            zone_name: OnceCell::new(),
+            zone_names: OnceCell::new(),
             inner_provider: Box::new(provider),
         }
     }
@@ -124,19 +125,17 @@ impl IntlProvider {
         ))
     }
 
-    /// The default time zone, only if the host has said one.
-    pub(crate) fn host_time_zone(&self) -> Option<&str> {
-        self.host_time_zone.as_deref()
-    }
-
-    /// Where the writer of the host's time zone name is kept.
-    pub(crate) fn zone_name(&self) -> &OnceCell<Option<ZoneName>> {
-        &self.zone_name
-    }
-
     /// The default time zone (`SystemTimeZoneIdentifier ( )`): the host's, if it has said one.
     pub(crate) fn default_time_zone(&self) -> &str {
         self.host_time_zone.as_deref().unwrap_or("UTC")
+    }
+
+    /// What names the default time zone, made by `make` the first time.
+    pub(crate) fn zone_names(
+        &self,
+        make: impl FnOnce() -> Option<ZoneNames>,
+    ) -> Option<&ZoneNames> {
+        self.zone_names.get_or_init(make).as_ref()
     }
 
     /// Gets the [`LocaleCanonicalizer`] tool.

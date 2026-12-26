@@ -7,61 +7,49 @@
 //!
 //! [spec]: https://tc39.es/ecma402/#datetimeformat-objects
 
-use crate::{
-    Context, JsArgs, JsData, JsExpect, JsResult, JsString, JsValue, NativeFunction,
-    builtins::{
-        BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject,
-        date::utils::{
-            date_from_time, hour_from_time, min_from_time, month_from_time, ms_from_time,
-            sec_from_time, time_clip, year_from_time,
-        },
-        intl::{
-            Service,
-            date_time_format::options::{
-                DateStyle, FormatMatcher, FormatOptions, SubsecondDigits, TimeStyle,
-            },
-            locale::{canonicalize_locale_list, filter_locales, resolve_locale},
-            options::{IntlOptions, coerce_options_to_object},
-            parts::{ArrayPart, PartsBuffer, parts_to_array},
-        },
-        options::get_option,
-    },
-    context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
-    error::JsNativeError,
-    js_error, js_string,
-    object::{
-        FunctionObjectBuilder, JsFunction, JsObject, ObjectInitializer,
-        internal_methods::get_prototype_from_constructor,
-    },
-    property::{Attribute, PropertyDescriptor},
-    realm::Realm,
-    string::StaticJsStrings,
-};
-
 use boa_gc::{Finalize, Trace};
-use icu_calendar::{Iso, preferences::CalendarAlgorithm};
-use icu_datetime::{
-    DateTimeFormatter, DateTimeFormatterPreferences,
-    fieldsets::{
-        builder::{DateFields, FieldSetBuilder, ZoneStyle},
-        enums::CompositeFieldSet,
-    },
-    input::{Date, DateTime, Time, TimeZone, UtcOffset},
-    options::{Length, TimePrecision, YearStyle},
-    preferences::HourCycle as IcuHourCycle,
-};
+use icu_calendar::Iso;
+use icu_calendar::preferences::CalendarAlgorithm;
+use icu_datetime::fieldsets::builder::{DateFields, FieldSetBuilder};
+use icu_datetime::fieldsets::enums::CompositeFieldSet;
+use icu_datetime::input::{Date, DateTime, Time, TimeZone, UtcOffset};
+use icu_datetime::options::{Length, TimePrecision, YearStyle};
+use icu_datetime::preferences::HourCycle as IcuHourCycle;
+use icu_datetime::{DateTimeFormatter, DateTimeFormatterPreferences};
 use icu_decimal::preferences::NumberingSystem;
 use icu_decimal::provider::DecimalSymbolsV1;
-use icu_locale::{
-    Locale,
-    extensions::unicode::{Value, key},
-};
-use icu_time::{
-    TimeZoneInfo, ZonedDateTime,
-    zone::{IanaParser, models::Base},
-};
+use icu_locale::Locale;
+use icu_locale::extensions::unicode::{Value, key};
+use icu_time::zone::IanaParser;
+use icu_time::zone::models::Base;
+use icu_time::{TimeZoneInfo, ZonedDateTime};
 use timezone_provider::provider::TimeZoneId;
 use writeable::Writeable;
+
+use crate::builtins::date::utils::{
+    date_from_time, hour_from_time, min_from_time, month_from_time, ms_from_time, sec_from_time,
+    time_clip, year_from_time,
+};
+use crate::builtins::intl::Service;
+use crate::builtins::intl::date_time_format::options::{
+    DateStyle, FormatMatcher, FormatOptions, SubsecondDigits, TimeStyle,
+};
+use crate::builtins::intl::locale::{canonicalize_locale_list, filter_locales, resolve_locale};
+use crate::builtins::intl::options::{IntlOptions, coerce_options_to_object};
+use crate::builtins::intl::parts::{ArrayPart, PartsBuffer, parts_to_array};
+use crate::builtins::options::get_option;
+use crate::builtins::{BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject};
+use crate::context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors};
+use crate::error::JsNativeError;
+use crate::object::internal_methods::get_prototype_from_constructor;
+use crate::object::{FunctionObjectBuilder, JsFunction, JsObject, ObjectInitializer};
+use crate::property::{Attribute, PropertyDescriptor};
+use crate::realm::Realm;
+use crate::string::StaticJsStrings;
+use crate::{
+    Context, JsArgs, JsData, JsExpect, JsResult, JsString, JsValue, NativeFunction, js_error,
+    js_string,
+};
 
 mod numeric_date;
 mod numeric_patterns;
@@ -231,8 +219,8 @@ impl BuiltInConstructor for DateTimeFormat {
             .constructor();
 
         // 1. If newTarget is undefined and ? OrdinaryHasInstance(%Intl.DateTimeFormat%, this) is true, then
-        if new_target.is_undefined()
-            && JsValue::ordinary_has_instance(&constructor.into(), &this, context)?
+        if new_target.is_undefined() &&
+            JsValue::ordinary_has_instance(&constructor.into(), &this, context)?
         {
             let fallback_symbol = context
                 .intrinsics()
@@ -537,7 +525,7 @@ impl DateTimeFormat {
                     let hours = seconds / 3600;
                     let minutes = (seconds.abs() % 3600) / 60;
                     format!("{hours:+03}:{minutes:02}")
-                }
+                },
                 FormatTimeZone::Identifier((_, _, name)) => name.clone(),
             };
             options.property(
@@ -963,7 +951,7 @@ pub(crate) fn create_date_time_format(
         match format_matcher {
             FormatMatcher::Basic | FormatMatcher::BestFit => {
                 best_fit_date_time_format(&format_options)?
-            }
+            },
         }
     };
     // 32. Set dateTimeFormat.[[DateTimeFormat]] to bestFormat.
@@ -992,8 +980,8 @@ pub(crate) fn create_date_time_format(
     };
     let mut formatter = new_formatter(formatter_preferences)?;
     let mut hour_cycle = pattern_hour_cycle(&formatter, &time_zone)?;
-    if let (Some(asked), Some(of_locale)) = (asked, hour_cycle)
-        && asked != of_locale
+    if let (Some(asked), Some(of_locale)) = (asked, hour_cycle) &&
+        asked != of_locale
     {
         formatter_preferences.hour_cycle = Some(asked);
         formatter = new_formatter(formatter_preferences)?;
@@ -1003,9 +991,9 @@ pub(crate) fn create_date_time_format(
     // A date of numeric year, month and day takes the pattern of the skeleton that SpiderMonkey and V8
     // use, which ICU4X has no way to ask for (`numeric_date.rs`). Only for the Gregorian calendar, the
     // one the patterns are for.
-    let numeric_date = if date_style.is_none()
-        && time_style.is_none()
-        && matches!(
+    let numeric_date = if date_style.is_none() &&
+        time_style.is_none() &&
+        matches!(
             intl_options.preferences.calendar_algorithm,
             Some(CalendarAlgorithm::Gregory)
         ) {
@@ -1110,70 +1098,6 @@ fn pattern_hour_cycle(
         }))
 }
 
-/// What writes the long name of the host's time zone.
-#[derive(Debug)]
-pub(crate) struct ZoneName {
-    zone: TimeZone,
-    id: TimeZoneId,
-    formatter: DateTimeFormatter<CompositeFieldSet>,
-}
-
-impl ZoneName {
-    fn try_new(name: &str, context: &Context) -> Option<Self> {
-        let provider = context.intl_provider().erased_provider();
-        let zone = IanaParser::try_new_with_buffer_provider(provider)
-            .ok()?
-            .as_borrowed()
-            .parse(name);
-        let id = context.timezone_provider().get(name.as_bytes()).ok()?;
-        let locale = context.intl_provider().default_locale().ok()?;
-        let mut builder = FieldSetBuilder::default();
-        builder.zone_style = Some(ZoneStyle::SpecificLong);
-        let formatter = DateTimeFormatter::try_new_with_buffer_provider(
-            provider,
-            DateTimeFormatterPreferences::from(&locale),
-            builder.build_composite().ok()?,
-        )
-        .ok()?;
-        Some(Self {
-            zone,
-            id,
-            formatter,
-        })
-    }
-}
-
-/// The long name, at the time value `tv`, of the time zone that the host says is the default one, in
-/// the default locale: `Central European Summer Time`. `None` if the host names no zone or `tv` is `NaN`.
-pub(crate) fn host_time_zone_name(tv: f64, context: &mut Context) -> Option<String> {
-    if tv.is_nan() {
-        return None;
-    }
-    let intl = context.intl_provider();
-    let name = intl.host_time_zone()?;
-    let zone_name = intl
-        .zone_name()
-        .get_or_init(|| ZoneName::try_new(name, context))
-        .as_ref()?;
-    let offset = context
-        .timezone_provider()
-        .transition_nanoseconds_for_utc_epoch_nanoseconds(zone_name.id, tv as i128 * 1_000_000)
-        .ok()?
-        .0 as i32;
-    let fields =
-        ToLocalTime::from_local_epoch_milliseconds(tv + f64::from(offset) * 1_000.0).ok()?;
-    let dt = fields.to_formattable_datetime().ok()?;
-    let zdt = ZonedDateTime {
-        date: dt.date,
-        time: dt.time,
-        zone: zone_name
-            .zone
-            .with_offset(UtcOffset::try_from_seconds(offset).ok())
-            .at_date_time_iso(dt),
-    };
-    Some(zone_name.formatter.format(&zdt).to_string())
-}
-
 /// Formats a timestamp (epoch milliseconds) using the given [`DateTimeFormat`] internals.
 ///
 /// It corresponds the logic from [`PartitionDateTimePattern`][11.5.6] and [`ToLocalTime`][11.5.12].
@@ -1240,7 +1164,7 @@ fn format_timestamp_to_buffer(
                     |_e| js_error!(RangeError: "unable to determine transition nanoseconds"),
                 )?;
             offset_seconds.0 as i32
-        }
+        },
     };
 
     // PartitionDateTimePattern ( dtf, x ) step 6:
@@ -1253,7 +1177,7 @@ fn format_timestamp_to_buffer(
     let tz_info = match time_zone {
         FormatTimeZone::Identifier((tz, _, _)) => {
             tz.with_offset(UtcOffset::try_from_seconds(time_zone_offset_seconds).ok())
-        }
+        },
         FormatTimeZone::UtcOffset(_) => time_zone.to_time_zone_info(),
     };
     let tz_info_at_time = tz_info.at_date_time_iso(dt);
@@ -1292,10 +1216,10 @@ fn date_time_parts(buffer: &PartsBuffer) -> Vec<(&'static str, usize, usize)> {
             .spans
             .iter()
             .filter(|span| {
-                span.part.category == "decimal"
-                    && matches!(span.part.value, "decimal" | "fraction")
-                    && span.start >= start
-                    && span.end <= end
+                span.part.category == "decimal" &&
+                    matches!(span.part.value, "decimal" | "fraction") &&
+                    span.start >= start &&
+                    span.end <= end
             })
             .collect();
         fraction.sort_by_key(|span| span.start);

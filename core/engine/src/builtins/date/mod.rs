@@ -37,23 +37,13 @@ use crate::builtins::intl::date_time_format::{
     FormatDefaults, FormatType, create_date_time_format, format_timestamp_with_dtf,
 };
 
+mod loose;
 pub(crate) mod utils;
+#[cfg(feature = "intl")]
+pub(crate) mod zone_name;
 
 #[cfg(test)]
 mod tests;
-
-/// The name of the time zone at `tv`, which the texts of a `Date` end with: the long name in the
-/// default locale, of the time zone that the host says is the default one. `None` without `Intl`, or
-/// where the host names no zone.
-#[cfg(feature = "intl")]
-fn time_zone_name(tv: f64, context: &mut Context) -> Option<String> {
-    crate::builtins::intl::date_time_format::host_time_zone_name(tv, context)
-}
-
-#[cfg(not(feature = "intl"))]
-fn time_zone_name(_tv: f64, _context: &mut Context) -> Option<String> {
-    None
-}
 
 /// The internal representation of a `Date` object.
 #[derive(Debug, Copy, Clone, Trace, Finalize, JsData)]
@@ -259,12 +249,7 @@ impl BuiltInConstructor for Date {
             let now = context.clock().system_time_millis();
 
             // b. Return ToDateString(now).
-            let name = time_zone_name(now as f64, context);
-            return Ok(JsValue::from(to_date_string_t(
-                now as f64,
-                context.host_hooks().as_ref(),
-                name.as_deref(),
-            )));
+            return Ok(JsValue::from(to_date_string_t(now as f64, context)));
         }
 
         // 2. Let numberOfArgs be the number of elements in values.
@@ -1672,12 +1657,7 @@ impl Date {
             .0;
 
         // 4. Return ToDateString(tv).
-        let name = time_zone_name(tv, context);
-        Ok(JsValue::from(to_date_string_t(
-            tv,
-            context.host_hooks().as_ref(),
-            name.as_deref(),
-        )))
+        Ok(JsValue::from(to_date_string_t(tv, context)))
     }
 
     /// [`Date.prototype.toTimeString()`][spec].
@@ -1713,10 +1693,9 @@ impl Date {
         let t = local_time(tv, context.host_hooks().as_ref());
 
         // 6. Return the string-concatenation of TimeString(t) and TimeZoneString(tv).
-        let name = time_zone_name(tv, context);
         Ok(JsValue::from(js_string!(
             &time_string(t),
-            &time_zone_string(tv, context.host_hooks().as_ref(), name.as_deref())
+            &time_zone_string(tv, context)
         )))
     }
 
