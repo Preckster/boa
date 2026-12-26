@@ -1628,3 +1628,13 @@ mod js_value_macro {
         );
     }
 }
+
+/// For the embedder: the opcode of the machine does not use `JsValue::neg`.
+#[test]
+fn neg_of_the_smallest_integer() {
+    let context = &mut Context::default();
+    let mut neg = |value: i32| JsValue::new(value).neg(context).expect("a number");
+    assert_eq!(neg(i32::MIN).as_number(), Some(2_147_483_648.0));
+    assert_eq!(neg(i32::MAX).as_number(), Some(-2_147_483_647.0));
+    assert_eq!(neg(5).as_number(), Some(-5.0));
+}

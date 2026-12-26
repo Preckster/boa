@@ -3210,7 +3210,16 @@ fn compare_typed_array_elements(
             // 10. Return +0𝔽.
             Ok(x.cmp(&y))
         }
-        (JsVariant::Float64(x), JsVariant::Float64(y)) => {
+        (
+            JsVariant::Integer32(_) | JsVariant::Float64(_),
+            JsVariant::Integer32(_) | JsVariant::Float64(_),
+        ) => {
+            // A `Uint32Array` gives both kinds: a number above 2^31 - 1 is stored as a double.
+            let (x, y) = (
+                x.as_number().unwrap_or(f64::NAN),
+                y.as_number().unwrap_or(f64::NAN),
+            );
+
             // 3. If x and y are both NaN, return +0𝔽.
             if x.is_nan() && y.is_nan() {
                 return Ok(cmp::Ordering::Equal);

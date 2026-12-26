@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 /// Converts a 64-bit floating point number to an `i32` according to the [`ToInt32`][ToInt32] algorithm.
 ///
 /// [ToInt32]: https://tc39.es/ecma262/#sec-toint32
@@ -107,6 +109,49 @@ pub(crate) fn f64_to_uint32(number: f64) -> u32 {
 #[cfg(not(all(target_arch = "aarch64", target_feature = "jsconv")))]
 pub(crate) fn f64_to_uint32(number: f64) -> u32 {
     f64_to_int32(number) as u32
+}
+
+/// The steps of [`ToUint8Clamp`][spec] after `ToNumber`: the nearest integer from 0 to 255, and the even one of two
+/// that are as near.
+///
+/// [spec]: https://tc39.es/ecma262/#sec-touint8clamp
+pub(crate) fn clamp_to_u8(number: f64) -> u8 {
+    // The cast cuts off the fraction, keeps to the range, and makes 0 of NaN.
+    let below = number as u8;
+    let fraction = number - f64::from(below);
+    let up = match fraction.partial_cmp(&0.5) {
+        Some(Ordering::Greater) => true,
+        Some(Ordering::Equal) => below % 2 == 1,
+        _ => false,
+    };
+    if up { below.saturating_add(1) } else { below }
+}
+
+#[test]
+fn clamp_to_u8_conversion() {
+    for (number, expected) in [
+        (f64::NAN, 0),
+        (f64::NEG_INFINITY, 0),
+        (-1.0, 0),
+        (-0.4, 0),
+        (-0.0, 0),
+        (0.5, 0),
+        (0.500_000_1, 1),
+        (1.5, 2),
+        (2.5, 2),
+        (126.499_999, 126),
+        (253.5, 254),
+        (254.499_999, 254),
+        (254.5, 254),
+        (254.500_001, 255),
+        (255.0, 255),
+        (255.5, 255),
+        (256.0, 255),
+        (1e300, 255),
+        (f64::INFINITY, 255),
+    ] {
+        assert_eq!(clamp_to_u8(number), expected, "{number}");
+    }
 }
 
 #[test]
