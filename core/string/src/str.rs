@@ -240,12 +240,22 @@ impl<'a> JsStr<'a> {
         // 8. Return -1.
         let text = self.get(from_index..)?;
         let found = match (text.variant(), search_value.variant()) {
+            // `memmem` prepares the whole of `search` first, which is lost work for a long one that is not there.
+            // It is asked only when the comparisons have cost as much as going over both texts.
             (JsStrVariant::Latin1(text), JsStrVariant::Latin1(search)) => {
-                memchr::memmem::find(text, search)
+                find_units(text, search, text.len()).unwrap_or_else(|place| {
+                    memchr::memmem::find(&text[place..], search).map(|i| i + place)
+                })
             }
-            (JsStrVariant::Latin1(text), JsStrVariant::Utf16(search)) => find_units(text, search),
-            (JsStrVariant::Utf16(text), JsStrVariant::Latin1(search)) => find_units(text, search),
-            (JsStrVariant::Utf16(text), JsStrVariant::Utf16(search)) => find_units(text, search),
+            (JsStrVariant::Latin1(text), JsStrVariant::Utf16(search)) => {
+                find_units(text, search, usize::MAX).unwrap_or(None)
+            }
+            (JsStrVariant::Utf16(text), JsStrVariant::Latin1(search)) => {
+                find_units(text, search, usize::MAX).unwrap_or(None)
+            }
+            (JsStrVariant::Utf16(text), JsStrVariant::Utf16(search)) => {
+                find_units(text, search, usize::MAX).unwrap_or(None)
+            }
         };
         found.map(|i| i + from_index)
     }
@@ -468,17 +478,25 @@ impl Eq for JsStr<'_> {}
 ///
 /// A place is compared as a whole only if the first and the last unit of `search` stand there. Looking for these
 /// two goes over a block of places without a branch, which the compiler turns into vector instructions.
-fn find_units<T, S>(text: &[T], search: &[S]) -> Option<usize>
+///
+/// `Err` with the place that it has come to, if the comparisons went over more than `most` units until there.
+fn find_units<T, S>(text: &[T], search: &[S], most: usize) -> Result<Option<usize>, usize>
 where
     T: Copy + Into<u16>,
     S: Copy + Into<u16>,
 {
     const BLOCK: usize = 32;
 
-    let (first, last): (u16, u16) = ((*search.first()?).into(), (*search.last()?).into());
+    let (Some(&first), Some(&last)) = (search.first(), search.last()) else {
+        return Ok(Some(0));
+    };
+    let (first, last): (u16, u16) = (first.into(), last.into());
     // What stands at the first and at the last unit of each place, for all places.
-    let ends = text.get(search.len() - 1..)?;
+    let Some(ends) = text.get(search.len() - 1..) else {
+        return Ok(None);
+    };
     let starts = &text[..ends.len()];
+    let mut compared = 0_usize;
 
     let may_be = |start: T, end: T| (start.into() == first) & (end.into() == last);
     for (block, (starts, ends)) in starts.chunks(BLOCK).zip(ends.chunks(BLOCK)).enumerate() {
@@ -491,17 +509,24 @@ where
         }
         for (i, (&start, &end)) in starts.iter().zip(ends).enumerate() {
             let place = block * BLOCK + i;
-            if may_be(start, end)
-                && text[place..]
-                    .iter()
-                    .zip(search)
-                    .all(|(&a, &b)| a.into() == b.into())
-            {
-                return Some(place);
+            if !may_be(start, end) {
+                continue;
             }
+            if compared > most {
+                return Err(place);
+            }
+            let same = text[place..]
+                .iter()
+                .zip(search)
+                .take_while(|&(&a, &b)| a.into() == b.into())
+                .count();
+            if same == search.len() {
+                return Ok(Some(place));
+            }
+            compared = compared.saturating_add(same);
         }
     }
-    None
+    Ok(None)
 }
 
 impl PartialEq for JsStr<'_> {
