@@ -23,7 +23,7 @@ use crate::{
     value::JsValue,
 };
 use boa_gc::{Finalize, Trace};
-use boa_macros::{js_str, utf16};
+use boa_macros::js_str;
 use boa_parser::lexer::{regex::RegExpFlags, regex_stack};
 use regress::{Flags, Range, Regex};
 use std::{rc::Rc, str::FromStr};
