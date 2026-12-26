@@ -878,8 +878,9 @@ fn date_proto_to_string() {
         .format(to_string_format)
         .unwrap();
 
+    // The name of the zone is for `tests/date_forms.rs`.
     run_test_actions([TestAction::assert_eq(
-        "new Date(2020, 6, 8, 9, 16, 15, 779).toString()",
+        r"new Date(2020, 6, 8, 9, 16, 15, 779).toString().replace(/ \(.*\)$/, '')",
         js_string!(t),
     )]);
 }
@@ -894,7 +895,7 @@ fn date_proto_to_time_string() {
         .unwrap();
 
     run_test_actions([TestAction::assert_eq(
-        "new Date(2020, 6, 8, 9, 16, 15, 779).toTimeString()",
+        r"new Date(2020, 6, 8, 9, 16, 15, 779).toTimeString().replace(/ \(.*\)$/, '')",
         js_string!(t),
     )]);
 }
