@@ -117,6 +117,10 @@ pub struct Context {
 
     pub(crate) kept_alive: Vec<JsObject>,
 
+    /// The addresses of the objects whose `join` or `toLocaleString` of `Array.prototype` is running,
+    /// the innermost last. See `Array::unless_joining`.
+    pub(crate) joining: Vec<usize>,
+
     pub(crate) regexp_cache: RegExpCache,
 
     can_block: bool,
@@ -1486,6 +1490,7 @@ impl ContextBuilder {
             #[cfg(feature = "fuzz")]
             instructions_remaining: self.instructions_remaining,
             kept_alive: Vec::new(),
+            joining: Vec::new(),
             regexp_cache: RegExpCache::default(),
             host_hooks,
             clock,
