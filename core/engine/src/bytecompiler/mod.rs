@@ -2788,7 +2788,6 @@ impl<'ctx> ByteCompiler<'ctx> {
                         .bytecode
                         .emit_call_eval((call.args().len() as u32).into(), scope_index.into());
                 }
-                compiler.pop_source_position();
             }
             CallKind::Call if contains_spread => compiler.bytecode.emit_call_spread(),
             CallKind::Call => {
@@ -2805,6 +2804,11 @@ impl<'ctx> ByteCompiler<'ctx> {
             CallResultDest::Register(dst) => compiler.pop_into_register(dst),
             CallResultDest::Discard => compiler.bytecode.emit_pop(),
             CallResultDest::Stack => {} // leave result on stack
+        }
+        // Only here: a frame is at the instruction after the one that runs, so the range of the
+        // `eval` has to take in the one that takes its result.
+        if kind == CallKind::CallEval {
+            compiler.pop_source_position();
         }
     }
 
