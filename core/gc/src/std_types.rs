@@ -28,9 +28,9 @@
 //!   the sweep drops the last of them and with it the handles inside, which give their counts
 //!   back, so a later collection frees their allocations.
 //!
-//! The count cannot change while a collection runs: no code of the program runs between the
-//! phases, except `Finalize::finalize` of unreachable objects, which must not clone or drop a
-//! pointer that it does not own. A `Weak` that is upgraded on the stack counts as an owner.
+//! The count cannot change while a collection marks: no code of the program runs between the
+//! phases, except `Finalize::finalize` of unreachable objects, after which the handles in the
+//! dead values are counted again. A `Weak` that is upgraded on the stack counts as an owner.
 //!
 //! `RefCell<T>` reports what it holds unless it is borrowed mutably at that moment, as `GcRefCell`
 //! does. Handles inside a cell that is borrowed mutably are not found, so they count as held from

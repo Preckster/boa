@@ -121,6 +121,9 @@ pub(crate) trait ErasedEphemeronBox {
 
     fn trace_non_roots(&self);
 
+    /// Runs the finalizers of the held value.
+    fn run_finalizer(&self);
+
     /// Traces the held value, whether or not anything is marked.
     #[cfg(debug_assertions)]
     fn trace_value(&self, tracer: &mut Tracer);
@@ -183,6 +186,13 @@ impl<K: Trace + ?Sized, V: Trace> ErasedEphemeronBox for EphemeronBox<K, V> {
             if let Some(value) = self.value() {
                 value.trace(tracer);
             }
+        }
+    }
+
+    fn run_finalizer(&self) {
+        // SAFETY: nothing empties the box while the collector finalizes.
+        if let Some(value) = unsafe { self.value() } {
+            value.run_finalizer();
         }
     }
 

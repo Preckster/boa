@@ -105,17 +105,3 @@ pub(crate) fn no_ephemeron_has_a_dead_key(gc: &BoaGc) {
         assert!(!dead, "an ephemeron would keep a key that is freed");
     }
 }
-
-/// Marks again after the finalizers, and stops if that finds anything: then a finalizer has made
-/// a handle to a dead value, which is about to be freed.
-pub(crate) fn finalizers_made_no_handle(tracer: &mut Tracer, gc: &BoaGc) {
-    let marked = || headers(gc).filter(|header| header.is_marked()).count();
-
-    let before = marked();
-    Collector::mark_heap(tracer, &gc.strongs, &gc.weaks, &[], &gc.weak_maps);
-    assert_eq!(
-        before,
-        marked(),
-        "a finalizer made a handle to a dead value"
-    );
-}

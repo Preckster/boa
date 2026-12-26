@@ -149,6 +149,18 @@ pub fn full_collections() -> usize {
     BOA_GC.with(|current| current.borrow().runtime.full_collections)
 }
 
+/// Returns the number of collections on the calling thread, since it started, in which a
+/// [`Finalize::finalize`][crate::Finalize::finalize] brought something back: it kept a handle, a
+/// strong or a weak one, to something that was about to be freed, one that it made or moved out of
+/// the dead values.
+///
+/// The collector allows that. An embedder whose finalizers free memory that is not in the heap may
+/// not: its tests can check that this stays 0.
+#[must_use]
+pub fn brought_back() -> usize {
+    BOA_GC.with(|current| current.borrow().runtime.brought_back)
+}
+
 /// Returns the number of allocations in the calling thread's heap that have not been freed:
 /// those of [`Gc`][crate::Gc] and those of [`Ephemeron`][crate::Ephemeron] (one for each
 /// [`WeakGc::new`][crate::WeakGc::new]). These are the allocations that [`bytes_allocated`]

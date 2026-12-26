@@ -105,11 +105,13 @@ impl Tracer {
 pub trait Finalize {
     /// Cleanup logic for a type.
     ///
-    /// It must not make a handle ([`Gc`][crate::Gc], [`WeakGc`][crate::WeakGc] or
-    /// [`Ephemeron`][crate::Ephemeron]) to anything in the heap, by cloning one or by upgrading a
-    /// weak one, and must not drop one that this value does not own. The collector frees the value
-    /// after this call, whatever refers to it by then. A build with debug assertions stops at a
-    /// finalizer that brings a value back.
+    /// It may keep a dead value: if after it a handle to the value is somewhere else than in what
+    /// dies with it, the value and all that it holds stay, with their ephemerons. Their finalizers
+    /// have run, and run again when they die the next time.
+    ///
+    /// It must not allocate in the heap (no `Gc::new`, `WeakGc::new` or `Ephemeron::new`), and
+    /// must not drop a handle that this value does not own. A panic in it ends the process, as
+    /// one in `Drop` or [`Trace`] does while a collection runs.
     fn finalize(&self) {}
 }
 
