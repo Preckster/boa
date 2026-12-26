@@ -262,6 +262,7 @@ struct GraphLoadingState {
 pub(crate) enum ResolveExportError {
     NotFound,
     Ambiguous,
+    TooDeep,
 }
 
 impl Module {
@@ -405,7 +406,7 @@ impl Module {
             panic!("a synthetic module requests no module");
         };
         assert!(
-            src.requested_modules().contains(&request),
+            src.requests(&request),
             "the module does not request this module"
         );
         src.loaded_modules()
@@ -552,12 +553,13 @@ impl Module {
         resolve_set: &mut FxHashSet<(Self, JsString)>,
         interner: &Interner,
     ) -> Result<ResolvedBinding, ResolveExportError> {
-        match self.kind() {
+        boa_ast::stack::guard(|| match self.kind() {
             ModuleKind::SourceText(src) => {
                 src.resolve_export(self, export_name, resolve_set, interner)
             }
             ModuleKind::Synthetic(synth) => synth.resolve_export(self, export_name),
-        }
+        })
+        .unwrap_or(Err(ResolveExportError::TooDeep))
     }
 
     /// Abstract method [`Link() `][spec].
@@ -591,7 +593,7 @@ impl Module {
         index: usize,
         context: &mut Context,
     ) -> JsResult<usize> {
-        match self.kind() {
+        crate::recursion::guard(|| match self.kind() {
             ModuleKind::SourceText(src) => src.inner_link(self, stack, index, context),
             // If module is not a Cyclic Module Record, then
             ModuleKind::Synthetic(synth) => {
@@ -600,7 +602,7 @@ impl Module {
                 // b. Return index.
                 Ok(index)
             }
-        }
+        })
     }
 
     /// Abstract method [`Evaluate()`][spec].
@@ -632,7 +634,7 @@ impl Module {
         index: usize,
         context: &mut Context,
     ) -> JsResult<usize> {
-        match self.kind() {
+        crate::recursion::guard(|| match self.kind() {
             ModuleKind::SourceText(src) => src.inner_evaluate(self, stack, index, None, context),
             // 1. If module is not a Cyclic Module Record, then
             ModuleKind::Synthetic(synth) => {
@@ -650,7 +652,7 @@ impl Module {
                     PromiseState::Rejected(err) => Err(JsError::from_opaque(err)),
                 }
             }
-        }
+        })
     }
 
     /// Loads, links and evaluates this module, returning a promise that will resolve after the module
