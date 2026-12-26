@@ -11,8 +11,8 @@ use crate::{
     error::JsNativeError,
     job::NativeAsyncJob,
     module::{ImportAttribute, Module, ModuleKind, ModuleRequest, Referrer},
-    realm::Realm,
     object::FunctionObjectBuilder,
+    realm::Realm,
     vm::opcode::Operation,
 };
 
@@ -538,13 +538,7 @@ fn evaluate_dyn_import(module: &Module, cap: &PromiseCapability, context: &mut C
     .build();
 
     // 8. Perform PerformPromiseThen(loadPromise, linkAndEvaluate, onRejected).
-    Promise::perform_promise_then(
-        &load,
-        Some(link_evaluate),
-        Some(on_rejected),
-        None,
-        context,
-    );
+    Promise::perform_promise_then(&load, Some(link_evaluate), Some(on_rejected), None, context);
 }
 
 /// An `import()` that the host has taken with
@@ -565,7 +559,7 @@ impl DynamicImport {
     ///
     /// The engine's own error if the error could not be made into a value.
     pub fn finish(self, module: JsResult<Module>, context: &mut Context) -> JsResult<()> {
-        let old = context.enter_realm(self.realm);
+        let old = context.enter_realm(self.realm.clone());
         let result = match module {
             Ok(module) => {
                 evaluate_dyn_import(&module, &self.promise, context);
@@ -657,7 +651,7 @@ impl ImportCall {
                     context.vm.set_register(specifier_op.into(), promise.into());
                     return Ok(());
                 }
-                Some(import) => cap = import.promise,
+                Some(import) => cap = import.promise.clone(),
             }
         }
         let job = NativeAsyncJob::with_realm(
