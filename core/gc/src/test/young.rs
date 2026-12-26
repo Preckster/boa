@@ -369,9 +369,10 @@ fn what_survivors_hold_outside_the_heap_is_not_forgotten() {
 #[test]
 fn much_memory_outside_the_heap_brings_a_full_collection() {
     run_test(|| {
-        control::set_threshold(usize::MAX);
         // Each allocation after the first runs a collection. The first 16 report 272 MiB.
         for i in 1..=18 {
+            // The full collection sets a new threshold, which 17 MiB would pass.
+            control::set_threshold(usize::MAX);
             drop(Gc::new([0_u8; 1024]));
             report_in_small_blocks(17 * MIB);
             assert_eq!(control::collections(), i - 1);
