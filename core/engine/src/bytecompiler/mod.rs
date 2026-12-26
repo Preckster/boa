@@ -2778,6 +2778,13 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let scope_index = compiler.constants.len() as u32;
                 let lexical_scope = compiler.lexical_scope.clone();
                 compiler.constants.push(Constant::Scope(lexical_scope));
+                // A direct `eval` is at its name, as SpiderMonkey has it, not at the `(`: this
+                // is the place that a content security policy reports when it refuses the text.
+                // The range of the call ends first: a range inside it that ends where it ends
+                // would leave the range around the call unsplit. The guard ends this one, after
+                // the instruction that takes the result, where the frame is.
+                compiler.pop_source_position();
+                compiler.push_source_position(call.function().flatten().span().start());
                 if contains_spread {
                     compiler.bytecode.emit_call_eval_spread(scope_index.into());
                 } else {
