@@ -1,4 +1,5 @@
 //! The internal slots that an embedder reads to copy a value.
+#![allow(unused_crate_dependencies)]
 
 use boa_engine::builtins::{
     array_buffer::ArrayBuffer, dataview::DataView, regexp::RegExp, typed_array::TypedArray,
