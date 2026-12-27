@@ -1,7 +1,7 @@
 use boa_string::StaticJsStrings;
 
 use crate::{
-    Context, JsResult, JsValue, js_string,
+    Context, JsObject, JsResult, JsValue, js_string,
     object::internal_methods::{InternalMethodPropertyContext, get_at_once},
     property::PropertyKey,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
@@ -83,9 +83,9 @@ fn get_by_name<const LENGTH: bool>(
 /// A read by name that the inline cache answers and that calls no getter. `None` for all others.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn get_cached(object: &JsValue, index: IndexOperand, context: &Context) -> Option<JsValue> {
+fn get_cached(value: &JsValue, index: IndexOperand, context: &Context) -> Option<JsValue> {
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
-    object.with_object(|object| {
+    let from = |object: &JsObject| {
         let object = object.borrow();
         let (prototype, slot) = ic.get(object.shape())?;
         if slot.attributes.is_accessor_descriptor() {
@@ -96,7 +96,17 @@ fn get_cached(object: &JsValue, index: IndexOperand, context: &Context) -> Optio
             Some(prototype) => prototype.borrow().properties().storage[place].clone(),
             None => object.properties().storage[place].clone(),
         })
-    })?
+    };
+    if let Some(found) = value.with_object(from) {
+        return found;
+    }
+    // A method of a text: the lookup starts at `String.prototype`, as in `get_by_name`, and the entry is found
+    // by its shape like that of an object. The `length` of a text is read by `GetLengthProperty`, and a
+    // pattern that takes it apart by name gets here the same answer from the cache as from `get_by_name`.
+    if value.is_string() {
+        return from(context.intrinsics().constructors().string().prototype_ref());
+    }
+    None
 }
 
 /// Most reads find a value without running a script: from the object and the key as they are in the registers.
