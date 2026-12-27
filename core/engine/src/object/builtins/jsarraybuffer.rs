@@ -1,7 +1,7 @@
 //! A Rust API wrapper for Boa's `ArrayBuffer` Builtin ECMAScript Object
 use crate::{
     Context, JsResult, JsValue,
-    builtins::array_buffer::{ArrayBuffer, foreign::ForeignBlock},
+    builtins::array_buffer::{ArrayBuffer, HostResize, foreign::ForeignBlock},
     context::intrinsics::StandardConstructors,
     error::JsNativeError,
     object::{JsObject, internal_methods::get_prototype_from_constructor},
@@ -157,7 +157,7 @@ impl JsArrayBuffer {
     ///
     /// A `detach_key` other than `undefined` keeps script from detaching the buffer.
     ///
-    /// The buffer cannot be resized, and a copy of it (`slice`, `transfer`) owns its bytes.
+    /// The buffer cannot be resized ([`Self::from_foreign_resizable`] makes one that can), and a copy of it (`slice`, `transfer`) owns its bytes.
     ///
     /// With a `len` of 0, `start` is not used and may be any pointer that is not null, such as that
     /// of an empty `Vec`.
@@ -216,6 +216,90 @@ impl JsArrayBuffer {
         Ok(Self { inner: obj })
     }
 
+    /// Create a resizable array buffer over memory that the host owns: as [`Self::from_foreign`],
+    /// with `len` bytes now and at most `max_len`.
+    ///
+    /// `ArrayBuffer.prototype.resize` calls `resize` and changes nothing itself. The host changes
+    /// the length with [`Self::set_foreign_len`], then and whenever its memory grows by other
+    /// means.
+    ///
+    /// The bytes do not move, so `start` is used also when `len` is 0.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `TypeError` if `start` is not aligned to 8 bytes, and a `RangeError` if `len` is
+    /// above `max_len`.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Self::from_foreign`], where `len` is the buffer's current length: `len`, or what
+    /// was last given to [`Self::set_foreign_len`]. `start` must be aligned as said above, or the
+    /// function fails.
+    #[allow(clippy::too_many_arguments)]
+    pub unsafe fn from_foreign_resizable(
+        start: NonNull<u8>,
+        len: usize,
+        max_len: u64,
+        release: impl FnOnce() + 'static,
+        resize: HostResize,
+        detach_key: JsValue,
+        context: &mut Context,
+    ) -> JsResult<Self> {
+        // SAFETY: the caller's promise. Made first, so that every way out of here releases.
+        let block = unsafe { ForeignBlock::new(start, len, Box::new(release)) };
+
+        if !start.as_ptr().addr().is_multiple_of(8) {
+            return Err(JsNativeError::typ()
+                .with_message("the memory of an array buffer must be aligned to 8 bytes")
+                .into());
+        }
+        if len as u64 > max_len {
+            return Err(JsNativeError::range()
+                .with_message("the length exceeds buffer's maximum byte length")
+                .into());
+        }
+
+        let prototype = context
+            .intrinsics()
+            .constructors()
+            .array_buffer()
+            .prototype();
+        let obj = JsObject::new(
+            context.root_shape(),
+            prototype,
+            ArrayBuffer::from_resizable_foreign_block(block, max_len, resize, detach_key),
+        );
+
+        Ok(Self { inner: obj })
+    }
+
+    /// Gives a buffer of [`Self::from_foreign_resizable`] its new length. Views that follow the
+    /// buffer's length see it; a view that no longer fits is out of bounds.
+    ///
+    /// # Errors
+    ///
+    /// Throws a `TypeError` for another key than the buffer's, or if the buffer is detached or is
+    /// no resizable buffer over memory of the host, and a `RangeError` for a length above the
+    /// buffer's maximum.
+    ///
+    /// # Panics
+    ///
+    /// Panics if a borrow of the buffer is held ([`Self::data`], [`Self::data_mut`]).
+    ///
+    /// # Safety
+    ///
+    /// The `start` that the buffer was made with must be valid for reads and writes of `len` bytes
+    /// until `release` is called.
+    pub unsafe fn set_foreign_len(&self, len: usize, detach_key: &JsValue) -> JsResult<()> {
+        // SAFETY: the caller's promise.
+        unsafe {
+            self.inner
+                .borrow_mut()
+                .data_mut()
+                .set_foreign_len(len, detach_key)
+        }
+    }
+
     /// Detaches the buffer and drops its bytes, without reading them. A detached buffer stays so.
     ///
     /// # Errors
@@ -238,7 +322,8 @@ impl JsArrayBuffer {
 
     /// Set a maximum length for the underlying array buffer.
     ///
-    /// A buffer over memory of the host ([`Self::from_foreign`]) cannot be resized and stays as it is.
+    /// A buffer over memory of the host ([`Self::from_foreign`],
+    /// [`Self::from_foreign_resizable`]) is resized by the host alone and stays as it is.
     #[inline]
     #[must_use]
     pub fn with_max_byte_length(self, max_byte_len: u64) -> Self {

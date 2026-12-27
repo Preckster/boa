@@ -406,6 +406,7 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
     __set__: ordinary_set,
     __delete__: ordinary_delete,
     __own_property_keys__: ordinary_own_property_keys,
+    __prototype_if_ordinary__: |_| None,
     __call__: non_existent_call,
     __construct__: non_existent_construct,
 };
@@ -460,6 +461,9 @@ pub struct InternalObjectMethods {
         fn(&JsObject, &PropertyKey, &mut InternalMethodPropertyContext<'_>) -> JsResult<bool>,
     pub(crate) __own_property_keys__:
         fn(&JsObject, context: &mut Context) -> JsResult<Vec<PropertyKey>>,
+    /// The prototype of an object whose `__get_prototype_of__` is not [`ordinary_get_prototype_of`] but does the
+    /// same (`HostExotic::prototype_if_ordinary`). `None`: it does something else, or it is that function.
+    pub(crate) __prototype_if_ordinary__: fn(&JsObject) -> Option<JsPrototype>,
     pub(crate) __call__: fn(
         &JsObject,
         argument_count: usize,
@@ -568,6 +572,21 @@ pub(crate) fn ordinary_set_prototype_of(
         return Ok(false);
     }
 
+    // 6. to 8.
+    if would_make_a_circle(obj, &val) {
+        return Ok(false);
+    }
+
+    // 9. Set O.[[Prototype]] to V.
+    obj.set_prototype(val);
+
+    // 10. Return true.
+    Ok(true)
+}
+
+/// Steps 6 to 8 of `OrdinarySetPrototypeOf`: whether `obj` is on the chain of prototypes that begins with `val`, as far
+/// as the chain can be followed without running a method that is not the ordinary one.
+pub(crate) fn would_make_a_circle(obj: &JsObject, val: &JsPrototype) -> bool {
     // 6. Let p be V.
     let mut p = val.clone();
 
@@ -577,25 +596,25 @@ pub(crate) fn ordinary_set_prototype_of(
     while let Some(proto) = p {
         // b. Else if SameValue(p, O) is true, return false.
         if &proto == obj {
-            return Ok(false);
+            return true;
         }
         // c. Else,
-        // i. If p.[[GetPrototypeOf]] is not the ordinary object internal method defined
-        // in 10.1.1, set done to true.
-        else if proto.vtable().__get_prototype_of__ as usize
-            != ordinary_get_prototype_of as *const () as usize
+        let methods = proto.vtable();
+        p = if methods.__get_prototype_of__ as usize
+            == ordinary_get_prototype_of as *const () as usize
         {
-            break;
-        }
-        // ii. Else, set p to p.[[Prototype]].
-        p = proto.prototype();
+            // ii. Else, set p to p.[[Prototype]].
+            proto.prototype()
+        } else {
+            // i. If p.[[GetPrototypeOf]] is not the ordinary object internal method defined
+            // in 10.1.1, set done to true.
+            match (methods.__prototype_if_ordinary__)(&proto) {
+                Some(prototype) => prototype,
+                None => return false,
+            }
+        };
     }
-
-    // 9. Set O.[[Prototype]] to V.
-    obj.set_prototype(val);
-
-    // 10. Return true.
-    Ok(true)
+    false
 }
 
 /// Abstract operation `OrdinaryIsExtensible`.

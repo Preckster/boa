@@ -7,6 +7,18 @@ use std::{
 };
 
 use super::AlignedVec;
+use crate::{Context, JsResult, JsValue};
+
+/// How the host resizes a resizable buffer over its memory, the `HostResizeArrayBuffer` of the
+/// standard: it is called by `ArrayBuffer.prototype.resize` with the buffer's detach key, the new
+/// length in bytes (at most the buffer's maximum) and the context. No borrow of the buffer is held,
+/// so the host can grow its memory and then give the new length with
+/// [`JsArrayBuffer::set_foreign_len`](crate::object::builtins::JsArrayBuffer::set_foreign_len).
+/// An error is thrown to the script.
+///
+/// It is a function pointer and holds nothing: what it has to know, it finds through the key, which
+/// the collector follows.
+pub type HostResize = fn(&JsValue, u64, &mut Context) -> JsResult<()>;
 
 /// The `[[ArrayBufferData]]` of an `ArrayBuffer` that is not detached.
 #[derive(Debug)]
@@ -96,6 +108,8 @@ pub(crate) struct ForeignBlock {
     start: NonNull<u8>,
     len: usize,
     release: Option<Box<dyn FnOnce()>>,
+    /// `Some` for a resizable buffer.
+    resize: Option<HostResize>,
 }
 
 impl ForeignBlock {
@@ -106,7 +120,24 @@ impl ForeignBlock {
             start,
             len,
             release: Some(release),
+            resize: None,
         }
+    }
+
+    /// Lets script resize the buffer, through the host.
+    pub(crate) fn set_host_resize(&mut self, resize: HostResize) {
+        self.resize = Some(resize);
+    }
+
+    pub(crate) fn host_resize(&self) -> Option<HostResize> {
+        self.resize
+    }
+
+    /// # Safety
+    /// As for
+    /// [`JsArrayBuffer::set_foreign_len`](crate::object::builtins::JsArrayBuffer::set_foreign_len).
+    pub(crate) unsafe fn set_len(&mut self, len: usize) {
+        self.len = len;
     }
 }
 

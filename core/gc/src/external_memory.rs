@@ -42,7 +42,10 @@
 //! Where nobody can easily say when memory is freed, [`allocated`] reports the allocation alone.
 //! Those bytes are no part of [`control::bytes_allocated`][crate::control::bytes_allocated].
 //! With the growth rule on, the allocator adds what was reported since the last collection to the
-//! count when it compares it with the threshold, and every collection starts again from zero.
+//! count when it compares it with the threshold, and every full collection starts again from zero.
+//! A young collection keeps the part that its survivors are taken to hold, by their share of the
+//! new bytes in the heap, and blocks of `16 KiB` and more whole. After `256 MiB` of reports the next
+//! collection is a full one.
 //! Boa reports this way the data of array buffers, the elements and named properties of
 //! objects, the entries of maps and sets, the bindings of environments and big integers; the
 //! text of strings counts in the same way (with the feature `boa_string`).
@@ -107,6 +110,11 @@ pub fn bytes() -> usize {
 
 // What `allocated` was told on this thread, ever. It wraps.
 thread_local!(static ALLOCATED: Cell<usize> = const { Cell::new(0) });
+// The part of it that came in blocks of at least `LARGE`.
+thread_local!(static ALLOCATED_LARGE: Cell<usize> = const { Cell::new(0) });
+
+/// A block of so many bytes is large (see `large_total`). The strings use the same number.
+const LARGE: usize = 16 << 10;
 
 /// Tells the collector of the calling thread that `bytes` were allocated outside its heap, for a
 /// value in it. Unlike [`add`], the bytes are not held: nothing has to be called when the memory
@@ -117,6 +125,18 @@ thread_local!(static ALLOCATED: Cell<usize> = const { Cell::new(0) });
 #[inline]
 pub fn allocated(bytes: usize) {
     ALLOCATED.with(|total| total.set(total.get().wrapping_add(bytes)));
+    if bytes >= LARGE {
+        ALLOCATED_LARGE.with(|total| total.set(total.get().wrapping_add(bytes)));
+    }
+}
+
+/// The part of [`outside_total`] that was allocated in large blocks. A young collection takes them
+/// to be alive.
+pub(crate) fn large_total() -> usize {
+    let total = ALLOCATED_LARGE.with(Cell::get);
+    #[cfg(feature = "boa_string")]
+    let total = total.wrapping_add(boa_string::large_text_allocated());
+    total
 }
 
 /// All that was ever allocated outside the heap on this thread, as far as the collector is told.
