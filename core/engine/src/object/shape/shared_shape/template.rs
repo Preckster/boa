@@ -2,7 +2,6 @@ use boa_gc::{Finalize, Trace};
 use thin_vec::ThinVec;
 
 use crate::{
-    JsValue,
     object::{
         IndexedProperties, JsObject, NativeObject, Object, ObjectData, ObjectStorage, PropertyMap,
         shape::slot::SlotAttributes,
