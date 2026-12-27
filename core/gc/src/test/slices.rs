@@ -386,6 +386,44 @@ fn cycles_run_by_themselves() {
     });
 }
 
+/// A heap that has grown is taken to need so much longer.
+#[test]
+fn slices_come_before_the_first_long_stop() {
+    run_test(|| {
+        let mut kept: Vec<_> = (0..100).map(|_| Gc::new([0_u8; 64])).collect();
+        force_collect();
+        slices::set_settings(Settings {
+            least: 0,
+            ..slices::settings()
+        });
+        let wanted_after = |took| {
+            with(|gc| {
+                gc.runtime.full_took = Duration::from_millis(took);
+                slices::wanted(gc)
+            })
+        };
+        assert!(!wanted_after(60));
+        kept.extend((0..100).map(|_| Gc::new([0_u8; 64])));
+        assert!(wanted_after(60));
+        assert!(!wanted_after(40));
+
+        // The last full collection had too few nodes to say something about more of them.
+        slices::set_settings(Settings {
+            least: 101,
+            ..slices::settings()
+        });
+        with(|gc| gc.old.strongs = 101);
+        let wanted = wanted_after(60);
+        with(|gc| gc.old.strongs = 100);
+        assert!(!wanted);
+
+        // A cycle writes down its nodes too.
+        start();
+        finish();
+        assert_eq!(with(|gc| gc.runtime.full_nodes), 200);
+    });
+}
+
 /// Only a full collection that took long is followed by one in slices.
 #[test]
 fn slices_follow_a_long_full_collection_only() {

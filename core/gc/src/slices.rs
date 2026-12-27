@@ -256,7 +256,18 @@ pub(crate) fn wanted(gc: &BoaGc) -> bool {
     let settings = settings();
     settings.every != usize::MAX
         && gc.old.strongs + gc.old.weaks >= settings.least
-        && gc.runtime.full_took >= settings.long
+        && forecast(gc, settings.least) >= settings.long
+}
+
+/// How long a full collection in one stop would take now: the time of the last one, times the growth
+/// of the heap since. A small heap says nothing about a large one.
+fn forecast(gc: &BoaGc, least: usize) -> Duration {
+    let nodes = |count: usize| u32::try_from(count).unwrap_or(u32::MAX);
+    let then = nodes(gc.runtime.full_nodes);
+    if then == 0 || gc.runtime.full_nodes < least {
+        return gc.runtime.full_took;
+    }
+    gc.runtime.full_took * nodes(gc.strongs.len() + gc.weaks.len()) / then
 }
 
 /// Does the next part of the running cycle, if it is time for it. `new_bytes` are those since the
@@ -494,6 +505,7 @@ pub(crate) fn last_step(gc: &mut BoaGc) {
 
     gc.runtime.full_collections += 1;
     gc.runtime.sliced_collections += 1;
+    gc.runtime.full_nodes = gc.strongs.len() + gc.weaks.len();
     Collector::collect_new(gc);
     Collector::after_full(gc);
     // All its parts: in one stop it would take about as long.
