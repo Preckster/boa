@@ -170,8 +170,13 @@ impl Drop for DropGuard {
 }
 
 /// Returns `true` if it is safe for a type to run [`Finalize::finalize`].
+///
+/// Every use of a [`Gc`] asks this in a build with debug assertions. Inlined, it is compiled in the
+/// crate that uses the `Gc`, which such a build often leaves without optimisation; as a call it is
+/// always this crate's own code.
 #[must_use]
-#[inline]
+#[cfg_attr(debug_assertions, inline(never))]
+#[cfg_attr(not(debug_assertions), inline)]
 pub fn finalizer_safe() -> bool {
     GC_DROPPING.with(|dropping| !dropping.get())
 }
