@@ -184,3 +184,31 @@ fn a_var_of_eval_may_have_the_name_of_a_catch_parameter() {
         ),
     ]);
 }
+
+/// A function without an `eval` keeps its variables to itself, also when one beside it or around
+/// it has an `eval`. A name that it takes from outside is still the one that the `eval` declared.
+#[test]
+fn a_function_beside_an_eval_sees_what_the_eval_declares() {
+    assert_each_gives(&[
+        (
+            r"var r = (function () { function declare(s) { eval(s) } function sum(n) { var t = 0; for (var i = 0; i < n; ++i) t += i; return t } declare('var n = 1'); return sum(4) })(); r",
+            "6",
+        ),
+        (
+            r"var r = (function () { var before = typeof x; function read() { return x } eval('var x = 1'); return before + read() })(); r",
+            "undefined1",
+        ),
+        (
+            r"var y = 'global'; var r = (function () { function make() { var own = 'own '; return function () { return own + y } } var early = make(); var a = early(); eval('var y = `eval`'); return [a, early(), make()()].join() })(); r",
+            "own global,own eval,own eval",
+        ),
+        (
+            r"var r = eval('(function () { function f(a) { var b = a + 1; { let c = b + 1; return c } } return f(1) })()'); r",
+            "3",
+        ),
+        (
+            r"var r = (function () { var k = 'k'; function g(p) { var v = p; return eval('v + k') } return g('v') })(); r",
+            "vk",
+        ),
+    ]);
+}

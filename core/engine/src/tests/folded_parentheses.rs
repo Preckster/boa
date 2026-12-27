@@ -87,3 +87,36 @@ fn what_is_left_is_a_value_and_no_reference() {
         "(null ?? 3) === 3 && (0 ?? nowhere) === 0",
     ]);
 }
+
+#[test]
+fn delete_of_what_a_constant_leaves_keeps_the_variable() {
+    // `delete` of a value is `true` and takes nothing away.
+    all_true(&[
+        "globalThis.g = 1; delete (true && g) && g === 1",
+        "globalThis.g = 1; delete (false || g) && g === 1",
+        "globalThis.g = 1; delete (null ?? g) && g === 1",
+        "globalThis.g = 1; delete (1 ? g : 0) && g === 1",
+        "globalThis.g = 1; delete (0, g) && g === 1",
+        "globalThis.g = 1; delete ((true && g)) && g === 1",
+        "globalThis.g = 1; delete (true && (g)) && g === 1",
+        "globalThis.g = 1; delete (1, true && g) && g === 1",
+        "Object.defineProperty(globalThis, 'n', { value: 42 }); delete n === false && delete (true && n) === true",
+        "(function () { 'use strict'; var x = 1; return delete (true && x) && x === 1; })()",
+        // Parentheses alone keep the name.
+        "globalThis.g = 1; delete ((g)) && typeof g === 'undefined'",
+    ]);
+}
+
+#[test]
+fn typeof_and_a_call_of_what_a_constant_leaves() {
+    all_true(&[
+        "(function () { try { typeof (false || nowhere); } catch (e) { return e instanceof ReferenceError; } })()",
+        "(function () { try { typeof (null ?? nowhere); } catch (e) { return e instanceof ReferenceError; } })()",
+        "(function () { try { typeof (1 ? nowhere : 0); } catch (e) { return e instanceof ReferenceError; } })()",
+        "(function () { try { typeof (0, nowhere); } catch (e) { return e instanceof ReferenceError; } })()",
+        "typeof (nowhere) === 'undefined' && typeof ((nowhere)) === 'undefined'",
+        "var o = { f() { 'use strict'; return this; } }; (1 ? o.f : 0)() === undefined",
+        "var o = { f() { 'use strict'; return this; } }; (0, o.f)() === undefined",
+        "var o = { f() { 'use strict'; return this; } }; ((o.f))() === o",
+    ]);
+}
