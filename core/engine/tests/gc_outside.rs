@@ -101,6 +101,57 @@ fn long_strings_that_were_built_are_reported() {
     );
 }
 
+/// How many full collections run while `script` does. The first one is 100 `MiB` away.
+fn full_collections_during(script: &str) -> usize {
+    let mut context = Context::default();
+    boa_gc::force_collect();
+    boa_gc::control::set_threshold(100 << 20);
+    let before = boa_gc::control::full_collections();
+    context.eval(Source::from_bytes(script)).unwrap();
+    boa_gc::control::full_collections() - before
+}
+
+/// A long text is freed when its last handle goes, and counts no longer then. A page that makes one
+/// after the other would bring a full collection every few texts, for nothing.
+#[test]
+fn long_strings_that_are_freed_do_not_bring_a_full_collection() {
+    // 540 `MiB` in all. Each text is alive when a young collection may run, and freed soon after.
+    let collections = full_collections_during(
+        "const x = 'x'.repeat(9 << 20); \
+         function f() { const s = x.toUpperCase(); for (let j = 0; j < 50; j++) ({ s }); } \
+         for (let i = 0; i < 60; i++) { f(); ({}); }",
+    );
+    assert_eq!(collections, 0);
+}
+
+/// The same texts, each freed by the young collection that finds its object dead.
+#[test]
+fn long_strings_that_a_young_collection_frees_do_not_bring_a_full_one() {
+    let before = boa_gc::control::collections();
+    let collections = full_collections_during(
+        "const x = 'x'.repeat(9 << 20); \
+         function f() { const o = {}; o.o = o; o.s = x.toUpperCase(); } \
+         for (let i = 0; i < 60; i++) { f(); for (let j = 0; j < 50; j++) ({}); }",
+    );
+    assert_eq!(collections, 0);
+    let young = boa_gc::control::collections() - before;
+    assert!(young >= 20, "{young} collections");
+}
+
+/// The same texts, each kept by an object that is old when it is dropped: only a full collection
+/// frees them.
+#[test]
+fn long_strings_that_old_garbage_keeps_bring_a_full_collection() {
+    let collections = full_collections_during(
+        "const x = 'x'.repeat(9 << 20); let o; \
+         for (let i = 0; i < 60; i++) { \
+             o = { s: x.toUpperCase() }; o.o = o; for (let j = 0; j < 50; j++) ({ o }); \
+         }",
+    );
+    // 540 `MiB` in all, at most about 100 `MiB` of them between two full collections.
+    assert!(collections >= 4, "{collections} full collections");
+}
+
 #[test]
 fn elements_that_were_pushed_are_reported() {
     // 200 arrays of 2^17 numbers of 4 bytes, and the smaller vectors they outgrew.

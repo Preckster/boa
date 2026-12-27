@@ -158,6 +158,8 @@ fn seq_drop<T: InternalStringType>(vtable: NonNull<JsStringVTable>) {
             .pad_to_align()
     };
 
+    crate::count_freed_text(layout.size());
+
     // SAFETY: If refcount is 0, this is the last reference, so deallocating is safe.
     unsafe {
         dealloc(vtable.as_ptr().cast(), layout);

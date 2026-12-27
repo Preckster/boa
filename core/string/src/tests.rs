@@ -786,6 +786,48 @@ fn texts_of_every_length_are_counted() {
     assert!(bytes > 0 && bytes < 200, "{bytes} for a slice");
 }
 
+// Topic `gc-young` of the Preckster fork of Boa: a large text is taken out when it is freed.
+#[test]
+fn large_texts_are_counted_until_they_are_freed() {
+    let counts = || (crate::text_allocated(), crate::large_text_held());
+    let built = |len: usize| {
+        let mut builder = Latin1JsStringBuilder::new();
+        // More room than the text needs: the allocation shrinks when the string is made.
+        builder.extend_from_slice(&vec![b'a'; len / 2]);
+        builder.extend_from_slice(&vec![b'a'; len - len / 2]);
+        builder.build().expect("Latin1 text")
+    };
+    let joined = |len: usize| {
+        let half = vec![0x100_u16; len / 4];
+        JsString::concat(JsStr::utf16(&half), JsStr::utf16(&half))
+    };
+
+    let before = counts();
+    for len in [20_001, 100_000, 1 << 20] {
+        for string in [built(len), joined(len)] {
+            let made = counts();
+            assert!(made.1 - before.1 > len - 4 && made.1 - before.1 < len + 100);
+            assert_eq!(made.0 - before.0, made.1 - before.1);
+
+            // Another handle, and a slice that shares the text, keep it.
+            let slice = string.slice(1, len / 4);
+            drop(string.clone());
+            drop(string);
+            assert_eq!(counts().1, made.1);
+            drop(slice);
+            assert_eq!(counts().1, before.1);
+        }
+        // Only the boxes of the slices are left.
+        assert!(counts().0 - before.0 < 1000);
+    }
+
+    // A small one stays in the first count and never gets into the second.
+    let before = counts();
+    drop(built(4096));
+    assert!(counts().0 - before.0 > 4096);
+    assert_eq!(counts().1, before.1);
+}
+
 #[test]
 fn text_of_an_allocated_string() {
     // The characters lie behind the header of the allocation. Miri checks that
