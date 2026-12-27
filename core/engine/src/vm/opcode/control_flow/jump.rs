@@ -287,6 +287,45 @@ impl Operation for JumpIfNotEqual {
     const COST: u8 = 1;
 }
 
+/// The bytes of a `Jump` instruction: the opcode and the address.
+pub(crate) const JUMP_SIZE: u32 = 5;
+
+/// `SwitchTable` implements the Opcode Operation for `Opcode::SwitchTable`
+///
+/// Operation:
+///  - Jump into the `Jump` instructions that follow, as `===` would choose the case.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SwitchTable;
+
+impl SwitchTable {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (value, low, count): (RegisterOperand, i32, u32),
+        context: &mut Context,
+    ) {
+        let value = context.vm.get_register(value.into());
+        // A Number with a fraction, NaN and the infinities equal no integer; -0 equals 0.
+        #[allow(clippy::float_cmp, clippy::cast_possible_truncation)]
+        let number = value.as_i32().map(i64::from).or_else(|| {
+            value
+                .as_number()
+                .filter(|number| number.trunc() == *number)
+                .map(|number| number as i64)
+        });
+        let entry = number
+            .and_then(|number| u32::try_from(number.saturating_sub(i64::from(low))).ok())
+            .map_or(count, |entry| entry.min(count));
+
+        context.vm.frame_mut().pc += entry * JUMP_SIZE;
+    }
+}
+
+impl Operation for SwitchTable {
+    const NAME: &'static str = "SwitchTable";
+    const INSTRUCTION: &'static str = "INST - SwitchTable";
+    const COST: u8 = 2;
+}
+
 /// `JumpTable` implements the Opcode Operation for `Opcode::JumpTable`
 ///
 /// Operation:
