@@ -321,7 +321,9 @@ impl<T: Trace + ?Sized> Gc<T> {
 }
 
 /// A handle is given back when it is dropped, and only then: nothing is left to do here.
-impl<T: Trace + ?Sized> Finalize for Gc<T> {}
+impl<T: Trace + ?Sized> Finalize for Gc<T> {
+    crate::empty_finalize!();
+}
 
 // SAFETY: `Gc` maintains it's own rootedness and implements all methods of
 // Trace. It is not possible to root an already rooted `Gc` and vice versa.
@@ -335,7 +337,7 @@ unsafe impl<T: Trace + ?Sized> Trace for Gc<T> {
     }
 
     fn run_finalizer(&self) {
-        Finalize::finalize(self);
+        crate::finalize_one(self);
     }
 }
 

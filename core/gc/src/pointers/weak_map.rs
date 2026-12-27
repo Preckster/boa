@@ -76,6 +76,7 @@ where
     K: Trace + ?Sized + 'static,
     V: Trace + 'static,
 {
+    crate::empty_finalize!();
 }
 
 // SAFETY: The implementation correctly marks all ephemerons inside the map.

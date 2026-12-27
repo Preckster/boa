@@ -112,7 +112,7 @@ use crate::{
     JsBigInt, JsObject, JsSymbol, JsVariant, bigint::RawBigInt, object::ErasedVTableObject,
     property::PropertyKey, symbol::RawJsSymbol, value::Type,
 };
-use boa_gc::{Finalize, GcBox, Trace, custom_trace};
+use boa_gc::{Finalize, GcBox, Trace, Tracer};
 use boa_string::JsString;
 use core::fmt;
 use static_assertions::const_assert;
@@ -356,20 +356,31 @@ impl fmt::Debug for NanBoxedValue {
 }
 
 impl Finalize for NanBoxedValue {
-    fn finalize(&self) {
-        if let Some(o) = self.as_object() {
-            o.finalize();
-        }
-    }
+    boa_gc::empty_finalize!();
 }
 
-#[allow(unsafe_op_in_unsafe_fn)]
+// SAFETY: An object is the only kind of value that holds a handle to the heap. It is reported where
+// it is: a clone would write to the header of the object.
 unsafe impl Trace for NanBoxedValue {
-    custom_trace! {this, mark, {
-        if let Some(o) = this.as_object() {
-            mark(&o);
+    #[inline]
+    unsafe fn trace(&self, tracer: &mut Tracer) {
+        if self.is_object() {
+            // SAFETY: It is an object, and the caller keeps the contract of `trace`.
+            unsafe { self.as_object_unchecked().trace(tracer) };
         }
-    }}
+    }
+
+    #[inline]
+    unsafe fn trace_non_roots(&self) {
+        if self.is_object() {
+            // SAFETY: It is an object, and the caller keeps the contract of `trace_non_roots`.
+            unsafe { self.as_object_unchecked().trace_non_roots() };
+        }
+    }
+
+    /// A handle has nothing to finalize.
+    #[inline]
+    fn run_finalizer(&self) {}
 }
 
 impl Clone for NanBoxedValue {
