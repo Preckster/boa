@@ -182,10 +182,13 @@ fn exceptions_and_their_stack() {
 fn a_call_where_the_stack_is_full_still_throws() {
     let mut context = Context::default();
     context.runtime_limits_mut().set_recursion_limit(8);
+    // The first call compiles `f`: before it, nothing is known about the body.
     let script = "function f(a, b) { return a + b }
+         f(1, 2);
          function down(n) { try { return down(n + 1) } catch (e) { try { f(1, 2); return false } catch (inner) { return inner instanceof RangeError } } }
          down(0)";
-    assert_eq!(taken_in(&mut context, script), 0);
+    // Only the first call, not the one where the stack is full.
+    assert_eq!(taken_in(&mut context, script), 1);
 }
 
 #[test]
