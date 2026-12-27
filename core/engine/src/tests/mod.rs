@@ -7,6 +7,7 @@ mod async_generator;
 mod borrowed_keys;
 mod borrows;
 mod class;
+mod constant_texts;
 mod control_flow;
 mod direct_iteration;
 mod downcast;

@@ -17,7 +17,9 @@ pub(super) use binary::may_assign;
 
 use std::ops::Deref;
 
-use super::{Access, CallResultDest, Callable, NodeKind, Register, ToJsString};
+use super::{
+    Access, CallResultDest, Callable, NodeKind, Register, ToJsString, constant_text::template_text,
+};
 use crate::{
     bytecompiler::{ByteCompiler, Literal},
     vm::{CallFrame, GeneratorResumeKind},
@@ -61,6 +63,13 @@ impl ByteCompiler<'_> {
     }
 
     fn compile_template_literal(&mut self, template_literal: &TemplateLiteral, dst: &Register) {
+        // Without a value in it, it is the text that it holds.
+        if let Some(text) = template_text(template_literal) {
+            let text = text.to_js_string(self.interner());
+            self.emit_store_literal(Literal::String(text), dst);
+            return;
+        }
+
         let mut registers = Vec::with_capacity(template_literal.elements().len());
         for element in template_literal.elements() {
             let value = self.register_allocator.alloc();
