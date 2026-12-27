@@ -44,17 +44,35 @@ fn atomics_out_of_bounds_is_a_type_error() {
         outcomes(&[
             (&format!("Atomics.{name}(fixed, to(8, 0), 1)"), "TypeError"),
             (&format!("Atomics.{name}(fixed, 0, to(8, 1))"), "TypeError"),
-            (&format!("Atomics.{name}(tracking, gone(0), 1)"), "TypeError"),
-            (&format!("Atomics.{name}(tracking, 0, gone(1))"), "TypeError"),
+            (
+                &format!("Atomics.{name}(tracking, gone(0), 1)"),
+                "TypeError",
+            ),
+            (
+                &format!("Atomics.{name}(tracking, 0, gone(1))"),
+                "TypeError",
+            ),
         ]);
     }
     outcomes(&[
         ("Atomics.load(fixed, to(8, 0))", "TypeError"),
         ("Atomics.load(tracking, gone(0))", "TypeError"),
-        ("Atomics.compareExchange(fixed, to(8, 0), 1, 1)", "TypeError"),
-        ("Atomics.compareExchange(fixed, 0, to(8, 1), 1)", "TypeError"),
-        ("Atomics.compareExchange(fixed, 0, 1, to(8, 1))", "TypeError"),
-        ("Atomics.compareExchange(tracking, 0, 1, gone(1))", "TypeError"),
+        (
+            "Atomics.compareExchange(fixed, to(8, 0), 1, 1)",
+            "TypeError",
+        ),
+        (
+            "Atomics.compareExchange(fixed, 0, to(8, 1), 1)",
+            "TypeError",
+        ),
+        (
+            "Atomics.compareExchange(fixed, 0, 1, to(8, 1))",
+            "TypeError",
+        ),
+        (
+            "Atomics.compareExchange(tracking, 0, 1, gone(1))",
+            "TypeError",
+        ),
     ]);
 }
 
@@ -64,15 +82,33 @@ fn atomics_past_the_end_is_a_range_error() {
     for length in [0, 4, 12, 13, 15] {
         for name in OPERATIONS {
             outcomes(&[
-                (&format!("Atomics.{name}(tracking, to({length}, 3), 1)"), "RangeError"),
-                (&format!("Atomics.{name}(tracking, 3, to({length}, 1))"), "RangeError"),
+                (
+                    &format!("Atomics.{name}(tracking, to({length}, 3), 1)"),
+                    "RangeError",
+                ),
+                (
+                    &format!("Atomics.{name}(tracking, 3, to({length}, 1))"),
+                    "RangeError",
+                ),
             ]);
         }
         outcomes(&[
-            (&format!("Atomics.load(tracking, to({length}, 3))"), "RangeError"),
-            (&format!("Atomics.compareExchange(tracking, to({length}, 3), 1, 1)"), "RangeError"),
-            (&format!("Atomics.compareExchange(tracking, 3, to({length}, 1), 1)"), "RangeError"),
-            (&format!("Atomics.compareExchange(tracking, 3, 1, to({length}, 1))"), "RangeError"),
+            (
+                &format!("Atomics.load(tracking, to({length}, 3))"),
+                "RangeError",
+            ),
+            (
+                &format!("Atomics.compareExchange(tracking, to({length}, 3), 1, 1)"),
+                "RangeError",
+            ),
+            (
+                &format!("Atomics.compareExchange(tracking, 3, to({length}, 1), 1)"),
+                "RangeError",
+            ),
+            (
+                &format!("Atomics.compareExchange(tracking, 3, 1, to({length}, 1))"),
+                "RangeError",
+            ),
         ]);
     }
 }
@@ -80,11 +116,23 @@ fn atomics_past_the_end_is_a_range_error() {
 #[test]
 fn atomics_go_on_where_the_element_is_still_there() {
     outcomes(&[
-        ("[Atomics.store(tracking, 0, to(4, 7)), tracking.join()]", "7,7"),
-        ("[Atomics.add(tracking, 1, to(8, 1)), tracking[1]]", "117835012,117835013"),
+        (
+            "[Atomics.store(tracking, 0, to(4, 7)), tracking.join()]",
+            "7,7",
+        ),
+        (
+            "[Atomics.add(tracking, 1, to(8, 1)), tracking[1]]",
+            "117835012,117835013",
+        ),
         ("Atomics.load(tracking, to(8, 1))", "117835012"),
-        ("[Atomics.compareExchange(tracking, 1, 117835012, to(8, 5)), tracking[1]]", "117835012,5"),
-        ("[Atomics.exchange(tracking, 3, to(32, 9)), tracking[3], tracking.length]", "252579084,9,8"),
+        (
+            "[Atomics.compareExchange(tracking, 1, 117835012, to(8, 5)), tracking[1]]",
+            "117835012,5",
+        ),
+        (
+            "[Atomics.exchange(tracking, 3, to(32, 9)), tracking[3], tracking.length]",
+            "252579084,9,8",
+        ),
         // The index was looked at before the buffer grew.
         ("Atomics.load(tracking, to(32, 4))", "RangeError"),
     ]);
@@ -93,9 +141,18 @@ fn atomics_go_on_where_the_element_is_still_there() {
 #[test]
 fn atomics_of_big_integers() {
     outcomes(&[
-        ("Atomics.store(new BigInt64Array(buffer), 1, to(8, 1n))", "RangeError"),
-        ("Atomics.add(new BigUint64Array(buffer, 8, 1), 0, to(8, 1n))", "TypeError"),
-        ("Atomics.compareExchange(new BigInt64Array(buffer), 1, 1n, to(15, 1n))", "RangeError"),
+        (
+            "Atomics.store(new BigInt64Array(buffer), 1, to(8, 1n))",
+            "RangeError",
+        ),
+        (
+            "Atomics.add(new BigUint64Array(buffer, 8, 1), 0, to(8, 1n))",
+            "TypeError",
+        ),
+        (
+            "Atomics.compareExchange(new BigInt64Array(buffer), 1, 1n, to(15, 1n))",
+            "RangeError",
+        ),
     ]);
 }
 
@@ -103,7 +160,10 @@ fn atomics_of_big_integers() {
 fn atomics_that_wait() {
     // What is not shared has nobody who waits, whatever its length is.
     outcomes(&[
-        ("[Atomics.notify(tracking, 3, to(4, 1)), conversions]", "0,1"),
+        (
+            "[Atomics.notify(tracking, 3, to(4, 1)), conversions]",
+            "0,1",
+        ),
         ("[Atomics.notify(fixed, to(0, 3), 1), conversions]", "0,1"),
         ("[Atomics.notify(tracking, 3, gone(1)), conversions]", "0,1"),
     ]);
@@ -120,8 +180,14 @@ fn atomics_that_wait() {
     };
     outcomes(&[
         (&shared("Atomics.notify(array, 1, grown(1))"), "0,4"),
-        (&shared("Atomics.waitAsync(array, 1, grown(1), 0).value"), "not-equal,4"),
-        (&shared("Atomics.waitAsync(array, 1, 0, grown(0)).value"), "timed-out,4"),
+        (
+            &shared("Atomics.waitAsync(array, 1, grown(1), 0).value"),
+            "not-equal,4",
+        ),
+        (
+            &shared("Atomics.waitAsync(array, 1, 0, grown(0)).value"),
+            "timed-out,4",
+        ),
         (&shared("Atomics.store(array, 1, grown(3))"), "3,4"),
         (&shared("Atomics.load(array, grown(2))"), "RangeError"),
     ]);
@@ -134,7 +200,10 @@ fn fill() {
         ("bytes.fill(9, to(4, 2))", "0,1,9,9"),
         ("bytes.fill(9, 2, to(4, 16))", "0,1,9,9"),
         ("bytes.fill(9, 8, to(4, 16))", "0,1,2,3"),
-        ("[bytes.fill(9, 0, to(32, 16)).length, bytes[15], bytes[16]]", "32,9,0"),
+        (
+            "[bytes.fill(9, 0, to(32, 16)).length, bytes[15], bytes[16]]",
+            "32,9,0",
+        ),
         ("fixed.fill(to(8, 9))", "TypeError"),
         ("bytes.fill(9, gone(0))", "TypeError"),
     ]);
@@ -150,7 +219,10 @@ fn set() {
         ("fixed.set([7], to(8, 0))", "TypeError"),
         ("[fixed.set([to(8, 7), 8]), bytes]", ",0,1,2,3,4,5,6,7"),
         ("bytes.set(new Uint8Array([7, 8]), to(4, 3))", "RangeError"),
-        ("[bytes.set(new Uint8Array([7, 8]), to(4, 2)), bytes]", ",0,1,7,8"),
+        (
+            "[bytes.set(new Uint8Array([7, 8]), to(4, 2)), bytes]",
+            ",0,1,7,8",
+        ),
         ("fixed.set(new Int32Array(1), to(8, 0))", "TypeError"),
         ("new Uint8Array(32).set(fixed, to(8, 0))", "TypeError"),
         ("bytes.set([7], gone(0))", "TypeError"),
@@ -238,10 +310,19 @@ fn data_view() {
         let last = 16 - size;
         let fixed = "new DataView(buffer, 0, 16)";
         outcomes(&[
-            (&format!("view.set{kind}(to(15, {last}), {one})"), "RangeError"),
-            (&format!("view.set{kind}({last}, to(15, {one}))"), "RangeError"),
+            (
+                &format!("view.set{kind}(to(15, {last}), {one})"),
+                "RangeError",
+            ),
+            (
+                &format!("view.set{kind}({last}, to(15, {one}))"),
+                "RangeError",
+            ),
             (&format!("view.set{kind}(0, to(8, {one}))"), "undefined"),
-            (&format!("[view.set{kind}(16, to(32, {one})), view.get{kind}(16)]"), ",1"),
+            (
+                &format!("[view.set{kind}(16, to(32, {one})), view.get{kind}(16)]"),
+                ",1",
+            ),
             (&format!("{fixed}.set{kind}(to(15, 0), {one})"), "TypeError"),
             (&format!("{fixed}.set{kind}(0, to(15, {one}))"), "TypeError"),
             (&format!("view.set{kind}(0, gone({one}))"), "TypeError"),
