@@ -329,11 +329,7 @@ impl InlineCache {
     /// prototypes if the slot is one of that object's storage.
     ///
     /// Opportunistically cleans up stale weak shape references during lookup.
-    pub(crate) fn get(
-        &self,
-        object: &JsObject,
-        shape: &Shape,
-    ) -> Option<(Option<JsObject>, Slot)> {
+    pub(crate) fn get(&self, object: &JsObject, shape: &Shape) -> Option<(Option<JsObject>, Slot)> {
         if self.megamorphic.get() {
             return None;
         }
