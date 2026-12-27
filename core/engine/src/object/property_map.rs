@@ -234,6 +234,33 @@ impl IndexedProperties {
         Self::DenseElement(counted(elements))
     }
 
+    /// The elements of a small array whose values are all known. They are stored as if they had been pushed one after
+    /// the other, but in one allocation with room for just them.
+    #[inline]
+    pub(crate) fn from_few<'a>(values: impl ExactSizeIterator<Item = &'a JsValue> + Clone) -> Self {
+        fn all<'a, T>(
+            values: impl ExactSizeIterator<Item = &'a JsValue>,
+            get: impl Fn(&JsValue) -> Option<T>,
+        ) -> Option<ThinVec<T>> {
+            // Not `collect`, which asks for room for four at least.
+            let mut elements = ThinVec::with_capacity(values.len());
+            for value in values {
+                elements.push(get(value)?);
+            }
+            Some(counted(elements))
+        }
+
+        // The first value that is no number says that all are stored as values, without a try that is thrown away.
+        if values.clone().all(|value| value.as_i32().is_some()) {
+            all(values, JsValue::as_i32).map(Self::DenseI32)
+        } else if values.clone().all(|value| value.as_number().is_some()) {
+            all(values, JsValue::as_number).map(Self::DenseF64)
+        } else {
+            all(values, |value| Some(value.clone())).map(Self::DenseElement)
+        }
+        .unwrap_or_default()
+    }
+
     #[inline]
     fn property_simple_value(property: &PropertyDescriptor) -> Option<&JsValue> {
         if property.writable().unwrap_or(false)
