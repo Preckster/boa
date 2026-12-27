@@ -21,6 +21,7 @@ mod function;
 mod function_patterns;
 mod generators;
 mod intl_host;
+mod iterator_faults;
 mod iterators;
 mod job;
 mod kinds_in_caches;

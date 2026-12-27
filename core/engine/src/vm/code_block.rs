@@ -870,6 +870,7 @@ impl CodeBlock {
             | Instruction::IteratorValue { dst }
             | Instruction::IteratorValueKeep { dst }
             | Instruction::IteratorResult { dst }
+            | Instruction::IteratorCallNext { dst }
             | Instruction::IteratorToArray { dst }
             | Instruction::IteratorStackEmpty { dst }
             | Instruction::StoreEmptyObject { dst } => {
@@ -934,8 +935,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved9
-            | Instruction::Reserved10
+            Instruction::Reserved10
             | Instruction::Reserved11
             | Instruction::Reserved12
             | Instruction::Reserved13

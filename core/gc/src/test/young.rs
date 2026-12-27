@@ -341,9 +341,9 @@ fn what_survivors_hold_outside_the_heap_is_not_forgotten() {
         let collections = |keep: bool| {
             let mut kept = vec![Gc::new([0_u8; 1024])];
             force_collect();
-            control::set_threshold(100 * MIB);
+            control::set_threshold(30 * MIB);
             let before = (control::collections(), control::full_collections());
-            for _ in 0..14 {
+            for _ in 0..4 {
                 // Half of the new bytes survive, or nothing.
                 let new = Gc::new([0_u8; 1024]);
                 drop(Gc::new([0_u8; 1024]));
@@ -359,24 +359,24 @@ fn what_survivors_hold_outside_the_heap_is_not_forgotten() {
         };
         // Each round brings a collection, except the first.
         let (dies, lives) = (collections(false), collections(true));
-        assert_eq!(dies, (13, 0));
-        assert_eq!(lives.0, 13);
+        assert_eq!(dies, (3, 0));
+        assert_eq!(lives.0, 3);
         assert!(lives.1 >= 1, "{lives:?}");
     });
 }
 
-/// More than 256 `MiB` of reports bring a full collection below the threshold, whatever survives.
+/// More than 64 `MiB` of reports bring a full collection below the threshold, whatever survives.
 #[test]
 fn much_memory_outside_the_heap_brings_a_full_collection() {
     run_test(|| {
-        // Each allocation after the first runs a collection. The first 16 report 272 MiB.
-        for i in 1..=18 {
+        // Each allocation after the first runs a collection. The first 4 report 68 MiB.
+        for i in 1..=6 {
             // The full collection sets a new threshold, which 17 MiB would pass.
             control::set_threshold(usize::MAX);
             drop(Gc::new([0_u8; 1024]));
             report_in_small_blocks(17 * MIB);
             assert_eq!(control::collections(), i - 1);
-            assert_eq!(control::full_collections(), usize::from(i >= 17));
+            assert_eq!(control::full_collections(), usize::from(i >= 5));
         }
     });
 }
@@ -398,6 +398,23 @@ fn a_large_block_outside_the_heap_is_charged_whole() {
         // Each round but the first begins with a collection. The twelfth of them passes 100 MiB.
         assert_eq!(control::collections(), 12);
         assert_eq!(control::full_collections(), 1);
+    });
+}
+
+/// Large blocks outside the heap bring a young collection when the heap has next to nothing new. That
+/// this little survives says nothing about the blocks to come.
+#[test]
+fn young_collections_do_not_rest_after_a_small_one() {
+    run_test(|| {
+        control::set_threshold(usize::MAX);
+        let mut kept = Vec::new();
+        for _ in 0..13 {
+            kept.push(Gc::new([0_u8; 1024]));
+            external_memory::allocated(9 * MIB);
+        }
+        // Each round but the first begins with a collection.
+        assert_eq!(control::collections(), 12);
+        assert_eq!(control::full_collections(), 0);
     });
 }
 
