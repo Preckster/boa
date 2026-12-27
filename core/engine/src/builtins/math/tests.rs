@@ -8,8 +8,7 @@ fn imul_short_way_answers_as_the_built_in() {
         for y in values {
             let args = [JsValue::from(x), JsValue::from(y)];
             let this = JsValue::undefined();
-            let short =
-                super::Math::imul_leaf(&this, &args).expect("integers need no conversion");
+            let short = super::Math::imul_leaf(&this, &args).expect("integers need no conversion");
             let full = super::Math::imul(&this, &args, context).expect("cannot throw");
             assert!(JsValue::same_value(&short, &full), "{x} * {y}");
         }

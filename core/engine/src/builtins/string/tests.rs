@@ -40,7 +40,10 @@ fn char_code_at_from_script() {
     run_test_actions([
         TestAction::run("function f(a, b, c) { return [a, b, c].join(); }"),
         TestAction::assert_eq("f(1, 'ab'.charCodeAt(1), 3)", js_string!("1,98,3")),
-        TestAction::assert_eq("f(1, 'ab'.charCodeAt(1, 9, 9, 9, 9, 9), 3)", js_string!("1,98,3")),
+        TestAction::assert_eq(
+            "f(1, 'ab'.charCodeAt(1, 9, 9, 9, 9, 9), 3)",
+            js_string!("1,98,3"),
+        ),
         TestAction::assert_eq("f(1, 'ab'.charCodeAt(), 3)", js_string!("1,97,3")),
         TestAction::assert_eq("f(1, 'ab'.charCodeAt(2), 3)", js_string!("1,NaN,3")),
         TestAction::assert_eq("String.prototype.charCodeAt.call('ab', 1)", 98),
