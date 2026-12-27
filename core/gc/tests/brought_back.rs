@@ -458,3 +458,43 @@ fn a_key_that_comes_back_through_a_dead_ephemeron_keeps_its_ephemerons() {
         assert_eq!(live_allocations(), 0);
     });
 }
+
+/// Keeps what it holds, with a `Trace` from `custom_trace!`.
+struct KeepsByMacro {
+    held: Gc<u32>,
+    out: Outside<Gc<u32>>,
+}
+
+impl Finalize for KeepsByMacro {
+    fn finalize(&self) {
+        self.out.borrow_mut().push(self.held.clone());
+    }
+}
+
+// SAFETY: the one handle in the heap is reported; `out` is outside of it.
+unsafe impl Trace for KeepsByMacro {
+    boa_gc::custom_trace!(this, mark, {
+        mark(&this.held);
+    });
+}
+
+#[test]
+fn a_finalizer_beside_custom_trace_keeps_what_the_value_holds() {
+    with_each_kind(|kind| {
+        let out = Outside::default();
+        let value = Gc::new(KeepsByMacro {
+            held: Gc::new(7_u32),
+            out: out.clone(),
+        });
+
+        drop_and_collect(value, kind);
+        churn();
+
+        assert_eq!(control::brought_back(), 1);
+        assert_eq!(*out.borrow()[0], 7);
+
+        out.borrow_mut().clear();
+        collect_all_three_times();
+        assert_eq!(live_allocations(), 0);
+    });
+}
