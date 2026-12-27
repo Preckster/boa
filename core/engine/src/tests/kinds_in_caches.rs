@@ -4,6 +4,7 @@
 //! of V8.
 
 use boa_parser::Source;
+use cow_utils::CowUtils;
 
 use crate::{
     Context, Module, TestAction, js_string, property::Attribute, run_test_actions, vm::SWITCHED_OFF,
@@ -55,14 +56,12 @@ fn a_proxy_among_ordinary_objects() {
 /// Every use of a revoked proxy is an error.
 #[test]
 fn a_revoked_proxy_among_ordinary_objects() {
-    all_hold(&[
-        "const { proxy, revoke } = Proxy.revocable({}, {}); \
+    all_hold(&["const { proxy, revoke } = Proxy.revocable({}, {}); \
          const uses = [o => o.toString, o => o.toString(), o => { o.__proto__ = null; }, \
                        o => 'toString' in o, o => delete o.toString]; \
          for (const use of uses) { use({}); use({}); use(proxy); use({}); } \
          revoke(); \
-         uses.every(use => { try { use(proxy); return false; } catch (e) { return e instanceof TypeError; } })",
-    ]);
+         uses.every(use => { try { use(proxy); return false; } catch (e) { return e instanceof TypeError; } })"]);
 }
 
 /// A new `length` takes elements from an array, and is refused if it is none.
@@ -201,7 +200,7 @@ fn random_places_give_the_same_values_without_the_caches() {
         .unwrap_or(60);
     let mut wrong = Vec::new();
     for seed in 0..count {
-        let program = include_str!("kinds_in_caches.js").replace("SEED", &format!("{seed}"));
+        let program = include_str!("kinds_in_caches.js").cow_replace("SEED", &format!("{seed}"));
         let with_caches = value_of(&program);
         SWITCHED_OFF.set(true);
         let without = value_of(&program);
