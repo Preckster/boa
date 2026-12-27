@@ -1037,3 +1037,59 @@ fn to_locale_string_separator() {
         TestAction::assert_eq("[].toLocaleString()", js_string!("")),
     ]);
 }
+
+/// The array methods that take a function give it their arguments in order, each call has variables of
+/// its own, and a call that throws leaves nothing behind for the next one.
+#[test]
+fn callbacks_of_array_methods() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            var a = ["x", "y"];
+            var seen;
+            function note(...args) {
+                seen.push(args.map(v => v === a ? "a" : String(v)).join(" "));
+                return args.length < 3;
+            }
+            function of(method, ...rest) {
+                seen = [];
+                a[method](note, ...rest);
+                return seen.join(",");
+            }
+        "#}),
+        TestAction::assert_eq("of('forEach')", js_string!("x 0 a,y 1 a")),
+        TestAction::assert_eq("of('map')", js_string!("x 0 a,y 1 a")),
+        TestAction::assert_eq("of('filter')", js_string!("x 0 a,y 1 a")),
+        TestAction::assert_eq("of('some')", js_string!("x 0 a,y 1 a")),
+        TestAction::assert_eq("of('every')", js_string!("x 0 a")),
+        TestAction::assert_eq("of('find')", js_string!("x 0 a,y 1 a")),
+        TestAction::assert_eq("of('findIndex')", js_string!("x 0 a,y 1 a")),
+        TestAction::assert_eq("of('findLast')", js_string!("y 1 a,x 0 a")),
+        TestAction::assert_eq("of('findLastIndex')", js_string!("y 1 a,x 0 a")),
+        TestAction::assert_eq("of('reduce', 's')", js_string!("s x 0 a,false y 1 a")),
+        TestAction::assert_eq("of('reduceRight', 's')", js_string!("s y 1 a,false x 0 a")),
+        // `sort` changes the array, so it comes last.
+        TestAction::assert_eq("of('toSorted')", js_string!("x y")),
+        TestAction::assert_eq("of('sort')", js_string!("x y")),
+        TestAction::run(indoc! {r#"
+            var kept = [1, 2, 3].map(function each(v) {
+                let own = v * 10;
+                return () => own + (typeof each === "function" ? 0 : 1);
+            });
+            function thrower(v) {
+                let own = v;
+                if (v === 2) { throw () => own; }
+                return own;
+            }
+            var caught = [];
+            for (var i = 0; i < 3; i++) {
+                try { [1, 2, 3].forEach(thrower); } catch (f) { caught.push(f()); }
+            }
+        "#}),
+        TestAction::assert_eq("kept.map(f => f()).join()", js_string!("10,20,30")),
+        TestAction::assert_eq("caught.join()", js_string!("2,2,2")),
+        TestAction::assert_eq(
+            "[1, 2, 3].map(thrower.bind(null, 7)).join()",
+            js_string!("7,7,7"),
+        ),
+    ]);
+}

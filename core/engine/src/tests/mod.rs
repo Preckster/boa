@@ -22,6 +22,7 @@ mod generators;
 mod intl_host;
 mod iterators;
 mod job;
+mod known_constants;
 #[cfg(feature = "annex-b")]
 mod late;
 mod loop_close;
@@ -43,6 +44,7 @@ mod spread;
 mod square_nan_tag;
 mod stack_height;
 mod stacks_after_errors;
+mod straight;
 mod string_length;
 mod super_write;
 mod switch_table;
