@@ -802,9 +802,10 @@ fn large_texts_are_counted_until_they_are_freed() {
         JsString::concat(JsStr::utf16(&half), JsStr::utf16(&half))
     };
 
-    let before = counts();
+    let makers: [&dyn Fn(usize) -> JsString; 2] = [&built, &joined];
     for len in [20_001, 100_000, 1 << 20] {
-        for make in [&built as &dyn Fn(usize) -> JsString, &joined] {
+        for make in makers {
+            let before = counts();
             let string = make(len);
             let made = counts();
             assert!(made.1 - before.1 > len - 4 && made.1 - before.1 < len + 100);
@@ -817,9 +818,9 @@ fn large_texts_are_counted_until_they_are_freed() {
             assert_eq!(counts().1, made.1);
             drop(slice);
             assert_eq!(counts().1, before.1);
+            // Only the box of the slice is left.
+            assert!(counts().0 - before.0 < 200);
         }
-        // Only the boxes of the slices are left.
-        assert!(counts().0 - before.0 < 1000);
     }
 
     // A small one stays in the first count and never gets into the second.
