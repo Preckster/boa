@@ -1,11 +1,9 @@
 use crate::bytecompiler::{
     Access, BindingAccessOpcode, BindingKind, ByteCompiler, Register, ToJsString,
 };
-use boa_ast::{
-    expression::{
-        access::{PropertyAccess, PropertyAccessField},
-        operator::{Update, update::UpdateOp},
-    },
+use boa_ast::expression::{
+    access::{PropertyAccess, PropertyAccessField},
+    operator::{Update, update::UpdateOp},
 };
 
 impl ByteCompiler<'_> {

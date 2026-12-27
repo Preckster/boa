@@ -914,10 +914,16 @@ impl<'ctx> ByteCompiler<'ctx> {
             }
             Err(BindingLocatorError::MutateImmutable) => {
                 let binding = self.lexical_scope.get_identifier_reference(name.clone());
+                // The value is kept from the declaration on, so that has run.
+                let has_run = self.const_binding_cache.contains_key(&binding.locator());
                 match self.get_binding(&binding) {
                     BindingKind::Local(None) => self.emit_throw_uninitialized(),
                     BindingKind::Local(Some(register)) => {
                         self.emit_check_declared(register);
+                        let index = self.get_or_insert_string(name);
+                        self.bytecode.emit_throw_mutate_immutable(index.into());
+                    }
+                    BindingKind::Stack(_) | BindingKind::Global(_) if has_run => {
                         let index = self.get_or_insert_string(name);
                         self.bytecode.emit_throw_mutate_immutable(index.into());
                     }
@@ -1078,8 +1084,6 @@ impl<'ctx> ByteCompiler<'ctx> {
                     .emit_delete_name(value.variable(), (*index).into()),
             },
             BindingKind::Local(None) => match opcode {
-                // The value is evaluated first, and the write after it throws.
-                BindingAccessOpcode::GetLocator => {}
                 BindingAccessOpcode::DeleteName => self.bytecode.emit_store_false(value.variable()),
                 _ => self.emit_throw_uninitialized(),
             },

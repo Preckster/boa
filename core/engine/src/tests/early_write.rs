@@ -209,9 +209,8 @@ fn a_write_inside_the_declaration_itself() {
         "(function (a = ([c] = [1]), c) {})()",
     ];
     assert_each_leaves(throws.into_iter().map(|code| {
-        let script = format!(
-            "(function () {{ try {{ {code} }} catch (e) {{ result = e.name }} }})()"
-        );
+        let script =
+            format!("(function () {{ try {{ {code} }} catch (e) {{ result = e.name }} }})()");
         (script, "ReferenceError")
     }));
 }
@@ -220,7 +219,8 @@ fn a_write_inside_the_declaration_itself() {
 fn the_value_is_evaluated_before_the_write_throws() {
     assert_each_leaves([
         (
-            "(function () { try { c = (x = 5) } catch (e) { result = e.name + x } let c })()".into(),
+            "(function () { try { c = (x = 5) } catch (e) { result = e.name + x } let c })()"
+                .into(),
             "ReferenceError5",
         ),
         (
