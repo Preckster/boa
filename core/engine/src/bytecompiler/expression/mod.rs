@@ -22,7 +22,7 @@ use super::{
 };
 use crate::{
     bytecompiler::{ByteCompiler, Literal},
-    vm::{CallFrame, GeneratorResumeKind},
+    vm::{CallFrame, GeneratorResumeKind, opcode::StoreSmallArray},
 };
 use boa_ast::{
     Expression,
@@ -37,6 +37,44 @@ use boa_ast::{
 use thin_vec::ThinVec;
 
 impl ByteCompiler<'_> {
+    /// Compiles an array literal of one to four elements, none of them a hole or a spread, to one opcode after its
+    /// elements. `false` if it is another one; nothing was compiled then.
+    fn compile_small_array(&mut self, elements: &[Option<Expression>], dst: &Register) -> bool {
+        let count = elements.len();
+        if !(1..=StoreSmallArray::MOST).contains(&count) {
+            return false;
+        }
+        let elements: Vec<&Expression> = elements
+            .iter()
+            .flatten()
+            .filter(|element| !matches!(element, Expression::Spread(_)))
+            .collect();
+        if elements.len() != count {
+            return false;
+        }
+
+        let mut operands = [dst.variable(); StoreSmallArray::MOST];
+        let mut registers = Vec::with_capacity(count);
+        for (place, element) in elements.iter().enumerate() {
+            let register = self.held(element, &elements[place + 1..]);
+            operands[place] = register.variable();
+            registers.push(register);
+        }
+        let [first, second, third, fourth] = operands;
+        self.bytecode.emit_store_small_array(
+            dst.variable(),
+            count as u32,
+            first,
+            second,
+            third,
+            fourth,
+        );
+        for register in registers {
+            self.release(register);
+        }
+        true
+    }
+
     fn compile_literal(&mut self, lit: &AstLiteral, dst: &Register) {
         match lit.kind() {
             AstLiteralKind::String(v) => {
@@ -130,6 +168,9 @@ impl ByteCompiler<'_> {
             Expression::PropertyAccess(access) => self.access_get(Access::Property { access }, dst),
             Expression::Conditional(op) => self.compile_conditional(op, dst),
             Expression::ArrayLiteral(literal) => {
+                if self.compile_small_array(literal.as_ref(), dst) {
+                    return;
+                }
                 let dst_op = dst.variable();
                 self.bytecode.emit_store_new_array(dst_op);
 
