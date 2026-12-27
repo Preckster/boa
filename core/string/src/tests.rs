@@ -804,7 +804,8 @@ fn large_texts_are_counted_until_they_are_freed() {
 
     let before = counts();
     for len in [20_001, 100_000, 1 << 20] {
-        for string in [built(len), joined(len)] {
+        for make in [&built as &dyn Fn(usize) -> JsString, &joined] {
+            let string = make(len);
             let made = counts();
             assert!(made.1 - before.1 > len - 4 && made.1 - before.1 < len + 100);
             assert_eq!(made.0 - before.0, made.1 - before.1);

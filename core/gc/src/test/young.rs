@@ -401,6 +401,23 @@ fn a_large_block_outside_the_heap_is_charged_whole() {
     });
 }
 
+/// Large blocks outside the heap bring a young collection when the heap has next to nothing new. That
+/// this little survives says nothing about the blocks to come.
+#[test]
+fn young_collections_do_not_rest_after_a_small_one() {
+    run_test(|| {
+        control::set_threshold(usize::MAX);
+        let mut kept = Vec::new();
+        for _ in 0..13 {
+            kept.push(Gc::new([0_u8; 1024]));
+            external_memory::allocated(9 * MIB);
+        }
+        // Each round but the first begins with a collection.
+        assert_eq!(control::collections(), 12);
+        assert_eq!(control::full_collections(), 0);
+    });
+}
+
 #[test]
 fn young_collections_rest_when_nearly_all_survives() {
     run_test(|| {
