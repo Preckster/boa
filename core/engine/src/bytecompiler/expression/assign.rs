@@ -8,13 +8,23 @@ use boa_ast::{
     Expression,
     expression::{
         access::{PropertyAccess, PropertyAccessField},
-        operator::{Assign, assign::AssignOp},
+        operator::{
+            Assign,
+            assign::{AssignOp, AssignTarget},
+        },
     },
 };
 
 impl ByteCompiler<'_> {
     pub(crate) fn compile_assign(&mut self, assign: &Assign, dst: &Register) {
         let mut compiler = self.position_guard(assign);
+
+        if assign.op() == AssignOp::Assign
+            && let AssignTarget::Identifier(name) = assign.lhs()
+            && compiler.keep_array(*name, assign.rhs(), false)
+        {
+            return;
+        }
 
         if assign.op() == AssignOp::Assign {
             match Access::from_assign_target(assign.lhs()) {
@@ -129,6 +139,18 @@ impl ByteCompiler<'_> {
                     None
                 }
             };
+
+            if let Access::Property { access } = &access
+                && let Some(register) = compiler.element_register(access)
+            {
+                compiler.bytecode.emit_move(dst.variable(), register.into());
+                let early_exit = emit(&mut compiler, dst, assign.rhs(), assign.op());
+                compiler.bytecode.emit_move(register.into(), dst.variable());
+                if let Some(early_exit) = early_exit {
+                    compiler.patch_jump(early_exit);
+                }
+                return;
+            }
 
             let early_exit;
             // Whether the read of a variable left its locator for the write.

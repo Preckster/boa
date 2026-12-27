@@ -71,7 +71,12 @@ impl ByteCompiler<'_> {
         self.known_integer_in(expr, &self.lexical_scope, DEPTH)
     }
 
-    fn known_integer_in(&self, expr: &Expression, scope: &Scope, depth: u32) -> Option<i32> {
+    pub(super) fn known_integer_in(
+        &self,
+        expr: &Expression,
+        scope: &Scope,
+        depth: u32,
+    ) -> Option<i32> {
         let depth = depth.checked_sub(1)?;
         match expr {
             Expression::Literal(literal) => match literal.kind() {
