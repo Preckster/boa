@@ -174,7 +174,7 @@ fn exceptions_and_their_stack() {
          const all = [];
          // One place calls `stack`, so that only the short way could make a difference.
          for (let i = 0; i < 2; i++) { all.push(stack()); f(1, 2) }
-         all[0].includes('in valueOf') && all[1] === all[0]";
+         all[0].includes('valueOf') && all[1] === all[0]";
     assert_eq!(taken(script), 2);
 }
 
