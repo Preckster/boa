@@ -55,9 +55,7 @@ impl ByteCompiler<'_> {
         if let Some(init) = for_loop.init() {
             match init {
                 ForLoopInitializer::Expression(expr) => {
-                    let value = self.register_allocator.alloc();
-                    self.compile_expr(expr, &value);
-                    self.register_allocator.dealloc(value);
+                    self.compile_expr_for_side_effects(expr);
                 }
                 ForLoopInitializer::Var(decl) => {
                     self.compile_var_decl(decl);

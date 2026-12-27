@@ -41,6 +41,7 @@ mod spread;
 mod square_nan_tag;
 mod stack_height;
 mod stacks_after_errors;
+mod straight;
 mod string_length;
 mod super_write;
 mod switch_table;

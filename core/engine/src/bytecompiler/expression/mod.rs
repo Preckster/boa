@@ -13,6 +13,8 @@ mod object_literal;
 mod unary;
 mod update;
 
+pub(super) use binary::may_assign;
+
 use std::ops::Deref;
 
 use super::{Access, CallResultDest, Callable, NodeKind, Register, ToJsString};
