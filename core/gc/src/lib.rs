@@ -454,9 +454,8 @@ impl Collector {
         // More than three quarters. Not with a size of 0, which asks for a collection at every
         // allocation. And not if the heap had little new: a few large texts brought this collection
         // then, the next one costs as little, and it may free such texts.
-        gc.runtime.young_rests = survived > new - new / 4
-            && new > control::young() / 4
-            && control::young() > 0;
+        gc.runtime.young_rests =
+            survived > new - new / 4 && new > control::young() / 4 && control::young() > 0;
     }
 
     /// Makes every node new again, for a full collection.
