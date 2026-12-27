@@ -87,6 +87,11 @@ pub(crate) struct RegisterAllocator {
 }
 
 impl RegisterAllocator {
+    /// How many registers were in use at once so far. One with this index or a higher one was never written.
+    pub(crate) fn used_so_far(&self) -> u32 {
+        self.registers.len() as u32
+    }
+
     pub(crate) fn alloc(&mut self) -> Register {
         if let Some((i, register)) = self
             .registers

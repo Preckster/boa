@@ -4,9 +4,10 @@
 //! not part of Boa 0.22.0.
 
 use super::{
-    BindingKind, ByteCompiler, CallResultDest, Callable, Register, ToJsString,
+    BindingAccessOpcode, BindingKind, ByteCompiler, CallResultDest, Callable, Register, ToJsString,
     expression::may_assign,
 };
+use crate::vm::CallFrame;
 use boa_ast::{
     Expression,
     expression::{
@@ -18,6 +19,7 @@ use boa_ast::{
             unary::UnaryOp,
         },
     },
+    scope::IdentifierReference,
 };
 
 /// How deep [`writes_last`] looks into conditions and commas.
@@ -257,6 +259,20 @@ impl ByteCompiler<'_> {
             variable.variable(),
         );
         true
+    }
+
+    /// Gives a `var` its first value, `undefined`, at the start of a function. A register that nothing has used
+    /// yet has it: a frame begins with all of them `undefined`.
+    pub(super) fn init_var_undefined(&mut self, binding: IdentifierReference) {
+        let used = self.register_allocator.used_so_far();
+        let index = self.insert_binding(binding);
+        if !matches!(index, BindingKind::Local(Some(register)) if register >= used) {
+            self.emit_binding_access(
+                BindingAccessOpcode::DefInitVar,
+                &index,
+                &CallFrame::undefined_register(),
+            );
+        }
     }
 
     /// Compiles the value of `var name = value`, for a variable with a register, straight into it. Returns
