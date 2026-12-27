@@ -760,6 +760,9 @@ impl Vm {
     }
 
     /// Like [`Vm::pop_frame`] for a frame that nobody needs any more: it is dropped where it is.
+    // Without the attribute the second caller keeps it from being inlined, and every return from
+    // script to script costs a call.
+    #[inline(always)]
     pub(crate) fn drop_frame(&mut self) {
         // Don't drop the dummy frame (index 0).
         assert!(self.frames.len() > 1, "frame must exist");
