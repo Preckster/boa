@@ -1221,6 +1221,7 @@ mod tests {
                 hash,
                 index: u32::try_from(index).unwrap(),
                 flags: BindingFlags::MUTABLE,
+                known_integer: None,
             });
             for (at, name) in names.iter().enumerate().take(index + 1) {
                 let found = bindings.find(Key { name, hash }).unwrap();
