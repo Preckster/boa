@@ -26,7 +26,8 @@ use rustc_hash::{FxHashMap, FxHashSet};
 const MIN_SCRIPT: usize = 1024;
 
 /// How many code units of scripts are kept. A script that does not fit makes room by dropping all.
-const MAX_SCRIPTS: usize = 8 << 20;
+/// Small in the tests of this crate, so that they can get there.
+const MAX_SCRIPTS: usize = if cfg!(test) { 4 << 10 } else { 32 << 20 };
 
 /// How many code units of function bodies are kept parsed.
 const MAX_BODIES: usize = 4 << 20;
@@ -125,5 +126,11 @@ impl ReadBefore {
     #[cfg(test)]
     pub(crate) fn kept(&self) -> usize {
         self.bodies.len()
+    }
+
+    /// How many scripts are known to have been read a second time.
+    #[cfg(test)]
+    pub(crate) fn read_twice(&self) -> usize {
+        self.again.len()
     }
 }

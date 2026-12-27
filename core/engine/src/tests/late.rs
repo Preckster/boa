@@ -448,6 +448,34 @@ fn a_function_with_a_tagged_template_is_not_kept() {
     assert_eq!(context.read_before.kept(), 0);
 }
 
+/// A table that is made after a drop can be at the address of a dropped one, so nothing that is
+/// known by that address may stay.
+#[test]
+fn all_that_was_kept_is_dropped_when_a_script_does_not_fit() {
+    let mut context = late_context();
+    // Three of these fit in the limit of the tests, the fourth does not.
+    let mut read = |n: i32| {
+        let script = format!(
+            "function f() {{ return {n}; }} f()\n//{}",
+            "-".repeat(1024)
+        );
+        let value = context.eval(Source::from_bytes(&script)).unwrap();
+        assert_eq!(value.as_i32(), Some(n));
+        (
+            context.read_before.read_twice(),
+            context.read_before.kept(),
+        )
+    };
+    assert_eq!(read(0), (0, 0));
+    assert_eq!(read(0), (1, 1));
+    assert_eq!(read(1), (1, 1));
+    assert_eq!(read(2), (1, 1));
+    assert_eq!(read(3), (0, 0));
+    assert_eq!(read(3), (1, 1));
+    // It was dropped, so this is a first reading again.
+    assert_eq!(read(0), (1, 1));
+}
+
 /// The check of a sloppy text takes it for right. A strict context must not take its word.
 #[test]
 fn a_strict_context_does_not_take_what_a_sloppy_one_read() {
