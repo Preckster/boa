@@ -300,8 +300,7 @@ impl Allocator {
             if gc.cycle.is_running() && slices::advance(gc, new_bytes) {
                 return;
             }
-        } else if count > threshold
-            && (gc.runtime.bytes_allocated > threshold || control::growth())
+        } else if count > threshold && (gc.runtime.bytes_allocated > threshold || control::growth())
         {
             Self::collect_all(gc);
             return;

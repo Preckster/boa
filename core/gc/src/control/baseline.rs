@@ -173,6 +173,8 @@ const EXPECTED: [State; 5] = [
 fn baseline_collections() {
     // A thread of its own, so that the heap is new.
     let states = std::thread::spawn(|| {
+        // How far a slice comes depends on the clock, so these numbers are those without slices.
+        super::set_slices(usize::MAX);
         // The pattern assumes these sizes.
         assert_eq!(size_of::<GcBox<Block>>(), 1032);
         assert_eq!(size_of::<GcBox<u64>>(), 24);

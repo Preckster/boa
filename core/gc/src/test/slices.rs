@@ -176,7 +176,9 @@ fn slices_leave_new_nodes_alone() {
     run_test(|| {
         let counts = Rc::<Counts>::default();
         let old = node(0, &counts);
-        let holder = Gc::new(crate::GcRefCell::new(Vec::<WeakGc<super::young::Node>>::new()));
+        let holder = Gc::new(crate::GcRefCell::new(
+            Vec::<WeakGc<super::young::Node>>::new(),
+        ));
         start();
         old.next.borrow_mut().push(node(1, &counts));
         holder.borrow_mut().push(WeakGc::new(&old));

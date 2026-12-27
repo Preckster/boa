@@ -259,7 +259,9 @@ pub(crate) fn slice(gc: &mut BoaGc, work: usize) {
         done += 1;
 
         #[cfg(not(target_family = "wasm"))]
-        if done.is_multiple_of(64) && begin.elapsed() >= std::time::Duration::from_millis(MILLISECONDS) {
+        if done.is_multiple_of(64)
+            && begin.elapsed() >= std::time::Duration::from_millis(MILLISECONDS)
+        {
             break;
         }
     }
@@ -267,6 +269,7 @@ pub(crate) fn slice(gc: &mut BoaGc, work: usize) {
 }
 
 /// Looks at one node, or goes on to the next phase.
+#[allow(clippy::too_many_lines)] // One arm for each phase.
 pub(crate) fn step(gc: &mut BoaGc) {
     let old = gc.old;
     let cycle = &mut gc.cycle;
