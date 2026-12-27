@@ -256,6 +256,33 @@ fn a_warm_read_site_asks_the_host() {
     run(context, "[1, 2, 3, 4].every(n => read(host) === n)");
 }
 
+/// The same for objects without a prototype, as a window's proxy and a `Location` are in the browser: the host is asked
+/// at a place that has seen ordinary ones, and an ordinary one is not answered from what the host said.
+#[test]
+fn a_place_that_has_seen_objects_without_a_prototype_asks_the_host() {
+    let context = &mut Context::default();
+    register(context, "host", None, Counted::default());
+    run(
+        context,
+        "const get = o => o.x, put = (o, v) => { o.x = v; }, has = o => 'x' in o, cut = o => delete o.x;
+         const none = () => Object.create(null), own = () => ({ __proto__: null, x: 'own' });
+         for (let i = 0; i < 3; i++) { get(none()); get(own()); put(none(), 1); put(own(), 1); has(none()); cut(own()); }
+         const seen = [get(host), get(own()), get(host), get(none()), has(host)];
+         put(host, 5); put(host, 6);
+         seen.push(has(host), Object.getOwnPropertyDescriptor(host, 'x').value, get(host), cut(host), has(host));
+         const late = none(); put(late, 7); seen.push(get(late), get(own()));
+         seen.map(String).join() === '1,own,2,undefined,false,true,6,3,true,false,7,own'",
+    );
+    let host = context
+        .global_object()
+        .get(js_string!("host"), context)
+        .expect("registered")
+        .as_object()
+        .expect("an object");
+    let data = host.downcast_ref::<Exotic<Counted>>().expect("its data");
+    assert_eq!(data.host().sets.get(), 2);
+}
+
 /// Nor does a write site. The property is a setter of the prototype: that is the write which the engine keeps
 /// for a shape that has no such property of its own.
 #[test]

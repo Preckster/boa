@@ -4,9 +4,10 @@
 #![allow(unused_crate_dependencies)]
 
 use boa_engine::{
-    Context, JsValue, Source,
+    Context, JsString, JsValue, Source,
     object::builtins::{AlignedVec, JsArrayBuffer},
 };
+use boa_gc::Gc;
 
 /// Runs `script` in a new context and returns how many collections ran meanwhile.
 fn collections_during(script: &str) -> usize {
@@ -99,6 +100,101 @@ fn long_strings_that_were_built_are_reported() {
     assert_collected(
         "const x = 'x'.repeat(1 << 20); for (let i = 0; i < 200; i++) { const o = { s: x.toUpperCase() }; }",
     );
+}
+
+/// How many full collections run while `script` does. The first one is 100 `MiB` away.
+fn full_collections_during(script: &str) -> usize {
+    let mut context = Context::default();
+    boa_gc::force_collect();
+    boa_gc::control::set_threshold(100 << 20);
+    let before = boa_gc::control::full_collections();
+    context.eval(Source::from_bytes(script)).unwrap();
+    boa_gc::control::full_collections() - before
+}
+
+/// A long text is freed when its last handle goes, and counts no longer then. A page that makes one
+/// after the other would bring a full collection every few texts, for nothing.
+#[test]
+fn long_strings_that_are_freed_do_not_bring_a_full_collection() {
+    // 540 `MiB` in all. Each text is alive when a young collection may run, and freed soon after.
+    let collections = full_collections_during(
+        "const x = 'x'.repeat(9 << 20); \
+         function f() { const s = x.toUpperCase(); for (let j = 0; j < 50; j++) ({ s }); } \
+         for (let i = 0; i < 60; i++) { f(); ({}); }",
+    );
+    assert_eq!(collections, 0);
+}
+
+/// The same texts, each freed by the young collection that finds its object dead.
+#[test]
+fn long_strings_that_a_young_collection_frees_do_not_bring_a_full_one() {
+    let before = boa_gc::control::collections();
+    let collections = full_collections_during(
+        "const x = 'x'.repeat(9 << 20); \
+         function f() { const o = {}; o.o = o; o.s = x.toUpperCase(); } \
+         for (let i = 0; i < 60; i++) { f(); for (let j = 0; j < 50; j++) ({}); }",
+    );
+    assert_eq!(collections, 0);
+    let young = boa_gc::control::collections() - before;
+    assert!(young >= 20, "{young} collections");
+}
+
+/// Each text is alive in one young collection, which charges it to the old objects, and is freed
+/// before the next one, which has to take it out again.
+#[test]
+fn long_strings_that_were_charged_are_taken_out_when_they_are_freed() {
+    boa_gc::force_collect();
+    boa_gc::control::set_threshold(31 << 20);
+    let (all, full) = (
+        boa_gc::control::collections(),
+        boa_gc::control::full_collections(),
+    );
+    let mut kept = JsString::default();
+    // Each round reports 18 `MiB` in small blocks, which bring its second collection. No collection
+    // finds more than 27 `MiB`; if the texts stayed in the count, the last one would find 36.
+    for _ in 0..3 {
+        let text = JsString::from("x".repeat(9 << 20).as_str());
+        drop(Gc::new(0_u8));
+        kept = text;
+        for _ in 0..2048 {
+            boa_gc::external_memory::allocated(9 << 10);
+        }
+        drop(Gc::new(0_u8));
+    }
+    assert_eq!(kept.len(), 9 << 20);
+    assert_eq!(boa_gc::control::collections() - all, 6);
+    assert_eq!(boa_gc::control::full_collections(), full);
+}
+
+/// The same texts, each kept by an object that is old when it is dropped: only a full collection
+/// frees them.
+#[test]
+fn long_strings_that_old_garbage_keeps_bring_a_full_collection() {
+    let collections = full_collections_during(
+        "const x = 'x'.repeat(9 << 20); let o; \
+         for (let i = 0; i < 60; i++) { \
+             o = { s: x.toUpperCase() }; o.o = o; for (let j = 0; j < 50; j++) ({ o }); \
+         }",
+    );
+    // 540 `MiB` in all, at most about 100 `MiB` of them between two full collections.
+    assert!(collections >= 4, "{collections} full collections");
+}
+
+/// Texts just below the size from which they are charged whole, each kept by a small object that
+/// lives through one young collection. Among many dead objects such a one is charged next to
+/// nothing, so only the bound on all reports finds them. Large texts that come and go do not count
+/// for it.
+#[test]
+fn short_strings_that_old_garbage_keeps_bring_a_full_collection() {
+    // 95 `MiB` of short texts, at most 10 `MiB` of them alive, and 134 `MiB` of large ones.
+    let collections = full_collections_during(
+        "const k = 'z'.repeat(15000), m = 'y'.repeat(1 << 20), ring = []; \
+         function f(i) { \
+             const o = { s: k + i }; o.o = o; ring[i % 700] = o; for (let j = 0; j < 60; j++) ({ j }); \
+         } \
+         for (let i = 0; i < 6700; i++) { f(i); if (i % 50 === 0) { const t = m.toUpperCase(); ({ t }); } }",
+    );
+    assert!(collections >= 1, "{collections} full collections");
 }
 
 #[test]

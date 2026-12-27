@@ -54,29 +54,41 @@ fn alloc_overflow() -> ! {
 }
 
 thread_local!(static TEXT_ALLOCATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
-// The part of it for large strings (topic `gc-young`).
-thread_local!(static LARGE_TEXT_ALLOCATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+// The part of it for large strings (topic `gc-young`): those that are not freed yet.
+thread_local!(static LARGE_TEXT_HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
 const LARGE_TEXT: usize = 16 << 10;
 
 #[inline]
 fn count_text(bytes: usize) {
     TEXT_ALLOCATED.with(|total| total.set(total.get().wrapping_add(bytes)));
     if bytes >= LARGE_TEXT {
-        LARGE_TEXT_ALLOCATED.with(|total| total.set(total.get().wrapping_add(bytes)));
+        LARGE_TEXT_HELD.with(|total| total.set(total.get().wrapping_add(bytes)));
     }
 }
 
-/// The part of [`text_allocated`] that was allocated for strings of at least 16 KiB. `boa_gc`
-/// reads it. It belongs to the topic `gc-young` of the Preckster fork of Boa.
-#[doc(hidden)]
-#[must_use]
-pub fn large_text_allocated() -> usize {
-    LARGE_TEXT_ALLOCATED.with(std::cell::Cell::get)
+/// A string whose allocation has `bytes` is freed: takes them out again if it was a large one.
+/// The small ones are too many to be counted twice.
+#[inline]
+fn count_freed_text(bytes: usize) {
+    if bytes >= LARGE_TEXT {
+        TEXT_ALLOCATED.with(|total| total.set(total.get().wrapping_sub(bytes)));
+        LARGE_TEXT_HELD.with(|total| total.set(total.get().wrapping_sub(bytes)));
+    }
 }
 
-/// The bytes that the calling thread has allocated so far for strings, of any length. It only
-/// rises (and wraps): freeing a string does not take its bytes out. A static string allocates
-/// nothing, and a slice that shares the text of another only its own small box.
+/// The part of [`text_allocated`] for strings of at least 16 KiB: the bytes of those that the
+/// calling thread has not freed yet. `boa_gc` reads it. It belongs to the topic `gc-young` of the
+/// Preckster fork of Boa.
+#[doc(hidden)]
+#[must_use]
+pub fn large_text_held() -> usize {
+    LARGE_TEXT_HELD.with(std::cell::Cell::get)
+}
+
+/// The bytes that the calling thread has allocated so far for strings, of any length, without the
+/// strings of at least 16 KiB that are freed again. Freeing a smaller string does not take its bytes
+/// out. It wraps. A static string allocates nothing, and a slice that shares the text of another
+/// only its own small box.
 ///
 /// `boa_gc` reads it, so that a program which drops much text is collected in time. It belongs
 /// to the topic `gc-growth` of the Preckster fork of Boa.
