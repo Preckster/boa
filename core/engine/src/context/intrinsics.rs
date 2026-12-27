@@ -111,6 +111,12 @@ impl StandardConstructor {
         self.prototype.clone()
     }
 
+    /// The prototype, without a count of its own.
+    #[inline]
+    pub(crate) const fn prototype_ref(&self) -> &JsObject {
+        &self.prototype
+    }
+
     /// Return the constructor object.
     ///
     /// This is the same as `Object`, `Array`, etc.
