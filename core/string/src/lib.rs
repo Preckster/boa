@@ -54,10 +54,24 @@ fn alloc_overflow() -> ! {
 }
 
 thread_local!(static TEXT_ALLOCATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+// The part of it for large strings (topic `gc-young`).
+thread_local!(static LARGE_TEXT_ALLOCATED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) });
+const LARGE_TEXT: usize = 16 << 10;
 
 #[inline]
 fn count_text(bytes: usize) {
     TEXT_ALLOCATED.with(|total| total.set(total.get().wrapping_add(bytes)));
+    if bytes >= LARGE_TEXT {
+        LARGE_TEXT_ALLOCATED.with(|total| total.set(total.get().wrapping_add(bytes)));
+    }
+}
+
+/// The part of [`text_allocated`] that was allocated for strings of at least 16 KiB. `boa_gc`
+/// reads it. It belongs to the topic `gc-young` of the Preckster fork of Boa.
+#[doc(hidden)]
+#[must_use]
+pub fn large_text_allocated() -> usize {
+    LARGE_TEXT_ALLOCATED.with(std::cell::Cell::get)
 }
 
 /// The bytes that the calling thread has allocated so far for strings, of any length. It only

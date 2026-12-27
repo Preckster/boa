@@ -121,7 +121,13 @@ impl<K: Trace + ?Sized, V: Trace> Finalize for Ephemeron<K, V> {}
 // SAFETY: `Ephemeron`s trace implementation only marks its inner box because we want to stop
 // tracing through weakly held pointers.
 unsafe impl<K: Trace + ?Sized, V: Trace> Trace for Ephemeron<K, V> {
-    unsafe fn trace(&self, _tracer: &mut Tracer) {
+    #[cfg_attr(not(debug_assertions), allow(unused_variables))]
+    unsafe fn trace(&self, tracer: &mut Tracer) {
+        #[cfg(debug_assertions)]
+        if tracer.compares(&self.inner().header) {
+            return;
+        }
+
         // SAFETY: We need to mark the inner box of the `Ephemeron` since it is reachable
         // from a root and this means it cannot be dropped.
         unsafe {

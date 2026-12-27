@@ -59,6 +59,13 @@ impl ConstantFolding {
         match expr {
             Expression::Unary(unary) => Self::constant_fold_unary_expr(unary, context),
             Expression::Binary(binary) => Self::constant_fold_binary_expr(binary, context),
+            // `(1)` is `1`. The walk is from the inside out, so `7 ^ (5 ^ (3 | 0))` becomes one number.
+            Expression::Parenthesized(inner) => match inner.expression() {
+                Expression::Literal(literal) => {
+                    PassAction::Replace(Literal::new(literal.kind().clone(), inner.span()).into())
+                }
+                _ => PassAction::Keep,
+            },
             _ => PassAction::Keep,
         }
     }
@@ -213,6 +220,18 @@ impl ConstantFolding {
                     }
                 }
             };
+            // What is left is a value, not a reference: `(true && o.f)()` calls without a `this`, and
+            // `(true && eval)(x)` is not a direct call. The comma keeps it so.
+            if !matches!(
+                expr,
+                Expression::Literal(_)
+                    | Expression::Binary(_)
+                    | Expression::Unary(_)
+                    | Expression::Call(_)
+            ) {
+                let nothing = Literal::new(LiteralKind::Undefined, span).into();
+                return PassAction::Replace(Binary::new(BinaryOp::Comma, nothing, expr).into());
+            }
             return PassAction::Replace(expr);
         }
 

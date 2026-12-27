@@ -105,6 +105,62 @@ impl Formatter {
     }
 }
 
+impl Formatter {
+    /// The power of ten that `scientific` and `engineering` notation take out of the number:
+    /// [`ComputeExponent ( numberFormat, x )`][spec].
+    ///
+    /// `None` in the other notations.
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-computeexponent
+    fn exponent(&self, number: &Decimal, digit_options: &DigitFormatOptions) -> Option<i16> {
+        let step: i16 = match self {
+            Formatter::Scientific(_) => 1,
+            Formatter::Engineering(_) => 3,
+            Formatter::Standard(_) | Formatter::Compact { .. } => return None,
+        };
+        if number.is_zero() {
+            return Some(0);
+        }
+        let of_magnitude = |magnitude: i16| magnitude.div_euclid(step).saturating_mul(step);
+        let magnitude = number.nonzero_magnitude_start();
+        let exponent = of_magnitude(magnitude);
+
+        // Rounding can carry into one more digit: 9.9999 is 10, which is written `1E1`.
+        let mut rounded = number.clone();
+        rounded.multiply_pow10(exponent.saturating_neg());
+        digit_options.format_fixed_decimal(&mut rounded);
+        if !rounded.is_zero()
+            && rounded.nonzero_magnitude_start() != magnitude.saturating_sub(exponent)
+        {
+            return Some(of_magnitude(magnitude.saturating_add(1)));
+        }
+        Some(exponent)
+    }
+
+    /// What `scientific` and `engineering` notation write after the number: `E-4`.
+    ///
+    /// The data of ICU4X has no exponent separator, so it is `E` in every locale.
+    fn exponent_suffix(&self, exponent: i16) -> FormattedNumber {
+        let mut suffix = FormattedNumber::symbol("E", "exponentSeparator");
+        // The digits and the minus sign are those of the locale, without grouping.
+        let formatted = self.format(&Decimal::from(exponent));
+        let mut digits = String::new();
+        for part in &formatted.parts {
+            let text = &formatted.text[part.start..part.end];
+            match part.kind {
+                "integer" => digits.push_str(text),
+                "group" => {}
+                "minusSign" => {
+                    suffix.extend(&FormattedNumber::symbol(text, "exponentMinusSign"));
+                }
+                kind => suffix.extend(&FormattedNumber::symbol(text, kind)),
+            }
+        }
+        suffix.extend(&FormattedNumber::symbol(&digits, "exponentInteger"));
+        suffix
+    }
+}
+
 /// The parts of a number in the compact notation, `-1.2K`: the sign, the digits (the first separator
 /// that has a digit after it is the decimal separator), and the rest, which is the compact name
 /// (`K`, ` thousand`).
@@ -208,22 +264,32 @@ impl NumberFormat {
             IntlMathematicalValue::NonFinite(value) => return self.format_non_finite(*value),
         };
 
-        // TODO: Missing support from ICU4X for Scientific/Engineering notation.
-
         // A percentage of 0.256 is 25.6, which is what is rounded.
         if self.style.is_percent() {
             value.multiply_pow10(2);
         }
+        let exponent = self.formatter.exponent(value, &self.digit_options);
+        if let Some(exponent) = exponent {
+            value.multiply_pow10(exponent.saturating_neg());
+        }
         self.digit_options.format_fixed_decimal(value);
         value.apply_sign_display(self.sign_display);
 
-        if self.style.is_decimal() {
-            return self.formatter.format(value);
-        }
+        let mut number = value.clone();
         // The sign is the style's: it goes before the symbol, as in `-$1,234.50`.
-        let mut absolute = value.clone();
-        absolute.set_sign(Sign::None);
-        self.style.wrap(value, self.formatter.format(&absolute))
+        if !self.style.is_decimal() {
+            number.set_sign(Sign::None);
+        }
+        let mut formatted = self.formatter.format(&number);
+        if let Some(exponent) = exponent {
+            formatted.extend(&self.formatter.exponent_suffix(exponent));
+            // The style picks the form of its name by the whole value: `1E4 bits`.
+            value.multiply_pow10(exponent);
+        }
+        if self.style.is_decimal() {
+            return formatted;
+        }
+        self.style.wrap(value, formatted)
     }
 }
 
@@ -456,6 +522,15 @@ impl NumberFormat {
         // 19. Set numberFormat.[[Notation]] to notation.
         let notation = get_option(&options, js_string!("notation"), context)?.unwrap_or_default();
 
+        // A currency's own number of digits is not that of a mantissa: `$1.234E3`.
+        let (min_fractional, max_fractional) = match (notation, &unit_options) {
+            (
+                NotationKind::Scientific | NotationKind::Engineering,
+                UnitFormatOptions::Currency { .. },
+            ) => (0, 3),
+            _ => (min_fractional, max_fractional),
+        };
+
         // 20. Perform ? SetNumberFormatDigitOptions(numberFormat, options, mnfdDefault, mxfdDefault, notation).
         let digit_options = DigitFormatOptions::from_options(
             &options,
@@ -561,7 +636,6 @@ impl NumberFormat {
             };
 
             let formatter = match (notation, compact_display) {
-                // TODO: change when scientific/engineering have their own formatters.
                 (NotationKind::Standard, _) => Formatter::Standard(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,

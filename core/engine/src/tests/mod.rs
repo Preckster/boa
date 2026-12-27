@@ -13,6 +13,7 @@ mod env;
 mod eval_names;
 mod few_arguments;
 mod fewer_blocks;
+mod folded_parentheses;
 mod function;
 mod function_patterns;
 mod generators;
@@ -41,6 +42,7 @@ mod stack_height;
 mod stacks_after_errors;
 mod string_length;
 mod super_write;
+mod switch_table;
 mod to_string;
 mod using_in_for;
 

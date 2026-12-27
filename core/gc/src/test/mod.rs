@@ -3,9 +3,11 @@ use crate::BOA_GC;
 mod allocation;
 mod cell;
 mod erased;
+mod finalizer;
 mod std_types;
 mod weak;
 mod weak_map;
+mod young;
 
 struct Harness;
 

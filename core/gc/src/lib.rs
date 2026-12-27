@@ -18,6 +18,8 @@
 extern crate self as boa_gc;
 
 mod cell;
+#[cfg(debug_assertions)]
+mod check;
 mod from_ref;
 mod pointers;
 mod std_types;
@@ -53,6 +55,8 @@ thread_local!(static BOA_GC: RefCell<BoaGc> = RefCell::new( BoaGc {
     strongs: Vec::default(),
     weaks: Vec::default(),
     weak_maps: Vec::default(),
+    old: Old::default(),
+    late: Vec::default(),
 }));
 
 /// The first threshold, and the lowest one that the growth rule sets, in bytes.
@@ -61,6 +65,12 @@ const FLOOR: usize = 16 << 20;
 const FACTOR: usize = 3;
 /// ... but no more than this many bytes above it.
 const MOST_GARBAGE: usize = 64 << 20;
+
+/// So many new bytes, in the heap and reported outside it, start a young collection.
+const YOUNG: usize = 8 << 20;
+/// The most bytes that are reported outside the heap before the whole heap is collected, whatever
+/// the threshold is: whose they are is only estimated, so the error has to have a bound.
+const MOST_OUTSIDE: usize = 256 << 20;
 
 /// The growth rule: the threshold after a collection that left `alive` bytes. It is always above
 /// `alive`, and at most `max(FLOOR, alive + MOST_GARBAGE)`.
@@ -85,10 +95,38 @@ impl Default for GcConfig {
 
 #[derive(Default, Debug, Clone, Copy)]
 struct GcRuntimeData {
+    /// All collections, young and full.
     collections: usize,
+    full_collections: usize,
+    /// The collections in which a finalizer brought something back (`control::brought_back`).
+    brought_back: usize,
     bytes_allocated: usize,
+    /// The sizes of the allocations in the heap since the last collection.
+    new_bytes: usize,
+    /// How much of what was reported outside the heap the old objects are taken to hold. It is an
+    /// estimate, since the reports name no owner. A full collection sets it to 0.
+    outside_old: usize,
+    /// All that was reported outside the heap between the last full collection and the last
+    /// collection.
+    outside_reported: usize,
     /// What `external_memory::outside_total` said at the end of the last collection.
     outside_at_collection: usize,
+    /// What `external_memory::large_total` said then.
+    large_at_collection: usize,
+    /// Nearly all of the last young collection survived. There is no other one before the next
+    /// full collection: it would be work for nothing.
+    young_rests: bool,
+}
+
+/// How many nodes at the start of each list are old: they have survived a collection.
+///
+/// Between two collections the old nodes are those with the mark bit, and every node's count of
+/// handles found in the heap is 0.
+#[derive(Default, Debug, Clone, Copy)]
+struct Old {
+    strongs: usize,
+    weaks: usize,
+    weak_maps: usize,
 }
 
 #[derive(Debug)]
@@ -98,6 +136,10 @@ struct BoaGc {
     strongs: Vec<GcErasedPointer>,
     weaks: Vec<EphemeronPointer>,
     weak_maps: Vec<ErasedWeakMapBoxPointer>,
+    old: Old,
+    /// Old ephemerons that got their key after they had become old (`Gc::new_cyclic`). They are
+    /// the only old ones whose key can be new.
+    late: Vec<EphemeronPointer>,
 }
 
 impl Drop for BoaGc {
@@ -154,6 +196,7 @@ impl Allocator {
 
             gc.strongs.push(erased);
             gc.runtime.bytes_allocated += element_size;
+            gc.runtime.new_bytes += element_size;
 
             ptr
         })
@@ -173,9 +216,22 @@ impl Allocator {
 
             gc.weaks.push(erased);
             gc.runtime.bytes_allocated += element_size;
+            gc.runtime.new_bytes += element_size;
 
             ptr
         })
+    }
+
+    /// Tells the collector that `eph` got its key only now, so that the next young collection
+    /// looks at it even if it is old.
+    fn key_came_late<K: Trace + ?Sized + 'static, V: Trace + 'static>(
+        eph: NonNull<EphemeronBox<K, V>>,
+    ) {
+        let erased: NonNull<dyn ErasedEphemeronBox> = eph;
+        // SAFETY: the caller has a handle to the box.
+        if unsafe { eph.as_ref() }.header().is_marked() {
+            BOA_GC.with(|st| st.borrow_mut().late.push(erased));
+        }
     }
 
     fn alloc_weak_map<K: Trace + ?Sized, V: Trace>() -> WeakMap<K, V> {
@@ -206,17 +262,43 @@ impl Allocator {
         // meant before.
         let outside =
             external_memory::outside_total().wrapping_sub(gc.runtime.outside_at_collection);
-        if gc.runtime.bytes_allocated.saturating_add(outside) > gc.config.threshold
+        let all_outside = outside.saturating_add(gc.runtime.outside_old);
+        if gc.runtime.bytes_allocated.saturating_add(all_outside) > gc.config.threshold
             && (gc.runtime.bytes_allocated > gc.config.threshold || control::growth())
         {
-            Collector::collect(gc);
-
-            // The next collection is some way off from what this one left, further or nearer
-            // than the last one was.
-            if control::growth() {
-                gc.config.threshold = next_threshold(gc.runtime.bytes_allocated);
+            Self::collect_all(gc);
+        } else if gc.runtime.new_bytes.saturating_add(outside) > control::young()
+            && control::growth()
+        {
+            if gc.runtime.outside_reported.saturating_add(outside) > MOST_OUTSIDE {
+                Self::collect_all(gc);
+            } else if !gc.runtime.young_rests {
+                Collector::collect_young(gc, outside);
             }
         }
+    }
+
+    fn collect_all(gc: &mut BoaGc) {
+        Collector::collect(gc);
+
+        // The next full collection is some way off from what this one left, further or nearer
+        // than the last one was.
+        if control::growth() {
+            gc.config.threshold = next_threshold(gc.runtime.bytes_allocated);
+        }
+    }
+}
+
+/// Ends the process if it is dropped, which only an unwinding panic does: [`mem::forget`] it
+/// when the work is done.
+///
+/// A collection that is left half done cannot be taken up again: the lists, marks and counts are
+/// those of no state that the next one could start from.
+struct AbortOnUnwind;
+
+impl Drop for AbortOnUnwind {
+    fn drop(&mut self) {
+        std::process::abort();
     }
 }
 
@@ -225,14 +307,47 @@ struct Unreachables {
     weak: Vec<NonNull<dyn ErasedEphemeronBox>>,
 }
 
-/// This collector currently functions in four main phases
+/// This collector currently functions in three main phases
 ///
-/// Mark -> Finalize -> Mark -> Sweep
+/// Mark -> Finalize -> Sweep
 ///
 /// 1. Mark nodes as reachable.
-/// 2. Finalize the unreachable nodes.
-/// 3. Mark again because `Finalize::finalize` can potentially resurrect dead nodes.
-/// 4. Sweep and drop all dead nodes.
+/// 2. Finalize the unreachable nodes and the values of the dead ephemerons, then empty those.
+/// 3. Sweep and drop all dead nodes.
+///
+/// A panic anywhere in a collection, from a `Trace`, a [`Finalize`] or a `Drop`, ends the process:
+/// see `AbortOnUnwind`.
+///
+/// A full collection does this with all nodes, a young one with the new nodes only, those that
+/// were allocated since the last collection. What survives is old, and only a full collection
+/// frees it. Old nodes keep their mark bit, so the marking stops at them.
+///
+/// **Why a young collection frees nothing that is reachable.** No write is noted down. A handle
+/// in an old node to a new one is counted in the new node's `ref_count`, as every handle is, and
+/// is not found when the handles in the new nodes are counted. So the new node has more handles
+/// than were found and is a root, as if the stack held it. This rests on:
+///
+/// - `trace`, `trace_non_roots` and `run_finalizer` report the same handles, each of them at most
+///   once and each of them counted. A handle that is found twice hides one that is not found.
+///   The count after the finalizers rests on this too.
+/// - An ephemeron is emptied before its key is freed. An old one has an old key, because the key
+///   is there before the ephemeron and all that survives becomes old at once. The exception is
+///   in `BoaGc::late`.
+/// - The counts of old nodes are not touched by a young collection
+///   (`GcHeader::inc_non_root_count`): nothing would set them back.
+///
+/// A build with debug assertions checks these (`check.rs`), but it does not see every handle that is
+/// found twice: only one whose target has fewer handles than were found. If there is another handle
+/// to the target, on the stack for example, no check stops, and the target may be freed while that
+/// handle is in use. So whoever writes a `Trace` for a shared owner has to keep the rule: it reports
+/// what it holds only while it is the sole owner.
+///
+/// A finalizer can bring a dead node back: it makes a handle to it, or moves one out of the dead
+/// values. So the handles in the dead values are counted again after the finalizers, and if a dead
+/// node has more handles than that, there is a second marking. It costs a walk over the dead
+/// values only; the second marking runs only when something did come back. The counts fall later,
+/// in the sweep, when the dead values are dropped: those of old nodes too, which a full collection
+/// then finds dead.
 ///
 /// A better approach in a more concurrent structure may be to reorder.
 ///
@@ -242,38 +357,155 @@ struct Collector;
 impl Collector {
     /// Run a collection on the full heap.
     fn collect(gc: &mut BoaGc) {
+        gc.runtime.full_collections += 1;
+        Self::make_all_new(gc);
+        Self::collect_new(gc);
+        gc.runtime.outside_old = 0;
+        gc.runtime.outside_reported = 0;
+        gc.runtime.young_rests = false;
+
+        gc.strongs.shrink_to(gc.strongs.len() >> 2);
+        gc.weaks.shrink_to(gc.weaks.len() >> 2);
+        gc.weak_maps.shrink_to(gc.weak_maps.len() >> 2);
+    }
+
+    /// Runs a collection on what was allocated since the last one. `outside` is what was reported
+    /// outside the heap in that time.
+    fn collect_young(gc: &mut BoaGc, outside: usize) {
+        let large = external_memory::large_total()
+            .wrapping_sub(gc.runtime.large_at_collection)
+            .min(outside);
+        let new = gc.runtime.new_bytes;
+        let survived = new.saturating_sub(Self::collect_new(gc));
+        control::count_young(new, survived);
+
+        // Nobody knows whose the reported bytes are, so the survivors get their share by size. A
+        // large block is charged whole: the box that holds it is as small as any other, so its
+        // share would be next to nothing while it may well be alive.
+        let share = if new == 0 {
+            outside
+        } else {
+            let share = (outside - large) as u128 * survived as u128 / new as u128;
+            usize::try_from(share)
+                .unwrap_or(usize::MAX)
+                .saturating_add(large)
+        };
+        gc.runtime.outside_old = gc.runtime.outside_old.saturating_add(share);
+        gc.runtime.outside_reported = gc.runtime.outside_reported.saturating_add(outside);
+
+        // More than three quarters. Not with a size of 0, which asks for a collection at every
+        // allocation.
+        gc.runtime.young_rests = survived > new - new / 4 && control::young() > 0;
+    }
+
+    /// Makes every node new again, for a full collection.
+    fn make_all_new(gc: &mut BoaGc) {
+        #[cfg(debug_assertions)]
+        check::old_and_new(gc);
+
+        let old = mem::take(&mut gc.old);
+        for node in &gc.strongs[..old.strongs] {
+            // SAFETY: the lists hold valid nodes only.
+            unsafe { node.as_ref() }.header.clear();
+        }
+        for eph in &gc.weaks[..old.weaks] {
+            // SAFETY: as above.
+            unsafe { eph.as_ref() }.header().clear();
+        }
+        gc.late.clear();
+    }
+
+    /// Runs a collection on the new nodes, and makes those that survive old. Returns the bytes
+    /// that were freed.
+    fn collect_new(gc: &mut BoaGc) -> usize {
+        let abort = AbortOnUnwind;
         gc.runtime.collections += 1;
 
-        Self::trace_non_roots(gc);
+        #[cfg(debug_assertions)]
+        check::old_and_new(gc);
+        #[cfg(debug_assertions)]
+        check::trace_finds_what_is_counted(gc);
+
+        let old = gc.old;
+        let late = mem::take(&mut gc.late);
+
+        Self::trace_non_roots(&gc.strongs[old.strongs..], &gc.weaks[old.weaks..]);
 
         let mut tracer = Tracer::new();
 
-        let unreachables = Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+        let unreachables = Self::mark_heap(
+            &mut tracer,
+            &gc.strongs[old.strongs..],
+            &gc.weaks[old.weaks..],
+            &late,
+            &gc.weak_maps[old.weak_maps..],
+        );
 
         assert!(tracer.is_empty(), "The queue should be empty");
+
+        #[cfg(debug_assertions)]
+        check::nothing_reachable_is_dead(gc);
 
         // Only finalize if there are any unreachable nodes.
         if !unreachables.strong.is_empty() || !unreachables.weak.is_empty() {
             // Finalize all the unreachable nodes.
             // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
-            unsafe { Self::finalize(unreachables) };
+            unsafe { Self::finalize(&unreachables.strong) };
+            // All finalizers run before the count below, those of ephemeron values too.
+            for eph in &unreachables.weak {
+                // SAFETY: as above.
+                unsafe { eph.as_ref() }.run_finalizer();
+            }
 
-            // Reuse the tracer's already allocated capacity.
-            let _final_unreachables =
-                Self::mark_heap(&mut tracer, &gc.strongs, &gc.weaks, &gc.weak_maps);
+            // SAFETY: as above.
+            let dead_ephemerons = if unsafe { Self::brought_back(&unreachables) } {
+                gc.runtime.brought_back += 1;
+                // Marks what a finalizer has brought back, and all that it holds.
+                Self::mark_heap(
+                    &mut tracer,
+                    &gc.strongs[old.strongs..],
+                    &gc.weaks[old.weaks..],
+                    &late,
+                    &gc.weak_maps[old.weak_maps..],
+                )
+                .weak
+            } else {
+                unreachables.weak
+            };
+
+            #[cfg(debug_assertions)]
+            check::nothing_reachable_is_dead(gc);
+
+            // Only now: a key that a finalizer has brought back keeps its ephemerons.
+            // The values are finalized already, so their `Drop` must not do it again.
+            let _guard = DropGuard::new();
+            for eph in dead_ephemerons {
+                // SAFETY: as above.
+                unsafe { eph.as_ref() }.finalize_and_clear();
+            }
         }
+
+        #[cfg(debug_assertions)]
+        check::no_ephemeron_has_a_dead_key(gc);
+
+        let before = gc.runtime.bytes_allocated;
 
         // SAFETY: The head of our linked list is always valid per the invariants of our GC.
         unsafe {
             Self::sweep(
                 &mut gc.strongs,
                 &mut gc.weaks,
+                old,
                 &mut gc.runtime.bytes_allocated,
             );
         }
 
+        let freed = before - gc.runtime.bytes_allocated;
+
         // Weak maps have to be cleared after the sweep, since the process dereferences GcBoxes.
-        gc.weak_maps.retain(|w| {
+        // An old map may keep emptied entries until the next full collection. A lookup does not
+        // find them.
+        retain_from(&mut gc.weak_maps, old.weak_maps, |w| {
             // SAFETY: The caller must ensure the validity of every node of `heap_start`.
             let node_ref = unsafe { w.as_ref() };
 
@@ -291,17 +523,24 @@ impl Collector {
             }
         });
 
-        gc.strongs.shrink_to(gc.strongs.len() >> 2);
-        gc.weaks.shrink_to(gc.weaks.len() >> 2);
-        gc.weak_maps.shrink_to(gc.weak_maps.len() >> 2);
+        gc.old = Old {
+            strongs: gc.strongs.len(),
+            weaks: gc.weaks.len(),
+            weak_maps: gc.weak_maps.len(),
+        };
+        gc.runtime.new_bytes = 0;
         external_memory::count_after_collection(gc);
         gc.runtime.outside_at_collection = external_memory::outside_total();
+        gc.runtime.large_at_collection = external_memory::large_total();
+
+        mem::forget(abort);
+        freed
     }
 
-    fn trace_non_roots(gc: &BoaGc) {
-        // Count all the handles located in GC heap.
+    fn trace_non_roots(strongs: &[GcErasedPointer], weaks: &[EphemeronPointer]) {
+        // Count all the handles located in these nodes.
         // Then, we can find whether there is a reference from other places, and they are the roots.
-        for node in &gc.strongs {
+        for node in strongs {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let trace_non_roots_fn = unsafe { node.as_ref() }.trace_non_roots_fn();
 
@@ -311,18 +550,20 @@ impl Collector {
             }
         }
 
-        for eph in &gc.weaks {
+        for eph in weaks {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let eph_ref = unsafe { eph.as_ref() };
             eph_ref.trace_non_roots();
         }
     }
 
-    /// Walk the heap and mark any nodes deemed reachable
+    /// Walk these nodes and mark any that are deemed reachable. `late` are the ephemerons of
+    /// `BoaGc::late`.
     fn mark_heap(
         tracer: &mut Tracer,
         strongs: &[GcErasedPointer],
         weaks: &[EphemeronPointer],
+        late: &[EphemeronPointer],
         weak_maps: &[ErasedWeakMapBoxPointer],
     ) -> Unreachables {
         // Walk the list, tracing and marking the nodes
@@ -348,7 +589,7 @@ impl Collector {
         }
 
         // 0.1. Early return if there are no ephemerons in the GC
-        if weaks.is_empty() {
+        if weaks.is_empty() && late.is_empty() {
             strong_dead.retain_mut(|node| {
                 // SAFETY: node must be valid as this phase cannot drop any node.
                 unsafe { !node.as_ref().is_marked() }
@@ -365,7 +606,7 @@ impl Collector {
         // 1. Get the naive list of ephemerons that are supposedly dead or their key is dead and
         // trace all the ephemerons that have roots and their keys are live. Also remove from
         // this list the ephemerons that are marked but their value is dead.
-        for eph in weaks {
+        for eph in weaks.iter().chain(late) {
             // SAFETY: node must be valid as this phase cannot drop any node.
             let eph_ref = unsafe { eph.as_ref() };
             let header = eph_ref.header();
@@ -439,10 +680,10 @@ impl Collector {
 
     /// # Safety
     ///
-    /// Passing a `strong` or a `weak` vec with invalid pointers will result in Undefined Behaviour.
-    unsafe fn finalize(unreachables: Unreachables) {
-        for node in unreachables.strong {
-            // SAFETY: The caller must ensure all pointers inside `unreachables.strong` are valid.
+    /// Passing invalid pointers will result in Undefined Behaviour.
+    unsafe fn finalize(strong: &[GcErasedPointer]) {
+        for &node in strong {
+            // SAFETY: The caller must ensure all pointers inside `strong` are valid.
             let node_ref = unsafe { node.as_ref() };
             let run_finalizer_fn = node_ref.run_finalizer_fn();
 
@@ -451,13 +692,48 @@ impl Collector {
                 run_finalizer_fn(node);
             }
         }
-        for node in unreachables.weak {
-            // SAFETY: The caller must ensure all pointers inside `unreachables.weak` are valid.
-            let node = unsafe { node.as_ref() };
-            node.finalize_and_clear();
-        }
     }
 
+    /// Whether a finalizer has left a handle to something dead outside of what dies with it: one
+    /// that it made, or one that it moved there.
+    ///
+    /// Counts the handles in the dead values once more. What has more handles than that now is
+    /// held from somewhere else, and is a root for the marking that has to follow.
+    ///
+    /// # Safety
+    ///
+    /// Passing invalid pointers will result in Undefined Behaviour.
+    unsafe fn brought_back(unreachables: &Unreachables) -> bool {
+        let Unreachables { strong, weak } = unreachables;
+
+        // SAFETY (all blocks): the caller must ensure that the pointers are valid.
+        for node in strong {
+            unsafe { node.as_ref() }.reset_non_root_count();
+        }
+        for eph in weak {
+            unsafe { eph.as_ref() }.header().reset_non_root_count();
+        }
+
+        for &node in strong {
+            let trace_non_roots_fn = unsafe { node.as_ref() }.trace_non_roots_fn();
+            // SAFETY: The function is of this node's type.
+            unsafe { trace_non_roots_fn(node) };
+        }
+        for eph in weak {
+            unsafe { eph.as_ref() }.trace_non_roots();
+        }
+
+        strong
+            .iter()
+            .any(|node| unsafe { node.as_ref() }.is_rooted())
+            || weak.iter().any(|eph| {
+                let header = unsafe { eph.as_ref() }.header();
+                !header.is_marked() && header.is_rooted()
+            })
+    }
+
+    /// Frees the new nodes without a mark. `old` says where the new ones start.
+    ///
     /// # Safety
     ///
     /// - Providing an invalid pointer in the `heap_start` or in any of the headers of each
@@ -467,14 +743,15 @@ impl Collector {
     unsafe fn sweep(
         strong: &mut Vec<GcErasedPointer>,
         weak: &mut Vec<EphemeronPointer>,
+        old: Old,
         total_allocated: &mut usize,
     ) {
         let _guard = DropGuard::new();
 
         // First the values of all dead boxes are dropped, then the boxes are freed: a value
         // gives back its handles when it is dropped, which writes to the header of the target,
-        // and the target may be dead too.
-        for node in strong.iter() {
+        // and the target may be dead too. The old nodes are marked and stay.
+        for node in &strong[old.strongs..] {
             // SAFETY: The caller must ensure the validity of every node of `heap_start`.
             let node_ref = unsafe { node.as_ref() };
             if !node_ref.is_marked() {
@@ -485,7 +762,7 @@ impl Collector {
                 unsafe { drop_value_fn(*node) };
             }
         }
-        for eph in weak.iter() {
+        for eph in &weak[old.weaks..] {
             // SAFETY: The caller must ensure the validity of every node of `heap_start`.
             let eph_ref = unsafe { eph.as_ref() };
             if !eph_ref.header().is_marked() {
@@ -493,11 +770,11 @@ impl Collector {
             }
         }
 
-        strong.retain(|node| {
+        retain_from(strong, old.strongs, |node| {
             // SAFETY: The caller must ensure the validity of every node of `heap_start`.
             let node_ref = unsafe { node.as_ref() };
             if node_ref.is_marked() {
-                node_ref.header.unmark();
+                // It keeps its mark: it is old now.
                 node_ref.reset_non_root_count();
 
                 true
@@ -517,12 +794,11 @@ impl Collector {
             }
         });
 
-        weak.retain(|eph| {
+        retain_from(weak, old.weaks, |eph| {
             // SAFETY: The caller must ensure the validity of every node of `heap_start`.
             let eph_ref = unsafe { eph.as_ref() };
             let header = eph_ref.header();
             if header.is_marked() {
-                header.unmark();
                 header.reset_non_root_count();
 
                 true
@@ -540,6 +816,10 @@ impl Collector {
 
     // Clean up the heap when BoaGc is dropped
     fn dump(gc: &mut BoaGc) {
+        let abort = AbortOnUnwind;
+        gc.old = Old::default();
+        gc.late.clear();
+
         // Weak maps have to be dropped first, since the process dereferences GcBoxes.
         // This can be done without initializing a dropguard since no GcBox's are being dropped.
         for node in mem::take(&mut gc.weak_maps) {
@@ -583,6 +863,19 @@ impl Collector {
             // was allocated by `Box::from_raw(Box::new(..))`.
             let _unmarked_node = unsafe { Box::from_raw(node.as_ptr()) };
         }
+
+        mem::forget(abort);
+    }
+}
+
+/// [`Vec::retain`] for the part of `list` that starts at `start`.
+fn retain_from<T>(list: &mut Vec<T>, start: usize, keep: impl FnMut(&T) -> bool) {
+    if start == 0 {
+        list.retain(keep);
+    } else if start < list.len() {
+        let mut tail = list.split_off(start);
+        tail.retain(keep);
+        list.append(&mut tail);
     }
 }
 
