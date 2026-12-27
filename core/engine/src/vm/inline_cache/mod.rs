@@ -84,7 +84,7 @@ const MAX_DEPTH: usize = 8;
 // chain after it (`InlineCache::set_further`), so nothing that ran in between can make it wrong. All
 // objects of the chain have to look names up by their shape for it (`finds_names_by_shape`): not a
 // proxy, an object of the host with methods of its own, a module or the object of a string. The shape
-// of the object where the lookup starts does not say which methods it has, so a hit compares them.
+// of the object where the lookup starts does not say which methods it has, so a hit asks that of it again.
 
 /// The shapes of an object and of its prototype before a property of it is read or written. The
 /// shapes themselves are kept, not only their addresses, which a new shape could get.
@@ -119,12 +119,10 @@ pub(crate) enum Holder {
     Object,
     /// Its prototype.
     Prototype(WeakShape),
-    /// An object further up, the count of changes (`chains_epoch`) when the entry was made, and the
-    /// address of the internal methods of the object at which the lookup started (`methods_of`).
+    /// An object further up, and the count of changes (`chains_epoch`) when the entry was made.
     Further {
         holder: WeakGc<ErasedVTableObject>,
         epoch: u64,
-        methods: usize,
     },
 }
 
@@ -140,11 +138,6 @@ impl fmt::Debug for Holder {
                 .finish_non_exhaustive(),
         }
     }
-}
-
-/// Which internal methods `object` has, as a number.
-fn methods_of(object: &JsObject) -> usize {
-    std::ptr::from_ref(object.vtable()).addr()
 }
 
 /// A cached shape-to-slot mapping for a polymorphic inline cache.
@@ -304,7 +297,6 @@ impl InlineCache {
             holder: Holder::Further {
                 holder: WeakGc::new(holder.inner()),
                 epoch: chains_epoch(),
-                methods: methods_of(object),
             },
             slot,
         });
@@ -364,14 +356,10 @@ impl InlineCache {
                         return Some((Some(prototype), slot));
                     }
                 }
-                Holder::Further {
-                    holder,
-                    epoch,
-                    methods,
-                } => {
+                Holder::Further { holder, epoch } => {
                     // An object with other methods can have the same shape. It looks the name up
                     // in its own way, so the entry stays for the others.
-                    if *methods != methods_of(object) {
+                    if !finds_names_by_shape(object, &self.name) {
                         return None;
                     }
                     if *epoch == chains_epoch()
