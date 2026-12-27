@@ -143,7 +143,8 @@ impl ByteCompiler<'_> {
                     let is_lexical = binding.is_lexical();
                     let index = compiler.get_binding(&binding);
                     let shadowable = compiler.shadowable_immutable(&name);
-                    let by_locator = !is_lexical || shadowable.is_some();
+                    let by_locator = shadowable.is_some()
+                        || (!is_lexical && compiler.needs_locator(&name, &index));
 
                     if by_locator {
                         left_locator = !matches!(index, BindingKind::Local(_));
@@ -160,14 +161,14 @@ impl ByteCompiler<'_> {
 
                     if let Some(throws) = shadowable {
                         compiler.emit_set_unless_immutable(&index, dst, throws);
-                    } else if is_lexical {
-                        compiler.emit_set_name(name, dst);
-                    } else {
+                    } else if by_locator {
                         compiler.emit_binding_access(
                             BindingAccessOpcode::SetNameByLocator,
                             &index,
                             dst,
                         );
+                    } else {
+                        compiler.emit_set_name(name, dst);
                     }
                 }
                 Access::Property { access } => match access {

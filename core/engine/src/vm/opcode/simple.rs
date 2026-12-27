@@ -230,6 +230,19 @@ impl Context {
                     set!(dst, value);
                     pc = next;
                 }
+                // A variable that has a value, where the compiler put it. All others take the handler.
+                Opcode::SetName => {
+                    let ([value, index], next) = read::<[u32; 2]>(code, pc + 1);
+                    let value = register!(value).clone();
+                    let found = self.unchanged_binding(index as usize);
+                    let Some((env, binding)) =
+                        found.filter(|(env, binding)| env.is_initialized(*binding))
+                    else {
+                        return Some((opcode, pc));
+                    };
+                    env.set(binding, value);
+                    pc = next;
+                }
                 Opcode::PutLexicalValue => {
                     let ([value, index], next) = read::<[u32; 2]>(code, pc + 1);
                     PutLexicalValue::operation((value.into(), index.into()), self);
