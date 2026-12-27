@@ -289,15 +289,17 @@ impl Allocator {
         let count = gc.runtime.bytes_allocated.saturating_add(all_outside);
         let new_bytes = gc.runtime.new_bytes.saturating_add(outside);
         let threshold = gc.config.threshold;
-        if control::growth() && (gc.cycle.is_running() || slices::wanted(gc)) {
-            // A full collection in slices starts a little below the threshold. If it is not done
-            // as far above, the whole heap is collected in one stop.
+        // Asked first, because this runs at every allocation.
+        let due = count > threshold || slices::settings().always;
+        if control::growth() && (gc.cycle.is_running() || due && slices::wanted(gc)) {
+            // A full collection in slices starts at the threshold. If it is not done some way above,
+            // the whole heap is collected in one stop.
             let slack = slices::slack(threshold);
             if count > threshold.saturating_add(slack) {
                 Self::collect_all(gc);
                 return;
             }
-            if !gc.cycle.is_running() && (count > threshold || slices::settings().always) {
+            if !gc.cycle.is_running() {
                 gc.cycle.start(new_bytes);
             }
             if gc.cycle.is_running() && slices::advance(gc, new_bytes) {
