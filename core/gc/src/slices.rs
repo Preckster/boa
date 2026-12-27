@@ -213,8 +213,8 @@ impl Cycle {
     }
 
     #[cfg(test)]
-    pub(crate) fn add_time(&mut self, time: Duration) {
-        self.took += time;
+    pub(crate) fn time(&mut self) -> &mut Duration {
+        &mut self.took
     }
 
     #[cfg(test)]
@@ -294,9 +294,7 @@ pub(crate) fn slice(gc: &mut BoaGc, work: usize) {
         done += 1;
 
         #[cfg(not(target_family = "wasm"))]
-        if done.is_multiple_of(64)
-            && begin.elapsed() >= Duration::from_millis(MILLISECONDS)
-        {
+        if done.is_multiple_of(64) && begin.elapsed() >= Duration::from_millis(MILLISECONDS) {
             break;
         }
     }

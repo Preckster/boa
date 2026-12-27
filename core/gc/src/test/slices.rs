@@ -411,9 +411,12 @@ fn slices_follow_a_long_full_collection_only() {
 
         // ... and in slices, with all of them in it.
         start();
-        step_until(|phase| matches!(phase, Phase::Ready { .. }));
         with(|gc| {
-            gc.cycle.add_time(Duration::from_millis(100));
+            assert_eq!(*gc.cycle.time(), Duration::ZERO);
+            slices::slice(gc, usize::MAX);
+            assert!(*gc.cycle.time() > Duration::ZERO);
+            assert!(matches!(gc.cycle.phase(), Phase::Ready { .. }));
+            *gc.cycle.time() += Duration::from_millis(100);
             slices::last_step(gc);
             assert!(gc.runtime.full_took >= Duration::from_millis(100));
         });
