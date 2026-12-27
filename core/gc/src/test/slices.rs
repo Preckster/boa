@@ -420,7 +420,8 @@ fn slices_come_before_the_first_long_stop() {
         // A cycle writes down its nodes too.
         start();
         finish();
-        assert_eq!(with(|gc| gc.runtime.full_nodes), 200);
+        // One more: `collect_young` makes one to start the collection.
+        assert_eq!(with(|gc| gc.runtime.full_nodes), 201);
     });
 }
 
