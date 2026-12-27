@@ -14,6 +14,7 @@ mod env;
 mod eval_names;
 mod few_arguments;
 mod fewer_blocks;
+mod filled_holes;
 mod folded_parentheses;
 mod function;
 mod function_patterns;

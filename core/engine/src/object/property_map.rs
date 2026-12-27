@@ -47,8 +47,8 @@ fn table_bytes<V>(capacity: usize) -> usize {
     reason = "every caller keeps the map in a box, and it is counted and boxed in one place"
 )]
 #[inline]
-fn counted_map<V>(map: FxHashMap<u32, V>) -> Box<FxHashMap<u32, V>> {
-    boa_gc::external_memory::allocated(table_bytes::<V>(map.capacity()));
+fn counted_map(map: FxHashMap<u32, PropertyDescriptor>) -> Box<FxHashMap<u32, PropertyDescriptor>> {
+    boa_gc::external_memory::allocated(table_bytes::<PropertyDescriptor>(map.capacity()));
     Box::new(map)
 }
 
@@ -74,6 +74,79 @@ fn report_storage(storage: &ObjectStorage, before: usize) {
     }
 }
 
+/// The values of elements between which there are holes, by their index (topic `filled-holes`).
+///
+/// Many arrays have holes only while they are filled: `a[0] = a[16] = a[1] = ... = a[15] = 0` writes the element 15
+/// first. This knows without a search when the last hole is gone, so that the elements can be stored densely again.
+#[derive(Debug, Trace, Finalize)]
+pub struct SparseElements {
+    map: FxHashMap<u32, JsValue>,
+
+    /// No index in the map is as large as this. It does not shrink when elements are removed.
+    end: u32,
+
+    /// The number of elements from which on they may be stored densely again: twice as many as there were when they
+    /// were last stored densely. So a script that makes and fills holes in turns does not copy all elements each time.
+    dense_from: u32,
+}
+
+impl SparseElements {
+    /// Takes over elements that were stored densely.
+    #[allow(
+        clippy::unnecessary_box_returns,
+        reason = "every caller keeps it in a box, and it is counted and boxed in one place"
+    )]
+    fn from_dense(values: impl ExactSizeIterator<Item = JsValue>) -> Box<Self> {
+        let count = values.len() as u32;
+        let map: FxHashMap<u32, JsValue> = (0..count).zip(values).collect();
+        boa_gc::external_memory::allocated(table_bytes::<JsValue>(map.capacity()));
+        Box::new(Self {
+            map,
+            end: count,
+            dense_from: count.saturating_mul(2),
+        })
+    }
+
+    /// Returns whether the element was there before.
+    fn insert(&mut self, key: u32, value: JsValue) -> bool {
+        // An index is at most 2^32 - 2.
+        self.end = self.end.max(key + 1);
+        insert_counted(&mut self.map, key, value)
+    }
+
+    /// Changes the value of an element. `false` if there is none; nothing was done then.
+    #[inline(never)]
+    fn replace(&mut self, key: u32, value: &JsValue) -> bool {
+        let Some(element) = self.map.get_mut(&key) else {
+            return false;
+        };
+        *element = value.clone();
+        true
+    }
+
+    /// Whether the elements have no hole and there are enough of them to store them densely again.
+    fn is_filled(&self) -> bool {
+        self.map.len() == self.end as usize && self.end >= self.dense_from
+    }
+
+    /// Moves the elements to dense storage. Only for elements without a hole.
+    fn take_dense(&mut self) -> IndexedProperties {
+        let map = std::mem::take(&mut self.map);
+        let mut elements: ThinVec<JsValue> =
+            std::iter::repeat_n(JsValue::undefined(), map.len()).collect();
+        for (index, value) in map {
+            elements[index as usize] = value;
+        }
+        if let Some(integers) = elements.iter().map(JsValue::as_i32).collect() {
+            return IndexedProperties::DenseI32(counted(integers));
+        }
+        if let Some(numbers) = elements.iter().map(JsValue::as_number).collect() {
+            return IndexedProperties::DenseF64(counted(numbers));
+        }
+        IndexedProperties::DenseElement(counted(elements))
+    }
+}
+
 /// This represents all the indexed properties.
 ///
 /// The index properties can be stored in two storage methods:
@@ -93,6 +166,9 @@ fn report_storage(storage: &ObjectStorage, before: usize) {
 ///
 /// This method uses more space, since we also have to store the property descriptors, not just the value.
 /// It is also slower because we need to do a hash lookup.
+///
+/// Elements that are only values are stored densely again when the last hole between them is filled, see
+/// [`SparseElements`].
 #[derive(Debug, Trace, Finalize)]
 pub enum IndexedProperties {
     /// Dense [`i32`] storage.
@@ -105,7 +181,7 @@ pub enum IndexedProperties {
     DenseElement(ThinVec<JsValue>),
 
     /// Sparse storage that only keeps element values.
-    SparseElement(Box<FxHashMap<u32, JsValue>>),
+    SparseElement(Box<SparseElements>),
 
     /// Sparse storage that keeps full property descriptors.
     SparseProperty(Box<FxHashMap<u32, PropertyDescriptor>>),
@@ -176,7 +252,7 @@ impl IndexedProperties {
             Self::DenseI32(vec) => vec.get(key as usize).copied()?.into(),
             Self::DenseF64(vec) => vec.get(key as usize).copied()?.into(),
             Self::DenseElement(vec) => vec.get(key as usize)?.clone(),
-            Self::SparseElement(map) => map.get(&key)?.clone(),
+            Self::SparseElement(sparse) => sparse.map.get(&key)?.clone(),
             Self::SparseProperty(map) => return map.get(&key).cloned(),
         };
 
@@ -196,7 +272,7 @@ impl IndexedProperties {
             Self::DenseI32(vec) => vec.get(key as usize).copied()?.into(),
             Self::DenseF64(vec) => vec.get(key as usize).copied()?.into(),
             Self::DenseElement(vec) => vec.get(key as usize)?.clone(),
-            Self::SparseElement(map) => map.get(&key)?.clone(),
+            Self::SparseElement(sparse) => sparse.map.get(&key)?.clone(),
             Self::SparseProperty(map) => return map.get(&key).map(PropertyRead::from),
         };
         Some(PropertyRead::Value(value))
@@ -225,24 +301,13 @@ impl IndexedProperties {
             .collect()
     }
 
-    fn convert_dense_to_sparse_values<T>(vec: &mut ThinVec<T>) -> FxHashMap<u32, JsValue>
-    where
-        T: Into<JsValue>,
-    {
-        let data = std::mem::take(vec);
-
-        data.into_iter()
-            .enumerate()
-            .map(|(index, value)| (index as u32, value.into()))
-            .collect()
-    }
-
     fn convert_to_sparse_and_insert(&mut self, key: u32, property: PropertyDescriptor) -> bool {
         let mut descriptors = match self {
             Self::DenseI32(vec) => Self::convert_dense_to_sparse(vec),
             Self::DenseF64(vec) => Self::convert_dense_to_sparse(vec),
             Self::DenseElement(vec) => Self::convert_dense_to_sparse(vec),
-            Self::SparseElement(map) => map
+            Self::SparseElement(sparse) => sparse
+                .map
                 .iter()
                 .map(|(&index, value)| {
                     (
@@ -386,24 +451,33 @@ impl IndexedProperties {
             }
             // Creating a hole: transition dense storage into sparse element storage.
             Self::DenseI32(vec) => {
-                let mut values = Self::convert_dense_to_sparse_values(vec);
-                let replaced = values.insert(key, value.clone()).is_some();
-                *self = Self::SparseElement(counted_map(values));
-                replaced
+                let values = std::mem::take(vec).into_iter().map(JsValue::from);
+                let mut sparse = SparseElements::from_dense(values);
+                sparse.insert(key, value.clone());
+                *self = Self::SparseElement(sparse);
+                false
             }
             Self::DenseF64(vec) => {
-                let mut values = Self::convert_dense_to_sparse_values(vec);
-                let replaced = values.insert(key, value.clone()).is_some();
-                *self = Self::SparseElement(counted_map(values));
-                replaced
+                let values = std::mem::take(vec).into_iter().map(JsValue::from);
+                let mut sparse = SparseElements::from_dense(values);
+                sparse.insert(key, value.clone());
+                *self = Self::SparseElement(sparse);
+                false
             }
             Self::DenseElement(vec) => {
-                let mut values = Self::convert_dense_to_sparse_values(vec);
-                let replaced = values.insert(key, value.clone()).is_some();
-                *self = Self::SparseElement(counted_map(values));
+                let values = std::mem::take(vec).into_iter();
+                let mut sparse = SparseElements::from_dense(values);
+                sparse.insert(key, value.clone());
+                *self = Self::SparseElement(sparse);
+                false
+            }
+            Self::SparseElement(sparse) => {
+                let replaced = sparse.insert(key, value.clone());
+                if !replaced && sparse.is_filled() {
+                    *self = sparse.take_dense();
+                }
                 replaced
             }
-            Self::SparseElement(map) => insert_counted(map, key, value.clone()),
             Self::SparseProperty(map) => {
                 let descriptor = PropertyDescriptorBuilder::new()
                     .value(value.clone())
@@ -417,18 +491,20 @@ impl IndexedProperties {
     }
 
     fn convert_to_sparse_and_remove(&mut self, key: u32) -> bool {
-        let mut descriptors = match self {
-            IndexedProperties::DenseI32(vec) => Self::convert_dense_to_sparse_values(vec),
-            IndexedProperties::DenseF64(vec) => Self::convert_dense_to_sparse_values(vec),
-            IndexedProperties::DenseElement(vec) => Self::convert_dense_to_sparse_values(vec),
-            IndexedProperties::SparseProperty(map) => return map.remove(&key).is_some(),
-            IndexedProperties::SparseElement(map) => {
-                return map.remove(&key).is_some();
+        let mut sparse = match self {
+            Self::DenseI32(vec) => {
+                SparseElements::from_dense(std::mem::take(vec).into_iter().map(JsValue::from))
             }
+            Self::DenseF64(vec) => {
+                SparseElements::from_dense(std::mem::take(vec).into_iter().map(JsValue::from))
+            }
+            Self::DenseElement(vec) => SparseElements::from_dense(std::mem::take(vec).into_iter()),
+            Self::SparseProperty(map) => return map.remove(&key).is_some(),
+            Self::SparseElement(sparse) => return sparse.map.remove(&key).is_some(),
         };
 
-        let removed = descriptors.remove(&key).is_some();
-        *self = Self::SparseElement(counted_map(descriptors));
+        let removed = sparse.map.remove(&key).is_some();
+        *self = Self::SparseElement(sparse);
         removed
     }
 
@@ -455,7 +531,7 @@ impl IndexedProperties {
             }
             Self::DenseElement(vec) if key >= vec.len() as u32 => false,
             // Slow Paths: non-contiguous storage.
-            Self::SparseElement(map) => map.remove(&key).is_some(),
+            Self::SparseElement(sparse) => sparse.map.remove(&key).is_some(),
             Self::SparseProperty(map) => map.remove(&key).is_some(),
             _ => self.convert_to_sparse_and_remove(key),
         }
@@ -467,7 +543,7 @@ impl IndexedProperties {
             Self::DenseI32(vec) => (0..vec.len() as u32).contains(&key),
             Self::DenseF64(vec) => (0..vec.len() as u32).contains(&key),
             Self::DenseElement(vec) => (0..vec.len() as u32).contains(&key),
-            Self::SparseElement(map) => map.contains_key(&key),
+            Self::SparseElement(sparse) => sparse.map.contains_key(&key),
             Self::SparseProperty(map) => map.contains_key(&key),
         }
     }
@@ -527,35 +603,17 @@ impl IndexedProperties {
 
     /// Transform this array into a sparse array if it isn't so already.
     pub(crate) fn transform_to_sparse(&mut self) {
-        match &*self {
-            Self::DenseI32(v) => {
-                *self = Self::SparseElement(counted_map(
-                    v.into_iter()
-                        .copied()
-                        .enumerate()
-                        .map(|(i, v)| (i as u32, JsValue::from(v)))
-                        .collect(),
-                ));
+        let sparse = match self {
+            Self::DenseI32(vec) => {
+                SparseElements::from_dense(std::mem::take(vec).into_iter().map(JsValue::from))
             }
-            Self::DenseF64(v) => {
-                *self = Self::SparseElement(counted_map(
-                    v.into_iter()
-                        .copied()
-                        .enumerate()
-                        .map(|(i, v)| (i as u32, JsValue::from(v)))
-                        .collect(),
-                ));
+            Self::DenseF64(vec) => {
+                SparseElements::from_dense(std::mem::take(vec).into_iter().map(JsValue::from))
             }
-            Self::DenseElement(v) => {
-                *self = Self::SparseElement(counted_map(
-                    v.into_iter()
-                        .enumerate()
-                        .map(|(i, v)| (i as u32, v.clone()))
-                        .collect(),
-                ));
-            }
-            _ => {}
-        }
+            Self::DenseElement(vec) => SparseElements::from_dense(std::mem::take(vec).into_iter()),
+            Self::SparseElement(_) | Self::SparseProperty(_) => return,
+        };
+        *self = Self::SparseElement(sparse);
     }
 
     fn iter(&self) -> IndexProperties<'_> {
@@ -563,7 +621,7 @@ impl IndexedProperties {
             Self::DenseI32(vec) => IndexProperties::DenseI32(vec.iter().enumerate()),
             Self::DenseF64(vec) => IndexProperties::DenseF64(vec.iter().enumerate()),
             Self::DenseElement(vec) => IndexProperties::DenseElement(vec.iter().enumerate()),
-            Self::SparseElement(map) => IndexProperties::SparseElement(map.iter()),
+            Self::SparseElement(sparse) => IndexProperties::SparseElement(sparse.map.iter()),
             Self::SparseProperty(map) => IndexProperties::SparseProperty(map.iter()),
         }
     }
@@ -573,7 +631,7 @@ impl IndexedProperties {
             Self::DenseI32(vec) => IndexPropertyKeys::Dense(0..vec.len() as u32),
             Self::DenseF64(vec) => IndexPropertyKeys::Dense(0..vec.len() as u32),
             Self::DenseElement(vec) => IndexPropertyKeys::Dense(0..vec.len() as u32),
-            Self::SparseElement(map) => IndexPropertyKeys::SparseElement(map.keys()),
+            Self::SparseElement(sparse) => IndexPropertyKeys::SparseElement(sparse.map.keys()),
             Self::SparseProperty(map) => IndexPropertyKeys::SparseProperty(map.keys()),
         }
     }
@@ -583,7 +641,7 @@ impl IndexedProperties {
             Self::DenseI32(vec) => IndexPropertyValues::DenseI32(vec.iter()),
             Self::DenseF64(vec) => IndexPropertyValues::DenseF64(vec.iter()),
             Self::DenseElement(vec) => IndexPropertyValues::DenseElement(vec.iter()),
-            Self::SparseElement(map) => IndexPropertyValues::SparseElement(map.values()),
+            Self::SparseElement(sparse) => IndexPropertyValues::SparseElement(sparse.map.values()),
             Self::SparseProperty(map) => IndexPropertyValues::SparseProperty(map.values()),
         }
     }
@@ -993,6 +1051,8 @@ impl PropertyMap {
         }
     }
 
+    /// Changes the value of an element that is there and that is only a value, so writable. `false` in all other
+    /// cases; nothing was done then.
     pub(crate) fn set_dense_property(&mut self, index: u32, value: &JsValue) -> bool {
         let index = index as usize;
 
@@ -1063,7 +1123,8 @@ impl PropertyMap {
                 *element = value.clone();
                 true
             }
-            IndexedProperties::SparseProperty(_) | IndexedProperties::SparseElement(_) => false,
+            IndexedProperties::SparseElement(sparse) => sparse.replace(index as u32, value),
+            IndexedProperties::SparseProperty(_) => false,
         }
     }
 
