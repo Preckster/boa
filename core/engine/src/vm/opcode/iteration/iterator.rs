@@ -159,10 +159,46 @@ impl Operation for IteratorNext {
     const COST: u8 = 6;
 }
 
+/// `IteratorCallNext` implements the Opcode Operation for `Opcode::IteratorCallNext`
+///
+/// Operation:
+///  - The call of `next` in a `for await` loop. What it returns is awaited before anything is read from it, so
+///    the record is not updated here: `Opcode::IteratorFinishAsyncNext` does that with the awaited value.
+///
+/// Registers (out):
+///  - dst: `JsValue`.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct IteratorCallNext;
+
+impl IteratorCallNext {
+    #[inline(always)]
+    pub(crate) fn operation(dst: RegisterOperand, context: &mut Context) -> JsResult<()> {
+        let mut iterator = context
+            .vm
+            .frame_mut()
+            .iterators
+            .pop()
+            .js_expect("iterator stack should have at least an iterator")?;
+
+        // An error takes the record off the stack: the iterator is not closed.
+        let result = iterator.call_next(context)?;
+        context.vm.set_register(dst.into(), result);
+        context.vm.frame_mut().iterators.push(iterator);
+
+        Ok(())
+    }
+}
+
+impl Operation for IteratorCallNext {
+    const NAME: &'static str = "IteratorCallNext";
+    const INSTRUCTION: &'static str = "INST - IteratorCallNext";
+    const COST: u8 = 6;
+}
+
 /// `IteratorFinishAsyncNext` implements the Opcode Operation for `Opcode::IteratorFinishAsyncNext`.
 ///
 /// Operation:
-///  - Finishes the call to `Opcode::IteratorNext` within a `for await` loop by setting the current
+///  - Finishes the call to `Opcode::IteratorCallNext` within a `for await` loop by setting the current
 ///    result of the current iterator.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct IteratorFinishAsyncNext;
@@ -222,9 +258,9 @@ impl IteratorResult {
             .last()
             .expect("iterator on the call frame must exist")
             .last_result()
-            .object()
             .clone();
-        context.vm.set_register(value.into(), last_result.into());
+        let last_result = last_result.to_object(context);
+        context.vm.set_register(value.into(), last_result);
     }
 }
 
@@ -362,7 +398,8 @@ impl IteratorToArray {
 
         let mut values = Vec::new();
 
-        loop {
+        // A rest element after the end of the iterator asks no more.
+        while !iterator.done() {
             let done = match iterator.step(context) {
                 Ok(done) => done,
                 Err(err) => {
@@ -400,7 +437,8 @@ impl Operation for IteratorToArray {
 /// `IteratorNextKeep` implements the Opcode Operation for `Opcode::IteratorNextKeep`
 ///
 /// Operation:
-///  - As `IteratorNext`, but the record stays on the stack after an error.
+///  - As `IteratorNext`, but the record stays on the stack after an error, and an iterator that is done is not
+///    asked again.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct IteratorNextKeep;
 
@@ -415,7 +453,11 @@ impl IteratorNextKeep {
             .js_expect("iterator stack should have at least an iterator")?;
 
         // An error marks the record as done.
-        let result = iterator.step(context);
+        let result = if iterator.done() {
+            Ok(true)
+        } else {
+            iterator.step(context)
+        };
         context.vm.frame_mut().iterators.push(iterator);
         result?;
 

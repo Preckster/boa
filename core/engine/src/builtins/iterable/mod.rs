@@ -2,7 +2,10 @@
 
 use crate::{
     Context, JsResult, JsValue,
-    builtins::{BuiltInBuilder, IntrinsicObject},
+    builtins::{
+        BuiltInBuilder, IntrinsicObject, array::ArrayIterator,
+        object::for_in_iterator::ForInIterator,
+    },
     context::intrinsics::Intrinsics,
     error::JsNativeError,
     js_string,
@@ -329,11 +332,6 @@ impl IteratorResult {
         }
     }
 
-    /// Gets the inner object of this `IteratorResult`.
-    pub(crate) const fn object(&self) -> &JsObject {
-        &self.object
-    }
-
     /// `IteratorComplete ( iterResult )`
     ///
     /// The abstract operation `IteratorComplete` takes argument `iterResult` (an `Object`) and
@@ -393,7 +391,31 @@ pub struct IteratorRecord {
     done: bool,
 
     /// The result of the last call to `next`.
-    last_result: IteratorResult,
+    last_result: LastResult,
+}
+
+/// What the last step of an [`IteratorRecord`] gave.
+#[derive(Clone, Debug, Finalize, Trace)]
+pub(crate) enum LastResult {
+    /// The object that a `next` method returned.
+    Object(IteratorResult),
+
+    /// The value of a built-in iterator that was asked directly, or `None` if it was done. No object was made,
+    /// as nothing but the record would have read it.
+    Direct(Option<JsValue>),
+}
+
+impl LastResult {
+    /// The object that `next` returned, or would have returned.
+    pub(crate) fn to_object(&self, context: &mut Context) -> JsValue {
+        match self {
+            Self::Object(result) => result.object.clone().into(),
+            Self::Direct(value) => {
+                let done = value.is_none();
+                create_iter_result_object(value.clone().unwrap_or_default(), done, context)
+            }
+        }
+    }
 }
 
 impl IteratorRecord {
@@ -405,9 +427,7 @@ impl IteratorRecord {
             iterator,
             next_method,
             done: false,
-            last_result: IteratorResult {
-                object: JsObject::with_null_proto(),
-            },
+            last_result: LastResult::Direct(None),
         }
     }
 
@@ -422,7 +442,7 @@ impl IteratorRecord {
     }
 
     /// Gets the last result object of the iterator record.
-    pub(crate) const fn last_result(&self) -> &IteratorResult {
+    pub(crate) const fn last_result(&self) -> &LastResult {
         &self.last_result
     }
 
@@ -441,7 +461,10 @@ impl IteratorRecord {
 
     /// Gets the current value of the `IteratorRecord`.
     pub(crate) fn value(&mut self, context: &mut Context) -> JsResult<JsValue> {
-        self.set_done_on_err(|iter| iter.last_result.value(context))
+        self.set_done_on_err(|iter| match &iter.last_result {
+            LastResult::Object(result) => result.value(context),
+            LastResult::Direct(value) => Ok(value.clone().unwrap_or_default()),
+        })
     }
 
     /// Get the `[[Done]]` field of the `IteratorRecord`.
@@ -465,7 +488,7 @@ impl IteratorRecord {
             // 3. If done is true, return false.
             iter.done = result.complete(context)?;
 
-            iter.last_result = result;
+            iter.last_result = LastResult::Object(result);
 
             Ok(())
         })
@@ -511,6 +534,36 @@ impl IteratorRecord {
         })
     }
 
+    /// The call of `next` alone: nothing is read from what it returns. `for await` awaits that first, and only
+    /// then asks for an object and its `done` ([`Self::update_result`]).
+    pub(crate) fn call_next(&mut self, context: &mut Context) -> JsResult<JsValue> {
+        self.set_done_on_err(|iter| {
+            // `next` may be a native function, so no call or loop of a script looks.
+            context.check_interrupt()?;
+
+            iter.next_method
+                .call(&iter.iterator.clone().into(), &[], context)
+        })
+    }
+
+    /// The next value of an iterator whose `next` method is known: no call, and no object for the result.
+    ///
+    /// `None` if the method has to be called, `Some(Ok(None))` if the iterator is done. The method of another
+    /// realm is called: its errors and result objects are that realm's.
+    fn step_directly(&self, context: &mut Context) -> Option<JsResult<Option<JsValue>>> {
+        let is_array_iterator_next = self.next_method.with_object(|next| {
+            JsObject::equals(next, context.intrinsics().objects().array_iterator_next())
+        });
+        match is_array_iterator_next {
+            Some(true) => Some(ArrayIterator::step(&self.iterator, context)),
+            // Only the iterator of a `for`-`in` loop has no method: a script's fails at the call.
+            None if self.iterator.is::<ForInIterator>() => {
+                Some(ForInIterator::step(&self.iterator, context))
+            }
+            _ => None,
+        }
+    }
+
     /// `IteratorStep ( iteratorRecord )`
     ///
     /// Updates the `IteratorRecord` and returns `true` if the next result record returned
@@ -526,6 +579,13 @@ impl IteratorRecord {
             // `next` may be a native function, so no call or loop of a script looks.
             context.check_interrupt()?;
 
+            if let Some(value) = iter.step_directly(context) {
+                let value = value?;
+                iter.done = value.is_none();
+                iter.last_result = LastResult::Direct(value);
+                return Ok(iter.done);
+            }
+
             // 1. Let result be ? IteratorNext(iteratorRecord).
             let result = iter.next(None, context)?;
 
@@ -539,7 +599,7 @@ impl IteratorRecord {
             //     b. Return done.
             iter.done = result.complete(context)?;
 
-            iter.last_result = result;
+            iter.last_result = LastResult::Object(result);
 
             // 6. Return result.
             Ok(iter.done)
