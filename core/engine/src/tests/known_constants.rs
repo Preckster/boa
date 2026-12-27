@@ -35,11 +35,13 @@ fn code(source: &str) -> String {
 
 #[test]
 fn a_known_constant_is_not_looked_up() {
-    let known = code("(function () { const k = (a => a).length + 40; return x => x ^ (3 ^ k); })()(0)");
+    let known =
+        code("(function () { const k = (a => a).length + 40; return x => x ^ (3 ^ k); })()(0)");
     assert_eq!(known.matches("GetName ").count(), 0, "{known}");
     assert_eq!(known.matches("BitXor").count(), 1, "{known}");
     // `f()` runs before the second one has its value.
-    let unknown = code("(function () { f(); const k = 41; function f() {} return x => x ^ (3 ^ k); })()(0)");
+    let unknown =
+        code("(function () { f(); const k = 41; function f() {} return x => x ^ (3 ^ k); })()(0)");
     assert_ne!(unknown.matches("GetName ").count(), 0, "{unknown}");
     assert_eq!(unknown.matches("BitXor").count(), 2, "{unknown}");
 }
@@ -103,7 +105,9 @@ fn a_nearer_name_wins() {
 #[test]
 fn a_read_before_the_value_throws() {
     let refused = |body: &str| {
-        format!("(function () {{ try {{ {body} }} catch (e) {{ return e instanceof ReferenceError; }} return false; }})()")
+        format!(
+            "(function () {{ try {{ {body} }} catch (e) {{ return e instanceof ReferenceError; }} return false; }})()"
+        )
     };
     let sources: Vec<String> = [
         "(function () { f(); const k = 5; function f() { return k; } })();",
