@@ -28,6 +28,7 @@ mod expression;
 mod function;
 mod generator;
 mod jump_control;
+mod known_constant;
 mod late;
 mod module;
 mod register;

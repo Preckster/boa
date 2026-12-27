@@ -20,6 +20,7 @@ mod generators;
 mod intl_host;
 mod iterators;
 mod job;
+mod known_constants;
 #[cfg(feature = "annex-b")]
 mod late;
 mod loop_close;
