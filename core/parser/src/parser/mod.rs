@@ -272,6 +272,16 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         self.cursor.set_functions(functions);
     }
 
+    /// Whether what was parsed holds a tagged template. Each of them has a number that is its own in
+    /// one reading of the text, so such a tree cannot stand for another reading.
+    #[must_use]
+    pub fn has_tagged_templates(&self) -> bool
+    where
+        R: ReadChar,
+    {
+        self.cursor.has_tagged_templates()
+    }
+
     /// Parses the body of a function that was left out. The input is that body, from its `{` to its `}`.
     ///
     /// # Errors

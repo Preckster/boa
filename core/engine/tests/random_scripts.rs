@@ -666,6 +666,30 @@ fn run(source: &str, late: bool, times: usize) -> String {
         Ok(script) => script,
         Err(e) => return format!("syntax {e}"),
     };
+    evaluated(&script, context, times)
+}
+
+/// The same as `run(source, true, 2)`, in a context that has read the text twice before, so that what
+/// it kept of it is used (`read-before`). Each reading has a realm of its own.
+fn run_again(source: &str) -> String {
+    // Only a long script is kept.
+    let source = format!("{source}\n//{}", "-".repeat(1024));
+    let context = &mut Context::default();
+    context.runtime_limits_mut().set_loop_iteration_limit(5000);
+    context.runtime_limits_mut().set_recursion_limit(80);
+    let mut last = String::new();
+    for _ in 0..3 {
+        let realm = context.create_realm().expect("a realm");
+        context.enter_realm(realm);
+        last = match Script::parse(Source::from_bytes(&source), None, context) {
+            Ok(script) => evaluated(&script, context, 2),
+            Err(e) => format!("syntax {e}"),
+        };
+    }
+    last
+}
+
+fn evaluated(script: &Script, context: &mut Context, times: usize) -> String {
     let mut all = Vec::new();
     for _ in 0..times {
         all.push(match script.evaluate(context) {
@@ -691,7 +715,10 @@ fn outcome(kind: Kind, source: &str) -> String {
         Kind::Program => run(source, false, 1),
         Kind::Late => {
             let (now, late) = (run(source, false, 2), run(source, true, 2));
-            if now == late {
+            let again = run_again(source);
+            if again != now {
+                format!("PANIC not the same when read again: {again}, first: {now}")
+            } else if now == late {
                 late
             } else {
                 format!("PANIC not the same with late functions: {late}, without: {now}")

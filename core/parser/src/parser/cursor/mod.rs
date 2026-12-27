@@ -360,6 +360,11 @@ where
         (count << 32) | identifier
     }
 
+    /// Whether an identifier for a tagged template was given out.
+    pub(super) const fn has_tagged_templates(&self) -> bool {
+        self.tagged_templates_count != 0
+    }
+
     /// Returns an error if the next token is not of kind `kind`.
     pub(super) fn expect<K>(
         &mut self,

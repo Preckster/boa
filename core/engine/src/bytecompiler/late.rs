@@ -69,13 +69,24 @@ impl LateFunction {
         let source = self.compiler.spanned_source_text.with_span(span);
         let text = source.to_code_points().ok_or("its text is gone")?;
 
-        let mut parser = Parser::new(Source::from_utf16(text));
-        parser.set_identifier(context.next_parser_identifier());
-        // The check took the function for right, and it is. An error means that the parser refuses
-        // something that is right (the list `PARSER_REFUSES` in `boa_parser::check`).
-        let mut body = parser
-            .parse_late_body(&self.body, context.interner_mut())
-            .map_err(|error| error.to_string())?;
+        let (table, index) = (&self.body.table, self.body.index);
+        let mut body = if let Some(body) = context.read_before.body(table, index) {
+            body
+        } else {
+            let mut parser = Parser::new(Source::from_utf16(text));
+            parser.set_identifier(context.next_parser_identifier());
+            // The check took the function for right, and it is. An error means that the parser
+            // refuses something that is right (the list `PARSER_REFUSES` in `boa_parser::check`).
+            let body = parser
+                .parse_late_body(&self.body, context.interner_mut())
+                .map_err(|error| error.to_string())?;
+            if !parser.has_tagged_templates() {
+                context
+                    .read_before
+                    .keep_body(table, index, &body, text.len());
+            }
+            body
+        };
         let mut parameters = (*self.parameters).clone();
         let (scopes, name_scope) = self
             .body
