@@ -13,6 +13,7 @@ use crate::{
     vm::CompletionRecord,
 };
 use boa_gc::{Finalize, Trace};
+use smallvec::smallvec;
 
 mod async_from_sync_iterator;
 pub(crate) mod iterator_constructor;
@@ -213,7 +214,7 @@ pub fn create_iter_result_object(value: JsValue, done: bool, context: &mut Conte
         .intrinsics()
         .templates()
         .iterator_result()
-        .create(OrdinaryObject, vec![value, done.into()]);
+        .create(OrdinaryObject, smallvec![value, done.into()]);
 
     // 5. Return obj.
     obj.into()

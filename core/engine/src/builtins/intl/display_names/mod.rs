@@ -14,6 +14,7 @@ use icu_locale::{
     LanguageIdentifier, Locale, langid as language_identifier,
     subtags::{Region, Script},
 };
+use smallvec::smallvec;
 
 use crate::{
     Context, JsArgs, JsData, JsExpect, JsNativeError, JsResult, JsString, JsValue,
@@ -500,7 +501,7 @@ impl DisplayNames {
             .intrinsics()
             .templates()
             .ordinary_object()
-            .create(OrdinaryObject, vec![]);
+            .create(OrdinaryObject, smallvec![]);
         let language_display = (display_names.typ == Type::Language)
             .then(|| ("languageDisplay", display_names.language_display.as_str()));
         let locale = display_names.locale.to_string();

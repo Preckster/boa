@@ -1,6 +1,7 @@
 use crate::{
     Context,
     builtins::OrdinaryObject,
+    object::ObjectStorage,
     vm::opcode::{Operation, RegisterOperand},
 };
 
@@ -18,7 +19,7 @@ impl StoreEmptyObject {
             .intrinsics()
             .templates()
             .ordinary_object()
-            .create(OrdinaryObject, Vec::default());
+            .create(OrdinaryObject, ObjectStorage::new());
         context.vm.set_register(dst.into(), o.into());
     }
 }

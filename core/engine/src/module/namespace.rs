@@ -1,3 +1,4 @@
+use smallvec::smallvec;
 use std::hash::BuildHasherDefault;
 
 use indexmap::IndexSet;
@@ -100,7 +101,7 @@ impl ModuleNamespace {
                 exports,
                 resolved_bindings,
             },
-            vec![js_string!("Module").into()],
+            smallvec![js_string!("Module").into()],
         )
     }
 

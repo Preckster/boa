@@ -5,6 +5,7 @@ use crate::{
     string::StaticJsStrings,
     vm::opcode::{Operation, RegisterOperand},
 };
+use smallvec::smallvec;
 
 /// `StoreNewArray` implements the Opcode Operation for `Opcode::StoreNewArray`
 ///
@@ -20,7 +21,7 @@ impl StoreNewArray {
             .intrinsics()
             .templates()
             .array()
-            .create(Array, Vec::from([JsValue::new(0)]));
+            .create(Array, smallvec![JsValue::new(0)]);
         context.vm.set_register(array.into(), value.into());
     }
 }
@@ -64,7 +65,7 @@ impl StoreSmallArray {
             .intrinsics()
             .templates()
             .array()
-            .create_with_indexed_properties(Array, vec![JsValue::new(count)], elements);
+            .create_with_indexed_properties(Array, smallvec![JsValue::new(count)], elements);
         context.vm.set_register(array.into(), value.into());
     }
 }

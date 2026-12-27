@@ -5,6 +5,7 @@
 //! `formatToParts` the parts of the number.
 
 use core::fmt;
+use smallvec::smallvec;
 
 use writeable::{Part, PartsWrite};
 
@@ -158,7 +159,7 @@ pub(crate) fn parts_to_array<'a>(
             .intrinsics()
             .templates()
             .ordinary_object()
-            .create(OrdinaryObject, vec![]);
+            .create(OrdinaryObject, smallvec![]);
         object
             .create_data_property_or_throw(js_string!("type"), js_string!(part.kind), context)
             .js_expect("operation must not fail per the spec")?;

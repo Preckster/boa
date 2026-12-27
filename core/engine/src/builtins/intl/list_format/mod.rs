@@ -1,3 +1,4 @@
+use smallvec::smallvec;
 use std::fmt::Write;
 
 use boa_gc::{Finalize, Trace};
@@ -407,7 +408,7 @@ impl ListFormat {
                 .intrinsics()
                 .templates()
                 .ordinary_object()
-                .create(OrdinaryObject, vec![]);
+                .create(OrdinaryObject, smallvec![]);
 
             // b. Perform ! CreateDataPropertyOrThrow(O, "type", part.[[Type]]).
             o.create_data_property_or_throw(js_string!("type"), js_string!(part.typ()), context)
@@ -456,7 +457,7 @@ impl ListFormat {
             .intrinsics()
             .templates()
             .ordinary_object()
-            .create(OrdinaryObject, vec![]);
+            .create(OrdinaryObject, smallvec![]);
 
         // 4. For each row of Table 11, except the header row, in table order, do
         //     a. Let p be the Property value of the current row.

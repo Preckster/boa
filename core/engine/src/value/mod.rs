@@ -5,6 +5,7 @@
 use num_bigint::BigInt;
 use num_integer::Integer;
 use num_traits::ToPrimitive;
+use smallvec::smallvec;
 use std::{ops::Sub, sync::LazyLock};
 
 use boa_gc::{Finalize, Trace};
@@ -24,7 +25,7 @@ pub use self::{
     variant::JsVariant,
 };
 use crate::builtins::RegExp;
-use crate::object::{JsFunction, JsPromise, JsRegExp};
+use crate::object::{JsFunction, JsPromise, JsRegExp, ObjectStorage};
 use crate::{
     Context, JsBigInt, JsResult, JsString,
     builtins::{
@@ -1050,35 +1051,35 @@ impl JsValue {
                 .intrinsics()
                 .templates()
                 .boolean()
-                .create(boolean, Vec::default())),
+                .create(boolean, ObjectStorage::new())),
             JsVariant::Integer32(integer) => Ok(context
                 .intrinsics()
                 .templates()
                 .number()
-                .create(f64::from(integer), Vec::default())),
+                .create(f64::from(integer), ObjectStorage::new())),
             JsVariant::Float64(rational) => Ok(context
                 .intrinsics()
                 .templates()
                 .number()
-                .create(rational, Vec::default())),
+                .create(rational, ObjectStorage::new())),
             JsVariant::String(string) => {
                 let len = string.len();
                 Ok(context
                     .intrinsics()
                     .templates()
                     .string()
-                    .create(string, vec![len.into()]))
+                    .create(string, smallvec![len.into()]))
             }
             JsVariant::Symbol(symbol) => Ok(context
                 .intrinsics()
                 .templates()
                 .symbol()
-                .create(symbol, Vec::default())),
+                .create(symbol, ObjectStorage::new())),
             JsVariant::BigInt(bigint) => Ok(context
                 .intrinsics()
                 .templates()
                 .bigint()
-                .create(bigint, Vec::default())),
+                .create(bigint, ObjectStorage::new())),
             JsVariant::Object(jsobject) => Ok(jsobject),
         }
     }

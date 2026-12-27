@@ -26,6 +26,7 @@ use boa_gc::{Finalize, Trace};
 use boa_macros::js_str;
 use boa_parser::lexer::{regex::RegExpFlags, regex_stack};
 use regress::{Flags, Range, Regex};
+use smallvec::smallvec;
 use std::{rc::Rc, str::FromStr};
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
@@ -450,13 +451,13 @@ impl RegExp {
                 .regexp_without_proto()
                 .clone();
             template.set_prototype(prototype);
-            template.create(regexp, vec![0.into()])
+            template.create(regexp, smallvec![0.into()])
         } else {
             context
                 .intrinsics()
                 .templates()
                 .regexp()
-                .create(regexp, vec![0.into()])
+                .create(regexp, smallvec![0.into()])
         };
 
         // 23. Return obj.

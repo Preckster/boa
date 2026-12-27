@@ -5,6 +5,7 @@ use icu_collator::{
     preferences::{CollationCaseFirst, CollationNumericOrdering, CollationType},
     provider::CollationMetadataV1,
 };
+use smallvec::smallvec;
 
 use icu_locale::{Locale, extensions::unicode};
 
@@ -428,7 +429,7 @@ impl Collator {
             .intrinsics()
             .templates()
             .ordinary_object()
-            .create(OrdinaryObject, vec![]);
+            .create(OrdinaryObject, smallvec![]);
 
         // 4. For each row of Table 4, except the header row, in table order, do
         //     a. Let p be the Property value of the current row.
