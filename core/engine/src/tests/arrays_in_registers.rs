@@ -204,6 +204,10 @@ const REAL: &[(&str, &str)] = &[
         "f() === 2",
     ),
     (
+        "function f() { var k = [1]; var k = 'ab'; return k[0]; }",
+        "f() === 'a'",
+    ),
+    (
         "function f() { var k = [1]; delete k[0]; return k[0]; }",
         "f() === undefined",
     ),
@@ -318,6 +322,10 @@ const REAL: &[(&str, &str)] = &[
         "f(1) === 1 && f(0) === 'none'",
     ),
     (
+        "function f(a) { var k; a && (k = [1], 0); try { return k[0]; } catch { return 'none'; } }",
+        "f(1) === 1 && f(0) === 'none'",
+    ),
+    (
         "function f(a) { var k; a ? (k = [1], 0) : 0; try { return k[0]; } catch { return 'none'; } }",
         "f(1) === 1 && f(0) === 'none'",
     ),
@@ -347,6 +355,10 @@ const REAL: &[(&str, &str)] = &[
     ),
     (
         "function f(a) { var k; switch (a) { case 1: case (k = [1], 2): } try { return k[0]; } catch { return 'none'; } }",
+        "f(2) === 1 && f(1) === 'none'",
+    ),
+    (
+        "function f(a) { var k; switch (a) { case 1: case (k = [1], 2): try { return k[0]; } catch { return 'none'; } } }",
         "f(2) === 1 && f(1) === 'none'",
     ),
     (
