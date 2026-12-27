@@ -581,12 +581,13 @@ impl BindingEscapeAnalyzer<'_> {
             for name in late.table.names_from_outside(late.index) {
                 self.scope.access_binding(name, true);
             }
-            late.direct_eval = self.direct_eval;
             late.with = self.with;
             return ControlFlow::Continue(());
         }
         let direct_eval_old = self.direct_eval;
-        self.direct_eval = contains_direct_eval || self.direct_eval;
+        // An `eval` sees the names of its own function and of those around it. It cannot see those
+        // of a function beside it or inside one around it, so they may stay in registers.
+        self.direct_eval = contains_direct_eval;
         if self.direct_eval {
             scopes.escape_all_bindings();
         }
@@ -1374,7 +1375,7 @@ pub(crate) fn analyze_late_function(
         // A function with a direct `eval` in it is never late.
         BindingEscapeAnalyzer {
             scope: outer.clone(),
-            direct_eval: late.direct_eval,
+            direct_eval: false,
             with: late.with,
             interner,
         }

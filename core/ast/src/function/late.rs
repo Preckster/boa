@@ -145,7 +145,6 @@ pub struct LateBody {
     pub(crate) name: Option<Identifier>,
     pub(crate) arrow: bool,
     pub(crate) strict_script: bool,
-    pub(crate) direct_eval: bool,
     pub(crate) with: bool,
 }
 
@@ -171,7 +170,6 @@ impl LateBody {
             name: None,
             arrow: false,
             strict_script: false,
-            direct_eval: false,
             with: false,
         }
     }
