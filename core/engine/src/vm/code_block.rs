@@ -890,6 +890,9 @@ impl CodeBlock {
             Instruction::TemplateLookup { address, site, dst } => {
                 format!("address:{address}, site:{site}, dst:{dst}")
             }
+            Instruction::SwitchTable { value, low, count } => {
+                format!("value:{value}, low:{low}, count:{count}")
+            }
             Instruction::JumpTable { index, addresses } => {
                 format!(
                     "index:{index}, jump_table:({})",
@@ -931,8 +934,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved8
-            | Instruction::Reserved9
+            Instruction::Reserved9
             | Instruction::Reserved10
             | Instruction::Reserved11
             | Instruction::Reserved12
