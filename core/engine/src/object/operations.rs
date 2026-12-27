@@ -15,6 +15,7 @@ use crate::{
     realm::Realm,
     string::StaticJsStrings,
     value::Type,
+    vm::Stack,
 };
 
 /// Object integrity level.
@@ -438,15 +439,37 @@ impl JsObject {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
-        crate::recursion::guard(|| self.call_unchecked(this, args, context))
+        crate::recursion::guard(|| {
+            self.call_unchecked(this, args.len(), context, |stack| {
+                stack.calling_convention_push_arguments(args);
+            })
+        })
     }
 
-    /// `call`, without the check against the stack.
+    /// [`Self::call`] with arguments that the callee takes over, so that none is copied and dropped
+    /// again. For built-ins that call a function of the script once for each element.
+    #[track_caller]
+    #[inline]
+    pub(crate) fn call_with<const N: usize>(
+        &self,
+        this: &JsValue,
+        args: [JsValue; N],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        crate::recursion::guard(|| {
+            self.call_unchecked(this, N, context, |stack| {
+                stack.calling_convention_push_owned_arguments(args);
+            })
+        })
+    }
+
+    /// `call`, without the check against the stack. `push_arguments` pushes `argument_count` values.
     fn call_unchecked(
         &self,
         this: &JsValue,
-        args: &[JsValue],
+        argument_count: usize,
         context: &mut Context,
+        push_arguments: impl FnOnce(&mut Stack),
     ) -> JsResult<JsValue> {
         // SKIP: 1. If argumentsList is not present, set argumentsList to a new empty List.
         // SKIP: 2. If IsCallable(F) is false, throw a TypeError exception.
@@ -458,8 +481,7 @@ impl JsObject {
         let stack_height = context.vm.stack.height();
         context.vm.stack.push(this.clone()); // this
         context.vm.stack.push(self.clone()); // func
-        let argument_count = args.len();
-        context.vm.stack.calling_convention_push_arguments(args);
+        push_arguments(&mut context.vm.stack);
 
         // 3. Return ? F.[[Call]](V, argumentsList).
         let frame_index = context.vm.frames.len();

@@ -335,6 +335,14 @@ impl Stack {
         self.stack.extend_from_slice(values);
     }
 
+    /// [`Self::calling_convention_push_arguments`] for values that the caller gives away.
+    pub(crate) fn calling_convention_push_owned_arguments<const N: usize>(
+        &mut self,
+        values: [JsValue; N],
+    ) {
+        self.stack.extend(values);
+    }
+
     /// Get the function object at the top of the stack according to the calling convention.
     #[track_caller]
     pub(crate) fn calling_convention_get_function(&self, argument_count: usize) -> &JsValue {
