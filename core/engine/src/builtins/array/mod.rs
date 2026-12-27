@@ -640,7 +640,15 @@ impl Array {
         // b. Else,
         //     i. Let A be ? ArrayCreate(0en).
         let a = match this.as_constructor() {
-            Some(constructor) => constructor.construct(&[], None, context)?,
+            // `%Array%` itself gives the same as `ArrayCreate(0)`.
+            Some(constructor)
+                if !JsObject::equals(
+                    &constructor,
+                    &context.intrinsics().constructors().array().constructor(),
+                ) =>
+            {
+                constructor.construct(&[], None, context)?
+            }
             _ => Self::array_create(0, None, context)?,
         };
 
@@ -657,7 +665,9 @@ impl Array {
             let Some(next) = iterator_record.step_value(context)? else {
                 // iv. If next is done, then
                 //     1. Perform ? Set(A, "length", 𝔽(k), true).
-                a.set(StaticJsStrings::LENGTH, k, true, context)?;
+                if !Self::has_plain_length(&a, k, context) {
+                    a.set(StaticJsStrings::LENGTH, k, true, context)?;
+                }
                 //     2. Return A.
                 return Ok(a.into());
             };
@@ -692,6 +702,16 @@ impl Array {
 
         // 2. Return ? IteratorClose(iteratorRecord, error).
         iterator_record.close(error, context)
+    }
+
+    /// Whether `object` is an array with nothing but elements and a `length` that can be written and is `length`
+    /// already, so that to set it changes nothing.
+    fn has_plain_length(object: &JsObject, length: u64, context: &Context) -> bool {
+        let object = object.borrow();
+        let properties = object.properties();
+        let template = context.intrinsics().templates().array().shape();
+        properties.shape.to_addr_usize() == template.to_addr_usize()
+            && properties.storage[0].as_number() == Some(length as f64)
     }
 
     /// `Array.isArray( arg )`
