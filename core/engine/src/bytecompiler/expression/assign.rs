@@ -10,7 +10,6 @@ use boa_ast::{
         access::{PropertyAccess, PropertyAccessField},
         operator::{Assign, assign::AssignOp},
     },
-    scope::BindingLocatorError,
 };
 
 impl ByteCompiler<'_> {
@@ -162,21 +161,7 @@ impl ByteCompiler<'_> {
                     if let Some(throws) = shadowable {
                         compiler.emit_set_unless_immutable(&index, dst, throws);
                     } else if is_lexical {
-                        match compiler.lexical_scope.set_mutable_binding(name.clone()) {
-                            Ok(binding) => {
-                                let index = compiler.insert_binding(binding);
-                                compiler.emit_binding_access(
-                                    BindingAccessOpcode::SetName,
-                                    &index,
-                                    dst,
-                                );
-                            }
-                            Err(BindingLocatorError::MutateImmutable) => {
-                                let index = compiler.get_or_insert_string(name);
-                                compiler.bytecode.emit_throw_mutate_immutable(index.into());
-                            }
-                            Err(BindingLocatorError::Silent) => {}
-                        }
+                        compiler.emit_set_name(name, dst);
                     } else {
                         compiler.emit_binding_access(
                             BindingAccessOpcode::SetNameByLocator,

@@ -1,7 +1,90 @@
 use boa_macros::js_str;
 use indoc::indoc;
 
-use crate::{JsNativeErrorKind, JsValue, TestAction, js_string, run_test_actions};
+use crate::{
+    Context, JsNativeErrorKind, JsString, JsValue, Source, TestAction, js_string,
+    native_function::NativeFunctionObject, run_test_actions,
+};
+
+#[test]
+fn char_code_at_short_way_answers_as_the_built_in() {
+    let context = &mut Context::default();
+    let pair: &[u16] = &[0xd834, 0xdf06];
+    for text in [js_string!(""), js_string!("ab"), JsString::from(pair)] {
+        for position in [i32::MIN, -1, 0, 1, 2, 3, i32::MAX] {
+            let this = JsValue::from(text.clone());
+            let args = [JsValue::from(position), JsValue::from(7)];
+            let short = super::String::char_code_at_leaf(&this, &args)
+                .expect("a string and an integer need no conversion");
+            let full = super::String::char_code_at(&this, &args, context).expect("cannot throw");
+            assert!(JsValue::same_value(&short, &full), "{text:?} at {position}");
+        }
+    }
+    // Whatever needs a conversion, or can throw, is left to the built-in.
+    let text = JsValue::from(js_string!("ab"));
+    let one = JsValue::from(1);
+    for (this, args) in [
+        (text.clone(), vec![]),
+        (text.clone(), vec![JsValue::from(0.5)]),
+        (text.clone(), vec![JsValue::from(js_string!("1"))]),
+        (one.clone(), vec![one.clone()]),
+        (JsValue::undefined(), vec![one.clone()]),
+        (JsValue::null(), vec![one]),
+    ] {
+        assert!(super::String::char_code_at_leaf(&this, &args).is_none());
+    }
+}
+
+#[test]
+fn char_code_at_from_script() {
+    run_test_actions([
+        TestAction::run("function f(a, b, c) { return [a, b, c].join(); }"),
+        TestAction::assert_eq("f(1, 'ab'.charCodeAt(1), 3)", js_string!("1,98,3")),
+        TestAction::assert_eq(
+            "f(1, 'ab'.charCodeAt(1, 9, 9, 9, 9, 9), 3)",
+            js_string!("1,98,3"),
+        ),
+        TestAction::assert_eq("f(1, 'ab'.charCodeAt(), 3)", js_string!("1,97,3")),
+        TestAction::assert_eq("f(1, 'ab'.charCodeAt(2), 3)", js_string!("1,NaN,3")),
+        TestAction::assert_eq("String.prototype.charCodeAt.call('ab', 1)", 98),
+        TestAction::assert_eq("new String('ab').charCodeAt(1)", 98),
+        TestAction::assert_eq("'ab'.charCodeAt({ valueOf() { return 1; } })", 98),
+        TestAction::assert_native_error(
+            "String.prototype.charCodeAt.call(null, 0)",
+            JsNativeErrorKind::Type,
+            "cannot convert null or undefined to Object",
+        ),
+    ]);
+}
+
+/// A built-in that answers the short way is still a call: it counts against the limit of calls.
+#[test]
+fn char_code_at_holds_the_limit_of_calls() {
+    run_test_actions([
+        TestAction::inspect_context(|context| {
+            context.runtime_limits_mut().set_recursion_limit(1);
+        }),
+        TestAction::assert_native_error(
+            "'ab'.charCodeAt(0)",
+            JsNativeErrorKind::Range,
+            "Maximum call stack size exceeded",
+        ),
+    ]);
+}
+
+/// The two built-ins of a script that compiles a style sheet answer without a call into the host.
+#[test]
+fn built_ins_have_their_short_way() {
+    let context = &mut Context::default();
+    for name in ["String.prototype.charCodeAt", "Math.imul"] {
+        let value = context.eval(Source::from_bytes(name)).expect("runs");
+        let object = value.as_object().expect("a function");
+        let function = object
+            .downcast_ref::<NativeFunctionObject>()
+            .expect("a built-in");
+        assert!(function.leaf.is_some(), "{name}");
+    }
+}
 
 #[test]
 fn length() {

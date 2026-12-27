@@ -97,7 +97,12 @@ impl IntrinsicObject for String {
             .static_method(Self::from_char_code, js_string!("fromCharCode"), 1)
             .static_method(Self::from_code_point, js_string!("fromCodePoint"), 1)
             .method(Self::char_at, js_string!("charAt"), 1)
-            .method(Self::char_code_at, js_string!("charCodeAt"), 1)
+            .leaf_method(
+                Self::char_code_at,
+                Self::char_code_at_leaf,
+                js_string!("charCodeAt"),
+                1,
+            )
             .method(Self::code_point_at, js_string!("codePointAt"), 1)
             .method(Self::to_string, js_string!("toString"), 0)
             .method(Self::concat, js_string!("concat"), 1)
@@ -583,6 +588,16 @@ impl String {
             // 5. If position < 0 or position ≥ size, return undefined.
             _ => Ok(JsValue::undefined()),
         }
+    }
+
+    /// [`Self::char_code_at`] for a primitive string and a position that is an integer.
+    fn char_code_at_leaf(this: &JsValue, args: &[JsValue]) -> Option<JsValue> {
+        let string = this.as_string()?;
+        let position = args.first()?.as_i32()?;
+        let unit = usize::try_from(position)
+            .ok()
+            .and_then(|position| string.code_unit_at(position));
+        Some(unit.map_or_else(JsValue::nan, JsValue::from))
     }
 
     /// `String.prototype.charCodeAt( index )`

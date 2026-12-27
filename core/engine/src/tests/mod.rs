@@ -9,6 +9,7 @@ mod borrows;
 mod class;
 mod control_flow;
 mod downcast;
+mod early_write;
 mod env;
 mod eval_names;
 mod few_arguments;

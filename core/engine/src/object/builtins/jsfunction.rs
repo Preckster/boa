@@ -137,6 +137,7 @@ impl JsFunction {
                     constructor: constructor.then_some(ConstructorKind::Base),
                     realm: None,
                     takes_global_object: false,
+                    leaf: None,
                 },
             ),
         }
