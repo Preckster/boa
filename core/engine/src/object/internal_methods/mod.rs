@@ -412,6 +412,10 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
     __construct__: non_existent_construct,
 };
 
+/// The methods of every ordinary object, at one address: the inline caches tell kinds of objects apart by it, and a
+/// reference to the constant above can have another address at each place that makes one.
+pub(crate) static ORDINARY_OBJECT_METHODS: InternalObjectMethods = ORDINARY_INTERNAL_METHODS;
+
 /// The internal representation of the internal methods of a `JsObject`.
 ///
 /// This struct allows us to dynamically dispatch exotic objects with their

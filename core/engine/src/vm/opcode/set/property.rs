@@ -32,7 +32,7 @@ fn set_by_name(
     // own (`super.x = v`), a data property of that lookup is not the one to write: the write goes to the
     // receiver. Only a setter, which the same lookup finds, can be called from the cache then.
     let object_borrowed = object.borrow();
-    if let Some((prototype, slot)) = ic.get(&object, object_borrowed.shape())
+    if let Some((prototype, slot)) = ic.get(object.vtable(), object_borrowed.shape())
         && (!separate_receiver || slot.attributes.is_accessor_descriptor())
     {
         let slot_index = slot.index as usize;
@@ -88,7 +88,7 @@ fn set_by_name(
     {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
-        ic.set(&object_borrowed, slot, before);
+        ic.set(object.vtable(), &object_borrowed, slot, before);
     } else if succeeded && slot.is_found_further_up() {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         ic.set_further(&object, true);

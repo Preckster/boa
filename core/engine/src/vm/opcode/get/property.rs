@@ -39,7 +39,7 @@ fn get_by_name<const LENGTH: bool>(
 
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
     let object_borrowed = object.borrow();
-    if let Some((prototype, slot)) = ic.get(&object, object_borrowed.shape()) {
+    if let Some((prototype, slot)) = ic.get(object.vtable(), object_borrowed.shape()) {
         let mut result = if let Some(prototype) = prototype {
             let prototype = prototype.borrow();
             prototype.properties().storage[slot.index as usize].clone()
@@ -73,7 +73,7 @@ fn get_by_name<const LENGTH: bool>(
     if slot.is_cacheable() {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
-        ic.set(&object_borrowed, slot, before);
+        ic.set(object.vtable(), &object_borrowed, slot, before);
     } else if slot.is_found_further_up() {
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         ic.set_further(&object, false);
@@ -89,15 +89,16 @@ fn get_by_name<const LENGTH: bool>(
 fn get_cached(object: &JsValue, index: IndexOperand, context: &Context) -> Option<JsValue> {
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
     object.with_object(|object| {
-        let borrowed = object.borrow();
-        let (prototype, slot) = ic.get(object, borrowed.shape())?;
+        let methods = object.vtable();
+        let object = object.borrow();
+        let (prototype, slot) = ic.get(methods, object.shape())?;
         if slot.attributes.is_accessor_descriptor() {
             return None;
         }
         let place = slot.index as usize;
         Some(match prototype {
             Some(prototype) => prototype.borrow().properties().storage[place].clone(),
-            None => borrowed.properties().storage[place].clone(),
+            None => object.properties().storage[place].clone(),
         })
     })?
 }

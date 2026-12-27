@@ -177,6 +177,17 @@ fn the_same_shape_with_other_methods() {
     ]);
 }
 
+/// A proxy on the way asks its handler each time, so nothing further up than it is cached: not what
+/// a lookup by its shape would find.
+#[test]
+fn a_proxy_on_the_way() {
+    all_hold(&[
+        "Object.prototype.x = 'top'; let n = 0; const p = new Proxy({}, { get() { return ++n; } }); \
+         const o = Object.create(Object.create(p)); const get = () => o.x; \
+         get() === 1 && get() === 2 && get() === 3",
+    ]);
+}
+
 /// The cache is used for a property further up: the site has an entry for it.
 #[test]
 fn a_property_further_up_is_cached() {

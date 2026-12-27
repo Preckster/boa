@@ -315,10 +315,19 @@ pub struct BuiltInFunctionObject;
 
 impl IntrinsicObject for BuiltInFunctionObject {
     fn init(realm: &Realm) {
-        let has_instance = BuiltInBuilder::callable(realm, Self::has_instance)
-            .name(js_string!("[Symbol.hasInstance]"))
-            .length(1)
-            .build();
+        let has_instance = BuiltInBuilder::callable_with_object(
+            realm,
+            realm
+                .intrinsics()
+                .objects()
+                .function_has_instance()
+                .clone()
+                .into(),
+            Self::has_instance,
+        )
+        .name(js_string!("[Symbol.hasInstance]"))
+        .length(1)
+        .build();
 
         let throw_type_error = realm.intrinsics().objects().throw_type_error();
 
