@@ -124,6 +124,37 @@ fn values_are_right_after_the_change() {
 }
 
 #[test]
+fn a_write_through_super_goes_to_the_receiver() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            const sparse = []; sparse[5] = 5; sparse[4] = 4;
+            const filled = []; for (let i = 5; i >= 0; i--) filled[i] = i;
+            const dense = [0, 1, 2, 3, 4, 5];
+            function right(parent) {
+                const before = JSON.stringify(parent);
+                const child = { __proto__: parent, write(i, v) { super[i] = v; } };
+                child.write(4, "there");
+                child.write(6, "behind the end");
+                return child[4] === "there" && child[6] === "behind the end"
+                    && Object.keys(child).join() === "4,6,write"
+                    && JSON.stringify(parent) === before && parent.length === 6;
+            }
+            // The receiver is an array too, but not the one in which the lookup starts.
+            const list = [0, 1];
+            ({ __proto__: dense, write(i, v) { super[i] = v; } }).write.call(list, 1, "own");
+            // The receiver is the array in which the lookup starts.
+            const self = [0, 1, 2];
+            ({ __proto__: self, write(i, v) { super[i] = v; } }).write.call(self, 1, "self");
+        "#}),
+        TestAction::assert("right(sparse)"),
+        TestAction::assert("right(filled)"),
+        TestAction::assert("right(dense)"),
+        TestAction::assert("list[1] === 'own' && dense[1] === 1"),
+        TestAction::assert("self[1] === 'self' && self.length === 3"),
+    ]);
+}
+
+#[test]
 fn writes_to_sparse_elements_are_refused_where_they_must_be() {
     run_test_actions([
         TestAction::run(indoc! {r#"
