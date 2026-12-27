@@ -8,6 +8,7 @@ mod borrowed_keys;
 mod borrows;
 mod class;
 mod control_flow;
+mod direct_iteration;
 mod downcast;
 mod early_write;
 mod env;

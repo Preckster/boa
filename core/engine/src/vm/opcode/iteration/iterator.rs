@@ -222,9 +222,9 @@ impl IteratorResult {
             .last()
             .expect("iterator on the call frame must exist")
             .last_result()
-            .object()
             .clone();
-        context.vm.set_register(value.into(), last_result.into());
+        let last_result = last_result.to_object(context);
+        context.vm.set_register(value.into(), last_result);
     }
 }
 
