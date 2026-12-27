@@ -255,8 +255,7 @@ impl InlineCache {
                 entries.swap_remove(i);
                 continue;
             };
-            if upgraded.to_addr_usize() != shape_addr
-                || !std::ptr::eq(entries[i].methods, methods)
+            if upgraded.to_addr_usize() != shape_addr || !std::ptr::eq(entries[i].methods, methods)
             {
                 i += 1;
                 continue;
