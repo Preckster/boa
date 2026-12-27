@@ -5,7 +5,9 @@
 
 use boa_parser::Source;
 
-use crate::{Context, Module, TestAction, js_string, property::Attribute, run_test_actions, vm::SWITCHED_OFF};
+use crate::{
+    Context, Module, TestAction, js_string, property::Attribute, run_test_actions, vm::SWITCHED_OFF,
+};
 
 /// Every script makes its own objects and functions, and ends with a comparison that is true.
 fn all_hold(scripts: &[&str]) {
