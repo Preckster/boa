@@ -283,7 +283,8 @@ fn a_place_that_has_seen_objects_without_a_prototype_asks_the_host() {
     assert_eq!(data.host().sets.get(), 2);
 }
 
-/// Nor is a member further up than a host's object kept: the host is asked on the way to it.
+/// Nor is a member further up than a host's object kept, also when a getter has only now put the host's
+/// object on the way to itself.
 #[test]
 fn a_host_object_on_the_way_is_asked() {
     let context = &mut Context::default();
@@ -292,8 +293,9 @@ fn a_host_object_on_the_way_is_asked() {
     run(
         context,
         "Object.prototype.x = 'top';
-         const read = o => o.x, below = Object.create(Object.create(host));
-         [1, 2, 3, 4].every(n => read(below) === n)",
+         var mid = Object.create({ get x() { Object.setPrototypeOf(mid, host); return 0; } });
+         const below = Object.create(mid), read = () => below.x;
+         [0, 1, 2, 3].every(n => read() === n)",
     );
 }
 

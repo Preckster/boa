@@ -177,14 +177,15 @@ fn the_same_shape_with_other_methods() {
     ]);
 }
 
-/// A proxy on the way asks its handler each time, so nothing further up than it is cached: not what
-/// a lookup by its shape would find.
+/// A getter can put a proxy on the way to itself. The entry is made after it has run, and none may be made
+/// past the proxy, which asks its handler each time.
 #[test]
 fn a_proxy_on_the_way() {
     all_hold(&[
-        "Object.prototype.x = 'top'; let n = 0; const p = new Proxy({}, { get() { return ++n; } }); \
-         const o = Object.create(Object.create(p)); const get = () => o.x; \
-         get() === 1 && get() === 2 && get() === 3",
+        "Object.prototype.x = 'top'; let n = 0, mid; const p = new Proxy({}, { get() { return ++n; } }); \
+         mid = Object.create({ get x() { Object.setPrototypeOf(mid, p); return 0; } }); \
+         const o = Object.create(mid), get = () => o.x; \
+         get() === 0 && get() === 1 && get() === 2",
     ]);
 }
 
