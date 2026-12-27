@@ -455,16 +455,10 @@ fn all_that_was_kept_is_dropped_when_a_script_does_not_fit() {
     let mut context = late_context();
     // Three of these fit in the limit of the tests, the fourth does not.
     let mut read = |n: i32| {
-        let script = format!(
-            "function f() {{ return {n}; }} f()\n//{}",
-            "-".repeat(1024)
-        );
+        let script = format!("function f() {{ return {n}; }} f()\n//{}", "-".repeat(1024));
         let value = context.eval(Source::from_bytes(&script)).unwrap();
         assert_eq!(value.as_i32(), Some(n));
-        (
-            context.read_before.read_twice(),
-            context.read_before.kept(),
-        )
+        (context.read_before.read_twice(), context.read_before.kept())
     };
     assert_eq!(read(0), (0, 0));
     assert_eq!(read(0), (1, 1));
