@@ -2003,7 +2003,7 @@ generate_opcodes! {
     /// - Iterator Stack: `iterator` **=>** `iterator`
     IteratorDone { dst: RegisterOperand },
 
-    /// Finishes the call to `Opcode::IteratorNext` within a `for await` loop by setting the current
+    /// Finishes the call to `Opcode::IteratorCallNext` within a `for await` loop by setting the current
     /// result of the current iterator.
     ///
     /// - Registers:
@@ -2197,7 +2197,8 @@ generate_opcodes! {
     CreateSuppressedError { suppressed: RegisterOperand, error: RegisterOperand },
 
     /// [`Opcode::IteratorNext`] for an array pattern: after an error the iterator stays on the
-    /// stack, done, so that the handler of the pattern finds it and not the one of a loop.
+    /// stack, done, so that the handler of the pattern finds it and not the one of a loop. An
+    /// iterator that is done is not asked again.
     ///
     /// - Iterator Stack: `iterator` **=>** `iterator`
     IteratorNextKeep,
@@ -2225,8 +2226,13 @@ generate_opcodes! {
     /// - Registers:
     ///   - Input: value
     SwitchTable { value: RegisterOperand, low: i32, count: u32 },
-    /// Reserved [`Opcode`].
-    Reserved9 => Reserved,
+    /// Calls the `next` method of the iterator of a `for await` loop. Nothing is read from what
+    /// it returns: that is awaited first.
+    ///
+    /// - Registers:
+    ///   - Output: dst
+    /// - Iterator Stack: `iterator` **=>** `iterator`
+    IteratorCallNext { dst: RegisterOperand },
     /// Reserved [`Opcode`].
     Reserved10 => Reserved,
     /// Reserved [`Opcode`].

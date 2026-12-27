@@ -351,6 +351,7 @@ impl CodeBlock {
                 | Instruction::IteratorValue { .. }
                 | Instruction::IteratorValueKeep { .. }
                 | Instruction::IteratorResult { .. }
+                | Instruction::IteratorCallNext { .. }
                 | Instruction::IteratorDone { .. }
                 | Instruction::IteratorToArray { .. }
                 | Instruction::IteratorReturn { .. }
@@ -395,8 +396,7 @@ impl CodeBlock {
                 Instruction::Return => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Reserved9
-                | Instruction::Reserved10
+                Instruction::Reserved10
                 | Instruction::Reserved11
                 | Instruction::Reserved12
                 | Instruction::Reserved13

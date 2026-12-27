@@ -9,6 +9,7 @@ use crate::{
     JsObject, JsString,
     object::{
         Object,
+        internal_methods::InternalObjectMethods,
         shape::{
             Shape, WeakShape,
             slot::{Slot, SlotAttributes},
@@ -34,6 +35,12 @@ pub(crate) const PIC_CAPACITY: usize = 4;
 // by the shape of the object at which the lookup starts (the object, the home object's
 // prototype for `super`, or the prototype of a primitive). The property is one of that object,
 // or one of its direct prototype (`SlotAttributes::PROTOTYPE`). Nothing further up is cached.
+//
+// The shape does not say of which kind the object is. A proxy, an array, a typed array and an
+// ordinary object can all have the same one, and each reads and writes in its own way: a proxy asks
+// its handler, a new `length` takes elements from an array, and `Infinity` and `NaN` are never
+// properties of a typed array. So an entry also keeps the internal methods of the object that it
+// was made for (`CacheEntry::methods`), and is one only for objects with the same methods.
 //
 // * An entry for an own property is valid while the object has the shape of the entry.
 // * An entry for a property of the prototype also needs the prototype to still have the shape it
@@ -98,6 +105,9 @@ impl Before {
 pub(crate) struct CacheEntry {
     /// A weak reference is kept to the shape to avoid the shape preventing deallocation.
     pub(crate) shape: WeakShape,
+    /// The internal methods of the object: see "When an entry is valid".
+    #[unsafe_ignore_trace]
+    pub(crate) methods: &'static InternalObjectMethods,
     /// The shape of the prototype, for a property of the prototype.
     pub(crate) holder: Option<WeakShape>,
     #[unsafe_ignore_trace]
@@ -160,8 +170,15 @@ impl InlineCache {
     /// Caches where `object`, at which the lookup started, or its prototype has the property.
     ///
     /// `slot` is what the lookup found, `before` what `before` gave before the lookup. A getter
-    /// or setter that ran since may have changed the objects: then nothing is cached.
-    pub(crate) fn set<T: ?Sized>(&self, object: &Object<T>, slot: Slot, before: Option<Before>) {
+    /// or setter that ran since may have changed the objects: then nothing is cached. `methods` are
+    /// those of `object`.
+    pub(crate) fn set<T: ?Sized>(
+        &self,
+        methods: &'static InternalObjectMethods,
+        object: &Object<T>,
+        slot: Slot,
+        before: Option<Before>,
+    ) {
         let Some(before) = before else {
             return;
         };
@@ -198,6 +215,7 @@ impl InlineCache {
         if entries
             .try_push(CacheEntry {
                 shape: shape.into(),
+                methods,
                 holder,
                 slot,
             })
@@ -209,11 +227,15 @@ impl InlineCache {
         }
     }
 
-    /// Returns the cached slot for an object of this shape, and the prototype if the slot is
-    /// one of the prototype's storage.
+    /// Returns the cached slot for an object of this shape with these internal methods, and the
+    /// prototype if the slot is one of the prototype's storage.
     ///
     /// Opportunistically cleans up stale weak shape references during lookup.
-    pub(crate) fn get(&self, shape: &Shape) -> Option<(Option<JsObject>, Slot)> {
+    pub(crate) fn get(
+        &self,
+        methods: &'static InternalObjectMethods,
+        shape: &Shape,
+    ) -> Option<(Option<JsObject>, Slot)> {
         if self.megamorphic.get() {
             return None;
         }
@@ -233,7 +255,8 @@ impl InlineCache {
                 entries.swap_remove(i);
                 continue;
             };
-            if upgraded.to_addr_usize() != shape_addr {
+            if upgraded.to_addr_usize() != shape_addr || !std::ptr::eq(entries[i].methods, methods)
+            {
                 i += 1;
                 continue;
             }
