@@ -4,9 +4,10 @@
 #![allow(unused_crate_dependencies)]
 
 use boa_engine::{
-    Context, JsValue, Source,
+    Context, JsString, JsValue, Source,
     object::builtins::{AlignedVec, JsArrayBuffer},
 };
+use boa_gc::Gc;
 
 /// Runs `script` in a new context and returns how many collections ran meanwhile.
 fn collections_during(script: &str) -> usize {
@@ -136,6 +137,32 @@ fn long_strings_that_a_young_collection_frees_do_not_bring_a_full_one() {
     assert_eq!(collections, 0);
     let young = boa_gc::control::collections() - before;
     assert!(young >= 20, "{young} collections");
+}
+
+/// Each text is alive in one young collection, which charges it to the old objects, and is freed
+/// before the next one, which has to take it out again.
+#[test]
+fn long_strings_that_were_charged_are_taken_out_when_they_are_freed() {
+    boa_gc::force_collect();
+    boa_gc::control::set_threshold(60 << 20);
+    let (all, full) = (
+        boa_gc::control::collections(),
+        boa_gc::control::full_collections(),
+    );
+    let mut kept = JsString::default();
+    // 108 `MiB` of texts, and 216 `MiB` in small blocks, which bring every second collection.
+    for _ in 0..12 {
+        let text = JsString::from("x".repeat(9 << 20).as_str());
+        drop(Gc::new(0_u8));
+        kept = text;
+        for _ in 0..2048 {
+            boa_gc::external_memory::allocated(9 << 10);
+        }
+        drop(Gc::new(0_u8));
+    }
+    assert_eq!(kept.len(), 9 << 20);
+    assert_eq!(boa_gc::control::collections() - all, 24);
+    assert_eq!(boa_gc::control::full_collections(), full);
 }
 
 /// The same texts, each kept by an object that is old when it is dropped: only a full collection
