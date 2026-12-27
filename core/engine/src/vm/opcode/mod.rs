@@ -2215,8 +2215,16 @@ generate_opcodes! {
     /// - Registers:
     ///   - Input: src
     SetVarName { src: RegisterOperand, binding_index: IndexOperand },
-    /// Reserved [`Opcode`].
-    Reserved8 => Reserved,
+    /// Jumps to one of the `Jump` instructions that follow it, by the value of a `switch`
+    /// whose cases are integer literals. There are `count + 1` of them: entry `i` is taken
+    /// for the Number `low + i`, and the last one for every other value.
+    ///
+    /// - Operands:
+    ///   - low: `i32`
+    ///   - count: `u32`
+    /// - Registers:
+    ///   - Input: value
+    SwitchTable { value: RegisterOperand, low: i32, count: u32 },
     /// Reserved [`Opcode`].
     Reserved9 => Reserved,
     /// Reserved [`Opcode`].
