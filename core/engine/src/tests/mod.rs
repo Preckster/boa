@@ -9,6 +9,7 @@ mod borrows;
 mod class;
 mod control_flow;
 mod direct_iteration;
+mod iterator_faults;
 mod downcast;
 mod early_write;
 mod env;

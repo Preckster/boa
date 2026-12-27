@@ -342,10 +342,9 @@ impl ByteCompiler<'_> {
         }
         self.bytecode.emit_increment_loop_iteration();
 
-        self.bytecode.emit_iterator_next();
         if for_of_loop.r#await() {
             let value = self.register_allocator.alloc();
-            self.bytecode.emit_iterator_result(value.variable());
+            self.bytecode.emit_iterator_call_next(value.variable());
             self.bytecode.emit_await(value.variable());
             let resume_kind = self.register_allocator.alloc();
             self.pop_into_register(&resume_kind);
@@ -356,6 +355,8 @@ impl ByteCompiler<'_> {
             self.generator_next(&value, &resume_kind);
             self.register_allocator.dealloc(value);
             self.register_allocator.dealloc(resume_kind);
+        } else {
+            self.bytecode.emit_iterator_next();
         }
 
         let done_reg = self.register_allocator.alloc();
