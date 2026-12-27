@@ -1087,6 +1087,9 @@ fn callbacks_of_array_methods() {
         "#}),
         TestAction::assert_eq("kept.map(f => f()).join()", js_string!("10,20,30")),
         TestAction::assert_eq("caught.join()", js_string!("2,2,2")),
-        TestAction::assert_eq("[1, 2, 3].map(thrower.bind(null, 7)).join()", js_string!("7,7,7")),
+        TestAction::assert_eq(
+            "[1, 2, 3].map(thrower.bind(null, 7)).join()",
+            js_string!("7,7,7"),
+        ),
     ]);
 }
