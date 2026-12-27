@@ -45,6 +45,10 @@ fn a_prototype_that_was_so_before() {
              { value: v, writable: true, enumerable: true, configurable: true }); } };
          const put = v => { const o = { __proto__: p }; o.x = v; return o; };
          put(1); put(2); put(3).x === 3 && n === 3",
+        // A setter that adds two properties and takes itself away: the later objects get one.
+        "const p = { set x(v) { delete p.x; this.y = v; this.x = v; } };
+         const put = v => { const o = { __proto__: p }; o.x = v; return Object.keys(o).join(); };
+         put(1) === 'y,x' && put(2) === 'x' && put(3) === 'x'",
         // A setter that takes itself away: the later objects get the property.
         "let n = 0; const p = { set x(v) { n++; delete p.x; this.x = v; } };
          const put = v => { const o = { __proto__: p }; o.x = v; return o; };
@@ -129,7 +133,7 @@ fn an_object_that_is_not_like_the_others() {
         // Closed between two writes.
         "const put = (o, close) => { o.x = 1; if (close) Object.preventExtensions(o); o.y = 2; return Object.keys(o).join(); };
          put({}); put({}) === 'x,y' && put({}, true) === 'x' && put({}) === 'x,y'",
-        // A proxy has no properties and no prototype of its own, like `Object.create(null)`.
+        // A proxy has no properties and no prototype of its own, so its shape is that of `Object.create(null)`.
         "let n = 0; const put = o => { o.x = 1; }; put(Object.create(null)); put(Object.create(null));
          const t = {}; put(new Proxy(t, { defineProperty(t, k, d) { n++; return Reflect.defineProperty(t, k, d); } }));
          n === 1 && t.x === 1",
@@ -195,6 +199,8 @@ fn object_literals() {
         "const f = () => ({ a: 1, b: 2, a: 3, c: 4 }); f(); f(); const o = f();
          Object.keys(o).join() === 'a,b,c' && o.a === 3 && o.c === 4",
         "const f = () => ({ b: 1, 1: 2, a: 3, 0: 4 }); f(); f(); Object.keys(f()).join() === '0,1,b,a'",
+        "const f = () => ({ b: 1, '1': 2, a: 3, '0': 4 }); f(); f(); const o = f(); o[1] = 5;
+         Object.keys(o).join() === '0,1,b,a' && o['1'] === 5 && o[0] === 4",
         "const p = { q: 7 }; const f = () => ({ a: 1, __proto__: p, b: 2 }); f(); f(); const o = f();
          o.q === 7 && Object.keys(o).join() === 'a,b' && Object.getPrototypeOf(o) === p",
         "const __proto__ = 5; const f = () => ({ a: 1, __proto__, b: 2 }); f(); f(); const o = f();
@@ -289,8 +295,7 @@ fn a_write_that_adds_is_cached() {
 fn a_literal_starts_with_its_names() {
     let code = |source: &str| {
         let context = &mut Context::default();
-        let script =
-            Script::parse(Source::from_bytes(source), None, context).expect("it is right");
+        let script = Script::parse(Source::from_bytes(source), None, context).expect("it is right");
         let block = script.codeblock(context).expect("it compiles");
         assert!(
             block
@@ -302,10 +307,18 @@ fn a_literal_starts_with_its_names() {
     };
     let plain = code("({ a: 1, 'b c': 2, d() {} })");
     assert_eq!(plain.matches("InitializeOwnProperty").count(), 3, "{plain}");
-    assert_eq!(plain.matches("DefineOwnPropertyByName").count(), 0, "{plain}");
+    assert_eq!(
+        plain.matches("DefineOwnPropertyByName").count(),
+        0,
+        "{plain}"
+    );
     let mixed = code("({ a: 1, get b() { return 1; }, c: 2 })");
     assert_eq!(mixed.matches("InitializeOwnProperty").count(), 1, "{mixed}");
-    assert_eq!(mixed.matches("DefineOwnPropertyByName").count(), 1, "{mixed}");
+    assert_eq!(
+        mixed.matches("DefineOwnPropertyByName").count(),
+        1,
+        "{mixed}"
+    );
     let none = code("({ 0: 1 })");
     assert_eq!(none.matches("StoreEmptyObject").count(), 1, "{none}");
 }

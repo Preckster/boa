@@ -22,7 +22,8 @@ impl ByteCompiler<'_> {
             self.bytecode.emit_store_empty_object(dst.variable());
         } else {
             let index = self.constants.len() as u32;
-            self.constants.push(Constant::Keys(LiteralKeys::new(names)));
+            let keys = Box::new(LiteralKeys::new(names));
+            self.constants.push(Constant::Keys(keys));
             self.bytecode
                 .emit_store_object_with_keys(dst.variable(), index.into());
         }
@@ -190,7 +191,11 @@ impl ByteCompiler<'_> {
     }
 
     /// The value of a property that `first_names` has taken, in a register of its own.
-    fn compile_plain_property(&mut self, property: &PropertyDefinition, object: &Register) -> Register {
+    fn compile_plain_property(
+        &mut self,
+        property: &PropertyDefinition,
+        object: &Register,
+    ) -> Register {
         match property {
             PropertyDefinition::IdentifierReference(ident) => {
                 let value = self.register_allocator.alloc();

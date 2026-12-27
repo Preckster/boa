@@ -114,7 +114,7 @@ pub(crate) enum Constant {
     Scope(#[unsafe_ignore_trace] Scope),
 
     /// The names with which an object literal starts.
-    Keys(LiteralKeys),
+    Keys(Box<LiteralKeys>),
 }
 
 /// Binding information about a global function.
