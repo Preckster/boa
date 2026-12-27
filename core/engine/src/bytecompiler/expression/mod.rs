@@ -24,7 +24,6 @@ use boa_ast::{
     Expression,
     expression::{
         ImportPhase,
-        access::PropertyAccess,
         literal::{
             Literal as AstLiteral, LiteralKind as AstLiteralKind, TemplateElement, TemplateLiteral,
         },

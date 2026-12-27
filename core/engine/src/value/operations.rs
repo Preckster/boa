@@ -912,8 +912,8 @@ impl JsValue {
     }
 }
 
-/// `x ** y` on two numbers. As `Number::exponentiate` says and unlike `powf`, an exponent of NaN gives NaN,
-/// and so does 1 or -1 with an infinite exponent. A square is a product: it is exact, and much faster.
+/// `x ** y` on two numbers. As `Number::exponentiate` says and unlike `powf`, an exponent of `NaN` gives
+/// `NaN`, and so does 1 or -1 with an infinite exponent. A square is a product: it is exact, and much faster.
 #[inline]
 #[allow(clippy::float_cmp)]
 fn number_pow(x: f64, y: f64) -> f64 {
