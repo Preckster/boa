@@ -24,7 +24,10 @@ fn code(source: &str) -> String {
     let mut found = Vec::new();
     let mut open = vec![script.codeblock(context).expect("it compiles")];
     while let Some(block) = open.pop() {
-        found.push(block.to_string());
+        // The source map holds columns, and they differ between two ways of writing the same code.
+        let text = block.to_string();
+        let end = text.find("Source Map:").unwrap_or(text.len());
+        found.push(text[..end].to_owned());
         for constant in &block.constants {
             if let crate::vm::Constant::Function(function) = constant {
                 open.push(function.clone());
