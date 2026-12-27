@@ -33,6 +33,7 @@ mod late;
 mod module;
 mod register;
 mod statement;
+mod straight;
 mod utils;
 
 use std::{
@@ -1345,10 +1346,9 @@ impl<'ctx> ByteCompiler<'ctx> {
             return label;
         }
         // Fallback: compile expr + jump_if_false
-        let value = self.register_allocator.alloc();
-        self.compile_expr(condition, &value);
+        let value = self.held(condition, &[]);
         let label = self.jump_if_false(&value);
-        self.register_allocator.dealloc(value);
+        self.release(value);
         label
     }
 
@@ -1615,26 +1615,27 @@ impl<'ctx> ByteCompiler<'ctx> {
                 PropertyAccess::Simple(access) => {
                     let mut compiler = self.position_guard(access.field());
 
-                    let object = compiler.register_allocator.alloc();
-                    compiler.compile_expr(access.target(), &object);
+                    let object = match access.field() {
+                        PropertyAccessField::Const(_) => compiler.held(access.target(), &[]),
+                        PropertyAccessField::Expr(key) => compiler.held(access.target(), &[key]),
+                    };
 
                     match access.field() {
                         PropertyAccessField::Const(ident) => {
                             compiler.emit_get_property_by_name(dst, None, &object, ident.sym());
                         }
                         PropertyAccessField::Expr(expr) => {
-                            let key = compiler.register_allocator.alloc();
-                            compiler.compile_expr(expr, &key);
+                            let key = compiler.held(expr, &[]);
                             compiler.bytecode.emit_get_property_by_value(
                                 dst.variable(),
                                 key.variable(),
                                 object.variable(),
                                 object.variable(),
                             );
-                            compiler.register_allocator.dealloc(key);
+                            compiler.release(key);
                         }
                     }
-                    compiler.register_allocator.dealloc(object);
+                    compiler.release(object);
                 }
                 PropertyAccess::Private(access) => {
                     let mut compiler = self.position_guard(access.field());
@@ -1887,34 +1888,6 @@ impl<'ctx> ByteCompiler<'ctx> {
     #[inline]
     pub(crate) fn compile_expr(&mut self, expr: &Expression, dst: &'_ Register) {
         self.compile_expr_impl(expr, dst);
-    }
-
-    /// Compile an expression purely for its side effects, discarding the result.
-    ///
-    /// This avoids allocating a register and emitting a store for the result
-    /// when it's not needed (e.g., expression statements, for-loop updates).
-    pub(crate) fn compile_expr_for_side_effects(&mut self, expr: &Expression) {
-        match expr {
-            Expression::Call(call) => {
-                self.call(Callable::Call(call), CallResultDest::Discard);
-            }
-            Expression::New(new) => {
-                self.call(Callable::New(new), CallResultDest::Discard);
-            }
-            Expression::Update(update) => {
-                let tmp = self.register_allocator.alloc();
-                self.compile_update(update, &tmp, true);
-                self.register_allocator.dealloc(tmp);
-            }
-            Expression::Parenthesized(parenthesized) => {
-                self.compile_expr_for_side_effects(parenthesized.expression());
-            }
-            _ => {
-                let tmp = self.register_allocator.alloc();
-                self.compile_expr(expr, &tmp);
-                self.register_allocator.dealloc(tmp);
-            }
-        }
     }
 
     /// Compile an expression and leave the result on the stack.
@@ -2325,6 +2298,9 @@ impl<'ctx> ByteCompiler<'ctx> {
                     if let Some(expr) = variable.init() {
                         let binding = self.lexical_scope.get_identifier_reference(ident.clone());
                         let index = self.insert_binding(binding);
+                        if self.init_straight(&index, expr) {
+                            continue;
+                        }
                         let value = self.register_allocator.alloc();
                         self.emit_binding_access(BindingAccessOpcode::GetLocator, &index, &value);
                         self.compile_expr(expr, &value);
@@ -2730,6 +2706,8 @@ impl<'ctx> ByteCompiler<'ctx> {
         };
 
         match call.function().flatten() {
+            Expression::PropertyAccess(access)
+                if kind == CallKind::Call && self.push_method_straight(access) => {}
             Expression::PropertyAccess(access) if kind == CallKind::Call => {
                 let this = self.register_allocator.alloc();
                 let dst = self.register_allocator.alloc();

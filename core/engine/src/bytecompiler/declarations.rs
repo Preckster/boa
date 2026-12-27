@@ -1226,12 +1226,7 @@ impl ByteCompiler<'_> {
                         // 2. Perform ! env.CreateMutableBinding(n, false).
                         // 3. Perform ! env.InitializeBinding(n, undefined).
                         let binding = scope.get_binding_reference(&n).expect("binding must exist");
-                        let index = self.insert_binding(binding);
-                        self.emit_binding_access(
-                            BindingAccessOpcode::DefInitVar,
-                            &index,
-                            &CallFrame::undefined_register(),
-                        );
+                        self.init_var_undefined(binding);
                     }
                 }
 
@@ -1269,12 +1264,7 @@ impl ByteCompiler<'_> {
                         let binding = variable_scope
                             .get_binding_reference(&f_string)
                             .expect("binding must exist");
-                        let index = self.insert_binding(binding);
-                        self.emit_binding_access(
-                            BindingAccessOpcode::DefInitVar,
-                            &index,
-                            &CallFrame::undefined_register(),
-                        );
+                        self.init_var_undefined(binding);
 
                         // c. Append F to instantiatedVarNames.
                         instantiated_var_names.push(f);
