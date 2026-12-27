@@ -10,6 +10,7 @@
 //! [spec]: https://tc39.es/ecma402/#durationformat-objects
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/DurationFormat
 
+use smallvec::smallvec;
 use std::cell::Cell;
 
 use boa_gc::{Finalize, Trace};
@@ -728,7 +729,7 @@ impl DurationFormat {
             .intrinsics()
             .templates()
             .ordinary_object()
-            .create(OrdinaryObject, vec![]);
+            .create(OrdinaryObject, smallvec![]);
         let string = |text: &str| JsValue::from(JsString::from(text));
         let mut properties = vec![
             ("locale", string(&duration_format.locale.to_string())),

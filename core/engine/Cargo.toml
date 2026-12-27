@@ -97,7 +97,7 @@ native-backtrace = []
 [dependencies]
 tag_ptr.workspace = true
 boa_interner.workspace = true
-boa_gc = { workspace = true, features = ["thin-vec", "boa_string", "arrayvec"] }
+boa_gc = { workspace = true, features = ["thin-vec", "boa_string", "arrayvec", "smallvec"] }
 boa_macros.workspace = true
 boa_ast.workspace = true
 boa_parser.workspace = true
@@ -134,6 +134,7 @@ icu_normalizer = { workspace = true, features = [
 portable-atomic.workspace = true
 bytemuck = { workspace = true, features = ["derive"] }
 arrayvec.workspace = true
+smallvec.workspace = true
 intrusive-collections.workspace = true
 cfg-if.workspace = true
 time.workspace = true

@@ -6,6 +6,7 @@ use datatypes::ObjectData;
 pub use jsobject::{RecursionLimiter, Ref, RefMut};
 pub use operations::IntegrityLevel;
 pub use property_map::*;
+use smallvec::{SmallVec, smallvec};
 use thin_vec::ThinVec;
 
 use self::{internal_methods::ORDINARY_OBJECT_METHODS, shape::Shape};
@@ -59,7 +60,14 @@ pub type JsPrototype = Option<JsObject>;
 /// The internal storage of an object's property values.
 ///
 /// The [`shape::Shape`] contains the property names and attributes.
-pub(crate) type ObjectStorage = Vec<JsValue>;
+///
+/// The first two values are stored in the object itself (topic `small-storage`): the `length` of an array, or `value`
+/// and `done` of an iterator's result, need no allocation of their own. This takes no more room in the object than a
+/// `Vec` does.
+pub(crate) type ObjectStorage = SmallVec<[JsValue; 2]>;
+
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<ObjectStorage>() == size_of::<Vec<JsValue>>());
 
 /// This trait allows Rust types to be passed around as objects.
 ///
@@ -504,7 +512,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
                 takes_global_object: self.takes_global_object,
                 leaf: None,
             },
-            vec![self.length.into(), self.name.into()],
+            smallvec![self.length.into(), self.name.into()],
         );
 
         JsFunction::from_object_unchecked(object)

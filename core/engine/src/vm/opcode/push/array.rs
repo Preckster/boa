@@ -1,9 +1,11 @@
 use crate::{
     Context, JsExpect, JsResult, JsValue,
     builtins::Array,
+    object::IndexedProperties,
     string::StaticJsStrings,
     vm::opcode::{Operation, RegisterOperand},
 };
+use smallvec::smallvec;
 
 /// `StoreNewArray` implements the Opcode Operation for `Opcode::StoreNewArray`
 ///
@@ -19,7 +21,7 @@ impl StoreNewArray {
             .intrinsics()
             .templates()
             .array()
-            .create(Array, Vec::from([JsValue::new(0)]));
+            .create(Array, smallvec![JsValue::new(0)]);
         context.vm.set_register(array.into(), value.into());
     }
 }
@@ -28,6 +30,50 @@ impl Operation for StoreNewArray {
     const NAME: &'static str = "StoreNewArray";
     const INSTRUCTION: &'static str = "INST - StoreNewArray";
     const COST: u8 = 3;
+}
+
+/// `StoreSmallArray` implements the Opcode Operation for `Opcode::StoreSmallArray`
+///
+/// Operation:
+///  - Store an array of one to four elements in dst.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct StoreSmallArray;
+
+impl StoreSmallArray {
+    /// The most elements that the opcode has operands for.
+    pub(crate) const MOST: usize = 4;
+
+    #[inline(always)]
+    pub(crate) fn operation(
+        (array, count, first, second, third, fourth): (
+            RegisterOperand,
+            u32,
+            RegisterOperand,
+            RegisterOperand,
+            RegisterOperand,
+            RegisterOperand,
+        ),
+        context: &mut Context,
+    ) {
+        let registers = [first, second, third, fourth];
+        let values = registers
+            .iter()
+            .take(count as usize)
+            .map(|register| context.vm.get_register((*register).into()));
+        let elements = IndexedProperties::from_few(values);
+        let value = context
+            .intrinsics()
+            .templates()
+            .array()
+            .create_with_indexed_properties(Array, smallvec![JsValue::new(count)], elements);
+        context.vm.set_register(array.into(), value.into());
+    }
+}
+
+impl Operation for StoreSmallArray {
+    const NAME: &'static str = "StoreSmallArray";
+    const INSTRUCTION: &'static str = "INST - StoreSmallArray";
+    const COST: u8 = 6;
 }
 
 /// `PushValueToArray` implements the Opcode Operation for `Opcode::PushValueToArray`

@@ -7,6 +7,7 @@
 //! [spec]: https://tc39.es/ecma402/#relativetimeformat-objects
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl/RelativeTimeFormat
 
+use smallvec::smallvec;
 use std::cell::Cell;
 
 use boa_gc::{Finalize, Trace};
@@ -535,7 +536,7 @@ impl RelativeTimeFormat {
             .intrinsics()
             .templates()
             .ordinary_object()
-            .create(OrdinaryObject, vec![]);
+            .create(OrdinaryObject, smallvec![]);
         let numeric = match rtf.numeric.0 {
             Numeric::Always => "always",
             Numeric::Auto => "auto",

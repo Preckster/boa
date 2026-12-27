@@ -16,6 +16,7 @@ use boa_ast::{function::FormalParameterList, operations::bound_names, scope::Sco
 use boa_gc::{Finalize, Gc, Trace};
 use boa_interner::Interner;
 use rustc_hash::FxHashMap;
+use smallvec::smallvec;
 use thin_vec::{ThinVec, thin_vec};
 
 #[derive(Debug, Copy, Clone, Trace, Finalize, JsData)]
@@ -46,7 +47,7 @@ impl UnmappedArguments {
             .unmapped_arguments()
             .create(
                 Self,
-                vec![
+                smallvec![
                     // 4. Perform DefinePropertyOrThrow(obj, "length", PropertyDescriptor { [[Value]]: 𝔽(len),
                     // [[Writable]]: true, [[Enumerable]]: false, [[Configurable]]: true }).
                     len.into(),
@@ -243,7 +244,7 @@ impl MappedArguments {
         // 11. Set obj.[[ParameterMap]] to map.
         let obj = context.intrinsics().templates().mapped_arguments().create(
             map,
-            vec![
+            smallvec![
                 // 16. Perform ! DefinePropertyOrThrow(obj, "length", PropertyDescriptor { [[Value]]: 𝔽(len),
                 // [[Writable]]: true, [[Enumerable]]: false, [[Configurable]]: true }).
                 len.into(),

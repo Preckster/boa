@@ -452,6 +452,7 @@ dependencies = [
  "serde",
  "serde_json",
  "small_btree",
+ "smallvec",
  "static_assertions",
  "sys-locale",
  "tag_ptr",
@@ -500,6 +501,7 @@ dependencies = [
  "either",
  "hashbrown 0.17.1",
  "icu_locale_core",
+ "smallvec",
  "thin-vec",
 ]
 

@@ -500,6 +500,21 @@ unsafe impl<T: Trace, const N: usize> Trace for arrayvec::ArrayVec<T, N> {
     });
 }
 
+#[cfg(feature = "smallvec")]
+impl<A: smallvec::Array<Item: Trace>> Finalize for smallvec::SmallVec<A> {
+    crate::empty_finalize!();
+}
+
+#[cfg(feature = "smallvec")]
+// SAFETY: All the inner elements of the `SmallVec` are correctly marked, wherever they are stored.
+unsafe impl<A: smallvec::Array<Item: Trace>> Trace for smallvec::SmallVec<A> {
+    custom_trace!(this, mark, {
+        for e in this {
+            mark(e);
+        }
+    });
+}
+
 impl<T: Trace> Finalize for Option<T> {
     crate::empty_finalize!();
 }

@@ -10,6 +10,7 @@
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Array
 
 use boa_gc::{Finalize, Trace};
+use smallvec::smallvec;
 use thin_vec::ThinVec;
 
 use crate::{
@@ -362,7 +363,7 @@ impl Array {
                 .intrinsics()
                 .templates()
                 .array()
-                .create(Array, vec![JsValue::new(length)]));
+                .create(Array, smallvec![JsValue::new(length)]));
         }
 
         // 7. Return A.
@@ -384,7 +385,7 @@ impl Array {
                 .intrinsics()
                 .templates()
                 .array()
-                .create(Array, vec![JsValue::new(length)]));
+                .create(Array, smallvec![JsValue::new(length)]));
         }
 
         let array =
@@ -434,7 +435,7 @@ impl Array {
             .array()
             .create_with_indexed_properties(
                 Array,
-                vec![JsValue::new(length)],
+                smallvec![JsValue::new(length)],
                 IndexedProperties::from_dense_js_value(elements),
             )
     }

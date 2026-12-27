@@ -1,7 +1,7 @@
 use crate::{
     Context, JsValue,
     builtins::OrdinaryObject,
-    object::shape::shared_shape::template::ObjectTemplate,
+    object::{ObjectStorage, shape::shared_shape::template::ObjectTemplate},
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
 
@@ -19,7 +19,7 @@ impl StoreEmptyObject {
             .intrinsics()
             .templates()
             .ordinary_object()
-            .create(OrdinaryObject, Vec::default());
+            .create(OrdinaryObject, ObjectStorage::new());
         context.vm.set_register(dst.into(), o.into());
     }
 }
@@ -49,8 +49,10 @@ impl StoreObjectWithKeys {
             .frame()
             .code_block()
             .constant_keys(keys_index.into());
-        let storage = vec![JsValue::undefined(); keys.len()];
-        boa_gc::external_memory::allocated(storage.capacity() * size_of::<JsValue>());
+        let storage: ObjectStorage = std::iter::repeat_n(JsValue::undefined(), keys.len()).collect();
+        if storage.spilled() {
+            boa_gc::external_memory::allocated(storage.capacity() * size_of::<JsValue>());
+        }
         let object = ObjectTemplate::new(&keys.shape(start)).create(OrdinaryObject, storage);
         context.vm.set_register(dst.into(), object.into());
     }

@@ -16,6 +16,7 @@ use bitflags::bitflags;
 use boa_ast::scope::{BindingLocator, Scope};
 use boa_gc::{Finalize, Gc, Trace, empty_trace};
 use itertools::Itertools;
+use smallvec::smallvec;
 use std::{cell::Cell, fmt::Display, fmt::Write as _};
 use thin_vec::ThinVec;
 
@@ -826,6 +827,18 @@ impl CodeBlock {
             Instruction::GetPrototype { object } => {
                 format!("object:{object}")
             }
+            Instruction::StoreSmallArray {
+                dst,
+                count,
+                first,
+                second,
+                third,
+                fourth,
+            } => {
+                let values = [first, second, third, fourth];
+                let values = values.iter().take(*count as usize);
+                format!("dst:{dst}, values:({})", values.format(", "))
+            }
             Instruction::PushValueToArray { value, array } => {
                 format!("value:{value}, array:{array}")
             }
@@ -962,8 +975,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved10
-            | Instruction::Reserved11
+            Instruction::Reserved11
             | Instruction::Reserved12
             | Instruction::Reserved13
             | Instruction::Reserved14
@@ -1201,25 +1213,25 @@ pub(crate) fn create_function_object(
 
         (
             templates.function_with_prototype_without_proto().clone(),
-            vec![length, name, prototype.into()],
+            smallvec![length, name, prototype.into()],
             None,
         )
     } else if is_async {
         (
             templates.function_without_proto().clone(),
-            vec![length, name],
+            smallvec![length, name],
             None,
         )
     } else {
         let constructor_prototype = templates
             .function_prototype()
-            .create(OrdinaryObject, vec![JsValue::undefined()]);
+            .create(OrdinaryObject, smallvec![JsValue::undefined()]);
 
         let template = templates.function_with_prototype_without_proto();
 
         (
             template.clone(),
-            vec![length, name, constructor_prototype.clone().into()],
+            smallvec![length, name, constructor_prototype.clone().into()],
             Some(constructor_prototype),
         )
     };
@@ -1271,31 +1283,31 @@ pub(crate) fn create_function_object_fast(code: Gc<CodeBlock>, context: &mut Con
             context.intrinsics().templates().generator_function()
         };
 
-        template.create(function, vec![length, name, prototype.into()])
+        template.create(function, smallvec![length, name, prototype.into()])
     } else if is_async {
         context
             .intrinsics()
             .templates()
             .async_function()
-            .create(function, vec![length, name])
+            .create(function, smallvec![length, name])
     } else if !has_prototype_property {
         context
             .intrinsics()
             .templates()
             .function()
-            .create(function, vec![length, name])
+            .create(function, smallvec![length, name])
     } else {
         let prototype = context
             .intrinsics()
             .templates()
             .function_prototype()
-            .create(OrdinaryObject, vec![JsValue::undefined()]);
+            .create(OrdinaryObject, smallvec![JsValue::undefined()]);
 
         let constructor = context
             .intrinsics()
             .templates()
             .function_with_prototype()
-            .create(function, vec![length, name, prototype.clone().into()]);
+            .create(function, smallvec![length, name, prototype.clone().into()]);
 
         prototype.borrow_mut().properties_mut().storage[0] = constructor.clone().into();
 

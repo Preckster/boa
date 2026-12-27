@@ -33,6 +33,7 @@ use crate::{
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace, custom_trace};
 use boa_macros::JsData;
+use smallvec::smallvec;
 #[cfg(feature = "experimental")]
 use std::cell::RefCell;
 use std::{cell::Cell, rc::Rc};
@@ -563,7 +564,7 @@ impl Promise {
         // 6. Perform ! CreateDataPropertyOrThrow(obj, "reject", promiseCapability.[[Reject]]).
         let obj = context.intrinsics().templates().with_resolvers().create(
             OrdinaryObject,
-            vec![promise.into(), resolve.into(), reject.into()],
+            smallvec![promise.into(), resolve.into(), reject.into()],
         );
 
         // 7. Return obj.

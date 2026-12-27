@@ -364,6 +364,7 @@ impl CodeBlock {
                 | Instruction::PushElisionToArray { .. }
                 | Instruction::PushIteratorToArray { .. }
                 | Instruction::StoreNewArray { .. }
+                | Instruction::StoreSmallArray { .. }
                 | Instruction::GeneratorYield { .. }
                 | Instruction::AsyncGeneratorYield { .. }
                 | Instruction::AsyncGeneratorClose
@@ -398,8 +399,7 @@ impl CodeBlock {
                 Instruction::Return => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Reserved10
-                | Instruction::Reserved11
+                Instruction::Reserved11
                 | Instruction::Reserved12
                 | Instruction::Reserved13
                 | Instruction::Reserved14

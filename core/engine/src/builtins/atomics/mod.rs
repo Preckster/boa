@@ -12,6 +12,7 @@
 
 mod futex;
 
+use smallvec::smallvec;
 use std::sync::atomic::Ordering;
 
 use crate::{
@@ -488,7 +489,7 @@ impl Atomics {
                 .intrinsics()
                 .templates()
                 .wait_async()
-                .create(OrdinaryObject, vec![is_async.into(), value])
+                .create(OrdinaryObject, smallvec![is_async.into(), value])
                 .into())
         } else {
             let result = unsafe {
