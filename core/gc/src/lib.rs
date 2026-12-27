@@ -71,7 +71,7 @@ const YOUNG: usize = 8 << 20;
 /// The most bytes that are reported outside the heap in small blocks before the whole heap is
 /// collected, whatever the threshold is: whose they are is only estimated, so the error has to have
 /// a bound. Large blocks are charged whole.
-const MOST_OUTSIDE: usize = 256 << 20;
+const MOST_OUTSIDE: usize = 64 << 20;
 
 /// The growth rule: the threshold after a collection that left `alive` bytes. It is always above
 /// `alive`, and at most `max(FLOOR, alive + MOST_GARBAGE)`.
