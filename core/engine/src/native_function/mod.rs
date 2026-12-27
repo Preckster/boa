@@ -68,6 +68,11 @@ where
     }
 }
 
+/// What a built-in answers for a `this` value and arguments that need no conversion, without the
+/// context: it cannot run script, throw or make an object. `None` for all other values, which the
+/// built-in itself then takes. A call that it answers does not set up a call into the host.
+pub(crate) type LeafFunction = fn(this: &JsValue, args: &[JsValue]) -> Option<JsValue>;
+
 #[derive(Clone, Debug, Finalize)]
 /// The data of an object containing a `NativeFunction`.
 pub struct NativeFunctionObject {
@@ -86,6 +91,9 @@ pub struct NativeFunctionObject {
     /// Whether, as a getter or a setter that is reached through its realm's global object, the function is called
     /// on that object itself (`FunctionObjectBuilder::takes_global_object`).
     pub(crate) takes_global_object: bool,
+
+    /// The short way for some built-ins, which gives the same answer as `f`.
+    pub(crate) leaf: Option<LeafFunction>,
 }
 
 // SAFETY: this traces all fields that need to be traced by the GC.
@@ -329,6 +337,22 @@ pub(crate) fn native_function_call(
     argument_count: usize,
     context: &mut InternalMethodCallContext<'_>,
 ) -> JsResult<CallValue> {
+    let leaf = obj
+        .downcast_ref::<NativeFunctionObject>()
+        .and_then(|function| function.leaf);
+    if let Some(leaf) = leaf {
+        let (this, args) = context.vm.stack.this_and_arguments(argument_count);
+        if let Some(value) = leaf(this, args) {
+            context.vm.stack.drop_call(argument_count);
+            // The limits hold for this call as for any other.
+            if !std::mem::take(&mut context.vm.next_native_call_unchecked) {
+                context.check_runtime_limits()?;
+            }
+            context.vm.stack.push(value);
+            return Ok(CallValue::Complete);
+        }
+    }
+
     let args = context.vm.stack.pop_arguments(argument_count);
     let _func = context.vm.stack.pop();
     let this = context.vm.stack.pop();
@@ -346,6 +370,7 @@ pub(crate) fn native_function_call(
         constructor,
         realm,
         takes_global_object: _,
+        leaf: _,
     } = obj
         .downcast_ref::<NativeFunctionObject>()
         .expect("the object should be a native function object")
@@ -402,6 +427,7 @@ fn native_function_construct(
         constructor,
         realm,
         takes_global_object: _,
+        leaf: _,
     } = obj
         .downcast_ref::<NativeFunctionObject>()
         .expect("the object should be a native function object")

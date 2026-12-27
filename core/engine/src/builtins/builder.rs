@@ -1,6 +1,6 @@
 use crate::{
     JsObject, JsString, JsValue, NativeFunction, js_string,
-    native_function::{NativeFunctionObject, NativeFunctionPointer},
+    native_function::{LeafFunction, NativeFunctionObject, NativeFunctionPointer},
     object::{
         CONSTRUCTOR, FunctionBinding, JsFunction, JsPrototype, PROTOTYPE,
         shape::{property_table::PropertyTableInner, slot::SlotAttributes},
@@ -321,6 +321,38 @@ impl BuiltInConstructorWithPrototype<'_> {
         self
     }
 
+    /// [`Self::method`] for a built-in with a [`LeafFunction`].
+    pub(crate) fn leaf_method<B>(
+        mut self,
+        function: NativeFunctionPointer,
+        leaf: LeafFunction,
+        binding: B,
+        length: usize,
+    ) -> Self
+    where
+        B: Into<FunctionBinding>,
+    {
+        let binding = binding.into();
+        let function = BuiltInBuilder::callable(self.realm, function)
+            .name(binding.name)
+            .length(length)
+            .leaf(leaf)
+            .build();
+
+        debug_assert!(
+            !self
+                .prototype_property_table
+                .map
+                .contains_key(&binding.binding)
+        );
+        self.prototype_property_table.insert(
+            binding.binding,
+            SlotAttributes::WRITABLE | SlotAttributes::CONFIGURABLE,
+        );
+        self.prototype_storage.push(function.into());
+        self
+    }
+
     /// Adds a new data property to the constructor's prototype.
     pub(crate) fn property<K, V>(mut self, key: K, value: V, attribute: Attribute) -> Self
     where
@@ -493,6 +525,7 @@ pub(crate) struct BuiltInCallable<'ctx> {
     function: NativeFunctionPointer,
     name: JsString,
     length: usize,
+    leaf: Option<LeafFunction>,
 }
 
 impl BuiltInCallable<'_> {
@@ -513,6 +546,12 @@ impl BuiltInCallable<'_> {
         self
     }
 
+    /// The short way of the built-in, see [`LeafFunction`].
+    pub(crate) const fn leaf(mut self, leaf: LeafFunction) -> Self {
+        self.leaf = Some(leaf);
+        self
+    }
+
     pub(crate) fn build(self) -> JsFunction {
         let object = self.realm.intrinsics().templates().function().create(
             NativeFunctionObject {
@@ -521,6 +560,7 @@ impl BuiltInCallable<'_> {
                 constructor: None,
                 realm: Some(self.realm.clone()),
                 takes_global_object: false,
+                leaf: self.leaf,
             },
             vec![JsValue::new(self.length), JsValue::new(self.name)],
         );
@@ -539,6 +579,7 @@ impl<'ctx> BuiltInBuilder<'ctx, OrdinaryObject> {
             function,
             length: 0,
             name: js_string!(),
+            leaf: None,
         }
     }
 
@@ -638,6 +679,35 @@ impl<T> BuiltInBuilder<'_, T> {
         let function = BuiltInBuilder::callable(self.realm, function)
             .name(binding.name)
             .length(length)
+            .build();
+
+        self.object.insert(
+            binding.binding,
+            PropertyDescriptor::builder()
+                .value(function)
+                .writable(true)
+                .enumerable(false)
+                .configurable(true),
+        );
+        self
+    }
+
+    /// [`Self::static_method`] for a built-in with a [`LeafFunction`].
+    pub(crate) fn static_leaf_method<B>(
+        self,
+        function: NativeFunctionPointer,
+        leaf: LeafFunction,
+        binding: B,
+        length: usize,
+    ) -> Self
+    where
+        B: Into<FunctionBinding>,
+    {
+        let binding = binding.into();
+        let function = BuiltInBuilder::callable(self.realm, function)
+            .name(binding.name)
+            .length(length)
+            .leaf(leaf)
             .build();
 
         self.object.insert(

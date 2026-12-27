@@ -304,6 +304,19 @@ impl Stack {
         self.stack.split_off(index)
     }
 
+    /// The `this` value and the arguments of the call that is on top of the stack.
+    #[inline]
+    pub(crate) fn this_and_arguments(&self, argument_count: usize) -> (&JsValue, &[JsValue]) {
+        let first = self.stack.len() - argument_count;
+        (&self.stack[first - 2], &self.stack[first..])
+    }
+
+    /// Takes the whole call that is on top of the stack off it: `this`, function and arguments.
+    #[inline]
+    pub(crate) fn drop_call(&mut self, argument_count: usize) {
+        self.stack.truncate(self.stack.len() - argument_count - 2);
+    }
+
     /// Pop the function arguments according to the calling convention, for a function that only reads them.
     /// This will pop the last `argument_count` values from the stack.
     #[inline]

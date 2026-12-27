@@ -1,4 +1,41 @@
-use crate::{TestAction, run_test_actions};
+use crate::{Context, JsValue, TestAction, run_test_actions};
+
+#[test]
+fn imul_short_way_answers_as_the_built_in() {
+    let context = &mut Context::default();
+    let values = [i32::MIN, -33, -1, 0, 1, 33, 0x10000, i32::MAX];
+    for x in values {
+        for y in values {
+            let args = [JsValue::from(x), JsValue::from(y)];
+            let this = JsValue::undefined();
+            let short =
+                super::Math::imul_leaf(&this, &args).expect("integers need no conversion");
+            let full = super::Math::imul(&this, &args, context).expect("cannot throw");
+            assert!(JsValue::same_value(&short, &full), "{x} * {y}");
+        }
+    }
+    let one = JsValue::from(1);
+    for args in [
+        vec![],
+        vec![one.clone()],
+        vec![one.clone(), JsValue::from(1.5)],
+        vec![JsValue::from(4_294_967_297.0), one.clone()],
+        vec![JsValue::undefined(), one],
+    ] {
+        assert!(super::Math::imul_leaf(&JsValue::undefined(), &args).is_none());
+    }
+}
+
+#[test]
+fn imul_from_script() {
+    run_test_actions([
+        TestAction::assert_eq("Math.imul(65537, 65537)", 131_073),
+        TestAction::assert_eq("Math.imul(2, 3, {})", 6),
+        TestAction::assert_eq("Math.imul(4294967297, 3)", 3),
+        TestAction::assert_eq("Math.imul({ valueOf() { return 7; } }, 3)", 21),
+        TestAction::assert_eq("Math.imul()", 0),
+    ]);
+}
 
 #[test]
 fn abs() {
