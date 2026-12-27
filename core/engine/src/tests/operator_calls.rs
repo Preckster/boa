@@ -171,8 +171,11 @@ fn exceptions_and_their_stack() {
     let script = "function f(a, b) { return a + b }
          const v = { valueOf() { throw new Error('in valueOf') } };
          const stack = () => { try { f(v, 1) } catch (e) { return String(e.stack) } };
-         const first = stack(); f(1, 2) === 3 && stack() === first";
-    assert_eq!(taken(script), 1);
+         const all = [];
+         // One place calls `stack`, so that only the short way could make a difference.
+         for (let i = 0; i < 2; i++) { all.push(stack()); f(1, 2) }
+         all[0].includes('in valueOf') && all[1] === all[0]";
+    assert_eq!(taken(script), 2);
 }
 
 #[test]

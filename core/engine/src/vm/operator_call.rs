@@ -137,13 +137,14 @@ impl Operation {
             return None;
         };
         let operator = binary.op();
-        match operator {
-            BinaryOp::Arithmetic(_) | BinaryOp::Bitwise(_) => {}
-            // `in` and `instanceof` throw for a Number.
+        // `in` and `instanceof` throw for a Number.
+        if matches!(
+            operator,
             BinaryOp::Relational(RelationalOp::In | RelationalOp::InstanceOf)
-            | BinaryOp::Logical(_)
-            | BinaryOp::Comma => return None,
-            BinaryOp::Relational(_) => {}
+                | BinaryOp::Logical(_)
+                | BinaryOp::Comma
+        ) {
+            return None;
         }
         Some(Self {
             operator,
