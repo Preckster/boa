@@ -535,6 +535,10 @@ pub struct ByteCompiler<'ctx> {
 
     pub(crate) local_binding_registers: FxHashMap<IdentifierReference, u32>,
 
+    /// For the register of a variable that an earlier case of a `switch` declares: the register
+    /// that says whether that case has run. See [`ByteCompiler::compile_switch`].
+    pub(crate) declared_in_case: FxHashMap<u32, u32>,
+
     /// The current variable scope.
     pub(crate) variable_scope: Scope,
 
@@ -664,6 +668,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             constants: ThinVec::default(),
             bindings: Vec::default(),
             local_binding_registers: FxHashMap::default(),
+            declared_in_case: FxHashMap::default(),
             this_mode: ThisMode::Global,
             parameter_length: 0,
             mapped_arguments_binding_indices: ThinVec::default(),
@@ -892,18 +897,62 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.emit_binding_access(BindingAccessOpcode::GetLocator, &index, value);
                 self.emit_set_unless_immutable(&index, value, throws);
             }
-            BindingOpcode::SetName => match self.lexical_scope.set_mutable_binding(name.clone()) {
-                Ok(binding) => {
-                    let index = self.insert_binding(binding);
-                    self.emit_binding_access(BindingAccessOpcode::SetName, &index, value);
-                }
-                Err(BindingLocatorError::MutateImmutable) => {
-                    let index = self.get_or_insert_string(name);
-                    self.bytecode.emit_throw_mutate_immutable(index.into());
-                }
-                Err(BindingLocatorError::Silent) => {}
-            },
+            BindingOpcode::SetName => self.emit_set_name(name, value),
         }
+    }
+
+    /// Writes `value` to the variable that `name` stands for, which nothing can shadow at run time
+    /// (see [`Self::shadowable_immutable`]).
+    ///
+    /// The declaration may not have run yet, and then the write throws a `ReferenceError`, also
+    /// for a `const` (9.1.1.1.5). So a write never makes the register of a variable.
+    pub(crate) fn emit_set_name(&mut self, name: JsString, value: &Register) {
+        match self.lexical_scope.set_mutable_binding(name.clone()) {
+            Ok(binding) => {
+                let index = self.get_binding(&binding);
+                self.emit_binding_access(BindingAccessOpcode::SetName, &index, value);
+            }
+            Err(BindingLocatorError::MutateImmutable) => {
+                let binding = self.lexical_scope.get_identifier_reference(name.clone());
+                // The value is kept from the declaration on, so that has run.
+                let has_run = self.const_binding_cache.contains_key(&binding.locator());
+                match self.get_binding(&binding) {
+                    BindingKind::Local(None) => self.emit_throw_uninitialized(),
+                    BindingKind::Local(Some(register)) => {
+                        self.emit_check_declared(register);
+                        let index = self.get_or_insert_string(name);
+                        self.bytecode.emit_throw_mutate_immutable(index.into());
+                    }
+                    BindingKind::Stack(_) | BindingKind::Global(_) if has_run => {
+                        let index = self.get_or_insert_string(name);
+                        self.bytecode.emit_throw_mutate_immutable(index.into());
+                    }
+                    index => {
+                        self.emit_binding_access(BindingAccessOpcode::GetLocator, &index, value);
+                        self.emit_set_unless_immutable(&index, value, true);
+                    }
+                }
+            }
+            Err(BindingLocatorError::Silent) => {}
+        }
+    }
+
+    fn emit_throw_uninitialized(&mut self) {
+        let message = self.get_or_insert_literal(Literal::String(js_string!(
+            "access of uninitialized binding"
+        )));
+        self.bytecode.emit_throw_new_reference_error(message.into());
+    }
+
+    /// Before a use of the variable in `register`: throws if its declaration is in an earlier case
+    /// of a `switch` that has not run. Emits nothing for any other variable.
+    pub(crate) fn emit_check_declared(&mut self, register: u32) {
+        let Some(&declared) = self.declared_in_case.get(&register) else {
+            return;
+        };
+        let skip = self.jump_if_true(&Register::persistent(declared));
+        self.emit_throw_uninitialized();
+        self.patch_jump(skip);
     }
 
     fn next_opcode_location(&mut self) -> Address {
@@ -1034,24 +1083,25 @@ impl<'ctx> ByteCompiler<'ctx> {
                     .bytecode
                     .emit_delete_name(value.variable(), (*index).into()),
             },
-            BindingKind::Local(None) => {
-                let error_msg = self.get_or_insert_literal(Literal::String(js_string!(
-                    "access of uninitialized binding"
-                )));
-                self.bytecode
-                    .emit_throw_new_reference_error(error_msg.into());
-            }
+            BindingKind::Local(None) => match opcode {
+                BindingAccessOpcode::DeleteName => self.bytecode.emit_store_false(value.variable()),
+                _ => self.emit_throw_uninitialized(),
+            },
             BindingKind::Local(Some(index)) => match opcode {
                 BindingAccessOpcode::GetName
                 | BindingAccessOpcode::GetNameOrUndefined
                 | BindingAccessOpcode::GetNameAndLocator => {
+                    self.emit_check_declared(*index);
                     self.bytecode.emit_move(value.variable(), (*index).into());
                 }
                 BindingAccessOpcode::GetLocator
                 | BindingAccessOpcode::DefVar
                 | BindingAccessOpcode::DefEvalVar => {}
-                BindingAccessOpcode::SetName
-                | BindingAccessOpcode::SetVarName
+                BindingAccessOpcode::SetName => {
+                    self.emit_check_declared(*index);
+                    self.bytecode.emit_move((*index).into(), value.variable());
+                }
+                BindingAccessOpcode::SetVarName
                 | BindingAccessOpcode::DefInitVar
                 | BindingAccessOpcode::PutLexicalValue
                 | BindingAccessOpcode::SetNameByLocator => {
@@ -1548,7 +1598,9 @@ impl<'ctx> ByteCompiler<'ctx> {
                 }
                 // A name with a register of its own is only moved, which cannot throw. Every
                 // other read can (the name may not exist), and the error is placed here.
-                if matches!(index, BindingKind::Local(Some(_))) {
+                if matches!(&index, BindingKind::Local(Some(register))
+                    if !self.declared_in_case.contains_key(register))
+                {
                     self.emit_binding_access(BindingAccessOpcode::GetName, &index, dst);
                 } else {
                     self.position_guard(ident).emit_binding_access(
@@ -1660,17 +1712,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 if let Some(throws) = shadowable {
                     self.emit_set_unless_immutable(&index, value, throws);
                 } else if is_lexical {
-                    match self.lexical_scope.set_mutable_binding(name.clone()) {
-                        Ok(binding) => {
-                            let index = self.insert_binding(binding);
-                            self.emit_binding_access(BindingAccessOpcode::SetName, &index, value);
-                        }
-                        Err(BindingLocatorError::MutateImmutable) => {
-                            let index = self.get_or_insert_string(name);
-                            self.bytecode.emit_throw_mutate_immutable(index.into());
-                        }
-                        Err(BindingLocatorError::Silent) => {}
-                    }
+                    self.emit_set_name(name, value);
                 } else {
                     self.emit_binding_access(BindingAccessOpcode::SetNameByLocator, &index, value);
                 }
@@ -1911,6 +1953,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         let name = self.resolve_identifier_expect(*name);
         let binding = self.lexical_scope.get_identifier_reference(name);
         if let BindingKind::Local(Some(register)) = self.get_binding(&binding) {
+            self.emit_check_declared(register);
             return Some(register.into());
         }
         if self.in_with {
