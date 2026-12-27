@@ -309,7 +309,7 @@ impl Allocator {
         if new_bytes > control::young() && control::growth() {
             if gc.runtime.outside_reported.saturating_add(outside) > MOST_OUTSIDE {
                 Self::collect_all(gc);
-            } else if !gc.runtime.young_rests {
+            } else if !gc.runtime.young_rests || gc.cycle.is_running() {
                 Collector::collect_young(gc);
             }
         }
