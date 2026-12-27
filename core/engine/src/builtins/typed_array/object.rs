@@ -336,7 +336,7 @@ pub(crate) fn typed_array_exotic_prevent_extensions(
 ///  - [ECMAScript reference][spec]
 ///
 /// [spec]: https://tc39.es/ecma262/#sec-canonicalnumericindexstring
-fn canonical_numeric_index_string(argument: &JsString) -> Option<f64> {
+pub(crate) fn canonical_numeric_index_string(argument: &JsString) -> Option<f64> {
     // OPTIMIZATION: A text that `ToString` gives for a number starts with a digit, a minus sign, or the first
     // letter of `Infinity` or `NaN`. Names like `length` and `subarray` are not turned into a number and back.
     let first = argument.code_unit_at(0)?;

@@ -123,8 +123,11 @@ fn set_by_name(
         let object_borrowed = object.borrow();
         ic.set(object.vtable(), &object_borrowed, slot, before);
     } else if succeeded && !separate_receiver {
-        // The property may be a new one.
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
+        if slot.is_found_further_up() {
+            ic.set_further(&object, true);
+        }
+        // The property may be a new one.
         ic.set_added(&object, before);
     }
 

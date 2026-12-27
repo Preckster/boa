@@ -2,14 +2,16 @@ use arrayvec::ArrayVec;
 use itertools::Itertools;
 use std::{cell::Cell, fmt};
 
-use boa_gc::GcRefCell;
+use boa_gc::{GcRefCell, WeakGc};
 use boa_macros::{Finalize, Trace};
 
 use crate::{
     JsObject, JsString,
     object::{
-        Object,
-        internal_methods::{InternalObjectMethods, adds_by_shape, looks_up_by_shape},
+        ErasedVTableObject, Object,
+        internal_methods::{
+            InternalObjectMethods, adds_by_shape, finds_names_by_shape, looks_up_by_shape,
+        },
         shape::{
             Shape, WeakShape,
             slot::{Slot, SlotAttributes},
@@ -30,7 +32,7 @@ thread_local! {
 
 pub(crate) const PIC_CAPACITY: usize = 4;
 
-/// How many prototypes an object can have above it for a write that adds a property to be cached.
+/// How many prototypes above the object an entry can reach: a `div` of the DOM has six.
 const MAX_DEPTH: usize = 8;
 
 // # When an entry is valid
@@ -38,7 +40,7 @@ const MAX_DEPTH: usize = 8;
 // An entry says where in a storage a property stands, and which attributes it has. It is found
 // by the shape of the object at which the lookup starts (the object, the home object's
 // prototype for `super`, or the prototype of a primitive). The property is one of that object,
-// or one of its direct prototype (`SlotAttributes::PROTOTYPE`). Nothing further up is cached.
+// or one of its chain of prototypes (`SlotAttributes::PROTOTYPE`), up to `MAX_DEPTH` above it.
 //
 // The shape does not say of which kind the object is. A proxy, an array, a typed array and an
 // ordinary object can all have the same one, and each reads and writes in its own way: a proxy asks
@@ -51,6 +53,13 @@ const MAX_DEPTH: usize = 8;
 //   had when the entry was made (`CacheEntry::holder`). The shape of the object says which
 //   object the prototype is, and that the object has no property of this name; it says nothing
 //   about what was done to the prototype since.
+// * An entry for a property further up (`Holder::Further`) needs that no object on the way, and
+//   not the one that has the property, was changed. A hit does not look at them. Instead, when the
+//   entry is made, each of them gets a shape of its own with a note
+//   (`PropertyMap::set_on_cached_chain`). Such a shape is replaced by every change in the table
+//   below, also by a new property, and replacing it raises a count (`chains_epoch`). The entry
+//   keeps the count and is dropped if it is no longer the same. So one change drops the entries of
+//   all ways; prototypes are seldom changed once a page runs, and a dropped entry is made again.
 //
 // So every change that moves a property, changes its attributes, hides it or takes it away has
 // to give the object that changed a shape at another address:
@@ -78,6 +87,11 @@ const MAX_DEPTH: usize = 8;
 // shape itself, so its entry is always taken. One change keeps the shape: a new property of a
 // unique shape that has no note yet. It can only hide the property of the prototype, so `set`
 // also looks that the object still has none of this name.
+//
+// An entry for a property further up is not made from what the lookup found but from a look at the
+// chain after it (`InlineCache::set_further`), so nothing that ran in between can make it wrong. All
+// objects of the chain have to look names up by their shape for it (`finds_names_by_shape`): not a
+// proxy, an object of the host with methods of its own, a module or the object of a string.
 //
 // # A write that adds a property
 //
@@ -122,9 +136,9 @@ impl Before {
     }
 }
 
-/// Which object has the property of an entry. The shapes are the ones that the objects had when the entry was
-/// made.
-#[derive(Clone, Debug, Trace, Finalize)]
+/// Which object has the property of an entry. The shapes are the ones that the objects had when the
+/// entry was made.
+#[derive(Clone, Trace, Finalize)]
 pub(crate) enum Holder {
     /// The object at which the lookup starts.
     Object,
@@ -135,6 +149,11 @@ pub(crate) enum Holder {
         /// The shape of the object with the property.
         next: WeakShape,
         /// The count of changes (`chains_epoch`) when the chain of prototypes was last looked at.
+        epoch: u64,
+    },
+    /// An object further up, and the count of changes (`chains_epoch`) when the entry was made.
+    Further {
+        holder: WeakGc<ErasedVTableObject>,
         epoch: u64,
     },
 }
@@ -182,6 +201,24 @@ fn chain_lets_add(first: Option<JsObject>, key: &PropertyKey) -> bool {
         object.properties_mut().set_on_cached_chain();
     }
     true
+}
+
+// `VTableObject` has no `Debug`, so that nobody prints an object without the guard of `JsObject`.
+impl fmt::Debug for Holder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Object => f.write_str("Object"),
+            Self::Prototype(shape) => f.debug_tuple("Prototype").field(shape).finish(),
+            Self::Further { epoch, .. } => f
+                .debug_struct("Further")
+                .field("epoch", epoch)
+                .finish_non_exhaustive(),
+            Self::Added { epoch, .. } => f
+                .debug_struct("Added")
+                .field("epoch", epoch)
+                .finish_non_exhaustive(),
+        }
+    }
 }
 
 /// A cached shape-to-slot mapping for a polymorphic inline cache.
@@ -288,7 +325,78 @@ impl InlineCache {
         } else {
             Holder::Object
         };
+        self.add(CacheEntry {
+            shape: shape.into(),
+            methods,
+            holder,
+            slot,
+        });
+    }
 
+    /// Caches where a prototype further up than the direct one has the property, if that is so. `object` is
+    /// where the lookup started. With `accessors_only`, for a write, a data property is not cached: the
+    /// write goes to the receiver and not to the prototype.
+    pub(crate) fn set_further(&self, object: &JsObject, accessors_only: bool) {
+        if self.megamorphic.get() || !finds_names_by_shape(object, &self.name) {
+            return;
+        }
+        let key = PropertyKey::from(self.name.clone());
+        let start = object.borrow().shape().clone();
+        if start.lookup(&key).is_some() {
+            return;
+        }
+
+        let mut chain = ArrayVec::<JsObject, MAX_DEPTH>::new();
+        let mut next = start.prototype();
+        let slot = loop {
+            let Some(prototype) = next.take() else {
+                return;
+            };
+            if !finds_names_by_shape(&prototype, &self.name) || chain.is_full() {
+                return;
+            }
+            let found = {
+                let object = prototype.borrow();
+                let found = object.shape().lookup(&key);
+                if found.is_none() {
+                    next = object.shape().prototype();
+                }
+                found
+            };
+            chain.push(prototype);
+            if let Some(slot) = found {
+                break slot;
+            }
+        };
+        // The direct prototype is the case of `set`.
+        if chain.len() < 2 || (accessors_only && !slot.attributes.is_accessor_descriptor()) {
+            return;
+        }
+
+        // A new property of the object itself can hide the one that was found.
+        start.set_inherited_cached();
+        for object in &chain {
+            // Native code may hold one of them while it calls script: then nothing is cached.
+            let Ok(mut object) = object.try_borrow_mut() else {
+                return;
+            };
+            object.properties_mut().set_on_cached_chain();
+        }
+        let Some(holder) = chain.pop() else {
+            return;
+        };
+        self.add(CacheEntry {
+            shape: WeakShape::from(&start),
+            methods: object.vtable(),
+            holder: Holder::Further {
+                holder: WeakGc::new(holder.inner()),
+                epoch: chains_epoch(),
+            },
+            slot,
+        });
+    }
+
+    fn add(&self, entry: CacheEntry) {
         let mut entries = self.entries.borrow_mut();
 
         // A shape that was replaced is never looked up again: its entry does not count towards
@@ -305,15 +413,7 @@ impl InlineCache {
         }
 
         // Add a new entry if there's space.
-        if entries
-            .try_push(CacheEntry {
-                shape: shape.into(),
-                methods,
-                holder,
-                slot,
-            })
-            .is_err()
-        {
+        if entries.try_push(entry).is_err() {
             // Polymorphic cache is full, transition to megamorphic.
             self.megamorphic.set(true);
             entries.clear();
@@ -394,7 +494,7 @@ impl InlineCache {
                 Holder::Object if !entry.slot.attributes.is_accessor_descriptor() => {
                     return Some(CachedWrite::Own(entry.slot.index as usize));
                 }
-                Holder::Object | Holder::Prototype(_) => return None,
+                Holder::Object | Holder::Prototype(_) | Holder::Further { .. } => return None,
                 Holder::Added { next, epoch } => {
                     if !target.extensible {
                         i += 1;
@@ -414,8 +514,8 @@ impl InlineCache {
         None
     }
 
-    /// Returns the cached slot for an object of this shape with these internal methods, and the
-    /// prototype if the slot is one of the prototype's storage.
+    /// Returns the cached slot for an object of this shape with these internal methods, and the object of
+    /// its chain of prototypes if the slot is one of that object's storage.
     ///
     /// Opportunistically cleans up stale weak shape references during lookup.
     pub(crate) fn get(
@@ -462,8 +562,15 @@ impl InlineCache {
                     i += 1;
                     continue;
                 }
+                Holder::Further { holder, epoch } => {
+                    if *epoch == chains_epoch()
+                        && let Some(holder) = holder.upgrade()
+                    {
+                        return Some((Some(JsObject::from_inner(holder)), slot));
+                    }
+                }
             }
-            // The prototype has changed since.
+            // A prototype has changed since.
             entries.swap_remove(i);
             break;
         }

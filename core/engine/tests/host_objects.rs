@@ -311,6 +311,22 @@ fn a_place_that_has_seen_objects_without_a_prototype_asks_the_host() {
     assert_eq!(data.host().sets.get(), 2);
 }
 
+/// Nor is a member further up than a host's object kept, also when a getter has only now put the host's
+/// object on the way to itself.
+#[test]
+fn a_host_object_on_the_way_is_asked() {
+    let context = &mut Context::default();
+    let prototype = context.intrinsics().constructors().object().prototype();
+    register(context, "host", Some(prototype), Counted::default());
+    run(
+        context,
+        "Object.prototype.x = 'top';
+         var mid = Object.create({ get x() { Object.setPrototypeOf(mid, host); return 0; } });
+         const below = Object.create(mid), read = () => below.x;
+         [0, 1, 2, 3].every(n => read() === n)",
+    );
+}
+
 /// Nor does a write site. The property is a setter of the prototype: that is the write which the engine keeps
 /// for a shape that has no such property of its own.
 #[test]
