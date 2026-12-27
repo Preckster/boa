@@ -1,7 +1,7 @@
 use crate::bytecompiler::{ByteCompiler, Label, Register, ToJsString};
 use boa_ast::{
-    Declaration, Expression, StatementListItem,
-    expression::{Identifier, literal::LiteralKind},
+    Declaration, StatementListItem,
+    expression::Identifier,
     operations::bound_names,
     scope::IdentifierReference,
     statement::{Case, Switch},
@@ -14,7 +14,7 @@ use std::{convert::Infallible, ops::ControlFlow};
 /// With fewer cases than this, comparing them in turn costs no more than the table.
 const TABLE_MIN_CASES: usize = 5;
 
-/// The table of a switch whose cases are all integer literals that lie close together.
+/// The table of a switch whose cases are all known integers that lie close together.
 struct CaseTable {
     /// The value of the first entry.
     low: i32,
@@ -23,21 +23,15 @@ struct CaseTable {
 }
 
 impl CaseTable {
-    /// `None` if the cases have to be compared one after the other: a condition is not an
-    /// integer literal (evaluating it may do something), or a table would be mostly holes.
-    fn new(cases: &[Case]) -> Option<Self> {
+    /// `None` if the cases have to be compared one after the other: a condition is not a
+    /// known integer (evaluating it may do something), or a table would be mostly holes.
+    fn new(compiler: &ByteCompiler<'_>, cases: &[Case]) -> Option<Self> {
         let mut values = Vec::with_capacity(cases.len());
         for (index, case) in cases.iter().enumerate() {
             let Some(condition) = case.condition() else {
                 continue;
             };
-            let Expression::Literal(literal) = condition else {
-                return None;
-            };
-            let LiteralKind::Int(value) = literal.kind() else {
-                return None;
-            };
-            values.push((*value, index));
+            values.push((compiler.known_integer(condition)?, index));
         }
         if values.len() < TABLE_MIN_CASES {
             return None;
@@ -209,7 +203,7 @@ impl ByteCompiler<'_> {
         let start_address = self.next_opcode_location();
         self.push_switch_control_info(None, start_address, use_expr);
 
-        let (labels, default_labels) = match CaseTable::new(switch.cases()) {
+        let (labels, default_labels) = match CaseTable::new(self, switch.cases()) {
             Some(table) => self.table_cases(&value, &table, switch.cases().len()),
             None => self.compare_cases(&value, switch.cases()),
         };

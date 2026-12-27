@@ -56,6 +56,8 @@ struct Binding {
     hash: u64,
     index: u32,
     flags: BindingFlags,
+    /// The value of a `const` that has it before any code can read it.
+    known_integer: Option<i32>,
 }
 
 impl Binding {
@@ -444,6 +446,21 @@ impl Scope {
         .unwrap_or(false)
     }
 
+    /// Notes the value of a `const` of this scope. No code may be able to read it before it has the value.
+    pub fn set_known_integer(&self, name: &JsString, value: i32) {
+        if let Some(binding) = self.inner.bindings.borrow_mut().find_mut(Key::new(name))
+            && !binding.is_mutable()
+        {
+            binding.known_integer = Some(value);
+        }
+    }
+
+    /// The value that [`Self::set_known_integer`] noted for the binding that `name` stands for here.
+    #[must_use]
+    pub fn known_integer(&self, name: &JsString) -> Option<i32> {
+        self.find_outwards(name, |_, binding| binding.known_integer)?
+    }
+
     /// Makes room in this global scope for a `let`, `const` or `class` of a script that was parsed.
     ///
     /// Scripts that have not run can declare the same name in different ways. They share one binding, and
@@ -750,6 +767,7 @@ impl Scope {
             hash,
             index: binding_index,
             flags,
+            known_integer: None,
         });
         BindingLocator::declarative(
             name,
@@ -777,6 +795,7 @@ impl Scope {
             hash,
             index: binding_index,
             flags,
+            known_integer: None,
         });
     }
 
@@ -1127,7 +1146,8 @@ impl FunctionScopes {
     }
 
     /// Returns the effective body scope for this function.
-    pub(crate) fn body_scope(&self) -> Scope {
+    #[must_use]
+    pub fn body_scope(&self) -> Scope {
         if let Some(lexical_scope) = &self.lexical_scope {
             return lexical_scope.clone();
         }
@@ -1201,6 +1221,7 @@ mod tests {
                 hash,
                 index: u32::try_from(index).unwrap(),
                 flags: BindingFlags::MUTABLE,
+                known_integer: None,
             });
             for (at, name) in names.iter().enumerate().take(index + 1) {
                 let found = bindings.find(Key { name, hash }).unwrap();
