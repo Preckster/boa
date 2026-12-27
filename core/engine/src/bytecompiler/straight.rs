@@ -219,6 +219,10 @@ impl ByteCompiler<'_> {
         let BindingKind::Local(Some(index)) = self.get_binding(&binding) else {
             return false;
         };
+        // A case of a `switch` may have gone past the declaration, which has to be asked first.
+        if self.declared_in_case.contains_key(&index) {
+            return false;
+        }
         // A `const` has to throw, and the name of a function expression keeps its value.
         if self.lexical_scope.set_mutable_binding(name).is_err() {
             return false;

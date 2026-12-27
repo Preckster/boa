@@ -44,8 +44,8 @@ fn no_copy_where_the_result_is_not_read() {
         "function f() { var x = 1, y = 2; for (x = 0; x < 9; x++, y--) x < 3 && (y = x + 1); }",
         "function f() { var x = 1; x ? x = 2 : (x = x + 3); x = x ? 4 : 5; }",
         "function f() { var x = 1, y = 2; x || (x = y + 1), void (y = x < y); }",
-        "function f() { var x = [], i = 0, y = x[i]; x[i] = y; x[i + 1] = x, x.a = i; y = x.b; }",
-        "function f() { var x = [], i = 0; x.at(i); x[i](x); if (x) i = 1; }",
+        "function f() { var x = g(), i = 0, y = x[i]; x[i] = y; x[i + 1] = x, x.a = i; y = x.b; }",
+        "function f() { var x = g(), i = 0; x.at(i); x[i](x); if (x) i = 1; }",
     ] {
         assert_eq!(count(source, "Move"), 0, "{source}");
     }
