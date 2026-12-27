@@ -524,12 +524,7 @@ impl JsProxyBuilder {
                 .js_expect("new object should be writable")?;
         }
 
-        let proxy = JsObject::from_proto_and_data_with_shared_shape(
-            context.root_shape(),
-            context.intrinsics().constructors().object().prototype(),
-            Proxy::new(self.target, handler),
-        )
-        .upcast();
+        let proxy = Proxy::new(self.target, handler).into_object(context);
 
         Ok(JsProxy { inner: proxy })
     }
