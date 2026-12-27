@@ -283,7 +283,9 @@ impl Allocator {
         // Below 0: large strings that were alive at the last collection are freed.
         let all_outside = gc.runtime.outside_old.saturating_add_signed(outside);
         let outside = outside.max(0).cast_unsigned();
-        let count = gc.runtime.bytes_allocated.saturating_add(all_outside);
+        // What the last cycle found dead is on its way out, and is no reason for another one.
+        let count =
+            (gc.runtime.bytes_allocated - gc.cycle.dead_bytes()).saturating_add(all_outside);
         let new_bytes = gc.runtime.new_bytes.saturating_add(outside);
         let threshold = gc.config.threshold;
         if control::growth() && (gc.cycle.is_running() || slices::wanted(gc)) {
@@ -400,8 +402,9 @@ impl Collector {
     /// Run a collection on the full heap.
     fn collect(gc: &mut BoaGc) {
         gc.runtime.full_collections += 1;
+        slices::finish_the_dead(gc);
         Self::make_all_new(gc);
-        Self::collect_new(gc);
+        Self::collect_new(gc, Self::sweep);
         Self::after_full(gc);
     }
 
@@ -423,7 +426,7 @@ impl Collector {
             gc.runtime.large_at_collection,
         );
         let new = gc.runtime.new_bytes;
-        let survived = new.saturating_sub(Self::collect_new(gc));
+        let survived = new.saturating_sub(Self::collect_new(gc, Self::sweep));
         control::count_young(new, survived);
 
         // What was reported outside the heap since the last collection. Read only now: the large
@@ -476,8 +479,9 @@ impl Collector {
     }
 
     /// Runs a collection on the new nodes, and makes those that survive old. Returns the bytes
-    /// that were freed.
-    fn collect_new(gc: &mut BoaGc) -> usize {
+    /// that were freed. `sweep` is [`Collector::sweep`], or [`Collector::set_aside`] in the last
+    /// step of a full collection in slices.
+    fn collect_new(gc: &mut BoaGc, sweep: unsafe fn(&mut BoaGc)) -> usize {
         let abort = AbortOnUnwind;
         gc.runtime.collections += 1;
 
@@ -559,15 +563,8 @@ impl Collector {
 
         let before = gc.runtime.bytes_allocated;
 
-        // SAFETY: The head of our linked list is always valid per the invariants of our GC.
-        unsafe {
-            Self::sweep(
-                &mut gc.strongs,
-                &mut gc.weaks,
-                old,
-                &mut gc.runtime.bytes_allocated,
-            );
-        }
+        // SAFETY: The lists hold valid nodes only, and the new ones that are reachable are marked.
+        unsafe { sweep(gc) };
 
         let freed = before - gc.runtime.bytes_allocated;
 
@@ -801,21 +798,52 @@ impl Collector {
             })
     }
 
-    /// Frees the new nodes without a mark. `old` says where the new ones start.
+    /// Puts the new nodes without a mark on the list of the dead, which slices drop and free. Only
+    /// what dead ephemerons hold is dropped here.
     ///
     /// # Safety
     ///
-    /// - Providing an invalid pointer in the `heap_start` or in any of the headers of each
-    ///   node will result in Undefined Behaviour.
-    /// - Providing a list of pointers that weren't allocated by `Box::into_raw(Box::new(..))`
-    ///   will result in Undefined Behaviour.
-    unsafe fn sweep(
-        strong: &mut Vec<GcErasedPointer>,
-        weak: &mut Vec<EphemeronPointer>,
-        old: Old,
-        total_allocated: &mut usize,
-    ) {
+    /// As for [`Collector::sweep`].
+    unsafe fn set_aside(gc: &mut BoaGc) {
         let _guard = DropGuard::new();
+        let (old, dead) = (gc.old, gc.cycle.dead());
+
+        retain_from(&mut gc.strongs, old.strongs, |node| {
+            // SAFETY: the caller guarantees that the lists hold valid nodes only.
+            let node_ref = unsafe { node.as_ref() };
+            let alive = node_ref.is_marked();
+            if alive {
+                node_ref.reset_non_root_count();
+            } else {
+                dead.push_strong(*node, node_ref.size());
+            }
+            alive
+        });
+        retain_from(&mut gc.weaks, old.weaks, |eph| {
+            // SAFETY: as above.
+            let eph_ref = unsafe { eph.as_ref() };
+            let alive = eph_ref.header().is_marked();
+            if alive {
+                eph_ref.header().reset_non_root_count();
+            } else {
+                eph_ref.finalize_and_clear();
+                dead.push_weak(*eph, size_of_val(eph_ref));
+            }
+            alive
+        });
+    }
+
+    /// Frees the new nodes without a mark.
+    ///
+    /// # Safety
+    ///
+    /// The lists hold only valid pointers that were made by `Box::into_raw(Box::new(..))`, and of
+    /// the new nodes those without a mark are unreachable.
+    unsafe fn sweep(gc: &mut BoaGc) {
+        let _guard = DropGuard::new();
+        let old = gc.old;
+        let (strong, weak) = (&mut gc.strongs, &mut gc.weaks);
+        let total_allocated = &mut gc.runtime.bytes_allocated;
 
         // First the values of all dead boxes are dropped, then the boxes are freed: a value
         // gives back its handles when it is dropped, which writes to the header of the target,
@@ -888,6 +916,9 @@ impl Collector {
         let abort = AbortOnUnwind;
         gc.old = Old::default();
         gc.late.clear();
+        // All values are dropped before the first box is freed. Those of the dead have handles to
+        // nodes of the lists, and none is held the other way.
+        slices::finish_the_dead(gc);
         gc.cycle.give_up();
 
         // Weak maps have to be dropped first, since the process dereferences GcBoxes.

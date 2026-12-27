@@ -160,15 +160,33 @@ pub fn sliced_collections() -> usize {
 ///
 /// While the growth rule is on, a full collection of a heap that is not small starts a little below
 /// the threshold. It looks at the old objects in slices of about 5 milliseconds, one for each so many
-/// new bytes, and frees what it found in one shorter stop at the end. If the count of bytes goes as
-/// far above the threshold before that, the whole heap is collected in one stop, as
-/// [`force_collect`][crate::force_collect] does at any time.
+/// new bytes, and decides in one shorter stop at the end what is dead. That is dropped and freed in
+/// slices again (see [`free_some`]). If the count of bytes goes as far above the threshold before
+/// that, the whole heap is collected in one stop, as [`force_collect`][crate::force_collect] does
+/// at any time.
 pub fn set_slices(bytes: usize) {
     let settings = crate::slices::settings();
     crate::slices::set_settings(crate::slices::Settings {
         every: bytes,
         ..settings
     });
+}
+
+/// Drops and frees a part of what the last full collection in slices has found dead, for about 5
+/// milliseconds. Returns whether there is more.
+///
+/// Allocations do the same. A program that may stop allocating calls this between two pieces of its
+/// work until it returns `false`: what the dead own outside the heap is given back only when they
+/// are dropped. It costs next to nothing if there is nothing to do, and never begins a collection.
+#[allow(clippy::must_use_candidate)] // Also for one slice alone.
+pub fn free_some() -> bool {
+    BOA_GC.with(|current| {
+        let mut gc = current.borrow_mut();
+        if gc.cycle.is_past_the_last_step() {
+            crate::slices::slice(&mut gc, crate::slices::settings().work);
+        }
+        gc.cycle.is_past_the_last_step()
+    })
 }
 
 /// Returns the number of collections on the calling thread, since it started, in which a
@@ -193,7 +211,7 @@ pub fn brought_back() -> usize {
 pub fn live_allocations() -> usize {
     BOA_GC.with(|current| {
         let gc = current.borrow();
-        gc.strongs.len() + gc.weaks.len()
+        gc.strongs.len() + gc.weaks.len() + gc.cycle.dead_allocations()
     })
 }
 

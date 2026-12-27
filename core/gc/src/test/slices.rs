@@ -10,10 +10,10 @@ use std::{collections::VecDeque, rc::Rc};
 
 use super::{
     Harness, run_test,
-    young::{Counts, collect_young, node, random_programs},
+    young::{Counts, Node, collect_young, node, random_programs},
 };
 use crate::{
-    BOA_GC, BoaGc, Gc, WeakGc, WeakMap, control, force_collect, next_threshold,
+    BOA_GC, BoaGc, Gc, WeakGc, WeakMap, control, external_memory, force_collect, next_threshold,
     slices::{self, Guess, Phase, Settings},
 };
 
@@ -176,9 +176,7 @@ fn slices_leave_new_nodes_alone() {
     run_test(|| {
         let counts = Rc::<Counts>::default();
         let old = node(0, &counts);
-        let holder = Gc::new(crate::GcRefCell::new(
-            Vec::<WeakGc<super::young::Node>>::new(),
-        ));
+        let holder = Gc::new(crate::GcRefCell::new(Vec::<WeakGc<Node>>::new()));
         start();
         old.next.borrow_mut().push(node(1, &counts));
         holder.borrow_mut().push(WeakGc::new(&old));
@@ -293,6 +291,219 @@ fn the_threshold_follows_from_what_the_last_step_leaves() {
         assert!(!runtime.young_rests);
         assert_eq!((runtime.outside_old, runtime.outside_reported), (0, 0));
         drop(kept);
+    });
+}
+
+/// Runs a cycle up to its last step, which finds garbage: a ring of `count` nodes, and what `more` hangs
+/// into it.
+fn last_step_with_a_dead_ring(counts: &Rc<Counts>, count: usize, more: impl FnOnce(&Gc<Node>)) {
+    let first = node(0, counts);
+    let mut last = first.clone();
+    for id in 1..count {
+        let next = node(id, counts);
+        last.next.borrow_mut().push(next.clone());
+        last = next;
+    }
+    last.next.borrow_mut().push(first.clone());
+    more(&first);
+    drop(last);
+    start();
+    drop(first);
+    step_until(|phase| matches!(phase, Phase::Ready { .. }));
+    with(slices::last_step);
+}
+
+/// The last step finalizes the dead and empties the weak handles. Their values and boxes go one at a
+/// time.
+#[test]
+fn the_dead_are_dropped_and_freed_in_slices() {
+    run_test(|| {
+        let counts = Rc::<Counts>::default();
+        let mut weak = None;
+        last_step_with_a_dead_ring(&counts, 100, |first| weak = Some(WeakGc::new(first)));
+        assert_eq!((counts.finalized.get(), counts.dropped.get()), (100, 0));
+        assert!(weak.expect("was set").upgrade().is_none());
+        let all = (control::live_allocations(), control::bytes_allocated());
+        assert!(all.0 > 100);
+
+        step_until(|phase| matches!(phase, Phase::Drop { next: 30 }));
+        assert_eq!(counts.dropped.get(), 30);
+        step_until(|phase| matches!(phase, Phase::Free));
+        assert_eq!(counts.dropped.get(), 100);
+        // The first box goes after the last value.
+        assert_eq!(
+            (control::live_allocations(), control::bytes_allocated()),
+            all
+        );
+        step_until(|phase| phase == Phase::Idle);
+        assert!(control::live_allocations() <= all.0 - 100);
+        assert!(control::bytes_allocated() < all.1);
+        assert_eq!(with(|gc| gc.cycle.dead_bytes()), 0);
+        assert_eq!((counts.finalized.get(), counts.dropped.get()), (100, 100));
+    });
+}
+
+/// A value that is not dropped yet holds something alive. A young collection and the next cycle leave
+/// that alone.
+#[test]
+fn what_the_dead_hold_stays_until_they_are_dropped() {
+    run_test(|| {
+        let counts = Rc::<Counts>::default();
+        let alive = node(1000, &counts);
+        last_step_with_a_dead_ring(&counts, 10, |first| {
+            first.next.borrow_mut().push(alive.clone());
+        });
+        let weak = WeakGc::new(&alive);
+        collect_young();
+        drop(alive);
+        collect_young();
+        assert!(weak.upgrade().is_some());
+        step_until(|phase| phase == Phase::Idle);
+        assert_eq!(counts.dropped.get(), 10);
+        start();
+        finish();
+        assert_eq!(counts.dropped.get(), 11);
+        assert!(weak.upgrade().is_none());
+    });
+}
+
+/// At the end of the heap the dead go before the rest, and once.
+#[test]
+fn the_heap_ends_with_the_dead_in_it() {
+    let phases: [fn(Phase) -> bool; 3] = [
+        |phase| matches!(phase, Phase::WeakMaps { .. }),
+        |phase| matches!(phase, Phase::Drop { next: 5 }),
+        |phase| matches!(phase, Phase::Free),
+    ];
+    for there in phases {
+        for ending in ["shutdown", "thread", "force_collect"] {
+            let counts = std::thread::spawn(move || {
+                let dropped = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+                let told = std::sync::Arc::clone(&dropped);
+                std::thread::spawn(move || {
+                    let counts = Rc::<Counts>::default();
+                    let alive = node(1000, &counts);
+                    alive.next.borrow_mut().push(alive.clone());
+                    let teller = Gc::new(Teller(told));
+                    last_step_with_a_dead_ring(&counts, 10, |first| {
+                        first.next.borrow_mut().push(alive.clone());
+                    });
+                    step_until(there);
+                    drop((alive, teller));
+                    match ending {
+                        "shutdown" => {
+                            // SAFETY: every handle is in the heap.
+                            unsafe { control::shutdown() };
+                            assert_eq!(counts.dropped.get(), 11);
+                            assert_eq!(
+                                (control::live_allocations(), control::bytes_allocated()),
+                                (0, 0)
+                            );
+                            assert_eq!(phase(), Phase::Idle);
+                        }
+                        "force_collect" => {
+                            force_collect();
+                            assert_eq!(counts.dropped.get(), 11);
+                            assert_eq!(phase(), Phase::Idle);
+                        }
+                        _ => {}
+                    }
+                })
+                .join()
+                .expect("no panic");
+                dropped.load(std::sync::atomic::Ordering::Relaxed)
+            })
+            .join()
+            .expect("no panic");
+            assert_eq!(counts, 1, "{ending}");
+        }
+    }
+}
+
+/// Says that its heap has ended.
+struct Teller(std::sync::Arc<std::sync::atomic::AtomicUsize>);
+
+impl crate::Finalize for Teller {}
+
+// SAFETY: it holds no handle.
+unsafe impl crate::Trace for Teller {
+    crate::empty_trace!();
+}
+
+impl Drop for Teller {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// The dead are no reason for the next collection, and a program that allocates nothing can have them
+/// freed.
+#[test]
+#[cfg_attr(miri, ignore)]
+fn the_dead_go_without_an_allocation_and_bring_no_collection() {
+    run_test(|| {
+        control::set_young(usize::MAX);
+        control::set_threshold(usize::MAX);
+        let dead: Vec<_> = (0..45 * 1024).map(|_| Gc::new([0_u8; 1024])).collect();
+        assert!(!control::free_some());
+        collect_young();
+        control::set_young(usize::MAX);
+        start();
+        drop(dead);
+        assert!(!control::free_some());
+        step_until(|phase| matches!(phase, Phase::Ready { .. }));
+        with(slices::last_step);
+        assert!(control::bytes_allocated() > 45 * MIB);
+        assert!(control::threshold() < 45 * MIB);
+
+        let full = control::full_collections();
+        drop(Gc::new(0_u8));
+        assert_eq!(control::full_collections(), full);
+        assert!(control::bytes_allocated() > 45 * MIB);
+        while control::free_some() {}
+        assert!(control::bytes_allocated() < MIB);
+        assert_eq!((phase(), control::full_collections()), (Phase::Idle, full));
+    });
+}
+
+/// A `Drop` cannot reach the count of the heap while a slice has it borrowed.
+#[test]
+fn bytes_that_the_dead_give_back_are_taken_out_after_the_slice() {
+    struct Holder;
+    impl crate::Finalize for Holder {}
+    // SAFETY: it holds no handle.
+    unsafe impl crate::Trace for Holder {
+        crate::empty_trace!();
+    }
+    impl Drop for Holder {
+        fn drop(&mut self) {
+            external_memory::subtract(5 * MIB);
+            // Large strings change these totals when they are freed.
+            external_memory::allocated(MIB);
+        }
+    }
+
+    run_test(|| {
+        external_memory::add(5 * MIB);
+        let holder = Gc::new(Holder);
+        start();
+        drop(holder);
+        step_until(|phase| matches!(phase, Phase::Ready { .. }));
+        with(slices::last_step);
+        step_until(|phase| matches!(phase, Phase::Drop { .. }));
+        let new = || {
+            let runtime = with(|gc| gc.runtime);
+            (
+                external_memory::outside_total().wrapping_sub(runtime.outside_at_collection),
+                external_memory::large_total().wrapping_sub(runtime.large_at_collection),
+            )
+        };
+        let before = new();
+        assert!(control::bytes_allocated() > 5 * MIB);
+        with(|gc| slices::slice(gc, 1));
+        assert!(control::bytes_allocated() < MIB);
+        assert_eq!(new(), before);
+        step_until(|phase| phase == Phase::Idle);
     });
 }
 

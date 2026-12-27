@@ -43,7 +43,7 @@ pub(super) struct Node {
 #[derive(Default)]
 pub(super) struct Counts {
     pub(super) dropped: Cell<usize>,
-    finalized: Cell<usize>,
+    pub(super) finalized: Cell<usize>,
 }
 
 impl Finalize for Node {

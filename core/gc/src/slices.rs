@@ -28,13 +28,22 @@
 //! one: a young collection may free it. Old nodes are freed by the last step alone. What is promoted
 //! during a cycle is added at the end of the old part of the lists.
 //!
+//! **What is dead is dropped and freed in slices too** ([`Dead`]). The last step runs the finalizers
+//! and empties the ephemerons, so nothing can reach the dead any more, and takes them out of the
+//! lists. Their values still hold handles, which are counted: what they point to in the lists looks
+//! like a root to a collection that comes between, and stays. No node in the lists holds a handle to
+//! a dead one, or that would not be dead. A handle that is dropped writes to the header of its
+//! target, which may be dead as well, so the first box is freed after the last value is dropped.
+//! The next cycle begins after that, and a full collection in one stop finishes them first.
+//!
 //! This file belongs to the topic `gc-slices` of the Preckster fork of Boa (see `PRECK.md`). It is
 //! not part of Boa 0.22.0.
 
 use std::{cell::Cell, collections::HashSet, fmt, mem};
 
 use crate::{
-    AbortOnUnwind, BoaGc, Collector, EphemeronPointer, Old, control, next_threshold, trace::Tracer,
+    AbortOnUnwind, BoaGc, Collector, DropGuard, EphemeronPointer, GcErasedPointer, Old, control,
+    external_memory, next_threshold, trace::Tracer,
 };
 
 /// So many new bytes, in the heap and reported outside it, bring the next slice.
@@ -140,6 +149,32 @@ pub(crate) enum Phase {
     Ready { strongs: usize, weaks: usize },
     /// The last step is done. The old weak maps lose their emptied entries.
     WeakMaps { next: usize },
+    /// The values of the dead are dropped, those before `next` are.
+    Drop { next: usize },
+    /// The boxes of the dead are freed.
+    Free,
+}
+
+/// What the last step has found dead and is not freed yet.
+#[derive(Default)]
+pub(crate) struct Dead {
+    strongs: Vec<GcErasedPointer>,
+    /// Emptied already.
+    weaks: Vec<EphemeronPointer>,
+    /// The sizes of all of them. They are in the count of the heap until they are freed.
+    bytes: usize,
+}
+
+impl Dead {
+    pub(crate) fn push_strong(&mut self, node: GcErasedPointer, size: usize) {
+        self.strongs.push(node);
+        self.bytes += size;
+    }
+
+    pub(crate) fn push_weak(&mut self, eph: EphemeronPointer, size: usize) {
+        self.weaks.push(eph);
+        self.bytes += size;
+    }
 }
 
 /// The state of a full collection in slices.
@@ -152,6 +187,7 @@ pub(crate) struct Cycle {
     /// The old ephemerons that got their key during this cycle. Young collections empty
     /// `BoaGc::late`, and leave this alone.
     keyed: Vec<EphemeronPointer>,
+    dead: Dead,
     /// How many new bytes there were at the last slice.
     at: usize,
 }
@@ -171,6 +207,7 @@ impl Cycle {
             tracer: Tracer::reaching(),
             pending: Vec::new(),
             keyed: Vec::new(),
+            dead: Dead::default(),
             at: 0,
         }
     }
@@ -181,7 +218,28 @@ impl Cycle {
 
     /// Whether old nodes may have a count or the bit "reached" now.
     pub(crate) fn uses_old_headers(&self) -> bool {
-        !matches!(self.phase, Phase::Idle | Phase::WeakMaps { .. })
+        !matches!(self.phase, Phase::Idle) && !self.is_past_the_last_step()
+    }
+
+    /// Whether only the rests of a cycle are left to do.
+    pub(crate) fn is_past_the_last_step(&self) -> bool {
+        matches!(
+            self.phase,
+            Phase::WeakMaps { .. } | Phase::Drop { .. } | Phase::Free
+        )
+    }
+
+    pub(crate) fn dead(&mut self) -> &mut Dead {
+        &mut self.dead
+    }
+
+    pub(crate) fn dead_bytes(&self) -> usize {
+        self.dead.bytes
+    }
+
+    /// How many allocations of the dead are not freed.
+    pub(crate) fn dead_allocations(&self) -> usize {
+        self.dead.strongs.len() + self.dead.weaks.len()
     }
 
     #[cfg(test)]
@@ -206,8 +264,10 @@ impl Cycle {
         self.at = new_bytes;
     }
 
-    /// Forgets the cycle. The caller sets the headers of the old nodes back.
+    /// Forgets the cycle. The caller sets the headers of the old nodes back, and has called
+    /// [`finish_the_dead`].
     pub(crate) fn give_up(&mut self) {
+        debug_assert_eq!(self.dead_allocations(), 0);
         *self = Self::new();
     }
 }
@@ -252,6 +312,12 @@ pub(crate) fn slice(gc: &mut BoaGc, work: usize) {
     let abort = AbortOnUnwind;
     #[cfg(not(target_family = "wasm"))]
     let begin = std::time::Instant::now();
+    let before = gc.cycle.is_past_the_last_step().then(|| {
+        (
+            external_memory::outside_total(),
+            external_memory::large_total(),
+        )
+    });
 
     let mut done = 0;
     while done < work && !matches!(gc.cycle.phase, Phase::Idle | Phase::Ready { .. }) {
@@ -265,7 +331,33 @@ pub(crate) fn slice(gc: &mut BoaGc, work: usize) {
             break;
         }
     }
+    if let Some(before) = before {
+        count_what_was_given_back(gc, before);
+    }
     mem::forget(abort);
+}
+
+/// Brings the counts up to date after values of the dead were dropped. `outside` and `large` are the
+/// totals of `external_memory` before that.
+fn count_what_was_given_back(gc: &mut BoaGc, (outside, large): (usize, usize)) {
+    // The heap was borrowed, so a `Drop` could not change its count.
+    external_memory::count_after_collection(gc);
+    // The last step has set the estimate of what the old objects hold to 0, with the large strings of
+    // the dead in it. That they are freed now makes no room for new ones.
+    let runtime = &mut gc.runtime;
+    let given = external_memory::outside_total().wrapping_sub(outside);
+    runtime.outside_at_collection = runtime.outside_at_collection.wrapping_add(given);
+    let given = external_memory::large_total().wrapping_sub(large);
+    runtime.large_at_collection = runtime.large_at_collection.wrapping_add(given);
+}
+
+/// Drops and frees what is left of the dead, in one stop.
+pub(crate) fn finish_the_dead(gc: &mut BoaGc) {
+    if gc.cycle.is_past_the_last_step() {
+        while gc.cycle.is_running() {
+            slice(gc, usize::MAX);
+        }
+    }
 }
 
 /// Looks at one node, or goes on to the next phase.
@@ -411,8 +503,44 @@ pub(crate) fn step(gc: &mut BoaGc) {
                     drop(unsafe { Box::from_raw(map.as_ptr()) });
                 }
             } else {
-                cycle.phase = Phase::Idle;
+                cycle.phase = Phase::Drop { next: 0 };
             }
+        }
+
+        Phase::Drop { next } => {
+            if let Some(node) = cycle.dead.strongs.get(*next) {
+                *next += 1;
+                let _guard = DropGuard::new();
+                // SAFETY: the boxes of the dead are freed in the next phase.
+                let drop_value_fn = unsafe { node.as_ref() }.drop_value_fn();
+                // SAFETY: the function is of this node's type, nothing reaches the node, and its
+                // value is dropped only here.
+                unsafe { drop_value_fn(*node) };
+            } else {
+                cycle.phase = Phase::Free;
+            }
+        }
+
+        Phase::Free => {
+            let size = if let Some(node) = cycle.dead.strongs.pop() {
+                // SAFETY: the box is freed only here.
+                let node_ref = unsafe { node.as_ref() };
+                let (free_fn, size) = (node_ref.free_fn(), node_ref.size());
+                // SAFETY: the function is of this node's type. All values are dropped, so nobody has
+                // a handle to it.
+                unsafe { free_fn(node) };
+                size
+            } else if let Some(eph) = cycle.dead.weaks.pop() {
+                // SAFETY: it was made by `Box::into_raw`, and is freed only here. As above.
+                let eph = unsafe { Box::from_raw(eph.as_ptr()) };
+                size_of_val(&*eph)
+            } else {
+                cycle.dead = Dead::default();
+                cycle.phase = Phase::Idle;
+                0
+            };
+            cycle.dead.bytes -= size;
+            gc.runtime.bytes_allocated -= size;
         }
     }
 }
@@ -459,10 +587,10 @@ pub(crate) fn last_step(gc: &mut BoaGc) {
 
     gc.runtime.full_collections += 1;
     gc.runtime.sliced_collections += 1;
-    Collector::collect_new(gc);
+    Collector::collect_new(gc, Collector::set_aside);
     Collector::after_full(gc);
     if control::growth() {
-        gc.config.threshold = next_threshold(gc.runtime.bytes_allocated);
+        gc.config.threshold = next_threshold(gc.runtime.bytes_allocated - gc.cycle.dead.bytes);
     }
 }
 
