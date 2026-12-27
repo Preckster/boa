@@ -94,6 +94,12 @@ impl ByteCompiler<'_> {
 
     /// `compile_expr_impl`, without the check against the stack.
     fn compile_expr_impl_unchecked(&mut self, expr: &Expression, dst: &Register) {
+        if matches!(expr, Expression::Binary(_) | Expression::Identifier(_))
+            && let Some(value) = self.known_integer(expr)
+        {
+            self.emit_store_integer(value, dst);
+            return;
+        }
         match expr {
             Expression::Literal(lit) => self.compile_literal(lit, dst),
             Expression::RegExpLiteral(regexp) => {
