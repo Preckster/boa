@@ -257,3 +257,42 @@ fn right_types_pass() {
     assert!(weak.upgrade().is_some());
     assert_eq!((*twice[1], **cell.borrow()), (5, 5));
 }
+
+/// Keeps what it holds, and its `run_finalizer` does not tell the collector that a finalizer ran.
+struct KeepsUnnoticed(Gc<u32>);
+
+impl Finalize for KeepsUnnoticed {
+    fn finalize(&self) {
+        forget(self.0.clone());
+    }
+}
+
+// SAFETY: it reports its handle. `run_finalizer` is wrong on purpose.
+unsafe impl Trace for KeepsUnnoticed {
+    unsafe fn trace(&self, tracer: &mut Tracer) {
+        // SAFETY: called by the collector only.
+        unsafe { self.0.trace(tracer) };
+    }
+
+    unsafe fn trace_non_roots(&self) {
+        // SAFETY: called by the collector only.
+        unsafe { self.0.trace_non_roots() };
+    }
+
+    fn run_finalizer(&self) {
+        // Right is `boa_gc::finalize_one(self)`.
+        self.finalize();
+    }
+}
+
+#[test]
+fn a_collection_stops_at_a_finalizer_that_kept_something_unnoticed() {
+    stops(
+        "a_collection_stops_at_a_finalizer_that_kept_something_unnoticed",
+        "not by `finalize_one`",
+        || {
+            drop(Gc::new(KeepsUnnoticed(Gc::new(5_u32))));
+            force_collect();
+        },
+    );
+}

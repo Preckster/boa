@@ -116,7 +116,9 @@ impl<K: Trace + ?Sized, V: Trace> Ephemeron<K, V> {
 }
 
 /// A handle is given back when it is dropped, and only then: nothing is left to do here.
-impl<K: Trace + ?Sized, V: Trace> Finalize for Ephemeron<K, V> {}
+impl<K: Trace + ?Sized, V: Trace> Finalize for Ephemeron<K, V> {
+    crate::empty_finalize!();
+}
 
 // SAFETY: `Ephemeron`s trace implementation only marks its inner box because we want to stop
 // tracing through weakly held pointers.
@@ -140,7 +142,7 @@ unsafe impl<K: Trace + ?Sized, V: Trace> Trace for Ephemeron<K, V> {
     }
 
     fn run_finalizer(&self) {
-        Finalize::finalize(self);
+        crate::finalize_one(self);
     }
 }
 

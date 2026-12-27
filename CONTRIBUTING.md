@@ -84,6 +84,8 @@ you can do it with the `-s` parameter, and then passing the path to the sub-suit
 that the `-s` parameter value should be a path relative to the `test262` directory. For example, to run the number
 type tests, use `-s test/language/types/number`.
 
+In this fork the tests run with the optimiser on, as in the browser. `--no-optimize` switches it off.
+
 Finally, if you're using the verbose flag and running a sub suite with a small number of tests, then the output will
 be more readable if you disable parallelism with the `-d` flag. All together it might look something like:
 
