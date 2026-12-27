@@ -752,7 +752,7 @@ impl Vm {
     }
 
     /// Like [`Vm::pop_frame`] for a frame that nobody needs any more: it is dropped where it is.
-    fn drop_frame(&mut self) {
+    pub(crate) fn drop_frame(&mut self) {
         // Don't drop the dummy frame (index 0).
         assert!(self.frames.len() > 1, "frame must exist");
         let (frame, spare) = self.frame_and_spare();

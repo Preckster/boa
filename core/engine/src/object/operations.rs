@@ -464,8 +464,7 @@ impl JsObject {
         // 3. Return ? F.[[Call]](V, argumentsList).
         let frame_index = context.vm.frames.len();
         if self
-            .__call__(argument_count)
-            .resolve(context)
+            .call_and_resolve(argument_count, context)
             .inspect_err(|_| context.vm.stack.truncate(stack_height))?
         {
             return Ok(context.vm.stack.pop());
@@ -481,7 +480,8 @@ impl JsObject {
         let result = context.run().consume();
         context.vm.host_call_depth = context.vm.host_call_depth.saturating_sub(1);
 
-        context.vm.pop_frame().js_expect("frame must exist")?;
+        // As after a `return` of a script: the memory of the frame's environments is for the next call.
+        context.vm.drop_frame();
 
         result
     }
