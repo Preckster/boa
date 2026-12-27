@@ -272,6 +272,18 @@ impl Context {
                 Opcode::NotEq => binary!(opcode, not_equals_fast),
                 Opcode::StrictEq => strict!(true),
                 Opcode::StrictNotEq => strict!(false),
+                Opcode::Case => {
+                    let ([address, value, condition], next) = read::<[u32; 3]>(code, pc + 1);
+                    let value: *const JsValue = register!(value);
+                    let condition: *const JsValue = register!(condition);
+                    // SAFETY: As in `binary`.
+                    let (value, condition) = unsafe { (&*value, &*condition) };
+                    let equal = match (value.as_integer32(), condition.as_integer32()) {
+                        (Some(value), Some(condition)) => value == condition,
+                        _ => value.strict_equals(condition),
+                    };
+                    pc = if equal { address as usize } else { next };
+                }
                 Opcode::Inc | Opcode::Dec => {
                     let ([dst, src], next) = read::<[u32; 2]>(code, pc + 1);
                     let one = JsValue::new(1);

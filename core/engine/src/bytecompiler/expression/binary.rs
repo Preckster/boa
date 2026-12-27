@@ -14,7 +14,7 @@ use std::ops::ControlFlow;
 
 /// Whether evaluating `expr` can assign to a variable: an assignment or `++`/`--` anywhere in it
 /// (functions inside it are looked into too, which only makes the answer more cautious).
-fn may_assign(expr: &Expression) -> bool {
+pub(in crate::bytecompiler) fn may_assign(expr: &Expression) -> bool {
     struct Finder;
 
     impl<'ast> Visitor<'ast> for Finder {
@@ -89,11 +89,25 @@ impl ByteCompiler<'_> {
             }
             BinaryOp::Comma => {
                 // Evaluate LHS for side effects (a literal has none), then RHS is the result.
-                if !matches!(binary.lhs().flatten(), Expression::Literal(_)) {
-                    self.compile_expr_operand(binary.lhs(), |_, _| {});
-                }
+                self.compile_expr_for_side_effects(binary.lhs());
                 self.compile_expr(binary.rhs(), dst);
             }
+        }
+    }
+
+    /// Compiles an operation on `lhs`, which is evaluated, and `rhs`. The result is written last.
+    pub(in crate::bytecompiler) fn compile_binary_operation(
+        &mut self,
+        op: BinaryOp,
+        rhs: &Expression,
+        dst: &Register,
+        lhs: RegisterOperand,
+    ) {
+        match op {
+            BinaryOp::Arithmetic(op) => self.compile_binary_arithmetic(op, rhs, dst, lhs),
+            BinaryOp::Bitwise(op) => self.compile_binary_bitwise(op, rhs, dst, lhs),
+            BinaryOp::Relational(op) => self.compile_binary_relational(op, rhs, dst, lhs),
+            BinaryOp::Logical(_) | BinaryOp::Comma => unreachable!("has no two operands"),
         }
     }
 

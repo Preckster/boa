@@ -51,6 +51,11 @@ impl Register {
         self.index.into()
     }
 
+    /// Whether this is the register of a variable, and not one to give back.
+    pub(crate) fn is_persistent(&self) -> bool {
+        self.flags.is_persistent()
+    }
+
     pub(crate) fn persistent(index: u32) -> Self {
         Self {
             index,
@@ -82,6 +87,11 @@ pub(crate) struct RegisterAllocator {
 }
 
 impl RegisterAllocator {
+    /// How many registers were in use at once so far. One with this index or a higher one was never written.
+    pub(crate) fn used_so_far(&self) -> u32 {
+        self.registers.len() as u32
+    }
+
     pub(crate) fn alloc(&mut self) -> Register {
         if let Some((i, register)) = self
             .registers
