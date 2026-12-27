@@ -9,9 +9,11 @@ use crate::{
     JsObject, JsString,
     object::{
         Object,
+        internal_methods::{InternalObjectMethods, adds_by_shape, looks_up_by_shape},
         shape::{
             Shape, WeakShape,
             slot::{Slot, SlotAttributes},
+            unique_shape::chains_epoch,
         },
     },
     property::PropertyKey,
@@ -27,6 +29,9 @@ thread_local! {
 }
 
 pub(crate) const PIC_CAPACITY: usize = 4;
+
+/// How many prototypes an object can have above it for a write that adds a property to be cached.
+const MAX_DEPTH: usize = 8;
 
 // # When an entry is valid
 //
@@ -67,6 +72,24 @@ pub(crate) const PIC_CAPACITY: usize = 4;
 // shape itself, so its entry is always taken. One change keeps the shape: a new property of a
 // unique shape that has no note yet. It can only hide the property of the prototype, so `set`
 // also looks that the object still has none of this name.
+//
+// # A write that adds a property
+//
+// `Holder::Added` says: an object with the shape of the entry gets the property as its last one, writable,
+// enumerable and configurable, and has the shape `next` then. Only shapes that are shared have such an entry: a
+// unique shape stays the same when a property is added, so it does not say that the property is missing.
+//
+// The shape says that the object does not have the property, and which prototype it has. The rest is:
+//
+// * No object of the chain of prototypes has the property, or the first that has it has a writable value, which the
+//   new property hides. A setter would be called, and a property that is not writable refuses the write. None of the
+//   objects up to there is a proxy or another one that answers for itself. When the entry is made, each of them gets
+//   a shape of its own with a note (`PropertyMap::set_on_cached_chain`). Such a shape is replaced by every change in
+//   the table above, also by a new property, and replacing it raises a count (`chains_epoch`). The entry keeps the
+//   count. If it is another one now, the chain is looked at again: one change anywhere raises it for all entries.
+// * The object can get new properties. That is not in the shape, so it is looked at for each write.
+// * The object adds properties in the ordinary way. Objects of several kinds can have the same shape, so the entry
+//   keeps the methods of the object it was made for, and the object has to have the same.
 
 /// The shapes of an object and of its prototype before a property of it is read or written. The
 /// shapes themselves are kept, not only their addresses, which a new shape could get.
@@ -93,13 +116,77 @@ impl Before {
     }
 }
 
+/// Which object has the property of an entry. The shapes are the ones that the objects had when the entry was
+/// made.
+#[derive(Clone, Debug, Trace, Finalize)]
+pub(crate) enum Holder {
+    /// The object at which the lookup starts.
+    Object,
+    /// Its prototype.
+    Prototype(WeakShape),
+    /// None: a write adds the property to the object. No read is answered from such an entry.
+    Added {
+        /// The shape of the object with the property.
+        next: WeakShape,
+        /// The count of changes (`chains_epoch`) when the chain of prototypes was last looked at.
+        epoch: u64,
+        /// The methods of the object.
+        #[unsafe_ignore_trace]
+        methods: &'static InternalObjectMethods,
+    },
+}
+
+/// What a write to an object does, by the entries of a cache.
+pub(crate) enum CachedWrite {
+    /// It changes the value at this place of the object's storage.
+    Own(usize),
+    /// It adds the property, and the object gets this shape.
+    Added(Shape),
+}
+
+/// Whether a write of the property `key` to an object below this chain of prototypes adds it to that object: the first
+/// one of the chain that has it, if any, has it as a writable value, and all up to there say so by their shape. Each
+/// of these gets a note then, so that a change of it raises `chains_epoch`.
+fn chain_lets_add(first: Option<JsObject>, key: &PropertyKey) -> bool {
+    let mut chain = ArrayVec::<JsObject, MAX_DEPTH>::new();
+    let mut next = first;
+    while let Some(prototype) = next {
+        if !looks_up_by_shape(&prototype) {
+            return false;
+        }
+        next = {
+            let object = prototype.borrow();
+            match object.shape().lookup(key) {
+                None => object.shape().prototype(),
+                Some(slot)
+                    if slot.attributes.contains(SlotAttributes::WRITABLE)
+                        && !slot.attributes.is_accessor_descriptor() =>
+                {
+                    None
+                }
+                Some(_) => return false,
+            }
+        };
+        if chain.try_push(prototype).is_err() {
+            return false;
+        }
+    }
+    for prototype in &chain {
+        // Native code may hold one of them while it calls script: then nothing is cached.
+        let Ok(mut object) = prototype.try_borrow_mut() else {
+            return false;
+        };
+        object.properties_mut().set_on_cached_chain();
+    }
+    true
+}
+
 /// A cached shape-to-slot mapping for a polymorphic inline cache.
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) struct CacheEntry {
     /// A weak reference is kept to the shape to avoid the shape preventing deallocation.
     pub(crate) shape: WeakShape,
-    /// The shape of the prototype, for a property of the prototype.
-    pub(crate) holder: Option<WeakShape>,
+    pub(crate) holder: Holder,
     #[unsafe_ignore_trace]
     pub(crate) slot: Slot,
 }
@@ -183,9 +270,9 @@ impl InlineCache {
                 return;
             };
             shape.set_inherited_cached();
-            Some(WeakShape::from(prototype.borrow().shape()))
+            Holder::Prototype(WeakShape::from(prototype.borrow().shape()))
         } else {
-            None
+            Holder::Object
         };
 
         let mut entries = self.entries.borrow_mut();
@@ -193,6 +280,15 @@ impl InlineCache {
         // A shape that was replaced is never looked up again: its entry does not count towards
         // the shapes that are too many for this site.
         entries.retain(|entry| entry.shape.upgrade().is_some_and(|s| !s.is_retired()));
+
+        // A write that adds a property gives its place to one that does not: a full cache is given up for good.
+        if entries.is_full()
+            && let Some(place) = entries
+                .iter()
+                .position(|entry| matches!(entry.holder, Holder::Added { .. }))
+        {
+            entries.swap_remove(place);
+        }
 
         // Add a new entry if there's space.
         if entries
@@ -207,6 +303,102 @@ impl InlineCache {
             self.megamorphic.set(true);
             entries.clear();
         }
+    }
+
+    /// Caches that a write of `object.name` added the property, if that is what happened since `before`.
+    ///
+    /// Nothing that ran in between can make the entry wrong: it is made from what the objects are now.
+    pub(crate) fn set_added(&self, object: &JsObject, before: Option<Before>) {
+        let Some(before) = before else {
+            return;
+        };
+        if self.megamorphic.get() || !adds_by_shape(object) {
+            return;
+        }
+        let next = object.borrow().shape().clone();
+        let key = PropertyKey::from(self.name.clone());
+        if !next.is_one_more_than(&before.shape, &key) {
+            return;
+        }
+
+        let mut entries = self.entries.borrow_mut();
+        let methods = object.vtable();
+        let address = before.shape.to_addr_usize();
+        entries.retain(|entry| {
+            entry.shape.upgrade().is_some_and(|shape| {
+                // An entry for the same objects is of no use any more, or this write had not come here.
+                let same = shape.to_addr_usize() == address
+                    && matches!(entry.holder, Holder::Added { methods: of, .. } if std::ptr::eq(of, methods));
+                !shape.is_retired() && !same
+            })
+        });
+        // A place where many kinds of objects get the property goes on without a new entry.
+        if entries.is_full() || !chain_lets_add(before.shape.prototype(), &key) {
+            return;
+        }
+        entries.push(CacheEntry {
+            shape: WeakShape::from(&before.shape),
+            holder: Holder::Added {
+                next: WeakShape::from(&next),
+                epoch: chains_epoch(),
+                methods,
+            },
+            slot: Slot::new(),
+        });
+    }
+
+    /// What a write to `object`, which is the receiver too, does. `None` if the cache does not know it, or if it
+    /// calls a setter.
+    pub(crate) fn write(&self, object: &JsObject) -> Option<CachedWrite> {
+        if self.megamorphic.get() {
+            return None;
+        }
+
+        #[cfg(test)]
+        if SWITCHED_OFF.get() {
+            return None;
+        }
+
+        let target = object.borrow();
+        let address = target.shape().to_addr_usize();
+        let mut entries = self.entries.borrow_mut();
+        let mut i = 0;
+        while i < entries.len() {
+            let entry = &mut entries[i];
+            let Some(shape) = entry.shape.upgrade() else {
+                entries.swap_remove(i);
+                continue;
+            };
+            if shape.to_addr_usize() != address {
+                i += 1;
+                continue;
+            }
+            match &mut entry.holder {
+                Holder::Object if !entry.slot.attributes.is_accessor_descriptor() => {
+                    return Some(CachedWrite::Own(entry.slot.index as usize));
+                }
+                Holder::Object | Holder::Prototype(_) => return None,
+                Holder::Added {
+                    next,
+                    epoch,
+                    methods,
+                } => {
+                    if !target.extensible || !std::ptr::eq(*methods, object.vtable()) {
+                        i += 1;
+                        continue;
+                    }
+                    if let Some(next) = next.upgrade()
+                        && (*epoch == chains_epoch()
+                            || chain_lets_add(shape.prototype(), &self.name.clone().into()))
+                    {
+                        *epoch = chains_epoch();
+                        return Some(CachedWrite::Added(next));
+                    }
+                    entries.swap_remove(i);
+                }
+            }
+        }
+        None
     }
 
     /// Returns the cached slot for an object of this shape, and the prototype if the slot is
@@ -239,13 +431,19 @@ impl InlineCache {
             }
 
             let slot = entries[i].slot;
-            let Some(holder) = &entries[i].holder else {
-                return Some((None, slot));
-            };
-            if let Some(prototype) = shape.prototype()
-                && holder.to_addr_usize() == prototype.borrow().shape().to_addr_usize()
-            {
-                return Some((Some(prototype), slot));
+            match &entries[i].holder {
+                Holder::Object => return Some((None, slot)),
+                Holder::Prototype(holder) => {
+                    if let Some(prototype) = shape.prototype()
+                        && holder.to_addr_usize() == prototype.borrow().shape().to_addr_usize()
+                    {
+                        return Some((Some(prototype), slot));
+                    }
+                }
+                Holder::Added { .. } => {
+                    i += 1;
+                    continue;
+                }
             }
             // The prototype has changed since.
             entries.swap_remove(i);

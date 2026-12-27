@@ -1,17 +1,43 @@
-use crate::bytecompiler::{Access, ByteCompiler, FunctionSpec, MethodKind, Register};
+use crate::{
+    JsString,
+    bytecompiler::{Access, ByteCompiler, FunctionSpec, MethodKind, Register, ToJsString},
+    property::PropertyKey,
+    vm::{Constant, LiteralKeys},
+};
 use boa_ast::{
     Expression,
     expression::literal::{ObjectLiteral, PropertyDefinition},
     property::{MethodDefinitionKind, PropertyName},
 };
 use boa_interner::Sym;
+use rustc_hash::FxHashSet;
 use thin_vec::ThinVec;
 
 impl ByteCompiler<'_> {
     pub(crate) fn compile_object_literal(&mut self, literal: &ObjectLiteral, dst: &Register) {
-        self.bytecode.emit_store_empty_object(dst.variable());
+        // The first properties are in the object from the start and only get their values.
+        let names = self.first_names(literal);
+        let known = names.len();
+        if names.is_empty() {
+            self.bytecode.emit_store_empty_object(dst.variable());
+        } else {
+            let index = self.constants.len() as u32;
+            self.constants.push(Constant::Keys(LiteralKeys::new(names)));
+            self.bytecode
+                .emit_store_object_with_keys(dst.variable(), index.into());
+        }
 
-        for property in literal.properties() {
+        for (place, property) in literal.properties().iter().enumerate() {
+            if place < known {
+                let value = self.compile_plain_property(property, dst);
+                self.bytecode.emit_initialize_own_property(
+                    dst.variable(),
+                    value.variable(),
+                    (place as u32).into(),
+                );
+                self.register_allocator.dealloc(value);
+                continue;
+            }
             match property {
                 PropertyDefinition::IdentifierReference(ident) => {
                     let value = self.register_allocator.alloc();
@@ -121,6 +147,68 @@ impl ByteCompiler<'_> {
                     unreachable!("invalid assignment pattern in object literal")
                 }
             }
+        }
+    }
+
+    /// The names of the properties with which the literal starts, up to the first that is not a plain one: a value, a
+    /// name alone or a method, whose name is no index and did not come before.
+    fn first_names(&self, literal: &ObjectLiteral) -> Vec<JsString> {
+        // A text for `JSON.parse` runs once.
+        if self.json_parse {
+            return Vec::new();
+        }
+        let mut names = Vec::new();
+        let mut seen = FxHashSet::default();
+        for property in literal.properties().iter().take(LiteralKeys::MAX) {
+            let sym = match property {
+                PropertyDefinition::IdentifierReference(ident) => ident.sym(),
+                PropertyDefinition::Property(PropertyName::Literal(name), _)
+                    if *name != Sym::__PROTO__ =>
+                {
+                    name.sym()
+                }
+                PropertyDefinition::MethodDefinition(method)
+                    if !matches!(
+                        method.kind(),
+                        MethodDefinitionKind::Get | MethodDefinitionKind::Set
+                    ) =>
+                {
+                    match method.name() {
+                        PropertyName::Literal(name) => name.sym(),
+                        PropertyName::Computed(_) => break,
+                    }
+                }
+                _ => break,
+            };
+            let name = sym.to_js_string(self.interner());
+            if !seen.insert(sym) || PropertyKey::index_of_text(&name).is_some() {
+                break;
+            }
+            names.push(name);
+        }
+        names
+    }
+
+    /// The value of a property that `first_names` has taken, in a register of its own.
+    fn compile_plain_property(&mut self, property: &PropertyDefinition, object: &Register) -> Register {
+        match property {
+            PropertyDefinition::IdentifierReference(ident) => {
+                let value = self.register_allocator.alloc();
+                self.access_get(Access::Variable { name: *ident }, &value);
+                value
+            }
+            PropertyDefinition::Property(_, expr) => {
+                let value = self.register_allocator.alloc();
+                self.compile_expr(expr, &value);
+                value
+            }
+            PropertyDefinition::MethodDefinition(method) => {
+                let method = self.object_method(method.into(), MethodKind::Ordinary);
+                self.bytecode
+                    .emit_set_home_object(method.variable(), object.variable());
+                method
+            }
+            _ => unreachable!("`first_names` takes only these"),
         }
     }
 
