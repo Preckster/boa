@@ -219,6 +219,9 @@ pub unsafe fn shutdown() {
         gc.runtime.new_bytes = 0;
         gc.runtime.outside_old = 0;
         gc.runtime.outside_reported = 0;
+        // The large strings that the heap held are freed.
+        gc.runtime.outside_at_collection = crate::external_memory::outside_total();
+        gc.runtime.large_at_collection = crate::external_memory::large_total();
         gc.runtime.young_rests = false;
         crate::external_memory::count_after_shutdown(&mut gc);
     });

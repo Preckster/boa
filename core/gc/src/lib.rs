@@ -68,9 +68,11 @@ const MOST_GARBAGE: usize = 64 << 20;
 
 /// So many new bytes, in the heap and reported outside it, start a young collection.
 const YOUNG: usize = 8 << 20;
-/// The most bytes that are reported outside the heap before the whole heap is collected, whatever
-/// the threshold is: whose they are is only estimated, so the error has to have a bound.
-const MOST_OUTSIDE: usize = 256 << 20;
+/// The most bytes that are reported outside the heap in small blocks before the whole heap is
+/// collected, whatever the threshold is: whose they are is only estimated, so the error has to have
+/// a bound. Large blocks are charged whole. About so much garbage can be missed: blocks that live
+/// through one young collection in small boxes are charged next to nothing.
+const MOST_OUTSIDE: usize = 64 << 20;
 
 /// The growth rule: the threshold after a collection that left `alive` bytes. It is always above
 /// `alive`, and at most `max(FLOOR, alive + MOST_GARBAGE)`.
@@ -106,15 +108,15 @@ struct GcRuntimeData {
     /// How much of what was reported outside the heap the old objects are taken to hold. It is an
     /// estimate, since the reports name no owner. A full collection sets it to 0.
     outside_old: usize,
-    /// All that was reported outside the heap between the last full collection and the last
-    /// collection.
+    /// All that was reported outside the heap in small blocks between the last full collection and
+    /// the last collection.
     outside_reported: usize,
     /// What `external_memory::outside_total` said at the end of the last collection.
     outside_at_collection: usize,
     /// What `external_memory::large_total` said then.
     large_at_collection: usize,
-    /// Nearly all of the last young collection survived. There is no other one before the next
-    /// full collection: it would be work for nothing.
+    /// Nearly all of the last young collection survived, and that was not little. There is no other
+    /// one before the next full collection: it would be work for nothing.
     young_rests: bool,
 }
 
@@ -265,9 +267,13 @@ impl Allocator {
         // one, so that garbage which keeps much behind a small box is found in time. It is not
         // part of the count of the heap: with the growth rule off, the threshold means what it
         // meant before.
-        let outside =
-            external_memory::outside_total().wrapping_sub(gc.runtime.outside_at_collection);
-        let all_outside = outside.saturating_add(gc.runtime.outside_old);
+        let outside = external_memory::since(
+            external_memory::outside_total(),
+            gc.runtime.outside_at_collection,
+        );
+        // Below 0: large strings that were alive at the last collection are freed.
+        let all_outside = gc.runtime.outside_old.saturating_add_signed(outside);
+        let outside = outside.max(0).cast_unsigned();
         if gc.runtime.bytes_allocated.saturating_add(all_outside) > gc.config.threshold
             && (gc.runtime.bytes_allocated > gc.config.threshold || control::growth())
         {
@@ -278,7 +284,7 @@ impl Allocator {
             if gc.runtime.outside_reported.saturating_add(outside) > MOST_OUTSIDE {
                 Self::collect_all(gc);
             } else if !gc.runtime.young_rests {
-                Collector::collect_young(gc, outside);
+                Collector::collect_young(gc);
             }
         }
     }
@@ -375,33 +381,45 @@ impl Collector {
         gc.weak_maps.shrink_to(gc.weak_maps.len() >> 2);
     }
 
-    /// Runs a collection on what was allocated since the last one. `outside` is what was reported
-    /// outside the heap in that time.
-    fn collect_young(gc: &mut BoaGc, outside: usize) {
-        let large = external_memory::large_total()
-            .wrapping_sub(gc.runtime.large_at_collection)
-            .min(outside);
+    /// Runs a collection on what was allocated since the last one.
+    fn collect_young(gc: &mut BoaGc) {
+        let (outside, large) = (
+            gc.runtime.outside_at_collection,
+            gc.runtime.large_at_collection,
+        );
         let new = gc.runtime.new_bytes;
         let survived = new.saturating_sub(Self::collect_new(gc));
         control::count_young(new, survived);
 
+        // What was reported outside the heap since the last collection. Read only now: the large
+        // strings that this one freed are no longer in it.
+        let outside = external_memory::since(gc.runtime.outside_at_collection, outside);
+        let large = external_memory::since(gc.runtime.large_at_collection, large);
+        // Of small blocks only the allocation is reported, so this does not fall.
+        let small = outside.saturating_sub(large).max(0).cast_unsigned();
+
         // Nobody knows whose the reported bytes are, so the survivors get their share by size. A
         // large block is charged whole: the box that holds it is as small as any other, so its
-        // share would be next to nothing while it may well be alive.
+        // share would be next to nothing while it may well be alive. `large` is below 0 if large
+        // strings that were charged before are freed.
         let share = if new == 0 {
-            outside
+            small
         } else {
-            let share = (outside - large) as u128 * survived as u128 / new as u128;
-            usize::try_from(share)
-                .unwrap_or(usize::MAX)
-                .saturating_add(large)
+            let share = small as u128 * survived as u128 / new as u128;
+            usize::try_from(share).unwrap_or(usize::MAX)
         };
-        gc.runtime.outside_old = gc.runtime.outside_old.saturating_add(share);
-        gc.runtime.outside_reported = gc.runtime.outside_reported.saturating_add(outside);
+        gc.runtime.outside_old = gc
+            .runtime
+            .outside_old
+            .saturating_add(share)
+            .saturating_add_signed(large);
+        gc.runtime.outside_reported = gc.runtime.outside_reported.saturating_add(small);
 
         // More than three quarters. Not with a size of 0, which asks for a collection at every
-        // allocation.
-        gc.runtime.young_rests = survived > new - new / 4 && control::young() > 0;
+        // allocation. And not if the heap had little new: a few large texts brought this collection
+        // then, the next one costs as little, and it may free such texts.
+        gc.runtime.young_rests =
+            survived > new - new / 4 && new > control::young() / 4 && control::young() > 0;
     }
 
     /// Makes every node new again, for a full collection.
