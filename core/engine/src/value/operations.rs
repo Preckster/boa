@@ -224,34 +224,20 @@ impl JsValue {
                 .and_then(|y| x.checked_pow(y))
                 // `powi` multiplies step by step, and the last digits differ from those of `powf`.
                 .map_or_else(|| Self::new(f64::from(x).powf(f64::from(y))), Self::new),
-            (JsVariant::Float64(x), JsVariant::Float64(y)) => {
-                if x.abs() == 1.0 && y.is_infinite() {
-                    Self::nan()
-                } else {
-                    Self::new(x.powf(y))
-                }
-            }
+            (JsVariant::Float64(x), JsVariant::Float64(y)) => Self::new(number_pow(x, y)),
             (JsVariant::Integer32(x), JsVariant::Float64(y)) => {
-                if x.wrapping_abs() == 1 && y.is_infinite() {
-                    Self::nan()
-                } else {
-                    Self::new(f64::from(x).powf(y))
-                }
+                Self::new(number_pow(f64::from(x), y))
             }
-            (JsVariant::Float64(x), JsVariant::Integer32(y)) => Self::new(x.powf(f64::from(y))),
+            (JsVariant::Float64(x), JsVariant::Integer32(y)) => {
+                Self::new(number_pow(x, f64::from(y)))
+            }
             (JsVariant::BigInt(a), JsVariant::BigInt(b)) => {
                 Self::new(JsBigInt::pow_in(&a, &b, context)?)
             }
 
             // Slow path:
             (_, _) => match (self.to_numeric(context)?, other.to_numeric(context)?) {
-                (Numeric::Number(a), Numeric::Number(b)) => {
-                    if a.abs() == 1.0 && b.is_infinite() {
-                        Self::nan()
-                    } else {
-                        Self::new(a.powf(b))
-                    }
-                }
+                (Numeric::Number(a), Numeric::Number(b)) => Self::new(number_pow(a, b)),
                 (Numeric::BigInt(ref a), Numeric::BigInt(ref b)) => {
                     Self::new(JsBigInt::pow_in(a, b, context)?)
                 }
@@ -806,11 +792,7 @@ impl JsValue {
         }
         let x = self.as_number_cheap()?;
         let y = other.as_number_cheap()?;
-        if x.abs() == 1.0 && y.is_infinite() {
-            Some(Self::nan())
-        } else {
-            Some(Self::new(x.powf(y)))
-        }
+        Some(Self::new(number_pow(x, y)))
     }
 
     /// Fast path for the binary `&` operator (i32 only).
@@ -927,6 +909,20 @@ impl JsValue {
         let x = self.as_number_cheap()?;
         let y = other.as_number_cheap()?;
         Some(Self::new(x != y))
+    }
+}
+
+/// `x ** y` on two numbers. As `Number::exponentiate` says and unlike `powf`, an exponent of NaN gives NaN,
+/// and so does 1 or -1 with an infinite exponent. A square is a product: it is exact, and much faster.
+#[inline]
+#[allow(clippy::float_cmp)]
+fn number_pow(x: f64, y: f64) -> f64 {
+    if y == 2.0 {
+        x * x
+    } else if y.is_nan() || (x.abs() == 1.0 && y.is_infinite()) {
+        f64::NAN
+    } else {
+        x.powf(y)
     }
 }
 
