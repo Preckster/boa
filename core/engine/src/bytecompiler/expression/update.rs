@@ -81,7 +81,8 @@ impl ByteCompiler<'_> {
                 }
 
                 let shadowable = compiler.shadowable_immutable(&name);
-                let by_locator = !is_lexical || shadowable.is_some();
+                let by_locator = shadowable.is_some()
+                    || (!is_lexical && compiler.needs_locator(&name, &index));
                 if by_locator {
                     compiler.emit_binding_access(
                         BindingAccessOpcode::GetNameAndLocator,
@@ -101,14 +102,14 @@ impl ByteCompiler<'_> {
 
                 if let Some(throws) = shadowable {
                     compiler.emit_set_unless_immutable(&index, &value, throws);
-                } else if is_lexical {
-                    compiler.emit_set_name(name, &value);
-                } else {
+                } else if by_locator {
                     compiler.emit_binding_access(
                         BindingAccessOpcode::SetNameByLocator,
                         &index,
                         &value,
                     );
+                } else {
+                    compiler.emit_set_name(name, &value);
                 }
                 if !post && !discard {
                     compiler

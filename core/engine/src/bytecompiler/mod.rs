@@ -840,6 +840,14 @@ impl<'ctx> ByteCompiler<'ctx> {
         self.in_with || self.lexical_scope.eval_may_shadow(name)
     }
 
+    /// For the write to a `var` after other code has run (`+=`, `++`): whether it has to go where the read
+    /// before it found the variable, as a locator says. Without a `with` and an `eval` that could bring another
+    /// variable of this name in between, both find the one that the compiler found, and `GetName` and `SetName`
+    /// do. A locator is a copy of the binding, with its name, and each use of it looks the scopes through.
+    pub(crate) fn needs_locator(&self, name: &JsString, index: &BindingKind) -> bool {
+        !matches!(index, BindingKind::Stack(_)) || self.may_be_shadowed(name)
+    }
+
     /// For a `name` that may not be written where the compiler finds it, but that can stand for a
     /// variable nearer at run time: whether writing the binding that the compiler found throws.
     pub(crate) fn shadowable_immutable(&self, name: &JsString) -> Option<bool> {
