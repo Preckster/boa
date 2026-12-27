@@ -830,7 +830,7 @@ impl ArrayBuffer {
                     .into());
             }
 
-            // 22. NOTE: Side-effects of the above steps may have detached O.
+            // 22. NOTE: Side-effects of the above steps may have detached or resized O.
             // 23. If IsDetachedBuffer(O) is true, throw a TypeError exception.
             // 24. Let fromBuf be O.[[ArrayBufferData]].
             let buf = buf.borrow();
@@ -840,13 +840,18 @@ impl ArrayBuffer {
                     .into());
             };
 
-            // 26. Perform CopyDataBlockBytes(toBuf, 0, fromBuf, first, newLen).
-            let first = first as usize;
-            let new_len = new_len as usize;
-            to_buf[..new_len].copy_from_slice(&from_buf[first..first + new_len]);
+            // 26. Let currentLen be O.[[ArrayBufferByteLength]].
+            // 27. Let maxCount be currentLen - first.
+            // 28. If maxCount > 0, then
+            if let Some(rest) = from_buf.get(first as usize..) {
+                // a. Let count be min(newLen, maxCount).
+                let count = rest.len().min(new_len as usize);
+                // b. Perform CopyDataBlockBytes(toBuf, 0, fromBuf, first, count).
+                to_buf[..count].copy_from_slice(&rest[..count]);
+            }
         }
 
-        // 27. Return new.
+        // 29. Return new.
         Ok(new.upcast().into())
     }
 
