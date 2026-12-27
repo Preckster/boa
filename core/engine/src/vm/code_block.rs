@@ -799,6 +799,18 @@ impl CodeBlock {
             Instruction::GetPrototype { object } => {
                 format!("object:{object}")
             }
+            Instruction::StoreSmallArray {
+                dst,
+                count,
+                first,
+                second,
+                third,
+                fourth,
+            } => {
+                let values = [first, second, third, fourth];
+                let values = values.iter().take(*count as usize);
+                format!("dst:{dst}, values:({})", values.format(", "))
+            }
             Instruction::PushValueToArray { value, array } => {
                 format!("value:{value}, array:{array}")
             }
@@ -934,8 +946,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved9
-            | Instruction::Reserved10
+            Instruction::Reserved10
             | Instruction::Reserved11
             | Instruction::Reserved12
             | Instruction::Reserved13

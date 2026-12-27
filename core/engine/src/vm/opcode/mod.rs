@@ -2225,8 +2225,14 @@ generate_opcodes! {
     /// - Registers:
     ///   - Input: value
     SwitchTable { value: RegisterOperand, low: i32, count: u32 },
-    /// Reserved [`Opcode`].
-    Reserved9 => Reserved,
+    /// Store an array of one to four elements in dst. The registers after the first `count` ones are not read.
+    ///
+    /// - Operands:
+    ///   - count: `u32`
+    /// - Registers:
+    ///   - Input: first, second, third, fourth
+    ///   - Output: dst
+    StoreSmallArray { dst: RegisterOperand, count: u32, first: RegisterOperand, second: RegisterOperand, third: RegisterOperand, fourth: RegisterOperand },
     /// Reserved [`Opcode`].
     Reserved10 => Reserved,
     /// Reserved [`Opcode`].

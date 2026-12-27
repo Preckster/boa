@@ -40,6 +40,7 @@ mod realm_collected;
 mod shadowed_const;
 mod shape_attributes;
 mod simple_opcodes;
+mod small_arrays;
 mod spread;
 mod square_nan_tag;
 mod stack_height;
