@@ -24,6 +24,7 @@ mod intl_host;
 mod iterator_faults;
 mod iterators;
 mod job;
+mod kinds_in_caches;
 mod known_constants;
 #[cfg(feature = "annex-b")]
 mod late;
