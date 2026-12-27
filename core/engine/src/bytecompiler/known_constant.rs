@@ -16,8 +16,8 @@ use boa_ast::{
             unary::UnaryOp,
         },
     },
-    function::{FunctionBody, FunctionScopes},
-    scope::Scope,
+    function::FunctionBody,
+    scope::{FunctionScopes, Scope},
 };
 
 /// How deep an expression is looked into. Each part of an expression that is not known asks again for its own
@@ -35,8 +35,7 @@ impl ByteCompiler<'_> {
         for item in body.statement_list().statements() {
             match item {
                 StatementListItem::Statement(statement) => match &**statement {
-                    Statement::Empty => {}
-                    Statement::Expression(Expression::Literal(_)) => {}
+                    Statement::Empty | Statement::Expression(Expression::Literal(_)) => {}
                     Statement::Var(list)
                         if list.0.as_ref().iter().all(|one| {
                             one.init().is_none() && matches!(one.binding(), Binding::Identifier(_))
