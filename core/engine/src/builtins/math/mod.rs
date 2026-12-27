@@ -60,7 +60,7 @@ impl IntrinsicObject for Math {
             .static_method(Self::floor, js_string!("floor"), 1)
             .static_method(Self::fround, js_string!("fround"), 1)
             .static_method(Self::hypot, js_string!("hypot"), 2)
-            .static_method(Self::imul, js_string!("imul"), 2)
+            .static_leaf_method(Self::imul, Self::imul_leaf, js_string!("imul"), 2)
             .static_method(Self::log, js_string!("log"), 1)
             .static_method(Self::log1p, js_string!("log1p"), 1)
             .static_method(Self::log10, js_string!("log10"), 1)
@@ -545,6 +545,14 @@ impl Math {
         }
 
         Ok(result.into())
+    }
+
+    /// [`Self::imul`] for two numbers that are integers of 32 bits.
+    fn imul_leaf(_: &JsValue, args: &[JsValue]) -> Option<JsValue> {
+        let [x, y, ..] = args else {
+            return None;
+        };
+        Some(x.as_i32()?.wrapping_mul(y.as_i32()?).into())
     }
 
     /// Get the result of the C-like 32-bit multiplication of the two parameters.
