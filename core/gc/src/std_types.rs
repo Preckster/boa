@@ -43,7 +43,9 @@ use crate::{Finalize, Trace, Tracer, empty_trace};
 macro_rules! empty_trace_types {
     ($($T:ty),*) => {
         $(
-            impl Finalize for $T {}
+            impl Finalize for $T {
+                crate::empty_finalize!();
+            }
 
             // SAFETY: The type holds no handle to the heap.
             unsafe impl Trace for $T { empty_trace!(); }
@@ -55,7 +57,9 @@ empty_trace_types![Duration, Range<u64>, JoinHandle<()>];
 
 macro_rules! shared_owner_trace {
     ($owner:ident) => {
-        impl<T: Trace + ?Sized> Finalize for $owner<T> {}
+        impl<T: Trace + ?Sized> Finalize for $owner<T> {
+            crate::empty_finalize!();
+        }
 
         // SAFETY: The contents are reported when this pointer is the only owner, and not otherwise,
         // by the rule at the top of this file, so that a handle inside is found once at most.
@@ -82,7 +86,7 @@ macro_rules! shared_owner_trace {
 
             #[inline]
             fn run_finalizer(&self) {
-                Finalize::finalize(self);
+                crate::finalize_one(self);
                 if $owner::strong_count(self) == 1 {
                     Trace::run_finalizer(&**self);
                 }
@@ -94,7 +98,9 @@ macro_rules! shared_owner_trace {
 shared_owner_trace!(Rc);
 shared_owner_trace!(Arc);
 
-impl<T: Trace + ?Sized> Finalize for RefCell<T> {}
+impl<T: Trace + ?Sized> Finalize for RefCell<T> {
+    crate::empty_finalize!();
+}
 
 // SAFETY: The contents are reported unless the cell is borrowed mutably, and the same cell gives
 // the same answer in every phase of a collection, because nothing runs between them that could
@@ -125,7 +131,7 @@ unsafe impl<T: Trace + ?Sized> Trace for RefCell<T> {
 
     #[inline]
     fn run_finalizer(&self) {
-        Finalize::finalize(self);
+        crate::finalize_one(self);
         // SAFETY: Please see the note above.
         if let Ok(contents) = unsafe { self.try_borrow_unguarded() } {
             Trace::run_finalizer(contents);
@@ -137,7 +143,9 @@ unsafe impl<T: Trace + ?Sized> Trace for RefCell<T> {
 mod crossbeam_channel_trace {
     use crate::{Finalize, Trace, empty_trace};
 
-    impl<T> Finalize for crossbeam_channel::Sender<T> {}
+    impl<T> Finalize for crossbeam_channel::Sender<T> {
+        crate::empty_finalize!();
+    }
 
     // SAFETY: A sender holds no handle to the heap. The messages that wait in the channel are not
     // reported (they belong to the channel and not to the sender): a message that holds a `Gc`

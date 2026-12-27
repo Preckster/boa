@@ -350,7 +350,7 @@ fn derive_trace(mut s: Structure<'_>) -> proc_macro2::TokenStream {
                     unsafe fn trace_non_roots(&self) {}
                     #[inline]
                     fn run_finalizer(&self) {
-                        ::boa_gc::Finalize::finalize(self)
+                        ::boa_gc::finalize_one(self)
                     }
                 },
             );
@@ -394,7 +394,7 @@ fn derive_trace(mut s: Structure<'_>) -> proc_macro2::TokenStream {
             }
             #[inline]
             fn run_finalizer(&self) {
-                ::boa_gc::Finalize::finalize(self);
+                ::boa_gc::finalize_one(self);
                 #[allow(dead_code)]
                 fn mark<T: ::boa_gc::Trace + ?Sized>(it: &T) {
                     unsafe {
@@ -441,7 +441,10 @@ decl_derive! {
 /// Derives the `Finalize` trait.
 #[allow(clippy::needless_pass_by_value)]
 fn derive_finalize(s: Structure<'_>) -> proc_macro2::TokenStream {
-    s.unbound_impl(quote!(::boa_gc::Finalize), quote!())
+    s.unbound_impl(
+        quote!(::boa_gc::Finalize),
+        quote!(::boa_gc::empty_finalize!();),
+    )
 }
 
 decl_derive! {

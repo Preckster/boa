@@ -38,7 +38,7 @@ use std::{
     ptr::NonNull,
 };
 
-pub use crate::trace::{Finalize, Trace, Tracer};
+pub use crate::trace::{Finalize, Trace, Tracer, finalize_one};
 pub use boa_macros::{Finalize, Trace};
 pub use cell::{GcRef, GcRefCell, GcRefMut};
 pub use internals::GcBox;
@@ -350,7 +350,8 @@ struct Unreachables {
 /// A finalizer can bring a dead node back: it makes a handle to it, or moves one out of the dead
 /// values. So the handles in the dead values are counted again after the finalizers, and if a dead
 /// node has more handles than that, there is a second marking. It costs a walk over the dead
-/// values only; the second marking runs only when something did come back. The counts fall later,
+/// values only, and none if all their finalizers are empty (`trace::finalize_one`); the second
+/// marking runs only when something did come back. The counts fall later,
 /// in the sweep, when the dead values are dropped: those of old nodes too, which a full collection
 /// then finds dead.
 ///
@@ -453,6 +454,7 @@ impl Collector {
 
         // Only finalize if there are any unreachable nodes.
         if !unreachables.strong.is_empty() || !unreachables.weak.is_empty() {
+            trace::take_finalized();
             // Finalize all the unreachable nodes.
             // SAFETY: All passed pointers are valid, since we won't deallocate until `Self::sweep`.
             unsafe { Self::finalize(&unreachables.strong) };
@@ -462,8 +464,16 @@ impl Collector {
                 unsafe { eph.as_ref() }.run_finalizer();
             }
 
+            let finalized = trace::take_finalized();
             // SAFETY: as above.
-            let dead_ephemerons = if unsafe { Self::brought_back(&unreachables) } {
+            #[cfg(debug_assertions)]
+            assert!(
+                finalized || !unsafe { Self::brought_back(&unreachables) },
+                "a `run_finalizer` ran a finalizer that kept something, not by `finalize_one`"
+            );
+
+            // SAFETY: as above.
+            let dead_ephemerons = if finalized && unsafe { Self::brought_back(&unreachables) } {
                 gc.runtime.brought_back += 1;
                 // Marks what a finalizer has brought back, and all that it holds.
                 Self::mark_heap(

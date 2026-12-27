@@ -77,6 +77,7 @@ where
     let mut visitor = BindingEscapeAnalyzer {
         scope,
         direct_eval: in_eval,
+        eval_code: in_eval,
         with: false,
         interner,
     };
@@ -98,6 +99,9 @@ fn escape_name_scope(name_scope: Option<&Scope>, contains_direct_eval: bool) {
 struct BindingEscapeAnalyzer<'interner> {
     scope: Scope,
     direct_eval: bool,
+    /// Whether the analysed text is run by an `eval`. A `with` that the analysis does not see may
+    /// be running around it, so none of its functions may keep a name to itself.
+    eval_code: bool,
     with: bool,
     interner: &'interner Interner,
 }
@@ -581,12 +585,14 @@ impl BindingEscapeAnalyzer<'_> {
             for name in late.table.names_from_outside(late.index) {
                 self.scope.access_binding(name, true);
             }
-            late.direct_eval = self.direct_eval;
+            late.eval_code = self.eval_code;
             late.with = self.with;
             return ControlFlow::Continue(());
         }
         let direct_eval_old = self.direct_eval;
-        self.direct_eval = contains_direct_eval || self.direct_eval;
+        // An `eval` sees the names of its own function and of those around it. It cannot see those
+        // of a function beside it or inside one around it, so they may stay in registers.
+        self.direct_eval = contains_direct_eval || self.eval_code;
         if self.direct_eval {
             scopes.escape_all_bindings();
         }
@@ -1374,7 +1380,8 @@ pub(crate) fn analyze_late_function(
         // A function with a direct `eval` in it is never late.
         BindingEscapeAnalyzer {
             scope: outer.clone(),
-            direct_eval: late.direct_eval,
+            direct_eval: late.eval_code,
+            eval_code: late.eval_code,
             with: late.with,
             interner,
         }

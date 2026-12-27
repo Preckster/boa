@@ -113,6 +113,46 @@ pub trait Finalize {
     /// must not drop a handle that this value does not own. A panic in it ends the process, as
     /// one in `Drop` or [`Trace`] does while a collection runs.
     fn finalize(&self) {}
+
+    /// Whether [`Finalize::finalize`] does nothing. If no finalizer of the dead values does
+    /// anything, the collector does not look for what one may have kept.
+    ///
+    /// Leave it out beside a `finalize` of your own. `#[derive(Finalize)]` and
+    /// [`empty_finalize!`][crate::empty_finalize] write both.
+    #[inline]
+    fn finalize_is_empty(&self) -> bool {
+        false
+    }
+}
+
+thread_local!(static FINALIZED: Cell<bool> = const { Cell::new(false) });
+
+/// Runs [`Finalize::finalize`] on this value alone, and notes for the collector that a finalizer
+/// ran. A [`Trace::run_finalizer`] that is written by hand calls this.
+#[inline]
+pub fn finalize_one<T: Finalize + ?Sized>(value: &T) {
+    if !value.finalize_is_empty() {
+        FINALIZED.set(true);
+        value.finalize();
+    }
+}
+
+/// Whether [`finalize_one`] has run a finalizer since the last call of this.
+pub(crate) fn take_finalized() -> bool {
+    FINALIZED.replace(false)
+}
+
+/// Writes the methods of [`Finalize`] for a type that has nothing to do there.
+#[macro_export]
+macro_rules! empty_finalize {
+    () => {
+        #[inline]
+        fn finalize(&self) {}
+        #[inline]
+        fn finalize_is_empty(&self) -> bool {
+            true
+        }
+    };
 }
 
 /// The Trace trait, which needs to be implemented on garbage-collected objects.
@@ -141,6 +181,9 @@ pub unsafe trait Trace: Finalize {
 
     /// Runs [`Finalize::finalize`] on this object and all
     /// contained subobjects.
+    ///
+    /// By [`finalize_one`][crate::finalize_one]: the collector looks for values that a finalizer
+    /// has kept only if one was run by that.
     fn run_finalizer(&self);
 }
 
@@ -156,7 +199,7 @@ macro_rules! empty_trace {
         unsafe fn trace_non_roots(&self) {}
         #[inline]
         fn run_finalizer(&self) {
-            $crate::Finalize::finalize(self)
+            $crate::finalize_one(self)
         }
     };
 }
@@ -200,14 +243,16 @@ macro_rules! custom_trace {
             fn $marker<T: $crate::Trace + ?Sized>(it: &T) {
                 $crate::Trace::run_finalizer(it);
             }
-            $crate::Finalize::finalize(self);
+            $crate::finalize_one(self);
             let $this = self;
             $body
         }
     };
 }
 
-impl<T: ?Sized> Finalize for &'static T {}
+impl<T: ?Sized> Finalize for &'static T {
+    crate::empty_finalize!();
+}
 // SAFETY: 'static references don't need to be traced, since they live indefinitely.
 unsafe impl<T: ?Sized> Trace for &'static T {
     empty_trace!();
@@ -216,7 +261,9 @@ unsafe impl<T: ?Sized> Trace for &'static T {
 macro_rules! simple_empty_finalize_trace {
     ($($T:ty),*) => {
         $(
-            impl Finalize for $T {}
+            impl Finalize for $T {
+                crate::empty_finalize!();
+            }
 
             // SAFETY:
             // Primitive types and string types don't have inner nodes that need to be marked.
@@ -287,7 +334,9 @@ simple_empty_finalize_trace![atomic::AtomicI64, atomic::AtomicU64];
 #[cfg(target_has_atomic = "ptr")]
 simple_empty_finalize_trace![atomic::AtomicIsize, atomic::AtomicUsize];
 
-impl<T: Trace, const N: usize> Finalize for [T; N] {}
+impl<T: Trace, const N: usize> Finalize for [T; N] {
+    crate::empty_finalize!();
+}
 // SAFETY:
 // All elements inside the array are correctly marked.
 unsafe impl<T: Trace, const N: usize> Trace for [T; N] {
@@ -300,7 +349,9 @@ unsafe impl<T: Trace, const N: usize> Trace for [T; N] {
 
 macro_rules! fn_finalize_trace_one {
     ($ty:ty $(,$args:ident)*) => {
-        impl<Ret $(,$args)*> Finalize for $ty {}
+        impl<Ret $(,$args)*> Finalize for $ty {
+            crate::empty_finalize!();
+        }
         // SAFETY:
         // Function pointers don't have inner nodes that need to be marked.
         unsafe impl<Ret $(,$args)*> Trace for $ty { empty_trace!(); }
@@ -326,7 +377,9 @@ macro_rules! fn_finalize_trace_group {
 macro_rules! tuple_finalize_trace {
     () => {}; // This case is handled above, by simple_finalize_empty_trace!().
     ($($args:ident),*) => {
-        impl<$($args),*> Finalize for ($($args,)*) {}
+        impl<$($args),*> Finalize for ($($args,)*) {
+            crate::empty_finalize!();
+        }
         // SAFETY:
         // All elements inside the tuple are correctly marked.
         unsafe impl<$($args: $crate::Trace),*> Trace for ($($args,)*) {
@@ -367,7 +420,9 @@ type_arg_tuple_based_finalize_trace_impls![
     (A, B, C, D, E, F, G, H, I, J, K, L);
 ];
 
-impl<T: Trace + ?Sized> Finalize for Box<T> {}
+impl<T: Trace + ?Sized> Finalize for Box<T> {
+    crate::empty_finalize!();
+}
 // SAFETY: The inner value of the `Box` is correctly marked.
 unsafe impl<T: Trace + ?Sized> Trace for Box<T> {
     #[inline]
@@ -386,12 +441,14 @@ unsafe impl<T: Trace + ?Sized> Trace for Box<T> {
     }
     #[inline]
     fn run_finalizer(&self) {
-        Finalize::finalize(self);
+        finalize_one(self);
         Trace::run_finalizer(&**self);
     }
 }
 
-impl<T: Trace> Finalize for Box<[T]> {}
+impl<T: Trace> Finalize for Box<[T]> {
+    crate::empty_finalize!();
+}
 // SAFETY: All the inner elements of the `Box` array are correctly marked.
 unsafe impl<T: Trace> Trace for Box<[T]> {
     custom_trace!(this, mark, {
@@ -401,7 +458,9 @@ unsafe impl<T: Trace> Trace for Box<[T]> {
     });
 }
 
-impl<T: Trace> Finalize for Vec<T> {}
+impl<T: Trace> Finalize for Vec<T> {
+    crate::empty_finalize!();
+}
 // SAFETY: All the inner elements of the `Vec` are correctly marked.
 unsafe impl<T: Trace> Trace for Vec<T> {
     custom_trace!(this, mark, {
@@ -412,7 +471,9 @@ unsafe impl<T: Trace> Trace for Vec<T> {
 }
 
 #[cfg(feature = "thin-vec")]
-impl<T: Trace> Finalize for thin_vec::ThinVec<T> {}
+impl<T: Trace> Finalize for thin_vec::ThinVec<T> {
+    crate::empty_finalize!();
+}
 
 #[cfg(feature = "thin-vec")]
 // SAFETY: All the inner elements of the `Vec` are correctly marked.
@@ -425,7 +486,9 @@ unsafe impl<T: Trace> Trace for thin_vec::ThinVec<T> {
 }
 
 #[cfg(feature = "arrayvec")]
-impl<T: Trace, const N: usize> Finalize for arrayvec::ArrayVec<T, N> {}
+impl<T: Trace, const N: usize> Finalize for arrayvec::ArrayVec<T, N> {
+    crate::empty_finalize!();
+}
 
 #[cfg(feature = "arrayvec")]
 // SAFETY: All the inner elements of the `ArrayVec` are correctly marked.
@@ -437,7 +500,9 @@ unsafe impl<T: Trace, const N: usize> Trace for arrayvec::ArrayVec<T, N> {
     });
 }
 
-impl<T: Trace> Finalize for Option<T> {}
+impl<T: Trace> Finalize for Option<T> {
+    crate::empty_finalize!();
+}
 // SAFETY: The inner value of the `Option` is correctly marked.
 unsafe impl<T: Trace> Trace for Option<T> {
     custom_trace!(this, mark, {
@@ -447,7 +512,9 @@ unsafe impl<T: Trace> Trace for Option<T> {
     });
 }
 
-impl<T: Trace, E: Trace> Finalize for Result<T, E> {}
+impl<T: Trace, E: Trace> Finalize for Result<T, E> {
+    crate::empty_finalize!();
+}
 // SAFETY: Both inner values of the `Result` are correctly marked.
 unsafe impl<T: Trace, E: Trace> Trace for Result<T, E> {
     custom_trace!(this, mark, {
@@ -458,7 +525,9 @@ unsafe impl<T: Trace, E: Trace> Trace for Result<T, E> {
     });
 }
 
-impl<T: Ord + Trace> Finalize for BinaryHeap<T> {}
+impl<T: Ord + Trace> Finalize for BinaryHeap<T> {
+    crate::empty_finalize!();
+}
 // SAFETY: All the elements of the `BinaryHeap` are correctly marked.
 unsafe impl<T: Ord + Trace> Trace for BinaryHeap<T> {
     custom_trace!(this, mark, {
@@ -468,7 +537,9 @@ unsafe impl<T: Ord + Trace> Trace for BinaryHeap<T> {
     });
 }
 
-impl<K: Trace, V: Trace> Finalize for BTreeMap<K, V> {}
+impl<K: Trace, V: Trace> Finalize for BTreeMap<K, V> {
+    crate::empty_finalize!();
+}
 // SAFETY: All the elements of the `BTreeMap` are correctly marked.
 unsafe impl<K: Trace, V: Trace> Trace for BTreeMap<K, V> {
     custom_trace!(this, mark, {
@@ -479,7 +550,9 @@ unsafe impl<K: Trace, V: Trace> Trace for BTreeMap<K, V> {
     });
 }
 
-impl<T: Trace> Finalize for BTreeSet<T> {}
+impl<T: Trace> Finalize for BTreeSet<T> {
+    crate::empty_finalize!();
+}
 // SAFETY: All the elements of the `BTreeSet` are correctly marked.
 unsafe impl<T: Trace> Trace for BTreeSet<T> {
     custom_trace!(this, mark, {
@@ -492,6 +565,7 @@ unsafe impl<T: Trace> Trace for BTreeSet<T> {
 impl<K: Eq + Hash + Trace, V: Trace, S: BuildHasher> Finalize
     for hashbrown::hash_map::HashMap<K, V, S>
 {
+    crate::empty_finalize!();
 }
 // SAFETY: All the elements of the `HashMap` are correctly marked.
 unsafe impl<K: Eq + Hash + Trace, V: Trace, S: BuildHasher> Trace
@@ -505,7 +579,9 @@ unsafe impl<K: Eq + Hash + Trace, V: Trace, S: BuildHasher> Trace
     });
 }
 
-impl<K: Eq + Hash + Trace, V: Trace, S: BuildHasher> Finalize for HashMap<K, V, S> {}
+impl<K: Eq + Hash + Trace, V: Trace, S: BuildHasher> Finalize for HashMap<K, V, S> {
+    crate::empty_finalize!();
+}
 // SAFETY: All the elements of the `HashMap` are correctly marked.
 unsafe impl<K: Eq + Hash + Trace, V: Trace, S: BuildHasher> Trace for HashMap<K, V, S> {
     custom_trace!(this, mark, {
@@ -516,7 +592,9 @@ unsafe impl<K: Eq + Hash + Trace, V: Trace, S: BuildHasher> Trace for HashMap<K,
     });
 }
 
-impl<T: Eq + Hash + Trace, S: BuildHasher> Finalize for HashSet<T, S> {}
+impl<T: Eq + Hash + Trace, S: BuildHasher> Finalize for HashSet<T, S> {
+    crate::empty_finalize!();
+}
 // SAFETY: All the elements of the `HashSet` are correctly marked.
 unsafe impl<T: Eq + Hash + Trace, S: BuildHasher> Trace for HashSet<T, S> {
     custom_trace!(this, mark, {
@@ -526,7 +604,9 @@ unsafe impl<T: Eq + Hash + Trace, S: BuildHasher> Trace for HashSet<T, S> {
     });
 }
 
-impl<T: Eq + Hash + Trace> Finalize for LinkedList<T> {}
+impl<T: Eq + Hash + Trace> Finalize for LinkedList<T> {
+    crate::empty_finalize!();
+}
 // SAFETY: All the elements of the `LinkedList` are correctly marked.
 unsafe impl<T: Eq + Hash + Trace> Trace for LinkedList<T> {
     custom_trace!(this, mark, {
@@ -537,13 +617,17 @@ unsafe impl<T: Eq + Hash + Trace> Trace for LinkedList<T> {
     });
 }
 
-impl<T> Finalize for PhantomData<T> {}
+impl<T> Finalize for PhantomData<T> {
+    crate::empty_finalize!();
+}
 // SAFETY: A `PhantomData` doesn't have inner data that needs to be marked.
 unsafe impl<T> Trace for PhantomData<T> {
     empty_trace!();
 }
 
-impl<T: Trace> Finalize for VecDeque<T> {}
+impl<T: Trace> Finalize for VecDeque<T> {
+    crate::empty_finalize!();
+}
 // SAFETY: All the elements of the `VecDeque` are correctly marked.
 unsafe impl<T: Trace> Trace for VecDeque<T> {
     custom_trace!(this, mark, {
@@ -553,7 +637,9 @@ unsafe impl<T: Trace> Trace for VecDeque<T> {
     });
 }
 
-impl<T: ToOwned + Trace + ?Sized> Finalize for Cow<'static, T> {}
+impl<T: ToOwned + Trace + ?Sized> Finalize for Cow<'static, T> {
+    crate::empty_finalize!();
+}
 // SAFETY: 'static references don't need to be traced, since they live indefinitely, and the owned
 // variant is correctly marked.
 unsafe impl<T: ToOwned + Trace + ?Sized> Trace for Cow<'static, T>
@@ -567,7 +653,9 @@ where
     });
 }
 
-impl<T: Trace> Finalize for Cell<T> {}
+impl<T: Trace> Finalize for Cell<T> {
+    crate::empty_finalize!();
+}
 // SAFETY: A `Cell` is not `Sync`, and nothing that runs while the collector traces a value takes the
 // `Cell`'s contents out or replaces them (a `Trace` impl must not, and no other code runs then), so
 // the reference taken here is the only access to them. The contents are not taken out and put back
@@ -580,7 +668,9 @@ unsafe impl<T: Trace> Trace for Cell<T> {
     });
 }
 
-impl<T: Trace> Finalize for OnceCell<T> {}
+impl<T: Trace> Finalize for OnceCell<T> {
+    crate::empty_finalize!();
+}
 // SAFETY: We only trace the inner cell if the cell has a value.
 unsafe impl<T: Trace> Trace for OnceCell<T> {
     custom_trace!(this, mark, {
@@ -596,14 +686,18 @@ mod icu {
 
     use crate::{Finalize, Trace};
 
-    impl Finalize for LanguageIdentifier {}
+    impl Finalize for LanguageIdentifier {
+        crate::empty_finalize!();
+    }
 
     // SAFETY: `LanguageIdentifier` doesn't have any traceable data.
     unsafe impl Trace for LanguageIdentifier {
         empty_trace!();
     }
 
-    impl Finalize for Locale {}
+    impl Finalize for Locale {
+        crate::empty_finalize!();
+    }
 
     // SAFETY: `LanguageIdentifier` doesn't have any traceable data.
     unsafe impl Trace for Locale {
@@ -620,13 +714,17 @@ mod boa_string_trace {
         empty_trace!();
     }
 
-    impl Finalize for boa_string::JsString {}
+    impl Finalize for boa_string::JsString {
+        crate::empty_finalize!();
+    }
 }
 #[cfg(feature = "either")]
 mod either_trace {
     use crate::{Finalize, Trace};
 
-    impl<L: Trace, R: Trace> Finalize for either::Either<L, R> {}
+    impl<L: Trace, R: Trace> Finalize for either::Either<L, R> {
+        crate::empty_finalize!();
+    }
 
     unsafe impl<L: Trace, R: Trace> Trace for either::Either<L, R> {
         custom_trace!(this, mark, {

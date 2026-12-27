@@ -964,3 +964,38 @@ fn a_value_for_a_name_is_only_right_in_a_pattern() {
         module(source).expect_err(source);
     }
 }
+
+/// A function with a direct `eval` in it keeps its variables where the `eval` can find them. One
+/// beside it, in the same function, keeps them in registers.
+#[test]
+fn an_eval_leaves_the_variables_of_the_function_beside_it_in_registers() {
+    let source = "function outer() {
+        function with_eval(s) { eval(s) }
+        function beside(n) { var i; for (i = 0; i < n; ++i) {} }
+    }";
+    let interner = &mut Interner::default();
+    let script = Parser::new(Source::from_bytes(source))
+        .parse_script(&Scope::new_global(), interner)
+        .expect("failed to parse");
+    let Some(StatementListItem::Declaration(declaration)) = script.statements().first() else {
+        panic!("expected a declaration");
+    };
+    let Declaration::FunctionDeclaration(outer) = declaration.as_ref() else {
+        panic!("expected a function");
+    };
+    let local: Vec<bool> = outer
+        .body()
+        .statements()
+        .iter()
+        .map(|item| {
+            let StatementListItem::Declaration(declaration) = item else {
+                panic!("expected a declaration");
+            };
+            let Declaration::FunctionDeclaration(f) = declaration.as_ref() else {
+                panic!("expected a function");
+            };
+            f.scopes().function_scope().all_bindings_local()
+        })
+        .collect();
+    assert_eq!(local, [false, true]);
+}
