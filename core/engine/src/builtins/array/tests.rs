@@ -1067,8 +1067,9 @@ fn callbacks_of_array_methods() {
         TestAction::assert_eq("of('findLastIndex')", js_string!("y 1 a,x 0 a")),
         TestAction::assert_eq("of('reduce', 's')", js_string!("s x 0 a,false y 1 a")),
         TestAction::assert_eq("of('reduceRight', 's')", js_string!("s y 1 a,false x 0 a")),
-        TestAction::assert_eq("of('sort')", js_string!("y x")),
-        TestAction::assert_eq("of('toSorted')", js_string!("y x")),
+        // `sort` changes the array, so it comes last.
+        TestAction::assert_eq("of('toSorted')", js_string!("x y")),
+        TestAction::assert_eq("of('sort')", js_string!("x y")),
         TestAction::run(indoc! {r#"
             var kept = [1, 2, 3].map(function each(v) {
                 let own = v * 10;
