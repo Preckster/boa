@@ -40,6 +40,12 @@ const MAX_DEPTH: usize = 8;
 // prototype for `super`, or the prototype of a primitive). The property is one of that object,
 // or one of its direct prototype (`SlotAttributes::PROTOTYPE`). Nothing further up is cached.
 //
+// The shape does not say of which kind the object is. A proxy, an array, a typed array and an
+// ordinary object can all have the same one, and each reads and writes in its own way: a proxy asks
+// its handler, a new `length` takes elements from an array, and `Infinity` and `NaN` are never
+// properties of a typed array. So an entry also keeps the internal methods of the object that it
+// was made for (`CacheEntry::methods`), and is one only for objects with the same methods.
+//
 // * An entry for an own property is valid while the object has the shape of the entry.
 // * An entry for a property of the prototype also needs the prototype to still have the shape it
 //   had when the entry was made (`CacheEntry::holder`). The shape of the object says which
@@ -88,8 +94,8 @@ const MAX_DEPTH: usize = 8;
 //   the table above, also by a new property, and replacing it raises a count (`chains_epoch`). The entry keeps the
 //   count. If it is another one now, the chain is looked at again: one change anywhere raises it for all entries.
 // * The object can get new properties. That is not in the shape, so it is looked at for each write.
-// * The object adds properties in the ordinary way. Objects of several kinds can have the same shape, so the entry
-//   keeps the methods of the object it was made for, and the object has to have the same.
+// * The object adds properties in the ordinary way: `adds_by_shape` looks at its methods when the entry is made,
+//   and like every entry it is one only for objects with the same methods.
 
 /// The shapes of an object and of its prototype before a property of it is read or written. The
 /// shapes themselves are kept, not only their addresses, which a new shape could get.
@@ -130,9 +136,6 @@ pub(crate) enum Holder {
         next: WeakShape,
         /// The count of changes (`chains_epoch`) when the chain of prototypes was last looked at.
         epoch: u64,
-        /// The methods of the object.
-        #[unsafe_ignore_trace]
-        methods: &'static InternalObjectMethods,
     },
 }
 
@@ -186,6 +189,10 @@ fn chain_lets_add(first: Option<JsObject>, key: &PropertyKey) -> bool {
 pub(crate) struct CacheEntry {
     /// A weak reference is kept to the shape to avoid the shape preventing deallocation.
     pub(crate) shape: WeakShape,
+    /// The internal methods of the object: see "When an entry is valid".
+    #[unsafe_ignore_trace]
+    pub(crate) methods: &'static InternalObjectMethods,
+    /// Which object has the property.
     pub(crate) holder: Holder,
     #[unsafe_ignore_trace]
     pub(crate) slot: Slot,
@@ -247,8 +254,15 @@ impl InlineCache {
     /// Caches where `object`, at which the lookup started, or its prototype has the property.
     ///
     /// `slot` is what the lookup found, `before` what `before` gave before the lookup. A getter
-    /// or setter that ran since may have changed the objects: then nothing is cached.
-    pub(crate) fn set<T: ?Sized>(&self, object: &Object<T>, slot: Slot, before: Option<Before>) {
+    /// or setter that ran since may have changed the objects: then nothing is cached. `methods` are
+    /// those of `object`.
+    pub(crate) fn set<T: ?Sized>(
+        &self,
+        methods: &'static InternalObjectMethods,
+        object: &Object<T>,
+        slot: Slot,
+        before: Option<Before>,
+    ) {
         let Some(before) = before else {
             return;
         };
@@ -294,6 +308,7 @@ impl InlineCache {
         if entries
             .try_push(CacheEntry {
                 shape: shape.into(),
+                methods,
                 holder,
                 slot,
             })
@@ -328,7 +343,8 @@ impl InlineCache {
             entry.shape.upgrade().is_some_and(|shape| {
                 // An entry for the same objects is of no use any more, or this write had not come here.
                 let same = shape.to_addr_usize() == address
-                    && matches!(entry.holder, Holder::Added { methods: of, .. } if std::ptr::eq(of, methods));
+                    && std::ptr::eq(entry.methods, methods)
+                    && matches!(entry.holder, Holder::Added { .. });
                 !shape.is_retired() && !same
             })
         });
@@ -338,10 +354,10 @@ impl InlineCache {
         }
         entries.push(CacheEntry {
             shape: WeakShape::from(&before.shape),
+            methods,
             holder: Holder::Added {
                 next: WeakShape::from(&next),
                 epoch: chains_epoch(),
-                methods,
             },
             slot: Slot::new(),
         });
@@ -361,6 +377,7 @@ impl InlineCache {
 
         let target = object.borrow();
         let address = target.shape().to_addr_usize();
+        let methods = object.vtable();
         let mut entries = self.entries.borrow_mut();
         let mut i = 0;
         while i < entries.len() {
@@ -369,7 +386,7 @@ impl InlineCache {
                 entries.swap_remove(i);
                 continue;
             };
-            if shape.to_addr_usize() != address {
+            if shape.to_addr_usize() != address || !std::ptr::eq(entry.methods, methods) {
                 i += 1;
                 continue;
             }
@@ -378,12 +395,8 @@ impl InlineCache {
                     return Some(CachedWrite::Own(entry.slot.index as usize));
                 }
                 Holder::Object | Holder::Prototype(_) => return None,
-                Holder::Added {
-                    next,
-                    epoch,
-                    methods,
-                } => {
-                    if !target.extensible || !std::ptr::eq(*methods, object.vtable()) {
+                Holder::Added { next, epoch } => {
+                    if !target.extensible {
                         i += 1;
                         continue;
                     }
@@ -401,11 +414,15 @@ impl InlineCache {
         None
     }
 
-    /// Returns the cached slot for an object of this shape, and the prototype if the slot is
-    /// one of the prototype's storage.
+    /// Returns the cached slot for an object of this shape with these internal methods, and the
+    /// prototype if the slot is one of the prototype's storage.
     ///
     /// Opportunistically cleans up stale weak shape references during lookup.
-    pub(crate) fn get(&self, shape: &Shape) -> Option<(Option<JsObject>, Slot)> {
+    pub(crate) fn get(
+        &self,
+        methods: &'static InternalObjectMethods,
+        shape: &Shape,
+    ) -> Option<(Option<JsObject>, Slot)> {
         if self.megamorphic.get() {
             return None;
         }
@@ -425,7 +442,9 @@ impl InlineCache {
                 entries.swap_remove(i);
                 continue;
             };
-            if upgraded.to_addr_usize() != shape_addr {
+            if upgraded.to_addr_usize() != shape_addr
+                || !std::ptr::eq(entries[i].methods, methods)
+            {
                 i += 1;
                 continue;
             }

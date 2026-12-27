@@ -9,6 +9,7 @@ mod borrowed_keys;
 mod borrows;
 mod class;
 mod control_flow;
+mod direct_iteration;
 mod downcast;
 mod early_write;
 mod env;
@@ -23,6 +24,7 @@ mod generators;
 mod intl_host;
 mod iterators;
 mod job;
+mod kinds_in_caches;
 mod known_constants;
 #[cfg(feature = "annex-b")]
 mod late;

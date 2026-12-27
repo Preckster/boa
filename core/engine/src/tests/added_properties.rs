@@ -49,6 +49,10 @@ fn a_prototype_that_was_so_before() {
         "const p = { set x(v) { delete p.x; this.y = v; this.x = v; } };
          const put = v => { const o = { __proto__: p }; o.x = v; return Object.keys(o).join(); };
          put(1) === 'y,x' && put(2) === 'x' && put(3) === 'x'",
+        // The same further up, where no entry for the setter is made.
+        "const top = { set x(v) { delete top.x; this.y = v; this.x = v; } }, p = { __proto__: { __proto__: top } };
+         const put = v => { const o = { __proto__: p }; o.x = v; return Object.keys(o).join() + o.x; };
+         put(1) === 'y,x1' && put(2) === 'x2' && put(3) === 'x3'",
         // A setter that takes itself away: the later objects get the property.
         "let n = 0; const p = { set x(v) { n++; delete p.x; this.x = v; } };
          const put = v => { const o = { __proto__: p }; o.x = v; return o; };
@@ -423,9 +427,9 @@ look(0); look(1);
                  return Reflect.set(t, k, v, r); }} }}))"
             ),
         };
-        write!(
+        writeln!(
             program,
-            "try {{ {change}; }} catch (e) {{ log.push('{step}!' + e.constructor.name); }} look({step}); look({step});\n"
+            "try {{ {change}; }} catch (e) {{ log.push('{step}!' + e.constructor.name); }} look({step}); look({step});"
         )
         .expect("a String takes any text");
     }

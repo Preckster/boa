@@ -184,29 +184,6 @@ fn a_change_by_the_accessor_itself() {
     ]);
 }
 
-/// A proxy at a place that has seen ordinary objects: its handler and its target answer.
-#[test]
-fn a_proxy_among_ordinary_objects() {
-    all_hold(&[
-        // Read, call and write of what `{}` inherits.
-        "const get = o => o.toString; get({}); get({}); \
-         get(new Proxy({ toString: 1 }, {})) === 1 && get(new Proxy({}, { get: () => 2 })) === 2",
-        "let n = 0; const call = o => o.hasOwnProperty('k'); call({}); call({}); \
-         const p = new Proxy({ k: 1 }, { get(t, k, r) { n++; return Reflect.get(t, k, r); } }); \
-         call(p) && call(p) && n === 2",
-        "let n = 0; Object.defineProperty(Object.prototype, 'x', { set(v) { n += v; }, configurable: true }); \
-         const put = (o, v) => { o.x = v; }; put({}, 1); put({}, 1); \
-         const t = Object.create(null); put(new Proxy(t, {}), 5); delete Object.prototype.x; n === 2 && t.x === 5",
-        // A proxy that is revoked throws.
-        "const get = o => o.toString; get({}); get({}); const r = Proxy.revocable({}, {}); r.revoke(); \
-         let thrown = false; try { get(r.proxy); } catch (e) { thrown = e instanceof TypeError; } thrown",
-        // Objects without a prototype have the proxy's shape until they get a property.
-        "const get = o => o.x, put = o => { o.x = 1; return o.x; }; const none = () => Object.create(null); \
-         get(none()); put(none()); put(none()); \
-         get(new Proxy({ x: 3 }, {})) === 3 && put(new Proxy({}, { get: () => 4 })) === 4",
-    ]);
-}
-
 /// The same where the getter or setter moves or hides what was found before it ran.
 #[test]
 fn an_accessor_that_changes_what_was_found() {

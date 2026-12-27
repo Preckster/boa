@@ -180,16 +180,15 @@ impl Proxy {
         // i. Set P.[[Construct]] as specified in 10.5.13.
         // 6. Set P.[[ProxyTarget]] to target.
         // 7. Set P.[[ProxyHandler]] to handler.
-        // 8. Return P.
-        Ok(Self::new(target.clone(), handler.clone()).into_object(context))
-    }
+        let p = JsObject::from_proto_and_data_with_shared_shape(
+            context.root_shape(),
+            context.intrinsics().constructors().object().prototype(),
+            Self::new(target.clone(), handler.clone()),
+        )
+        .upcast();
 
-    /// The object of the proxy.
-    ///
-    /// Its shape has no prototype, because a proxy has none of its own. With `Object.prototype` it would be the shape of
-    /// `{}`, and an inline cache that has seen a `{}` would answer for the proxy, without its handler.
-    pub(crate) fn into_object(self, context: &Context) -> JsObject {
-        JsObject::from_proto_and_data_with_shared_shape(context.root_shape(), None, self).upcast()
+        // 8. Return P.
+        Ok(p)
     }
 
     pub(crate) fn revoker(proxy: JsObject, context: &mut Context) -> JsFunction {
