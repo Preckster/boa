@@ -6,7 +6,7 @@
 //!
 //! This file belongs to the topic `gc-slices` of the Preckster fork of Boa (see `PRECK.md`).
 
-use std::{collections::VecDeque, rc::Rc};
+use std::{collections::VecDeque, rc::Rc, time::Duration};
 
 use super::{
     Harness, run_test,
@@ -29,6 +29,7 @@ fn start() {
         every: usize::MAX,
         work: usize::MAX,
         least: 0,
+        long: Duration::ZERO,
         always: false,
     });
     collect_young();
@@ -103,6 +104,7 @@ fn a_wrong_guess_frees_nothing_reachable() {
             every: 0,
             work: 30,
             least: 0,
+            long: Duration::ZERO,
             always: true,
         });
         control::set_threshold(usize::MAX);
@@ -357,6 +359,7 @@ fn cycles_run_by_themselves() {
     run_test(|| {
         slices::set_settings(Settings {
             least: 1000,
+            long: Duration::ZERO,
             ..slices::settings()
         });
         // The oldest of 20 MiB goes for each new one, so all garbage is old.
@@ -380,5 +383,43 @@ fn cycles_run_by_themselves() {
         }
         assert!(control::sliced_collections() <= sliced + 1);
         assert!(control::full_collections() > full);
+    });
+}
+
+/// Only a full collection that took long is followed by one in slices.
+#[test]
+fn slices_follow_a_long_full_collection_only() {
+    run_test(|| {
+        let _kept: Vec<_> = (0..100).map(|_| Gc::new([0_u8; 64])).collect();
+        slices::set_settings(Settings {
+            least: 0,
+            ..slices::settings()
+        });
+        let wanted_after = |took| {
+            with(|gc| {
+                gc.runtime.full_took = Duration::from_millis(took);
+                slices::wanted(gc)
+            })
+        };
+        assert!(!wanted_after(0));
+        assert!(!wanted_after(99));
+        assert!(wanted_after(100));
+
+        // Each full collection writes down its own time, in one stop ...
+        force_collect();
+        assert!(!with(|gc| slices::wanted(gc)));
+
+        // ... and in slices, with all of them in it.
+        start();
+        step_until(|phase| matches!(phase, Phase::Ready { .. }));
+        with(|gc| {
+            gc.cycle.add_time(Duration::from_millis(100));
+            slices::last_step(gc);
+            assert!(gc.runtime.full_took >= Duration::from_millis(100));
+        });
+        step_until(|phase| phase == Phase::Idle);
+        start();
+        finish();
+        assert!(with(|gc| gc.runtime.full_took) < Duration::from_millis(100));
     });
 }

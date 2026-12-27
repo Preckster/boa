@@ -104,6 +104,8 @@ struct GcRuntimeData {
     full_collections: usize,
     /// Those of the full ones that were done in slices.
     sliced_collections: usize,
+    /// How long the last full collection took, all its slices together if it was done in slices.
+    full_took: std::time::Duration,
     /// The collections in which a finalizer brought something back (`control::brought_back`).
     brought_back: usize,
     bytes_allocated: usize,
@@ -400,10 +402,12 @@ struct Collector;
 impl Collector {
     /// Run a collection on the full heap.
     fn collect(gc: &mut BoaGc) {
+        let begin = slices::Watch::start();
         gc.runtime.full_collections += 1;
         Self::make_all_new(gc);
         Self::collect_new(gc);
         Self::after_full(gc);
+        gc.runtime.full_took = begin.elapsed();
     }
 
     /// What a full collection does at its end, in one stop or in slices.

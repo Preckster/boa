@@ -31,7 +31,7 @@
 //! This file belongs to the topic `gc-slices` of the Preckster fork of Boa (see `PRECK.md`). It is
 //! not part of Boa 0.22.0.
 
-use std::{cell::Cell, collections::HashSet, fmt, mem};
+use std::{cell::Cell, collections::HashSet, fmt, mem, time::Duration};
 
 use crate::{
     AbortOnUnwind, BoaGc, Collector, EphemeronPointer, Old, control, next_threshold, trace::Tracer,
@@ -44,6 +44,9 @@ const EVERY: usize = 256 << 10;
 const SLACK: usize = 16 << 20;
 /// With fewer old nodes than this a full collection is short enough in one stop.
 const LEAST: usize = 32 << 10;
+/// Only if the last full collection took so long is the next one done in slices. A shorter one costs
+/// less in one stop, and nobody sees it.
+const LONG: Duration = Duration::from_millis(100);
 /// How long a slice takes. It cannot stop inside one node.
 #[cfg(not(target_family = "wasm"))]
 const MILLISECONDS: u64 = 5;
@@ -66,6 +69,8 @@ pub(crate) struct Settings {
     pub(crate) work: usize,
     /// The fewest old nodes for a cycle.
     pub(crate) least: usize,
+    /// How long the last full collection took, at least, if the next one is a cycle.
+    pub(crate) long: Duration,
     /// Whether a new cycle starts as soon as the last one has ended, whatever the threshold is.
     pub(crate) always: bool,
 }
@@ -83,9 +88,9 @@ pub(crate) enum Guess {
 // Both can be set for a whole build, to run a test suite with them.
 thread_local!(static SETTINGS: Cell<Settings> = const { Cell::new(
     if option_env!("BOA_GC_SLICES_ALWAYS").is_some() {
-        Settings { every: 0, work: 200, least: 0, always: true }
+        Settings { every: 0, work: 200, least: 0, long: Duration::ZERO, always: true }
     } else {
-        Settings { every: EVERY, work: WORK, least: LEAST, always: false }
+        Settings { every: EVERY, work: WORK, least: LEAST, long: LONG, always: false }
     }
 ) });
 thread_local!(static GUESS: Cell<Guess> = Cell::new(match option_env!("BOA_GC_GUESS") {
@@ -95,6 +100,26 @@ thread_local!(static GUESS: Cell<Guess> = Cell::new(match option_env!("BOA_GC_GU
     Some("random") => Guess::Random,
     Some(other) => panic!("BOA_GC_GUESS={other}"),
 }));
+
+/// Measures how long something takes. Where there may be no clock, everything takes no time.
+pub(crate) struct Watch(#[cfg(not(target_family = "wasm"))] std::time::Instant);
+
+impl Watch {
+    pub(crate) fn start() -> Self {
+        Self(
+            #[cfg(not(target_family = "wasm"))]
+            std::time::Instant::now(),
+        )
+    }
+
+    #[cfg_attr(target_family = "wasm", allow(clippy::unused_self))]
+    pub(crate) fn elapsed(&self) -> Duration {
+        #[cfg(not(target_family = "wasm"))]
+        return self.0.elapsed();
+        #[cfg(target_family = "wasm")]
+        Duration::ZERO
+    }
+}
 
 pub(crate) fn settings() -> Settings {
     SETTINGS.with(Cell::get)
@@ -154,6 +179,8 @@ pub(crate) struct Cycle {
     keyed: Vec<EphemeronPointer>,
     /// How many new bytes there were at the last slice.
     at: usize,
+    /// How long the slices of this cycle took together.
+    took: Duration,
 }
 
 impl fmt::Debug for Cycle {
@@ -172,6 +199,7 @@ impl Cycle {
             pending: Vec::new(),
             keyed: Vec::new(),
             at: 0,
+            took: Duration::ZERO,
         }
     }
 
@@ -182,6 +210,11 @@ impl Cycle {
     /// Whether old nodes may have a count or the bit "reached" now.
     pub(crate) fn uses_old_headers(&self) -> bool {
         !matches!(self.phase, Phase::Idle | Phase::WeakMaps { .. })
+    }
+
+    #[cfg(test)]
+    pub(crate) fn add_time(&mut self, time: Duration) {
+        self.took += time;
     }
 
     #[cfg(test)]
@@ -204,6 +237,7 @@ impl Cycle {
             weaks: 0,
         };
         self.at = new_bytes;
+        self.took = Duration::ZERO;
     }
 
     /// Forgets the cycle. The caller sets the headers of the old nodes back.
@@ -220,7 +254,9 @@ pub(crate) fn slack(threshold: usize) -> usize {
 /// Whether the next full collection is one in slices.
 pub(crate) fn wanted(gc: &BoaGc) -> bool {
     let settings = settings();
-    settings.every != usize::MAX && gc.old.strongs + gc.old.weaks >= settings.least
+    settings.every != usize::MAX
+        && gc.old.strongs + gc.old.weaks >= settings.least
+        && gc.runtime.full_took >= settings.long
 }
 
 /// Does the next part of the running cycle, if it is time for it. `new_bytes` are those since the
@@ -250,8 +286,7 @@ pub(crate) fn advance(gc: &mut BoaGc, new_bytes: usize) -> bool {
 /// Runs one slice of at most `work` nodes.
 pub(crate) fn slice(gc: &mut BoaGc, work: usize) {
     let abort = AbortOnUnwind;
-    #[cfg(not(target_family = "wasm"))]
-    let begin = std::time::Instant::now();
+    let begin = Watch::start();
 
     let mut done = 0;
     while done < work && !matches!(gc.cycle.phase, Phase::Idle | Phase::Ready { .. }) {
@@ -260,11 +295,12 @@ pub(crate) fn slice(gc: &mut BoaGc, work: usize) {
 
         #[cfg(not(target_family = "wasm"))]
         if done.is_multiple_of(64)
-            && begin.elapsed() >= std::time::Duration::from_millis(MILLISECONDS)
+            && begin.elapsed() >= Duration::from_millis(MILLISECONDS)
         {
             break;
         }
     }
+    gc.cycle.took += begin.elapsed();
     mem::forget(abort);
 }
 
@@ -424,6 +460,7 @@ pub(crate) fn last_step(gc: &mut BoaGc) {
         return;
     };
 
+    let begin = Watch::start();
     // S2 has to hold now, not when the ephemerons were split.
     let keyed: HashSet<*const ()> = mem::take(&mut gc.cycle.keyed)
         .into_iter()
@@ -461,6 +498,8 @@ pub(crate) fn last_step(gc: &mut BoaGc) {
     gc.runtime.sliced_collections += 1;
     Collector::collect_new(gc);
     Collector::after_full(gc);
+    // All its parts: in one stop it would take about as long.
+    gc.runtime.full_took = gc.cycle.took + begin.elapsed();
     if control::growth() {
         gc.config.threshold = next_threshold(gc.runtime.bytes_allocated);
     }
