@@ -1,4 +1,4 @@
-//! `x ** 2`, an exponent of NaN and a tagged template with its tag in parentheses, with the optimiser and
+//! `x ** 2`, an exponent of `NaN` and a tagged template with its tag in parentheses, with the optimiser and
 //! without it. V8 gives the same answers.
 
 use crate::{Context, Source, optimizer::OptimizerOptions};
