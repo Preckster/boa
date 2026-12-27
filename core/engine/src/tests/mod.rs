@@ -13,6 +13,7 @@ mod env;
 mod eval_names;
 mod few_arguments;
 mod fewer_blocks;
+mod folded_parentheses;
 mod function;
 mod function_patterns;
 mod generators;
