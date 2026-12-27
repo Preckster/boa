@@ -2642,12 +2642,11 @@ impl BuiltinTypedArray {
                 // c. Else, let fromValue be ! Get(O, Pk).
                 ta.get(k, context).js_expect("cannot fail per the spec")?
             };
-            // d. Perform ! Set(A, Pk, fromValue, true).
-            new_array
-                .set(k, value, true, context)
-                .js_expect("cannot fail per the spec")?;
+            // d. NOTE: fromValue may be undefined if a conversion above ran code that shrank the buffer of O.
+            // e. Perform ? TypedArraySetElement(A, 𝔽(k), fromValue). An array of BigInts throws for undefined.
+            new_array.set(k, value, true, context)?;
 
-            // e. Set k to k + 1.
+            // f. Set k to k + 1.
         }
 
         // 13. Return A.
