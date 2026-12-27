@@ -294,7 +294,7 @@ impl Allocator {
                 Self::collect_all(gc);
                 return;
             }
-            if !gc.cycle.is_running() && (count > threshold - slack || slices::settings().always) {
+            if !gc.cycle.is_running() && (count > threshold || slices::settings().always) {
                 gc.cycle.start(new_bytes);
             }
             if gc.cycle.is_running() && slices::advance(gc, new_bytes) {
