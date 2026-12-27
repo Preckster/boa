@@ -335,6 +335,14 @@ impl Stack {
         self.stack.extend_from_slice(values);
     }
 
+    /// [`Self::calling_convention_push_arguments`] for values that the caller gives away.
+    pub(crate) fn calling_convention_push_owned_arguments<const N: usize>(
+        &mut self,
+        values: [JsValue; N],
+    ) {
+        self.stack.extend(values);
+    }
+
     /// Get the function object at the top of the stack according to the calling convention.
     #[track_caller]
     pub(crate) fn calling_convention_get_function(&self, argument_count: usize) -> &JsValue {
@@ -752,7 +760,11 @@ impl Vm {
     }
 
     /// Like [`Vm::pop_frame`] for a frame that nobody needs any more: it is dropped where it is.
-    fn drop_frame(&mut self) {
+    // Without the attribute the second caller keeps it from being inlined, and every return from
+    // script to script costs a call.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn drop_frame(&mut self) {
         // Don't drop the dummy frame (index 0).
         assert!(self.frames.len() > 1, "frame must exist");
         let (frame, spare) = self.frame_and_spare();

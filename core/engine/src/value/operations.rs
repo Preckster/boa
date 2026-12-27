@@ -2,9 +2,11 @@ use crate::{
     Context, JsBigInt, JsResult, JsValue, JsVariant,
     builtins::{
         Number,
+        function::BoundFunction,
         number::{f64_to_int32, f64_to_uint32},
     },
     error::JsNativeError,
+    object::JsObject,
     string,
     value::{JsSymbol, Numeric, PreferredType},
 };
@@ -471,6 +473,18 @@ impl JsValue {
 
         // 2. Let instOfHandler be ? GetMethod(target, @@hasInstance).
         match target.get_method(JsSymbol::has_instance(), context)? {
+            // The method that every function inherits is `OrdinaryHasInstance`: no call is needed. A bound
+            // function goes on with its target, and there the limit on calls ends a long chain of them.
+            Some(instance_of_handler)
+                if JsObject::equals(
+                    &instance_of_handler,
+                    context.intrinsics().objects().function_has_instance(),
+                ) && !target
+                    .as_object()
+                    .is_some_and(|target| target.is::<BoundFunction>()) =>
+            {
+                Self::ordinary_has_instance(target, self, context)
+            }
             // 3. If instOfHandler is not undefined, then
             Some(instance_of_handler) => {
                 // a. Return ! ToBoolean(? Call(instOfHandler, target, « V »)).

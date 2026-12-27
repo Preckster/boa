@@ -239,6 +239,7 @@ impl FunctionCompiler {
             compiler.async_handler = Some(compiler.push_handler());
         }
 
+        compiler.note_known_constants(body, scopes);
         compiler.function_declaration_instantiation(
             body,
             parameters,

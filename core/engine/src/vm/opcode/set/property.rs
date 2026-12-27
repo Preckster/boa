@@ -212,7 +212,10 @@ impl SetPropertyByValue {
 
         // Fast Path:
         'fast_path: {
+            // With a receiver of its own (`super[i] = v`) the write goes to the receiver, not to this array.
             if object.is_array()
+                && receiver.with_object(|receiver| JsObject::equals(&object, receiver))
+                    == Some(true)
                 && let PropertyKey::Index(index) = &key
             {
                 let mut object_borrowed = object.borrow_mut();
