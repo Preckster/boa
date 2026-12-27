@@ -534,6 +534,18 @@ impl IteratorRecord {
         })
     }
 
+    /// The call of `next` alone: nothing is read from what it returns. `for await` awaits that first, and only
+    /// then asks for an object and its `done` ([`Self::update_result`]).
+    pub(crate) fn call_next(&mut self, context: &mut Context) -> JsResult<JsValue> {
+        self.set_done_on_err(|iter| {
+            // `next` may be a native function, so no call or loop of a script looks.
+            context.check_interrupt()?;
+
+            iter.next_method
+                .call(&iter.iterator.clone().into(), &[], context)
+        })
+    }
+
     /// The next value of an iterator whose `next` method is known: no call, and no object for the result.
     ///
     /// `None` if the method has to be called, `Some(Ok(None))` if the iterator is done. The method of another
