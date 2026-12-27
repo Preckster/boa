@@ -82,8 +82,11 @@ impl ByteCompiler<'_> {
                                 .scope()
                                 .get_binding_reference(&name)
                                 .expect("binding must exist");
-                            let index = self.insert_binding(binding);
-                            indices.push(index);
+                            // A register is not copied, and the declaration makes it: an
+                            // initializer before that may not use the name.
+                            if !binding.local() {
+                                indices.push(self.insert_binding(binding));
+                            }
                         }
                         let_binding_indices = Some((indices, scope_index));
                     }

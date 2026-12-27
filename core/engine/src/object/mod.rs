@@ -502,6 +502,7 @@ impl<'realm> FunctionObjectBuilder<'realm> {
                 constructor: self.constructor,
                 realm: (!self.in_callers_realm).then(|| self.realm.clone()),
                 takes_global_object: self.takes_global_object,
+                leaf: None,
             },
             vec![self.length.into(), self.name.into()],
         );
@@ -953,6 +954,7 @@ impl<'ctx> ConstructorBuilder<'ctx> {
                 constructor: self.kind,
                 realm: Some(self.context.realm().clone()),
                 takes_global_object: false,
+                leaf: None,
             };
             let internal_methods = data.internal_methods();
             let mut constructor = Object {
