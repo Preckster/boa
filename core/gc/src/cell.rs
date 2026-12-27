@@ -225,7 +225,9 @@ impl Display for BorrowMutError {
     }
 }
 
-impl<T: Trace + ?Sized> Finalize for GcRefCell<T> {}
+impl<T: Trace + ?Sized> Finalize for GcRefCell<T> {
+    crate::empty_finalize!();
+}
 
 // SAFETY: GcCell maintains its own BorrowState and rootedness. GcCell's implementation
 // focuses on only continuing Trace-based methods while the cell state is not written.
@@ -249,7 +251,7 @@ unsafe impl<T: Trace + ?Sized> Trace for GcRefCell<T> {
     }
 
     fn run_finalizer(&self) {
-        Finalize::finalize(self);
+        crate::finalize_one(self);
         match self.borrow.get().borrowed() {
             BorrowState::Writing => (),
             // SAFETY: Please see GcCell's Trace impl Safety note.

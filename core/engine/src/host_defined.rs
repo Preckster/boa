@@ -34,7 +34,9 @@ unsafe impl<T: ?Sized + Trace> Trace for HostDefined<T> {
     });
 }
 
-impl<T: ?Sized + Finalize> Finalize for HostDefined<T> {}
+impl<T: ?Sized + Finalize> Finalize for HostDefined<T> {
+    boa_gc::empty_finalize!();
+}
 
 impl HostDefined<dyn Any> {
     /// Insert a type into the [`HostDefined`].
