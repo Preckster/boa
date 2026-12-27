@@ -6,7 +6,6 @@ use boa_ast::{
         access::{PropertyAccess, PropertyAccessField},
         operator::{Update, update::UpdateOp},
     },
-    scope::BindingLocatorError,
 };
 
 impl ByteCompiler<'_> {
@@ -51,6 +50,7 @@ impl ByteCompiler<'_> {
                     && let BindingKind::Local(Some(local_reg)) = &index
                 {
                     let local_op = (*local_reg).into();
+                    compiler.emit_check_declared(*local_reg);
 
                     if discard {
                         // Result unused — just increment in-place.
@@ -105,21 +105,7 @@ impl ByteCompiler<'_> {
                 if let Some(throws) = shadowable {
                     compiler.emit_set_unless_immutable(&index, &value, throws);
                 } else if is_lexical {
-                    match compiler.lexical_scope.set_mutable_binding(name.clone()) {
-                        Ok(binding) => {
-                            let index = compiler.insert_binding(binding);
-                            compiler.emit_binding_access(
-                                BindingAccessOpcode::SetName,
-                                &index,
-                                &value,
-                            );
-                        }
-                        Err(BindingLocatorError::MutateImmutable) => {
-                            let index = compiler.get_or_insert_string(name);
-                            compiler.bytecode.emit_throw_mutate_immutable(index.into());
-                        }
-                        Err(BindingLocatorError::Silent) => {}
-                    }
+                    compiler.emit_set_name(name, &value);
                 } else {
                     compiler.emit_binding_access(
                         BindingAccessOpcode::SetNameByLocator,
