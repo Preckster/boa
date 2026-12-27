@@ -73,9 +73,7 @@ fn resizable(len: usize, context: &mut Context) -> (JsArrayBuffer, JsValue, Rc<C
         )
     }
     .expect("a buffer");
-    holder
-        .push(buffer.clone(), context)
-        .expect("a new element");
+    holder.push(buffer.clone(), context).expect("a new element");
     context
         .register_global_property(js_string!("buffer"), buffer.clone(), Attribute::all())
         .expect("a new global");
@@ -102,7 +100,10 @@ fn script_resizes_the_buffer_through_the_host() {
     assert_eq!(thrown("buffer.resize(25)", context), "RangeError");
     assert_eq!(thrown("buffer.resize(40)", context), "RangeError");
     assert_eq!(thrown("buffer.transfer()", context), "TypeError");
-    assert_eq!(thrown("buffer.transferToFixedLength()", context), "TypeError");
+    assert_eq!(
+        thrown("buffer.transferToFixedLength()", context),
+        "TypeError"
+    );
     assert_eq!(eval("buffer.byteLength", context), "24");
     // A copy owns its bytes.
     assert_eq!(eval("new Uint8Array(buffer.slice())[15]", context), "7");
