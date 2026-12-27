@@ -74,14 +74,6 @@ impl<K: Trace + ?Sized, V: Trace> EphemeronBox<K, V> {
         unsafe { self.key_ptr().map(|data| data.as_ref()) }
     }
 
-    /// Marks this `EphemeronBox` as live.
-    ///
-    /// This doesn't mark the inner value of the ephemeron. [`ErasedEphemeronBox::trace`]
-    /// does this, and it's called by the garbage collector on demand.
-    pub(crate) unsafe fn mark(&self) {
-        self.header.mark();
-    }
-
     /// Sets the inner data of the `EphemeronBox` to the specified key and value.
     ///
     /// # Safety
@@ -114,7 +106,8 @@ pub(crate) trait ErasedEphemeronBox {
     fn header(&self) -> &GcHeader;
 
     /// Traces through the `EphemeronBox`'s held value, but only if it's marked and its key is also
-    /// marked. Returns `true` if the ephemeron successfully traced through its value. This also
+    /// marked. For the tracer of a slice "reached" takes the place of "marked".
+    /// Returns `true` if the ephemeron successfully traced through its value. This also
     /// considers ephemerons that are marked but don't have their value anymore as
     /// "successfully traced".
     unsafe fn trace(&self, tracer: &mut Tracer) -> bool;
@@ -125,8 +118,10 @@ pub(crate) trait ErasedEphemeronBox {
     fn run_finalizer(&self);
 
     /// Traces the held value, whether or not anything is marked.
-    #[cfg(debug_assertions)]
     fn trace_value(&self, tracer: &mut Tracer);
+
+    /// Whether a slice has reached the key, or there is none.
+    fn has_no_key_or_a_reached_one(&self) -> bool;
 
     /// Runs the finalization logic of the `EphemeronBox`'s held value, if the key is still live,
     /// and clears its contents.
@@ -143,7 +138,7 @@ impl<K: Trace + ?Sized, V: Trace> ErasedEphemeronBox for EphemeronBox<K, V> {
     }
 
     unsafe fn trace(&self, tracer: &mut Tracer) -> bool {
-        if !self.header.is_marked() {
+        if !tracer.has_seen(&self.header) {
             return false;
         }
 
@@ -158,7 +153,7 @@ impl<K: Trace + ?Sized, V: Trace> ErasedEphemeronBox for EphemeronBox<K, V> {
         // `key` when it is unreachable, making `key` always valid.
         let key = unsafe { data.key.as_ref() };
 
-        let is_key_marked = key.is_marked();
+        let is_key_marked = tracer.has_seen(&key.header);
 
         if is_key_marked {
             // SAFETY: this is safe to call, since we want to trace all reachable objects
@@ -179,7 +174,12 @@ impl<K: Trace + ?Sized, V: Trace> ErasedEphemeronBox for EphemeronBox<K, V> {
         }
     }
 
-    #[cfg(debug_assertions)]
+    fn has_no_key_or_a_reached_one(&self) -> bool {
+        // SAFETY: an ephemeron is emptied before its key is freed, and nothing else uses the data
+        // while the collector runs.
+        unsafe { self.key() }.is_none_or(|key| key.header.is_reached())
+    }
+
     fn trace_value(&self, tracer: &mut Tracer) {
         // SAFETY: as in `trace_non_roots`.
         unsafe {
