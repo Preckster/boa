@@ -689,6 +689,25 @@ generate_opcodes! {
     ///   - Output: dst
     StoreEmptyObject { dst: RegisterOperand },
 
+    /// Store an object in dst that has the first properties of an object literal already, all `undefined`.
+    ///
+    /// `InitializeOwnProperty` gives them their values before anything else can see the object.
+    ///
+    /// - Operands:
+    ///   - keys_index: `IndexOperand`
+    /// - Registers:
+    ///   - Output: dst
+    StoreObjectWithKeys { dst: RegisterOperand, keys_index: IndexOperand },
+
+    /// Moves the value of a temporary to a property that `StoreObjectWithKeys` made. Nothing reads the temporary
+    /// afterwards.
+    ///
+    /// - Operands:
+    ///   - place: `IndexOperand`
+    /// - Registers:
+    ///   - Input: object, value
+    InitializeOwnProperty { object: RegisterOperand, value: RegisterOperand, place: IndexOperand },
+
     /// Get the prototype of a superclass and store it in dst.
     ///
     /// Additionally this sets the `[[prototype]]` of the class and the `DERIVED` flag.
@@ -2327,10 +2346,6 @@ generate_opcodes! {
     Reserved55 => Reserved,
     /// Reserved [`Opcode`].
     Reserved56 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved57 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved58 => Reserved,
     /// Declare `var` type variable during eval declaration instantiation.
     ///
     /// - Operands:

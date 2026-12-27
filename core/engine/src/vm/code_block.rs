@@ -20,7 +20,7 @@ use std::{cell::Cell, fmt::Display, fmt::Write as _};
 use thin_vec::ThinVec;
 
 use super::{
-    InlineCache,
+    InlineCache, LiteralKeys,
     opcode::{Address, Bytecode, Instruction, InstructionIterator},
     source_info::{SourceInfo, SourceMap, SourcePath},
 };
@@ -112,6 +112,9 @@ pub(crate) enum Constant {
     /// Declarative or function scope.
     // Safety: Nothing in `Scope` needs tracing, so this is safe.
     Scope(#[unsafe_ignore_trace] Scope),
+
+    /// The names with which an object literal starts.
+    Keys(Box<LiteralKeys>),
 }
 
 /// Binding information about a global function.
@@ -386,6 +389,20 @@ impl CodeBlock {
         panic!("expected scope constant at index {index}")
     }
 
+    /// Get the [`LiteralKeys`] constant from the [`CodeBlock`].
+    ///
+    /// # Panics
+    ///
+    /// If the type of the [`Constant`] is not [`Constant::Keys`].
+    /// Or `index` is greater or equal to length of `constants`.
+    pub(crate) fn constant_keys(&self, index: usize) -> &LiteralKeys {
+        if let Some(Constant::Keys(value)) = self.constants.get(index) {
+            return value;
+        }
+
+        panic!("expected keys constant at index {index}")
+    }
+
     pub(crate) fn source_info(&self) -> &SourceInfo {
         &self.source_info
     }
@@ -575,6 +592,16 @@ impl CodeBlock {
                 ic_index,
             } => {
                 format!("dst:{dst}, binding_index:{binding_index}, ic_index:{ic_index}")
+            }
+            Instruction::StoreObjectWithKeys { dst, keys_index } => {
+                format!("dst:{dst}, keys:{keys_index}")
+            }
+            Instruction::InitializeOwnProperty {
+                object,
+                value,
+                place,
+            } => {
+                format!("object:{object}, value:{value}, place:{place}")
             }
             Instruction::DefineOwnPropertyByName {
                 object,
@@ -981,9 +1008,7 @@ impl CodeBlock {
             | Instruction::Reserved53
             | Instruction::Reserved54
             | Instruction::Reserved55
-            | Instruction::Reserved56
-            | Instruction::Reserved57
-            | Instruction::Reserved58 => unreachable!("Reserved opcodes are unreachable"),
+            | Instruction::Reserved56 => unreachable!("Reserved opcodes are unreachable"),
         }
     }
 }
@@ -1058,6 +1083,7 @@ impl Display for CodeBlock {
                         code.name().to_std_string_escaped(),
                         code.length
                     )?,
+                    Constant::Keys(keys) => writeln!(f, "[KEYS] {keys}")?,
                     Constant::Scope(v) => {
                         writeln!(
                             f,

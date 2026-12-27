@@ -939,12 +939,19 @@ impl PropertyMap {
 
         self.shape = self.shape.insert_property_transition(TransitionKey {
             property_key: key.clone(),
-            attributes: SlotAttributes::WRITABLE
-                | SlotAttributes::ENUMERABLE
-                | SlotAttributes::CONFIGURABLE,
+            attributes: SlotAttributes::OF_A_NEW_PROPERTY,
         });
         let capacity = self.storage.capacity();
         self.storage.push(value.clone());
+        report_storage(&self.storage, capacity);
+    }
+
+    /// Adds a property whose shape is known: `shape` is the present one with that property.
+    #[inline]
+    pub(crate) fn add_with_shape(&mut self, shape: Shape, value: JsValue) {
+        self.shape = shape;
+        let capacity = self.storage.capacity();
+        self.storage.push(value);
         report_storage(&self.storage, capacity);
     }
 
@@ -1030,6 +1037,17 @@ impl PropertyMap {
         }
 
         false
+    }
+
+    /// Notes that an inline cache has an entry whose way goes over the object of these properties.
+    /// The object gets a shape of its own for that, if it has none. See `vm/inline_cache/mod.rs`.
+    pub(crate) fn set_on_cached_chain(&mut self) {
+        if let Some(shape) = self.shape.to_own() {
+            self.shape = shape;
+        }
+        if let Some(shape) = self.shape.as_unique() {
+            shape.set_on_cached_chain();
+        }
     }
 
     /// Overrides all the indexed properties, setting it to dense storage.

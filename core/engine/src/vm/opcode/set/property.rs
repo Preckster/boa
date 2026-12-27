@@ -10,9 +10,42 @@ use crate::{
         internal_methods::{InternalMethodPropertyContext, set_at_once},
     },
     property::{PropertyDescriptor, PropertyKey},
-    vm::opcode::Operation,
+    vm::{inline_cache::CachedWrite, opcode::Operation},
 };
 use boa_macros::js_str;
+
+/// A write by name that the inline cache answers and that calls no setter: it changes a property of the object, or
+/// adds one. `false` for all others: nothing was done.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn set_cached(
+    value: RegisterOperand,
+    object: RegisterOperand,
+    index: IndexOperand,
+    context: &Context,
+) -> bool {
+    let ic = &context.vm.frame().code_block().ic[usize::from(index)];
+    let value = context.vm.get_register(value.into());
+    let write = |object: &JsObject| match ic.write(object) {
+        Some(CachedWrite::Own(place)) => {
+            object.borrow_mut().properties_mut().storage[place] = value.clone();
+            true
+        }
+        Some(CachedWrite::Added(shape)) => {
+            object
+                .borrow_mut()
+                .properties_mut()
+                .add_with_shape(shape, value.clone());
+            true
+        }
+        None => false,
+    };
+    context
+        .vm
+        .get_register(object.into())
+        .with_object(write)
+        .unwrap_or(false)
+}
 
 fn set_by_name(
     value: RegisterOperand,
@@ -89,6 +122,10 @@ fn set_by_name(
         let ic = &context.vm.frame().code_block.ic[usize::from(index)];
         let object_borrowed = object.borrow();
         ic.set(object.vtable(), &object_borrowed, slot, before);
+    } else if succeeded && !separate_receiver {
+        // The property may be a new one.
+        let ic = &context.vm.frame().code_block.ic[usize::from(index)];
+        ic.set_added(&object, before);
     }
 
     Ok(())
@@ -107,6 +144,9 @@ impl SetPropertyByName {
         (value, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
+        if set_cached(value, object, index, context) {
+            return Ok(());
+        }
         let object = context.vm.get_register(object.into()).clone();
         set_by_name(value, &object, &object, index, false, context)
     }
