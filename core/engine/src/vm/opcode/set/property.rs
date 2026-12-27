@@ -32,7 +32,7 @@ fn set_by_name(
     // own (`super.x = v`), a data property of that lookup is not the one to write: the write goes to the
     // receiver. Only a setter, which the same lookup finds, can be called from the cache then.
     let object_borrowed = object.borrow();
-    if let Some((prototype, slot)) = ic.get(object_borrowed.shape())
+    if let Some((prototype, slot)) = ic.get(&object, object_borrowed.shape())
         && (!separate_receiver || slot.attributes.is_accessor_descriptor())
     {
         let slot_index = slot.index as usize;

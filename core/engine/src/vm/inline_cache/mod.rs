@@ -83,7 +83,8 @@ const MAX_DEPTH: usize = 8;
 // An entry for a property further up is not made from what the lookup found but from a look at the
 // chain after it (`InlineCache::set_further`), so nothing that ran in between can make it wrong. All
 // objects of the chain have to look names up by their shape for it (`finds_names_by_shape`): not a
-// proxy, an object of the host with methods of its own, a module or the object of a string.
+// proxy, an object of the host with methods of its own, a module or the object of a string. The shape
+// of the object where the lookup starts does not say which methods it has, so a hit compares them.
 
 /// The shapes of an object and of its prototype before a property of it is read or written. The
 /// shapes themselves are kept, not only their addresses, which a new shape could get.
@@ -112,17 +113,38 @@ impl Before {
 
 /// Which object has the property of an entry. The shapes are the ones that the objects had when the
 /// entry was made.
-#[derive(Clone, Debug, Trace, Finalize)]
+#[derive(Clone, Trace, Finalize)]
 pub(crate) enum Holder {
     /// The object at which the lookup starts.
     Object,
     /// Its prototype.
     Prototype(WeakShape),
-    /// An object further up, and the count of changes (`chains_epoch`) when the entry was made.
+    /// An object further up, the count of changes (`chains_epoch`) when the entry was made, and the
+    /// address of the internal methods of the object at which the lookup started (`methods_of`).
     Further {
         holder: WeakGc<ErasedVTableObject>,
         epoch: u64,
+        methods: usize,
     },
+}
+
+// `VTableObject` has no `Debug`, so that nobody prints an object without the guard of `JsObject`.
+impl fmt::Debug for Holder {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Object => f.write_str("Object"),
+            Self::Prototype(shape) => f.debug_tuple("Prototype").field(shape).finish(),
+            Self::Further { epoch, .. } => f
+                .debug_struct("Further")
+                .field("epoch", epoch)
+                .finish_non_exhaustive(),
+        }
+    }
+}
+
+/// Which internal methods `object` has, as a number.
+fn methods_of(object: &JsObject) -> usize {
+    std::ptr::from_ref(object.vtable()).addr()
 }
 
 /// A cached shape-to-slot mapping for a polymorphic inline cache.
@@ -282,6 +304,7 @@ impl InlineCache {
             holder: Holder::Further {
                 holder: WeakGc::new(holder.inner()),
                 epoch: chains_epoch(),
+                methods: methods_of(object),
             },
             slot,
         });
@@ -302,11 +325,15 @@ impl InlineCache {
         }
     }
 
-    /// Returns the cached slot for an object of this shape, and the object of its chain of prototypes
-    /// if the slot is one of that object's storage.
+    /// Returns the cached slot for `object`, which has the shape `shape`, and the object of its chain of
+    /// prototypes if the slot is one of that object's storage.
     ///
     /// Opportunistically cleans up stale weak shape references during lookup.
-    pub(crate) fn get(&self, shape: &Shape) -> Option<(Option<JsObject>, Slot)> {
+    pub(crate) fn get(
+        &self,
+        object: &JsObject,
+        shape: &Shape,
+    ) -> Option<(Option<JsObject>, Slot)> {
         if self.megamorphic.get() {
             return None;
         }
@@ -341,7 +368,16 @@ impl InlineCache {
                         return Some((Some(prototype), slot));
                     }
                 }
-                Holder::Further { holder, epoch } => {
+                Holder::Further {
+                    holder,
+                    epoch,
+                    methods,
+                } => {
+                    // An object with other methods can have the same shape. It looks the name up
+                    // in its own way, so the entry stays for the others.
+                    if *methods != methods_of(object) {
+                        return None;
+                    }
                     if *epoch == chains_epoch()
                         && let Some(holder) = holder.upgrade()
                     {

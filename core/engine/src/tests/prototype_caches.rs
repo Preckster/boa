@@ -161,6 +161,22 @@ fn a_property_further_up() {
     }
 }
 
+/// A typed array takes the name `NaN` for an index. It can have the same shape as an ordinary object,
+/// whose entry it must not take.
+#[test]
+fn the_same_shape_with_other_methods() {
+    all_hold(&[
+        "const top = { NaN: 'c' }, b = { __proto__: top }, plain = Object.create(b); \
+         function F() {} F.prototype = b; const typed = Reflect.construct(Uint8Array, [0], F); \
+         const get = o => o.NaN; get(plain); get(plain); \
+         get(typed) === undefined && get(plain) === 'c' && get(typed) === undefined",
+        "let n = 0; const top = { set NaN(v) { n += v; } }, b = { __proto__: top }, plain = Object.create(b); \
+         function F() {} F.prototype = b; const typed = Reflect.construct(Uint8Array, [0], F); \
+         const put = (o, v) => { o.NaN = v; }; put(plain, 1); put(plain, 2); put(typed, 4); put(plain, 8); \
+         n === 11",
+    ]);
+}
+
 /// The cache is used for a property further up: the site has an entry for it.
 #[test]
 fn a_property_further_up_is_cached() {

@@ -77,7 +77,7 @@ impl GetNameGlobal {
             let ic = &context.vm.frame().code_block().ic[usize::from(ic_index)];
 
             let object_borrowed = object.borrow();
-            if let Some((prototype, slot)) = ic.get(object_borrowed.shape()) {
+            if let Some((prototype, slot)) = ic.get(&object, object_borrowed.shape()) {
                 let mut result = if let Some(prototype) = prototype {
                     let prototype = prototype.borrow();
                     prototype.properties().storage[slot.index as usize].clone()
