@@ -1,5 +1,5 @@
 //! A conversion of an argument can run script that resizes or detaches the buffer. The built-ins of `Atomics`, of the
-//! typed arrays and of `DataView` look at the buffer again afterwards.
+//! typed arrays, of `DataView` and of `ArrayBuffer` look at the buffer again afterwards.
 
 #![allow(unused_crate_dependencies)]
 
@@ -289,6 +289,60 @@ fn slice() {
             }}"
         );
         outcomes(&[(&script, "1,2,3,0,0")]);
+    }
+}
+
+#[test]
+fn filter() {
+    // Here it is the callback that changes the buffer.
+    outcomes(&[
+        (
+            "bytes.filter((_, i) => { if (i === 1) buffer.resize(4); return i > 1 && i < 6; })",
+            "2,3,0,0",
+        ),
+        (
+            "new BigInt64Array(buffer).filter(() => { buffer.resize(8); return true; })",
+            "TypeError",
+        ),
+    ]);
+}
+
+#[test]
+fn slice_of_a_buffer() {
+    outcomes(&[
+        (
+            "new Uint8Array(buffer.slice(to(4, 1)))",
+            "1,2,3,0,0,0,0,0,0,0,0,0,0,0,0",
+        ),
+        ("new Uint8Array(buffer.slice(to(4, 10)))", "0,0,0,0,0,0"),
+        ("new Uint8Array(buffer.slice(1, to(4, 6)))", "1,2,3,0,0"),
+        ("new Uint8Array(buffer.slice(4, to(4, 6)))", "0,0"),
+        ("new Uint8Array(buffer.slice(8, to(4, 10)))", "0,0"),
+        ("new Uint8Array(buffer.slice(1, to(0, 3)))", "0,0"),
+        // The length is the one from before the buffer grew.
+        ("new Uint8Array(buffer.slice(to(32, 13)))", "13,14,15"),
+        ("buffer.slice(gone(1))", "TypeError"),
+        ("buffer.slice(1, gone(6))", "TypeError"),
+    ]);
+    // The constructor that the buffer names runs script too. What is not copied stays as it made it.
+    for (change, start, end, expected) in [
+        ("buffer.resize(4)", 1, 6, "1,2,3,9,9,9"),
+        ("buffer.resize(4)", 4, 6, "9,9,9"),
+        ("buffer.resize(4)", 8, 10, "9,9,9"),
+        ("buffer.resize(32)", 13, 16, "13,14,15,9"),
+        ("buffer.transfer()", 1, 6, "TypeError"),
+    ] {
+        let script = format!(
+            "{{
+                const made = function (length) {{
+                    {change};
+                    return new Uint8Array(length + 1).fill(9).buffer;
+                }};
+                buffer.constructor = {{ [Symbol.species]: made }};
+                return new Uint8Array(buffer.slice({start}, {end}));
+            }}"
+        );
+        outcomes(&[(&script, expected)]);
     }
 }
 

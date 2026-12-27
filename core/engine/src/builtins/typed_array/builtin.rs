@@ -853,10 +853,10 @@ impl BuiltinTypedArray {
         // 10. Let n be 0.
         // 11. For each element e of kept, do
         for (n, e) in kept.iter().enumerate() {
-            // a. Perform ! Set(A, ! ToString(𝔽(n)), e, true).
-            a.set(n, e.clone(), true, context)
-                .js_expect("Set cannot fail here")?;
-            // b. Set n to n + 1.
+            // a. NOTE: e may be undefined if the callback shrank the buffer of O.
+            // b. Perform ? TypedArraySetElement(A, 𝔽(n), e). An array of BigInts throws for undefined.
+            a.set(n, e.clone(), true, context)?;
+            // c. Set n to n + 1.
         }
 
         // 12. Return A.
