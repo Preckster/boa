@@ -18,7 +18,7 @@ const MIB: usize = 1 << 20;
 
 /// Runs one young collection. It leaves one small new allocation behind.
 #[track_caller]
-fn collect_young() {
+pub(super) fn collect_young() {
     let (all, full) = (control::collections(), control::full_collections());
     control::set_threshold(usize::MAX);
     control::set_young(0);
@@ -33,16 +33,16 @@ fn collect_young() {
 /// Counts its drops and its finalizers, and holds others.
 #[derive(Trace)]
 #[boa_gc(unsafe_no_drop)]
-struct Node {
-    id: usize,
-    next: GcRefCell<Vec<Gc<Node>>>,
+pub(super) struct Node {
+    pub(super) id: usize,
+    pub(super) next: GcRefCell<Vec<Gc<Node>>>,
     #[unsafe_ignore_trace]
     counts: Rc<Counts>,
 }
 
 #[derive(Default)]
-struct Counts {
-    dropped: Cell<usize>,
+pub(super) struct Counts {
+    pub(super) dropped: Cell<usize>,
     finalized: Cell<usize>,
 }
 
@@ -58,7 +58,7 @@ impl Drop for Node {
     }
 }
 
-fn node(id: usize, counts: &Rc<Counts>) -> Gc<Node> {
+pub(super) fn node(id: usize, counts: &Rc<Counts>) -> Gc<Node> {
     Gc::new(Node {
         id,
         next: GcRefCell::default(),
@@ -473,8 +473,15 @@ fn walk(roots: &[Gc<Node>], ids: usize) -> usize {
 #[test]
 #[cfg_attr(miri, ignore)]
 fn random_programs_lose_nothing_and_leave_nothing() {
+    random_programs(|| {}, collect_young, 0);
+}
+
+/// Each program runs on a thread of its own, after `prepare`. `collect` runs a young collection.
+/// At least so many `cycles` of a full collection in slices have to end in each.
+pub(super) fn random_programs(prepare: fn(), collect: fn(), cycles: usize) {
     for seed in 1..=200 {
         run_test(move || {
+            prepare();
             let mut random = Random(0x9E37_79B9_7F4A_7C15_u64.wrapping_mul(seed));
             let counts = Rc::<Counts>::default();
             let mut roots: Vec<Gc<Node>> = Vec::new();
@@ -514,7 +521,7 @@ fn random_programs_lose_nothing_and_leave_nothing() {
                         weak.push((a.id, WeakGc::new(&a)));
                         map.insert(&a, b);
                     }
-                    (10, ..) => collect_young(),
+                    (10, ..) => collect(),
                     (11, ..) if random.below(5) == 0 => force_collect(),
                     _ => {}
                 }
@@ -528,6 +535,9 @@ fn random_programs_lose_nothing_and_leave_nothing() {
                     }
                 }
             }
+
+            let sliced = control::sliced_collections();
+            assert!(sliced >= cycles, "seed {seed}: {sliced} cycles");
 
             // Only what is reachable is left after a full collection. The map holds nothing more.
             drop(map);

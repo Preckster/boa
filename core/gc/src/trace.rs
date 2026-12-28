@@ -14,66 +14,112 @@ use std::{
     time::{Instant, SystemTime},
 };
 
-use crate::GcErasedPointer;
-#[cfg(debug_assertions)]
-use crate::internals::GcHeader;
+use crate::{GcErasedPointer, internals::GcHeader};
+
+/// What a [`Tracer`] does with the handles that it is given.
+enum Mode {
+    /// Marks their targets, and all that those hold: a collection.
+    Mark,
+    /// Counts them in their targets, if those are old: the first slices of a full collection.
+    Count,
+    /// Sets the bit "reached" on their targets, if those are old, and on all that those hold: the
+    /// next slices.
+    Reach,
+    /// Takes them out of their targets' counts of handles found in the heap, and counts those
+    /// that were not in there.
+    #[cfg(debug_assertions)]
+    Compare(usize),
+}
 
 /// A queue used to trace [`crate::Gc<T>`] non-recursively.
 #[doc(hidden)]
 #[allow(missing_debug_implementations)]
 pub struct Tracer {
     queue: VecDeque<GcErasedPointer>,
-    /// `Some` in a tracer that only compares, see [`Tracer::comparing`].
-    #[cfg(debug_assertions)]
-    not_counted: Option<usize>,
+    mode: Mode,
 }
 
 impl Tracer {
-    pub(crate) fn new() -> Self {
+    fn with_mode(mode: Mode) -> Self {
         Self {
-            queue: VecDeque::default(),
-            #[cfg(debug_assertions)]
-            not_counted: None,
+            queue: VecDeque::new(),
+            mode,
         }
+    }
+
+    pub(crate) fn new() -> Self {
+        Self::with_mode(Mode::Mark)
+    }
+
+    /// The tracer of the slices that count. It queues nothing.
+    pub(crate) fn counting() -> Self {
+        Self::with_mode(Mode::Count)
+    }
+
+    /// The tracer of the slices that mark. Its queue holds old nodes only.
+    pub(crate) fn reaching() -> Self {
+        Self::with_mode(Mode::Reach)
     }
 
     /// A tracer that marks and queues nothing. It takes each handle that it is given out of the
     /// target's count of handles found in the heap.
     #[cfg(debug_assertions)]
     pub(crate) fn comparing() -> Self {
-        Self {
-            queue: VecDeque::default(),
-            not_counted: Some(0),
-        }
+        Self::with_mode(Mode::Compare(0))
     }
 
     /// How many handles a [`Tracer::comparing`] was given beyond those in the counts.
     #[cfg(debug_assertions)]
     pub(crate) fn not_counted(&self) -> usize {
-        self.not_counted.unwrap_or(0)
+        match self.mode {
+            Mode::Compare(not_counted) => not_counted,
+            _ => 0,
+        }
     }
 
-    /// Whether this tracer only compares. Then the handle to the node of `header` is dealt with.
-    #[cfg(debug_assertions)]
-    pub(crate) fn compares(&mut self, header: &GcHeader) -> bool {
-        let Some(not_counted) = &mut self.not_counted else {
-            return false;
-        };
-        *not_counted += usize::from(!header.take_from_non_root_count());
-        true
+    /// Deals with a handle to the node of `header`. Returns whether the node has to be traced.
+    ///
+    /// A slice looks at the target here, where its holder is alive, and not when it comes out of the
+    /// queue: a new node may be freed until then.
+    fn found(&mut self, header: &GcHeader) -> bool {
+        match &mut self.mode {
+            Mode::Mark => true,
+            Mode::Count => {
+                header.inc_old_non_root_count();
+                false
+            }
+            Mode::Reach => header.reach(),
+            #[cfg(debug_assertions)]
+            Mode::Compare(not_counted) => {
+                *not_counted += usize::from(!header.take_from_non_root_count());
+                false
+            }
+        }
+    }
+
+    /// Deals with a handle to an ephemeron.
+    pub(crate) fn found_ephemeron(&mut self, header: &GcHeader) {
+        if matches!(self.mode, Mode::Mark) {
+            header.mark();
+        } else {
+            self.found(header);
+        }
+    }
+
+    /// Whether the node of `header` is marked, or reached if this is the tracer of a slice.
+    pub(crate) fn has_seen(&self, header: &GcHeader) -> bool {
+        if matches!(self.mode, Mode::Reach) {
+            header.is_reached()
+        } else {
+            header.is_marked()
+        }
     }
 
     pub(crate) fn enqueue(&mut self, node: GcErasedPointer) {
-        #[cfg(debug_assertions)]
-        {
-            // SAFETY: the target of a handle is valid while the collector traces.
-            let header = unsafe { &node.as_ref().header };
-            if self.compares(header) {
-                return;
-            }
+        // SAFETY: the target of a handle is valid while the collector traces.
+        if matches!(self.mode, Mode::Mark) || self.found(unsafe { &node.as_ref().header }) {
+            self.queue.push_back(node);
         }
-
-        self.queue.push_back(node);
     }
 
     /// Traces through all the queued nodes until the queue is empty.
@@ -96,7 +142,24 @@ impl Tracer {
         }
     }
 
-    pub(crate) fn is_empty(&mut self) -> bool {
+    /// Traces through the next queued node, for a [`Tracer::reaching`]. Returns `false` if there is
+    /// none.
+    ///
+    /// # Safety
+    ///
+    /// As for [`Tracer::trace_until_empty`].
+    pub(crate) unsafe fn trace_next(&mut self) -> bool {
+        let Some(node) = self.queue.pop_front() else {
+            return false;
+        };
+        // SAFETY: the caller guarantees that the node is valid.
+        let trace_fn = unsafe { node.as_ref() }.trace_fn();
+        // SAFETY: as above, and the function is of this node's type.
+        unsafe { trace_fn(node, self) };
+        true
+    }
+
+    pub(crate) fn is_empty(&self) -> bool {
         self.queue.is_empty()
     }
 }

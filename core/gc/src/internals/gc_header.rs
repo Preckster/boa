@@ -1,7 +1,9 @@
 use std::{cell::Cell, fmt};
 
 const MARK_MASK: u32 = 1 << (u32::BITS - 1);
-const NON_ROOTS_MASK: u32 = !MARK_MASK;
+/// Set on old nodes by a full collection in slices (topic `gc-slices`).
+const REACHED_MASK: u32 = 1 << (u32::BITS - 2);
+const NON_ROOTS_MASK: u32 = !(MARK_MASK | REACHED_MASK);
 const NON_ROOTS_MAX: u32 = NON_ROOTS_MASK;
 
 /// The `Gcheader` contains the `GcBox`'s and `EphemeronBox`'s current state for the `Collector`'s
@@ -70,6 +72,17 @@ impl GcHeader {
         }
     }
 
+    /// Counts a handle that a slice has found, if the node is old. The count of a new node stays 0:
+    /// young collections run between the slices.
+    ///
+    /// The count can be higher than the number of handles that there are now, because the program
+    /// runs between the slices and may have dropped some. So it stops there, and nothing is wrong.
+    pub(crate) fn inc_old_non_root_count(&self) {
+        if self.is_marked() && self.is_rooted() {
+            self.non_root_count.set(self.non_root_count.get() + 1);
+        }
+    }
+
     /// Decreases [`GcHeader`]'s current non-roots count.
     pub(crate) fn reset_non_root_count(&self) {
         self.non_root_count
@@ -93,7 +106,7 @@ impl GcHeader {
 
         let count = self.ref_count.get().wrapping_add(1);
 
-        // `non_root_count` shares storage with the mark bit (using 31 bits).
+        // `non_root_count` shares storage with the mark bit and the bit "reached" (using 30 bits).
         // A `ref_count` > `NON_ROOTS_MAX` would make `is_rooted()` always true,
         // leaking memory. Treat this as a hard error identically to `u32` wrap.
         // Check before writing to maintain a clean `ref_count` on `catch_unwind`.
@@ -123,6 +136,31 @@ impl GcHeader {
     pub(crate) fn mark(&self) {
         self.non_root_count
             .set(self.non_root_count.get() | MARK_MASK);
+    }
+
+    /// Whether a slice has reached this node. Only old ones are.
+    pub(crate) fn is_reached(&self) -> bool {
+        self.non_root_count.get() & REACHED_MASK != 0
+    }
+
+    /// Notes that a slice has reached this node, if it is old. Returns whether that is new.
+    pub(crate) fn reach(&self) -> bool {
+        let new = self.is_marked() && !self.is_reached();
+        if new {
+            self.set_reached(true);
+        }
+        new
+    }
+
+    pub(crate) fn set_reached(&self, reached: bool) {
+        let rest = self.non_root_count.get() & !REACHED_MASK;
+        self.non_root_count
+            .set(rest | if reached { REACHED_MASK } else { 0 });
+    }
+
+    /// Leaves the mark bit alone, as an old node has it between two collections.
+    pub(crate) fn set_old(&self) {
+        self.non_root_count.set(MARK_MASK);
     }
 
     /// Sets [`GcHeader`]'s mark bit and its non-roots count to 0.
@@ -223,6 +261,28 @@ mod tests {
         header.inc_non_root_count(); // no-op
         assert_eq!(header.non_root_count(), 3);
         assert!(!header.is_rooted());
+    }
+
+    #[test]
+    fn slices_leave_new_nodes_alone() {
+        let header = GcHeader::new();
+        header.inc_old_non_root_count();
+        assert!(!header.reach());
+        assert_eq!(header.non_root_count.get(), 0);
+
+        header.mark();
+        header.inc_old_non_root_count();
+        // More than there are.
+        header.inc_old_non_root_count();
+        assert_eq!(header.non_root_count(), 1);
+        assert!(header.reach());
+        assert!(!header.reach());
+        assert!(header.is_reached() && header.is_marked());
+        assert_eq!(header.non_root_count(), 1);
+
+        header.set_old();
+        assert!(!header.is_reached() && header.is_marked());
+        assert_eq!(header.non_root_count(), 0);
     }
 
     #[test]

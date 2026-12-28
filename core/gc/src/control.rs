@@ -149,6 +149,28 @@ pub fn full_collections() -> usize {
     BOA_GC.with(|current| current.borrow().runtime.full_collections)
 }
 
+/// Returns the number of those among [`full_collections`] that were done in slices.
+#[must_use]
+pub fn sliced_collections() -> usize {
+    BOA_GC.with(|current| current.borrow().runtime.sliced_collections)
+}
+
+/// Sets how many new bytes bring the next slice of a full collection on the calling thread,
+/// `256 KiB` at the start. With `usize::MAX` every full collection is one stop.
+///
+/// While the growth rule is on, a full collection of a heap that is not small starts a little below
+/// the threshold. It looks at the old objects in slices of about 5 milliseconds, one for each so many
+/// new bytes, and frees what it found in one shorter stop at the end. If the count of bytes goes as
+/// far above the threshold before that, the whole heap is collected in one stop, as
+/// [`force_collect`][crate::force_collect] does at any time.
+pub fn set_slices(bytes: usize) {
+    let settings = crate::slices::settings();
+    crate::slices::set_settings(crate::slices::Settings {
+        every: bytes,
+        ..settings
+    });
+}
+
 /// Returns the number of collections on the calling thread, since it started, in which a
 /// [`Finalize::finalize`][crate::Finalize::finalize] brought something back: it kept a handle, a
 /// strong or a weak one, to something that was about to be freed, one that it made or moved out of

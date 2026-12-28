@@ -15,9 +15,11 @@ fn headers(gc: &BoaGc) -> impl Iterator<Item = &GcHeader> {
 }
 
 /// Before a collection the old nodes are marked and the new ones are not, and every count of handles
-/// found in the heap is 0.
+/// found in the heap is 0. While a full collection in slices runs, old nodes may have a count and the
+/// bit "reached", until its last step. New ones never have.
 pub(crate) fn old_and_new(gc: &BoaGc) {
     let strongs = gc.strongs.len();
+    let slices = gc.cycle.uses_old_headers();
     for (i, header) in headers(gc).enumerate() {
         let old = if i < strongs {
             i < gc.old.strongs
@@ -25,7 +27,10 @@ pub(crate) fn old_and_new(gc: &BoaGc) {
             i - strongs < gc.old.weaks
         };
         assert_eq!(header.is_marked(), old, "node {i} of {strongs} and more");
-        assert_eq!(header.non_root_count(), 0, "node {i} has a count left");
+        if !(old && slices) {
+            assert_eq!(header.non_root_count(), 0, "node {i} has a count left");
+            assert!(!header.is_reached(), "node {i} is still reached");
+        }
     }
 }
 

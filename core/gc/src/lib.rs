@@ -21,7 +21,9 @@ mod cell;
 #[cfg(debug_assertions)]
 mod check;
 mod from_ref;
+mod limit;
 mod pointers;
+mod slices;
 mod std_types;
 mod trace;
 
@@ -57,6 +59,7 @@ thread_local!(static BOA_GC: RefCell<BoaGc> = RefCell::new( BoaGc {
     weak_maps: Vec::default(),
     old: Old::default(),
     late: Vec::default(),
+    cycle: slices::Cycle::new(),
 }));
 
 /// The first threshold, and the lowest one that the growth rule sets, in bytes.
@@ -100,6 +103,16 @@ struct GcRuntimeData {
     /// All collections, young and full.
     collections: usize,
     full_collections: usize,
+    /// Those of the full ones that were done in slices.
+    sliced_collections: usize,
+    /// How long the last full collection took, all its slices together if it was done in slices.
+    full_took: std::time::Duration,
+    /// How many nodes there were when it began, or at the last step.
+    full_nodes: usize,
+    /// The bytes in the heap that it left.
+    full_alive: usize,
+    /// The limit of the trial's rule `gave` (`limit.rs`); 0 before the first collection by it.
+    limit_now: usize,
     /// The collections in which a finalizer brought something back (`control::brought_back`).
     brought_back: usize,
     bytes_allocated: usize,
@@ -142,6 +155,8 @@ struct BoaGc {
     /// Old ephemerons that got their key after they had become old (`Gc::new_cyclic`). They are
     /// the only old ones whose key can be new.
     late: Vec<EphemeronPointer>,
+    /// The full collection that is done in slices at the moment.
+    cycle: slices::Cycle,
 }
 
 impl Drop for BoaGc {
@@ -237,7 +252,11 @@ impl Allocator {
         let erased: NonNull<dyn ErasedEphemeronBox> = eph;
         // SAFETY: the caller has a handle to the box.
         if unsafe { eph.as_ref() }.header().is_marked() {
-            BOA_GC.with(|st| st.borrow_mut().late.push(erased));
+            BOA_GC.with(|st| {
+                let mut gc = st.borrow_mut();
+                gc.late.push(erased);
+                gc.cycle.key_came(erased);
+            });
         }
     }
 
@@ -274,15 +293,40 @@ impl Allocator {
         // Below 0: large strings that were alive at the last collection are freed.
         let all_outside = gc.runtime.outside_old.saturating_add_signed(outside);
         let outside = outside.max(0).cast_unsigned();
-        if gc.runtime.bytes_allocated.saturating_add(all_outside) > gc.config.threshold
-            && (gc.runtime.bytes_allocated > gc.config.threshold || control::growth())
+        let count = gc.runtime.bytes_allocated.saturating_add(all_outside);
+        let new_bytes = gc.runtime.new_bytes.saturating_add(outside);
+        let threshold = gc.config.threshold;
+        let reported = gc.runtime.outside_reported.saturating_add(outside);
+        let over = new_bytes > control::young() && reported > limit::limit(gc);
+        // Asked first, because this runs at every allocation.
+        let due = count > threshold && limit::threshold_starts()
+            || over && limit::starts()
+            || slices::settings().always;
+        if control::growth() && (gc.cycle.is_running() || due && slices::wanted(gc)) {
+            // A full collection in slices starts at the threshold. If it is not done some way above,
+            // the whole heap is collected in one stop.
+            let slack = slices::slack(threshold);
+            if count > threshold.saturating_add(slack) || reported > limit::HARD {
+                Self::collect_all(gc);
+                return;
+            }
+            if !gc.cycle.is_running() {
+                gc.cycle.start(new_bytes);
+            }
+            if gc.cycle.is_running() && slices::advance(gc, new_bytes) {
+                return;
+            }
+        } else if count > threshold && (gc.runtime.bytes_allocated > threshold || control::growth())
         {
             Self::collect_all(gc);
-        } else if gc.runtime.new_bytes.saturating_add(outside) > control::young()
-            && control::growth()
-        {
-            if gc.runtime.outside_reported.saturating_add(outside) > MOST_OUTSIDE {
+            return;
+        }
+
+        if new_bytes > control::young() && control::growth() {
+            if over && !gc.cycle.is_running() {
+                let before = gc.runtime.bytes_allocated;
                 Self::collect_all(gc);
+                limit::gave(gc, before);
             } else if !gc.runtime.young_rests {
                 Collector::collect_young(gc);
             }
@@ -353,6 +397,10 @@ struct Unreachables {
 /// handle is in use. So whoever writes a `Trace` for a shared owner has to keep the rule: it reports
 /// what it holds only while it is the sole owner.
 ///
+/// The nodes that a young collection looks at need not be the new ones: the same holds for any set of
+/// nodes, and a full collection in slices ends with one over what its slices did not reach
+/// (`slices.rs`).
+///
 /// A finalizer can bring a dead node back: it makes a handle to it, or moves one out of the dead
 /// values. So the handles in the dead values are counted again after the finalizers, and if a dead
 /// node has more handles than that, there is a second marking. It costs a walk over the dead
@@ -369,12 +417,21 @@ struct Collector;
 impl Collector {
     /// Run a collection on the full heap.
     fn collect(gc: &mut BoaGc) {
+        let begin = slices::Watch::start();
         gc.runtime.full_collections += 1;
+        gc.runtime.full_nodes = gc.strongs.len() + gc.weaks.len();
         Self::make_all_new(gc);
         Self::collect_new(gc);
+        Self::after_full(gc);
+        gc.runtime.full_took = begin.elapsed();
+    }
+
+    /// What a full collection does at its end, in one stop or in slices.
+    fn after_full(gc: &mut BoaGc) {
         gc.runtime.outside_old = 0;
         gc.runtime.outside_reported = 0;
         gc.runtime.young_rests = false;
+        gc.runtime.full_alive = gc.runtime.bytes_allocated;
 
         gc.strongs.shrink_to(gc.strongs.len() >> 2);
         gc.weaks.shrink_to(gc.weaks.len() >> 2);
@@ -437,6 +494,7 @@ impl Collector {
             unsafe { eph.as_ref() }.header().clear();
         }
         gc.late.clear();
+        gc.cycle.give_up();
     }
 
     /// Runs a collection on the new nodes, and makes those that survive old. Returns the bytes
@@ -852,6 +910,7 @@ impl Collector {
         let abort = AbortOnUnwind;
         gc.old = Old::default();
         gc.late.clear();
+        gc.cycle.give_up();
 
         // Weak maps have to be dropped first, since the process dereferences GcBoxes.
         // This can be done without initializing a dropguard since no GcBox's are being dropped.
