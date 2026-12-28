@@ -26,6 +26,7 @@ mod intl_host;
 mod iterator_faults;
 mod iterators;
 mod job;
+mod kept_from_new_properties;
 mod keyed_cache;
 mod kinds_in_caches;
 mod known_constants;
