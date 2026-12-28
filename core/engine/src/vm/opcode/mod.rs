@@ -14,7 +14,8 @@
 //!
 //! [spec]: https://tc39.es/ecma262/#sec-runtime-semantics-evaluation
 use crate::{Context, vm::completion_record::IntoCompletionRecord};
-use args::{Argument, read};
+pub(crate) use args::Argument;
+use args::read;
 use std::ops::ControlFlow;
 use thin_vec::ThinVec;
 
@@ -2241,8 +2242,12 @@ generate_opcodes! {
     ///   - Output: dst
     /// - Iterator Stack: `iterator` **=>** `iterator`
     IteratorCallNext { dst: RegisterOperand },
-    /// Reserved [`Opcode`].
-    Reserved11 => Reserved,
+    /// Return from an ordinary function (not async, not a generator) with the value of the register
+    /// `src`, which may be left `undefined`. In a constructor it does what `CheckReturn` does, too.
+    ///
+    /// - Registers:
+    ///   - Input: src
+    ReturnFrom { src: RegisterOperand },
     /// Reserved [`Opcode`].
     Reserved12 => Reserved,
     /// Reserved [`Opcode`].

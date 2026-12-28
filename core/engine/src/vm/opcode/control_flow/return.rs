@@ -38,10 +38,16 @@ pub(crate) struct CheckReturn;
 impl CheckReturn {
     #[inline(always)]
     pub(crate) fn operation((): (), context: &mut Context) -> ControlFlow<CompletionRecord> {
-        let frame = context.vm.frame();
-        if !frame.construct() {
+        if !context.vm.frame().construct() {
             return ControlFlow::Continue(());
         }
+        Self::check_construct(context).unwrap_or(ControlFlow::Continue(()))
+    }
+
+    /// The check for the frame of a constructor. `Some` if it has thrown: the frame is gone then,
+    /// and nothing more of its code must run.
+    fn check_construct(context: &mut Context) -> Option<ControlFlow<CompletionRecord>> {
+        let frame = context.vm.frame();
         let this = &context.vm.stack.get_this(frame);
         let result = context.vm.take_return_value();
 
@@ -57,7 +63,7 @@ impl CheckReturn {
                     .with_message("derived constructor can only return an Object or undefined")
                     .into(),
             );
-            return context.handle_throw();
+            return Some(context.handle_throw());
         } else {
             let frame = context.vm.frame();
             if frame.has_this_value_cached() {
@@ -68,7 +74,7 @@ impl CheckReturn {
                         // Avoid setting the realm here, since it needs to be set by the parent
                         // execution context.
                         context.vm.pending_exception = Some(err);
-                        return context.handle_throw();
+                        return Some(context.handle_throw());
                     }
                     Ok(Some(this)) => this,
                     Ok(None) => context.realm().global_this().clone().into(),
@@ -77,7 +83,7 @@ impl CheckReturn {
         };
 
         context.vm.set_return_value(result);
-        ControlFlow::Continue(())
+        None
     }
 }
 
@@ -85,6 +91,41 @@ impl Operation for CheckReturn {
     const NAME: &'static str = "CheckReturn";
     const INSTRUCTION: &'static str = "INST - CheckReturn";
     const COST: u8 = 3;
+}
+
+/// `ReturnFrom` implements the Opcode Operation for `Opcode::ReturnFrom`
+///
+/// Operation:
+///  - Return from an ordinary function with the value of a register.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ReturnFrom;
+
+impl ReturnFrom {
+    #[inline(always)]
+    pub(crate) fn operation(
+        src: RegisterOperand,
+        context: &mut Context,
+    ) -> ControlFlow<CompletionRecord> {
+        if context.vm.frame().construct() {
+            // The check can throw, so the register keeps its value.
+            let value = context.vm.get_register(src.into()).clone();
+            context.vm.set_return_value(value);
+            if let Some(thrown) = CheckReturn::check_construct(context) {
+                return thrown;
+            }
+        } else {
+            // The frame ends here, so the value can be moved out of it.
+            let value = context.vm.take_register(src.into());
+            context.vm.set_return_value(value);
+        }
+        context.handle_return()
+    }
+}
+
+impl Operation for ReturnFrom {
+    const NAME: &'static str = "ReturnFrom";
+    const INSTRUCTION: &'static str = "INST - ReturnFrom";
+    const COST: u8 = 4;
 }
 
 /// `SetAccumulator` implements the Opcode Operation for `Opcode::SetAccumulator`
