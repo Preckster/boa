@@ -21,7 +21,6 @@ mod cell;
 #[cfg(debug_assertions)]
 mod check;
 mod from_ref;
-mod limit;
 mod pointers;
 mod slices;
 mod std_types;
@@ -76,6 +75,8 @@ const YOUNG: usize = 8 << 20;
 /// a bound. Large blocks are charged whole. About so much garbage can be missed: blocks that live
 /// through one young collection in small boxes are charged next to nothing.
 const MOST_OUTSIDE: usize = 128 << 20;
+/// So many of them start a full collection in slices, if one stop is expected to take long.
+const SLICES_OUTSIDE: usize = 64 << 20;
 
 /// The growth rule: the threshold after a collection that left `alive` bytes. It is always above
 /// `alive`, and at most `max(FLOOR, alive + MOST_GARBAGE)`.
@@ -109,10 +110,6 @@ struct GcRuntimeData {
     full_took: std::time::Duration,
     /// How many nodes there were when it began, or at the last step.
     full_nodes: usize,
-    /// The bytes in the heap that it left.
-    full_alive: usize,
-    /// The limit of the trial's rule `gave` (`limit.rs`); 0 before the first collection by it.
-    limit_now: usize,
     /// The collections in which a finalizer brought something back (`control::brought_back`).
     brought_back: usize,
     bytes_allocated: usize,
@@ -297,16 +294,16 @@ impl Allocator {
         let new_bytes = gc.runtime.new_bytes.saturating_add(outside);
         let threshold = gc.config.threshold;
         let reported = gc.runtime.outside_reported.saturating_add(outside);
-        let over = new_bytes > control::young() && reported > limit::limit(gc);
+        let young_due = new_bytes > control::young();
         // Asked first, because this runs at every allocation.
-        let due = count > threshold && limit::threshold_starts()
-            || over && limit::starts()
+        let due = count > threshold
+            || young_due && reported > SLICES_OUTSIDE
             || slices::settings().always;
         if control::growth() && (gc.cycle.is_running() || due && slices::wanted(gc)) {
             // A full collection in slices starts at the threshold. If it is not done some way above,
             // the whole heap is collected in one stop.
             let slack = slices::slack(threshold);
-            if count > threshold.saturating_add(slack) || reported > limit::HARD {
+            if count > threshold.saturating_add(slack) || reported > MOST_OUTSIDE {
                 Self::collect_all(gc);
                 return;
             }
@@ -322,11 +319,9 @@ impl Allocator {
             return;
         }
 
-        if new_bytes > control::young() && control::growth() {
-            if over && !gc.cycle.is_running() {
-                let before = gc.runtime.bytes_allocated;
+        if young_due && control::growth() {
+            if reported > MOST_OUTSIDE && !gc.cycle.is_running() {
                 Self::collect_all(gc);
-                limit::gave(gc, before);
             } else if !gc.runtime.young_rests {
                 Collector::collect_young(gc);
             }
@@ -431,7 +426,6 @@ impl Collector {
         gc.runtime.outside_old = 0;
         gc.runtime.outside_reported = 0;
         gc.runtime.young_rests = false;
-        gc.runtime.full_alive = gc.runtime.bytes_allocated;
 
         gc.strongs.shrink_to(gc.strongs.len() >> 2);
         gc.weaks.shrink_to(gc.weaks.len() >> 2);
