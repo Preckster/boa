@@ -1093,3 +1093,30 @@ fn callbacks_of_array_methods() {
         ),
     ]);
 }
+
+#[test]
+fn constructor_with_one_argument() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            function seen(a) {
+                const d = Object.getOwnPropertyDescriptor(a, "length");
+                return [a.length, d.writable, d.enumerable, d.configurable, Object.keys(a).length,
+                    Array.isArray(a), Object.getPrototypeOf(a) === Array.prototype].join();
+            }
+            class Sub extends Array {}
+            function Other() {}
+        "#}),
+        TestAction::assert_eq("seen(Array(0))", js_string!("0,true,false,false,0,true,true")),
+        TestAction::assert_eq("seen(new Array(3))", js_string!("3,true,false,false,0,true,true")),
+        TestAction::assert_eq("seen(Array(4294967295))", js_string!("4294967295,true,false,false,0,true,true")),
+        TestAction::assert_eq("seen(Array(-0))", js_string!("0,true,false,false,0,true,true")),
+        TestAction::assert_eq("seen(Array('3'))", js_string!("1,true,false,false,1,true,true")),
+        TestAction::assert_eq("const a = Array(2); a[1] = 1; a.push(2); a.join()", js_string!(",1,2")),
+        TestAction::assert("!(0 in Array(1))"),
+        TestAction::assert_native_error("Array(-1)", JsNativeErrorKind::Range, "invalid array length"),
+        TestAction::assert_native_error("new Array(1.5)", JsNativeErrorKind::Range, "invalid array length"),
+        TestAction::assert_native_error("Array(4294967296)", JsNativeErrorKind::Range, "invalid array length"),
+        TestAction::assert("const s = new Sub(3); s.length === 3 && Object.getPrototypeOf(s) === Sub.prototype"),
+        TestAction::assert("const o = Reflect.construct(Array, [2], Other); o.length === 2 && Object.getPrototypeOf(o) === Other.prototype"),
+    ]);
+}

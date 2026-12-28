@@ -224,8 +224,18 @@ impl BuiltInConstructor for Array {
         };
 
         // 2. Let proto be ? GetPrototypeFromConstructor(newTarget, "%Array.prototype%").
-        let prototype =
-            get_prototype_from_constructor(new_target, StandardConstructors::array, context)?;
+        // For `%Array%` itself that is `%Array.prototype%`: its `prototype` can't be changed.
+        let is_array_itself = new_target.as_object().is_some_and(|new_target| {
+            JsObject::equals(
+                &new_target,
+                &context.intrinsics().constructors().array().constructor(),
+            )
+        });
+        let prototype = if is_array_itself {
+            context.intrinsics().constructors().array().prototype()
+        } else {
+            get_prototype_from_constructor(new_target, StandardConstructors::array, context)?
+        };
 
         // 3. Let numberOfArgs be the number of elements in values.
         let number_of_args = args.len();
@@ -239,36 +249,30 @@ impl BuiltInConstructor for Array {
             // a. Let len be values[0].
             let len = &args[0];
             // b. Let array be ! ArrayCreate(0, proto).
-            let array = Self::array_create(0, Some(prototype), context)?;
             // c. If Type(len) is not Number, then
-            #[allow(clippy::if_not_else)]
-            let int_len = if !len.is_number() {
-                // i. Perform ! CreateDataPropertyOrThrow(array, "0", len).
+            if !len.is_number() {
+                let array = Self::array_create(0, Some(prototype), context)?;
+                // i. Perform ! CreateDataPropertyOrThrow(array, "0", len), which makes the length 1.
                 array
                     .create_data_property_or_throw(0, len.clone(), context)
                     .js_expect("this CreateDataPropertyOrThrow call must not fail")?;
-                // ii. Let intLen be 1𝔽.
-                1
+                return Ok(array.into());
+            }
             // d. Else,
-            } else {
-                // i. Let intLen be ! ToUint32(len).
-                let int_len = len
-                    .to_u32(context)
-                    .js_expect("this ToUint32 call must not fail")?;
-                // ii. If SameValueZero(intLen, len) is false, throw a RangeError exception.
-                if !JsValue::same_value_zero(&int_len.into(), len) {
-                    return Err(JsNativeError::range()
-                        .with_message("invalid array length")
-                        .into());
-                }
-                int_len
-            };
-            // e. Perform ! Set(array, "length", intLen, true).
-            array
-                .set(StaticJsStrings::LENGTH, int_len, true, context)
-                .js_expect("this Set call must not fail")?;
+            //    i. Let intLen be ! ToUint32(len).
+            let int_len = len
+                .to_u32(context)
+                .js_expect("this ToUint32 call must not fail")?;
+            //    ii. If SameValueZero(intLen, len) is false, throw a RangeError exception.
+            if !JsValue::same_value_zero(&int_len.into(), len) {
+                return Err(JsNativeError::range()
+                    .with_message("invalid array length")
+                    .into());
+            }
+            // e. Perform ! Set(array, "length", intLen, true). No script can see the array
+            //    before that, so it is made with its length.
             // f. Return array.
-            Ok(array.into())
+            Ok(Self::array_create(int_len.into(), Some(prototype), context)?.into())
         // 6. Else,
         } else {
             // 6.a. Assert: numberOfArgs ≥ 2.
