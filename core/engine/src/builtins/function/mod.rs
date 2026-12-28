@@ -620,9 +620,20 @@ impl BuiltInFunctionObject {
                 generator,
                 asynchronous: r#async,
             };
-            if context.late_functions()
-                && let Some(functions) = table_of_a_string(&body_parse, goal)
+            // Not if the parameters hold a function: it is compiled with the text of the body, in which its
+            // place means something else. Each function has a `{` or is an arrow function.
+            let functions = if context.late_functions()
+                && !param_list
+                    .iter()
+                    .flat_map(JsString::iter)
+                    .any(|unit| unit == u16::from(b'{') || unit == u16::from(b'>'))
             {
+                table_of_a_string(&body_parse, goal).filter(|table| !table.functions().is_empty())
+            } else {
+                None
+            };
+            let waits = functions.is_some();
+            if let Some(functions) = functions {
                 parser.set_functions(functions);
             }
 
@@ -712,8 +723,13 @@ impl BuiltInFunctionObject {
                 }
             }
 
-            // The functions in the body have a text; the function that is made here has none.
-            let source_text = SpannedSourceText::new_source_only(SourceText::new(source));
+            // The functions that wait need the text of the body; the function that is made here has none. It is
+            // not kept for nothing: a page can make thousands of functions of long texts.
+            let source_text = if waits {
+                SpannedSourceText::new_source_only(SourceText::new(source))
+            } else {
+                SpannedSourceText::new_empty()
+            };
             (body, source_text)
         };
 

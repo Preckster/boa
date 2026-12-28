@@ -742,6 +742,53 @@ fn a_late_function_of_a_string_sees_what_is_around_it() {
     ]);
 }
 
+/// The parameters and the body are two texts, and only one can be that of the functions in them.
+#[test]
+fn a_function_in_the_parameters_does_not_take_the_text_of_the_body() {
+    let mut scripts = Vec::new();
+    for (parameter, get) in [
+        ("a = function f(){return 12345}", "a"),
+        ("a = () => {return 12345}", "a"),
+        ("a = () => 12345", "a"),
+        ("a = class A {b(){return 12345}}", "a"),
+        ("a = class A {b(){return 12345}}", "a.prototype.b"),
+        ("a = {b(){return 12345}}", "a.b"),
+        ("{a = () => 12345} = {}", "a"),
+        ("...[a = () => 12345]", "a"),
+    ] {
+        // Shorter than the place of the function in the parameters, and longer; without and with a function.
+        for rest in [
+            String::new(),
+            format!("/*{}*/", "x".repeat(300)),
+            "; function g(){}".to_owned(),
+            format!("; function g(){{}} /*{}*/", "x".repeat(300)),
+        ] {
+            scripts.push(format!(
+                "var s = Function({parameter:?}, {:?})().toString(); s.includes('[native code]') && !s.includes('x')",
+                format!("return {get}{rest}")
+            ));
+        }
+        scripts.push(format!(
+            "Function('n', {parameter:?}, 'function g() {{ return [typeof a, n].join(); }} return g')(7)().endsWith(',7')",
+        ));
+    }
+    scripts.push(
+        "Function('a = () => { return b; }', 'b', 'function g() { return a() + b; } return g()')(undefined, 2) === 4"
+            .to_owned(),
+    );
+    all_true(&scripts.iter().map(String::as_str).collect::<Vec<_>>());
+}
+
+/// The text of a body is kept only for functions that wait; `toString` shows whether it is there.
+#[test]
+fn the_text_of_a_body_is_not_kept_for_nothing() {
+    all_true(&[
+        "Function('return () => 1')().toString().includes('[native code]')",
+        "Function('if (1) { return () => 1 }')().toString().includes('[native code]')",
+        "Function('function g() {} return () => 1')().toString() === '() => 1'",
+    ]);
+}
+
 #[test]
 fn a_text_with_a_function_is_told_from_data() {
     let answer = |text: &str| {

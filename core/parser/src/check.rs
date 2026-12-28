@@ -1835,20 +1835,29 @@ impl<'a> Checker<'a> {
         self.binding_name(Kind::Lexical)
     }
 
+    /// A string of an `import` or an `export`. A module is strict, so it has no octal escape.
+    fn module_text(&mut self) -> R {
+        if self.t.odd {
+            return None;
+        }
+        self.expect(Tok::Text)
+    }
+
     /// The text after `from`, with what may follow it. More than one attribute is left to the parser.
     fn requested_module(&mut self) -> R {
-        self.expect(Tok::Text)?;
+        self.module_text()?;
         if self.eat_word(Word::With) {
             self.expect(Tok::BraceOpen)?;
             if self.t.tok != Tok::BraceClose {
                 if matches!(self.t.word, Word::True | Word::False | Word::Null)
                     || !matches!(self.t.tok, Tok::Name | Tok::Text)
+                    || self.t.odd
                 {
                     return None;
                 }
                 self.next();
                 self.expect(Tok::Colon)?;
-                self.expect(Tok::Text)?;
+                self.module_text()?;
                 self.eat(Tok::Comma);
             }
             self.expect(Tok::BraceClose)?;
@@ -1901,7 +1910,10 @@ impl<'a> Checker<'a> {
         let from_here = self.exported_from_here.len();
         let mut all_names = true;
         while self.t.tok != Tok::BraceClose {
-            if self.t.tok != Tok::Name {
+            // Boa's parser refuses these three, but takes them after an `as`.
+            if self.t.tok != Tok::Name
+                || matches!(self.t.word, Word::True | Word::False | Word::Null)
+            {
                 return None;
             }
             // Whether it can be the name of a variable matters if no `from` follows.
@@ -3620,6 +3632,9 @@ mod tests {
         "export * as default from 'b'",
         "export * as if from 'b'",
         "export {a,b as c,if as d,default,default as e} from 'f'",
+        "export {a as true,b as false,c as null} from 'd'",
+        "export {a as true};var a",
+        "import '\\x61\\0'",
         "export {a};var a",
         "export {a};{var a}",
         "export {a as b,a as c};let a",
@@ -3764,6 +3779,16 @@ mod tests {
         "export * as a",
         "export *",
         "export {a} from b",
+        "export {true} from 'a'",
+        "export {false as a} from 'b'",
+        "export {a,null} from 'b'",
+        "export * as true from 'a'",
+        "import '\\1'",
+        "import a from '\\01'",
+        "export * from '\\1'",
+        "export {a} from '\\8'",
+        "import a from 'b' with {'\\1':'c'}",
+        "import a from 'b' with {c:'\\1'}",
         "export if(a)b",
         "export async a",
         "export function(){}",
