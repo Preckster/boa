@@ -97,6 +97,20 @@ impl Context {
                 pc = next;
             }};
         }
+        // A comparison that gives a value.
+        macro_rules! compare {
+            ($opcode:expr, $fast:ident) => {{
+                let ([dst, lhs, rhs], next) = read::<[u32; 3]>(code, pc + 1);
+                let lhs: *const JsValue = register!(lhs);
+                let rhs: *const JsValue = register!(rhs);
+                // SAFETY: As in `binary`.
+                let Some(holds) = (unsafe { (*lhs).$fast(&*rhs) }) else {
+                    return Some(($opcode, pc));
+                };
+                set!(dst, JsValue::new(holds));
+                pc = next;
+            }};
+        }
         macro_rules! strict {
             ($equal:expr) => {{
                 let ([dst, lhs, rhs], next) = read::<[u32; 3]>(code, pc + 1);
@@ -268,6 +282,19 @@ impl Context {
                 Opcode::BitXor => binary!(opcode, bitxor_fast),
                 Opcode::ShiftLeft => binary!(opcode, shl_fast),
                 Opcode::ShiftRight => binary!(opcode, shr_fast),
+                Opcode::UnsignedShiftRight => binary!(opcode, ushr_fast),
+                Opcode::LessThan => compare!(opcode, lt_fast),
+                Opcode::LessThanOrEq => compare!(opcode, le_fast),
+                Opcode::GreaterThan => compare!(opcode, gt_fast),
+                Opcode::GreaterThanOrEq => compare!(opcode, ge_fast),
+                Opcode::BitNot => {
+                    let ([value], next) = read::<[u32; 1]>(code, pc + 1);
+                    let Some(bits) = register!(value).as_int32_cheap() else {
+                        return Some((opcode, pc));
+                    };
+                    set!(value, JsValue::new(!bits));
+                    pc = next;
+                }
                 Opcode::Eq => binary!(opcode, equals_fast),
                 Opcode::NotEq => binary!(opcode, not_equals_fast),
                 Opcode::StrictEq => strict!(true),

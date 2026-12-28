@@ -111,3 +111,38 @@ fn the_stack_moves_while_opcodes_run() {
     let value = context.eval(Source::from_bytes(source));
     assert_eq!(value.expect("it is right"), js_string!("x1").into());
 }
+
+/// `ToInt32` and `ToUint32` of numbers that are stored as doubles: `-0`, `NaN`, the infinities, fractions and
+/// the limits of 32 bits.
+#[test]
+fn bits_of_doubles() {
+    all_true(&[
+        "(function (a) { return (a | 0) === 0 && (a ^ 5) === 5 && (a & -1) === 0 && ~a === -1 && Object.is(a >>> 0, 0) && (a << 1) === 0 && (a >> 1) === 0 && (7 << a) === 7 && (7 >> a) === 7 && (7 >>> a) === 7; })(-0)",
+        "[NaN, Infinity, -Infinity, 0.5, -0.5].every(function (a) { return (a | 0) === 0 && ~a === -1 && (a >>> 0) === 0 && (3 << a) === 3; })",
+        "(function (a) { return (a | 0) === -2147483648 && (a & -1) === -2147483648 && ~a === 2147483647 && a >>> 0 === 2147483648 && a >> 1 === -1073741824 && a >>> 1 === 1073741824 && a << 1 === 0; })(2147483648)",
+        "(function (a) { return (a | 0) === -1 && ~a === 0 && a >>> 0 === 4294967295 && a >>> 31 === 1 && a >> 31 === -1 && (1 << a) === -2147483648 && (-1 >>> a) === 1; })(4294967295)",
+        "(function (a, b) { return (a | 0) === 0 && (b | 0) === 1 && ~a === -1 && ~b === -2; })(4294967296, 4294967297)",
+        "(function (a) { return (a | 0) === 2147483647 && a >>> 0 === 2147483647; })(-2147483649)",
+        "(function (a, b) { return (a | 0) === -3 && (b | 0) === 3 && ~a === 2 && a >>> 0 === 4294967293; })(-3.9, 3.9)",
+        "(function (a, b) { return (a | 0) === 4096 && (b | 0) === 0 && (a ^ b) === 4096; })(2 ** 53 + 4096, 2 ** 84)",
+        "(function (a) { var h = a >>> 0; return h === 4294967295 && (h & 255) === 255 && (h ^ h) === 0 && h >>> 24 === 255; })(-1)",
+        "(function (a) { var x = -1 >>> a; return Object.is(x, 4294967295) && x > 2147483647; })(0)",
+    ]);
+}
+
+#[test]
+fn comparisons_that_give_a_value_and_bits_of_others() {
+    all_true(&[
+        "(function (a, b) { var r = [a < b, a <= b, a > b, a >= b]; return r.join() === 'true,true,false,false'; })(1, 2)",
+        "(function (a, b) { var r = [a < b, a <= b, a > b, a >= b]; return r.join() === 'false,true,false,true'; })(0, -0)",
+        "(function (a, b) { var r = [a < b, a <= b, a > b, a >= b]; return r.join() === 'false,false,true,true'; })(4294967295, 2147483647)",
+        "(function (a, b) { var r = [a < b, a <= b, a > b, a >= b]; return r.join() === 'false,false,false,false'; })(NaN, 1)",
+        "(function (a, b) { var r = [a < b, a <= b, a > b, a >= b]; return r.join() === 'false,false,true,true'; })('b', 'a')",
+        "(function (a, b) { var r = [a < b, a <= b, a > b, a >= b]; return r.join() === 'true,true,false,false'; })(1n, 2.5)",
+        "(function () { var n = ''; var a = { valueOf() { n += 'a'; return 1; } }, b = { valueOf() { n += 'b'; return 2; } }; var r = [a > b, a >= b, a < b, a <= b]; return r.join() === 'false,false,true,true' && n === 'abababab'; })()",
+        "(function (a, b) { return ~a === -8 && (a >>> b) === 3 && ~'x' === -1; })('7', 1)",
+        "(function (a) { return ~a === -2n; })(1n)",
+        "(function (a, b) { try { a >>> b; } catch (e) { return e instanceof TypeError; } return false; })(1n, 1n)",
+        "(function (a) { try { ~a; } catch (e) { return e instanceof TypeError; } return false; })(Symbol())",
+    ]);
+}
