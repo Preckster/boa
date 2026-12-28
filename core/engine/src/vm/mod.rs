@@ -14,7 +14,7 @@ use crate::{
     object::JsFunction,
     realm::Realm,
     script::Script,
-    vm::opcode::{OPCODE_HANDLERS, OPCODE_HANDLERS_BUDGET},
+    vm::opcode::{Argument, OPCODE_HANDLERS, OPCODE_HANDLERS_BUDGET, RegisterOperand},
     vm::shadow_stack::ErrorStack,
 };
 use arrayvec::ArrayVec;
@@ -78,6 +78,12 @@ pub mod flowgraph;
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+thread_local! {
+    /// How many results of calls on this thread were written into a register at once.
+    pub(crate) static RESULTS_AT_ONCE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 
 /// Virtual Machine.
 #[derive(Debug)]
@@ -1034,9 +1040,38 @@ impl Context {
             return ControlFlow::Break(CompletionRecord::Return(result));
         }
 
-        self.vm.stack.push(result);
         self.vm.drop_frame();
+        if let Some(register) = self.register_for_result() {
+            self.vm.set_register(register, result);
+        } else {
+            self.vm.stack.push(result);
+        }
         ControlFlow::Continue(())
+    }
+
+    /// The register that the caller's next opcode, `PopIntoRegister`, would put the result of a
+    /// call into. The caller then goes on after that opcode, and the result is written there at
+    /// once instead of going over the stack.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn register_for_result(&mut self) -> Option<usize> {
+        // A trace shows every opcode that the code has.
+        #[cfg(feature = "trace")]
+        if self.vm.trace || self.vm.frame().code_block.traceable() {
+            return None;
+        }
+
+        let frame = self.vm.frame_mut();
+        let bytes = &frame.code_block.bytecode.bytes;
+        let pc = frame.pc as usize;
+        if bytes.get(pc) != Some(&(Opcode::PopIntoRegister as u8)) {
+            return None;
+        }
+        let (register, next) = RegisterOperand::decode(bytes, pc + 1);
+        frame.pc = next as u32;
+        #[cfg(test)]
+        RESULTS_AT_ONCE.set(RESULTS_AT_ONCE.get() + 1);
+        Some(register.into())
     }
 
     fn handle_yield(&mut self) -> ControlFlow<CompletionRecord> {

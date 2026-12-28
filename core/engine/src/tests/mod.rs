@@ -7,6 +7,7 @@ mod arrays_in_registers;
 mod async_generator;
 mod borrowed_keys;
 mod borrows;
+mod call_bytecode;
 mod class;
 mod constant_texts;
 mod control_flow;

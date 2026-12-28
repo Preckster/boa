@@ -864,6 +864,7 @@ impl CodeBlock {
             Instruction::SetAccumulator { src }
             | Instruction::PushFromRegister { src }
             | Instruction::PushTemporary { src }
+            | Instruction::ReturnFrom { src }
             | Instruction::Throw { src }
             | Instruction::SetNameByLocator { src }
             | Instruction::PushObjectEnvironment { src }
@@ -952,8 +953,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved11
-            | Instruction::Reserved12
+            Instruction::Reserved12
             | Instruction::Reserved13
             | Instruction::Reserved14
             | Instruction::Reserved15

@@ -1,6 +1,6 @@
 use super::jump_control::{JumpRecord, JumpRecordAction, JumpRecordKind};
 use crate::{bytecompiler::ByteCompiler, vm::CallFrame};
-use boa_ast::Statement;
+use boa_ast::{Expression, Statement};
 
 mod block;
 mod r#break;
@@ -71,26 +71,13 @@ impl ByteCompiler<'_> {
                 self.compile_switch(switch, use_expr);
             }
             Statement::Return(ret) => {
-                if let Some(expr) = ret.target() {
-                    if self.is_async_generator() {
-                        let value = self.register_allocator.alloc();
-                        self.compile_expr(expr, &value);
-                        self.bytecode.emit_await(value.variable());
-                        let resume_kind = self.register_allocator.alloc();
-                        self.pop_into_register(&resume_kind);
-                        self.pop_into_register(&value);
-                        self.generator_next(&value, &resume_kind);
-                        self.register_allocator.dealloc(resume_kind);
-                        self.push_from_register(&value);
-                        self.register_allocator.dealloc(value);
-                    } else {
-                        self.compile_expr_to_stack(expr);
-                    }
+                if self.return_at_once(ret.target()) {
+                } else if let Some(expr) = ret.target() {
+                    self.compile_return_value(expr);
                 } else {
                     self.push_from_register(&CallFrame::undefined_register());
+                    self.r#return(true);
                 }
-
-                self.r#return(true);
             }
             Statement::Try(t) => self.compile_try(t, use_expr),
             Statement::Expression(expr) => {
@@ -106,6 +93,58 @@ impl ByteCompiler<'_> {
             Statement::With(with) => self.compile_with(with, use_expr),
             Statement::Empty | Statement::Debugger => {}
         }
+    }
+
+    /// Compiles a `return` to one `ReturnFrom`, if nothing but environments stands between it and
+    /// the end of the function: no `finally` and no iterator to close. Returns `false`, having
+    /// compiled nothing, if it cannot.
+    fn return_at_once(&mut self, expr: Option<&Expression>) -> bool {
+        if self.is_async() || self.is_generator() {
+            return false;
+        }
+        let actions = self.return_jump_record_actions(true);
+        if !actions
+            .iter()
+            .all(|action| matches!(action, JumpRecordAction::PopEnvironments { .. }))
+        {
+            return false;
+        }
+        let emit = |compiler: &mut Self, value| {
+            for action in actions {
+                if let JumpRecordAction::PopEnvironments { count } = action {
+                    for _ in 0..count {
+                        compiler.bytecode.emit_pop_environment();
+                    }
+                }
+            }
+            compiler.bytecode.emit_return_from(value);
+        };
+        if let Some(expr) = expr {
+            self.compile_expr_operand(expr, emit);
+        } else {
+            emit(self, CallFrame::undefined_register().variable());
+        }
+        true
+    }
+
+    /// Compiles `return expr` where more than environments stands in the way, or in a generator or
+    /// an async function: the value waits on the stack.
+    fn compile_return_value(&mut self, expr: &Expression) {
+        if self.is_async_generator() {
+            let value = self.register_allocator.alloc();
+            self.compile_expr(expr, &value);
+            self.bytecode.emit_await(value.variable());
+            let resume_kind = self.register_allocator.alloc();
+            self.pop_into_register(&resume_kind);
+            self.pop_into_register(&value);
+            self.generator_next(&value, &resume_kind);
+            self.register_allocator.dealloc(resume_kind);
+            self.push_from_register(&value);
+            self.register_allocator.dealloc(value);
+        } else {
+            self.compile_expr_to_stack(expr);
+        }
+        self.r#return(true);
     }
 
     pub(crate) fn r#return(&mut self, return_value_on_stack: bool) {
