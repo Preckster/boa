@@ -779,14 +779,55 @@ fn a_function_in_the_parameters_does_not_take_the_text_of_the_body() {
     all_true(&scripts.iter().map(String::as_str).collect::<Vec<_>>());
 }
 
-/// The text of a body is kept only for functions that wait; `toString` shows whether it is there.
+/// The text of a body is kept only if a function is in it, whether functions wait or not.
 #[test]
 fn the_text_of_a_body_is_not_kept_for_nothing() {
-    all_true(&[
-        "Function('return () => 1')().toString().includes('[native code]')",
-        "Function('if (1) { return () => 1 }')().toString().includes('[native code]')",
-        "Function('function g() {} return () => 1')().toString() === '() => 1'",
-    ]);
+    for (body, kept) in [
+        ("", false),
+        ("return 1", false),
+        ("if (a) { return {b: [`${1}`]} }", false),
+        ("with (a) { eval('() => { }') }", false),
+        ("return () => 1", true),
+        ("return async () => 1", true),
+        ("return {a: [1, function () {}]}", true),
+        ("function* a() {}", true),
+        ("async function a() {}", true),
+        ("return {a() {}}", true),
+        ("return {get a() { return 1 }}", true),
+        ("return class {}", true),
+        ("class A {}", true),
+        ("for (;;) { try {} catch ([a = () => 1]) {} }", true),
+    ] {
+        for late in [false, true] {
+            let mut context = late_context();
+            context.set_late_functions(late);
+            let script = format!("Function('a', {body:?})");
+            let function = context.eval(Source::from_bytes(&script)).expect(body);
+            let function = function.as_object().expect(body);
+            let function = function.downcast_ref::<crate::builtins::function::OrdinaryFunction>().expect(body);
+            let text = function.codeblock().source_info().text_spanned().source_text();
+            assert_eq!(!text.units().is_empty(), kept, "{body} {late}");
+        }
+    }
+}
+
+/// `toString` of a function in the body gives the same, whether functions wait or not.
+#[test]
+fn the_text_of_a_function_in_a_body_is_the_same_early_and_late() {
+    for (script, wanted) in [
+        ("Function('return () => 1')()", "() => 1"),
+        ("Function('return function f ( ) { }')()", "function f ( ) { }"),
+        ("Function('return class { }')()", "class { }"),
+        ("Function('a = 1', 'return {b ( ) { }}')().b", "b ( ) { }"),
+    ] {
+        for late in [false, true] {
+            let mut context = late_context();
+            context.set_late_functions(late);
+            let script = format!("{script}.toString() === '{wanted}'");
+            let same = context.eval(Source::from_bytes(&script)).expect(&script);
+            assert_eq!(same.as_boolean(), Some(true), "{script} {late}");
+        }
+    }
 }
 
 #[test]

@@ -43,17 +43,19 @@ use crate::{
 };
 use boa_ast::{
     Position, Span, Spanned, StatementList,
-    function::{FormalParameterList, FunctionBody},
+    function::{ClassDeclaration, ClassExpression, FormalParameterList, FunctionBody},
     operations::{
         ContainsSymbol, all_private_identifiers_valid, bound_names, contains,
         lexically_declared_names,
     },
     scope::BindingLocatorScope,
+    visitor::Visitor,
 };
 use boa_gc::{self, Finalize, Gc, Trace, custom_trace};
 use boa_interner::Sym;
 use boa_macros::js_str;
 use boa_parser::{Parser, Source, check::Goal};
+use std::ops::ControlFlow;
 use thin_vec::ThinVec;
 
 use super::Proxy;
@@ -404,6 +406,25 @@ impl BuiltInConstructor for BuiltInFunctionObject {
     }
 }
 
+/// Stops at the first function or class. All functions have a list of parameters, also methods.
+struct FindFunction;
+
+impl<'ast> Visitor<'ast> for FindFunction {
+    type BreakTy = ();
+
+    fn visit_formal_parameter_list(&mut self, _: &'ast FormalParameterList) -> ControlFlow<()> {
+        ControlFlow::Break(())
+    }
+
+    fn visit_class_expression(&mut self, _: &'ast ClassExpression) -> ControlFlow<()> {
+        ControlFlow::Break(())
+    }
+
+    fn visit_class_declaration(&mut self, _: &'ast ClassDeclaration) -> ControlFlow<()> {
+        ControlFlow::Break(())
+    }
+}
+
 impl BuiltInFunctionObject {
     /// `CreateDynamicFunction ( constructor, newTarget, kind, args )`
     ///
@@ -622,18 +643,14 @@ impl BuiltInFunctionObject {
             };
             // Not if the parameters hold a function: it is compiled with the text of the body, in which its
             // place means something else. Each function has a `{` or is an arrow function.
-            let functions = if context.late_functions()
-                && !param_list
-                    .iter()
-                    .flat_map(JsString::iter)
-                    .any(|unit| unit == u16::from(b'{') || unit == u16::from(b'>'))
+            let only_in_body = !param_list
+                .iter()
+                .flat_map(JsString::iter)
+                .any(|unit| unit == u16::from(b'{') || unit == u16::from(b'>'));
+            if only_in_body
+                && context.late_functions()
+                && let Some(functions) = table_of_a_string(&body_parse, goal)
             {
-                table_of_a_string(&body_parse, goal).filter(|table| !table.functions().is_empty())
-            } else {
-                None
-            };
-            let waits = functions.is_some();
-            if let Some(functions) = functions {
                 parser.set_functions(functions);
             }
 
@@ -723,9 +740,9 @@ impl BuiltInFunctionObject {
                 }
             }
 
-            // The functions that wait need the text of the body; the function that is made here has none. It is
-            // not kept for nothing: a page can make thousands of functions of long texts.
-            let source_text = if waits {
+            // The functions in the body have a text; the function that is made here has none. It is not kept
+            // for nothing: a page can make thousands of functions of long texts.
+            let source_text = if only_in_body && FindFunction.visit_function_body(&body).is_break() {
                 SpannedSourceText::new_source_only(SourceText::new(source))
             } else {
                 SpannedSourceText::new_empty()
