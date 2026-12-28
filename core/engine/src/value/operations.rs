@@ -712,6 +712,16 @@ impl JsValue {
         }
     }
 
+    /// `ToInt32` of a number, stored as an integer or as a double: a whole number above 2^31, as `>>>`
+    /// gives, is a double. `None` for all that is not a number.
+    #[inline]
+    pub(crate) fn as_int32_cheap(&self) -> Option<i32> {
+        match self.0.as_integer32() {
+            Some(i) => Some(i),
+            None => self.0.as_float64().map(f64_to_int32),
+        }
+    }
+
     /// Fast path for the binary `+` operator (numeric only).
     #[inline]
     #[allow(clippy::float_cmp)]
@@ -809,51 +819,51 @@ impl JsValue {
         Some(Self::new(number_pow(x, y)))
     }
 
-    /// Fast path for the binary `&` operator (i32 only).
+    /// Fast path for the binary `&` operator (numbers only).
     #[inline]
     pub(crate) fn bitand_fast(&self, other: &Self) -> Option<Self> {
-        let x = self.0.as_integer32()?;
-        let y = other.0.as_integer32()?;
+        let x = self.as_int32_cheap()?;
+        let y = other.as_int32_cheap()?;
         Some(Self::new(x & y))
     }
 
-    /// Fast path for the binary `|` operator (i32 only).
+    /// Fast path for the binary `|` operator (numbers only).
     #[inline]
     pub(crate) fn bitor_fast(&self, other: &Self) -> Option<Self> {
-        let x = self.0.as_integer32()?;
-        let y = other.0.as_integer32()?;
+        let x = self.as_int32_cheap()?;
+        let y = other.as_int32_cheap()?;
         Some(Self::new(x | y))
     }
 
-    /// Fast path for the binary `^` operator (i32 only).
+    /// Fast path for the binary `^` operator (numbers only).
     #[inline]
     pub(crate) fn bitxor_fast(&self, other: &Self) -> Option<Self> {
-        let x = self.0.as_integer32()?;
-        let y = other.0.as_integer32()?;
+        let x = self.as_int32_cheap()?;
+        let y = other.as_int32_cheap()?;
         Some(Self::new(x ^ y))
     }
 
-    /// Fast path for the binary `<<` operator (i32 only).
+    /// Fast path for the binary `<<` operator (numbers only).
     #[inline]
     pub(crate) fn shl_fast(&self, other: &Self) -> Option<Self> {
-        let x = self.0.as_integer32()?;
-        let y = other.0.as_integer32()?;
+        let x = self.as_int32_cheap()?;
+        let y = other.as_int32_cheap()?;
         Some(Self::new(x.wrapping_shl(y as u32)))
     }
 
-    /// Fast path for the binary `>>` operator (i32 only).
+    /// Fast path for the binary `>>` operator (numbers only).
     #[inline]
     pub(crate) fn shr_fast(&self, other: &Self) -> Option<Self> {
-        let x = self.0.as_integer32()?;
-        let y = other.0.as_integer32()?;
+        let x = self.as_int32_cheap()?;
+        let y = other.as_int32_cheap()?;
         Some(Self::new(x.wrapping_shr(y as u32)))
     }
 
-    /// Fast path for the binary `>>>` operator (i32 only).
+    /// Fast path for the binary `>>>` operator (numbers only).
     #[inline]
     pub(crate) fn ushr_fast(&self, other: &Self) -> Option<Self> {
-        let x = self.0.as_integer32()?;
-        let y = other.0.as_integer32()?;
+        let x = self.as_int32_cheap()?;
+        let y = other.as_int32_cheap()?;
         Some(Self::new((x as u32).wrapping_shr(y as u32)))
     }
 
