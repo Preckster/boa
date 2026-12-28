@@ -49,6 +49,12 @@ pub fn young() -> usize {
 /// when a collection runs, and each one covers the whole heap.
 pub fn set_young(bytes: usize) {
     YOUNG.with(|young| young.set(bytes));
+    look_again();
+}
+
+/// Lets the next allocation look at the settings.
+pub(crate) fn look_again() {
+    BOA_GC.with(|current| current.borrow_mut().runtime.look_again());
 }
 
 /// Returns the bytes in the heap that the young collections of the calling thread have looked at,
@@ -89,7 +95,11 @@ pub fn threshold() -> usize {
 /// With a threshold of 0 and the growth rule off, every allocation runs a collection first,
 /// except an allocation into an empty heap, where there is nothing to collect.
 pub fn set_threshold(bytes: usize) {
-    BOA_GC.with(|current| current.borrow_mut().config.threshold = bytes);
+    BOA_GC.with(|current| {
+        let mut gc = current.borrow_mut();
+        gc.config.threshold = bytes;
+        gc.runtime.look_again();
+    });
 }
 
 /// Returns `true` if the growth rule is on for the calling thread's heap, as it is at the start.
@@ -121,6 +131,7 @@ pub fn growth() -> bool {
 /// Switching the rule back on does not bring an earlier threshold back.
 pub fn set_growth(on: bool) {
     GROWTH_OFF.with(|off| off.set(!on));
+    look_again();
 }
 
 /// Returns the bytes that are allocated in the calling thread's heap, as the collector counts
@@ -147,6 +158,28 @@ pub fn collections() -> usize {
 #[must_use]
 pub fn full_collections() -> usize {
     BOA_GC.with(|current| current.borrow().runtime.full_collections)
+}
+
+/// Returns the number of those among [`full_collections`] that were done in slices.
+#[must_use]
+pub fn sliced_collections() -> usize {
+    BOA_GC.with(|current| current.borrow().runtime.sliced_collections)
+}
+
+/// Sets how many new bytes bring the next slice of a full collection on the calling thread,
+/// `256 KiB` at the start. With `usize::MAX` every full collection is one stop.
+///
+/// While the growth rule is on, a full collection that is expected to take 100 milliseconds or more
+/// looks at the old objects in slices of 5 to 40 milliseconds, one for each so many new bytes, and
+/// frees what it found in one shorter stop at the end. If the count of bytes goes far above the
+/// threshold before that (by the threshold, or `64 MiB` if that is less), the whole heap is collected
+/// in one stop, as [`force_collect`][crate::force_collect] does at any time.
+pub fn set_slices(bytes: usize) {
+    let settings = crate::slices::settings();
+    crate::slices::set_settings(crate::slices::Settings {
+        every: bytes,
+        ..settings
+    });
 }
 
 /// Returns the number of collections on the calling thread, since it started, in which a
