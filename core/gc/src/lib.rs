@@ -319,16 +319,20 @@ impl Allocator {
         if control::growth() && (gc.cycle.is_running() || due && slices::wanted(gc)) {
             // A full collection in slices starts at the threshold. If it is not done some way above,
             // the whole heap is collected in one stop.
-            let slack = slices::slack(threshold);
-            if count > threshold.saturating_add(slack) || reported > MOST_OUTSIDE {
+            let bound = threshold.saturating_add(slices::slack(threshold));
+            if count > bound.saturating_add(slices::overtime(threshold)) || reported > MOST_OUTSIDE {
                 Self::collect_all(gc);
                 return;
             }
             if !gc.cycle.is_running() {
                 gc.cycle.start(new_bytes);
             }
-            if slices::advance(gc, new_bytes) {
-                Self::look_again(gc, new_bytes);
+            let room = bound.saturating_sub(count).min(MOST_OUTSIDE - reported);
+            if slices::advance(gc, new_bytes, room) {
+                // The last step is a collection, and nothing is new after it.
+                if gc.runtime.look_at > 0 {
+                    Self::look_again(gc, new_bytes);
+                }
                 return;
             }
         } else if count > threshold && (gc.runtime.bytes_allocated > threshold || control::growth())

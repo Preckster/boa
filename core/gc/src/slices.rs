@@ -44,12 +44,13 @@ const EVERY: usize = 256 << 10;
 const SLACK: usize = 16 << 20;
 /// With fewer old nodes than this a full collection is short enough in one stop.
 const LEAST: usize = 32 << 10;
+/// The longest slice, where little room is left before the bound.
+const LONGEST: Duration = Duration::from_millis(40);
 /// Only if the last full collection took so long is the next one done in slices. A shorter one costs
 /// less in one stop, and nobody sees it.
 const LONG: Duration = Duration::from_millis(100);
 /// How long a slice takes. It cannot stop inside one node.
-#[cfg(not(target_family = "wasm"))]
-const MILLISECONDS: u64 = 5;
+const SHORTEST: Duration = Duration::from_millis(5);
 /// The most nodes of a slice.
 #[cfg(not(target_family = "wasm"))]
 const WORK: usize = usize::MAX;
@@ -182,6 +183,8 @@ pub(crate) struct Cycle {
     at: usize,
     /// How long the slices of this cycle took together.
     took: Duration,
+    /// How long the next slice takes.
+    pace: Duration,
 }
 
 impl fmt::Debug for Cycle {
@@ -201,6 +204,7 @@ impl Cycle {
             keyed: Vec::new(),
             at: 0,
             took: Duration::ZERO,
+            pace: SHORTEST,
         }
     }
 
@@ -259,12 +263,60 @@ pub(crate) fn slack(threshold: usize) -> usize {
     (threshold / 4).min(SLACK)
 }
 
+/// The rules of this trial.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Rule {
+    Flat,
+    Both,
+    Paced,
+    Paced50,
+}
+
+thread_local!(static RULE: Cell<Rule> = Cell::new(match std::env::var("BOA_GC_LIMIT").as_deref() {
+    Ok("flat") => Rule::Flat,
+    Ok("both") => Rule::Both,
+    Err(_) | Ok("paced") => Rule::Paced,
+    Ok("paced50") => Rule::Paced50,
+    Ok(other) => panic!("BOA_GC_LIMIT={other}"),
+}));
+
+fn rule() -> Rule {
+    RULE.with(Cell::get)
+}
+
+/// How far above the bound a cycle goes on, with the longest slices. A large block can bring the count
+/// there at once.
+pub(crate) fn overtime(threshold: usize) -> usize {
+    match rule() {
+        Rule::Flat | Rule::Both => 0,
+        Rule::Paced | Rule::Paced50 => 3 * slack(threshold),
+    }
+}
+
+/// How long the next slice takes, so that the cycle is done within `room` more bytes.
+fn pace(gc: &BoaGc, room: usize, settings: Settings) -> Duration {
+    if matches!(rule(), Rule::Flat | Rule::Both) {
+        return SHORTEST;
+    }
+    // Together the slices take somewhat longer than one stop.
+    let whole = forecast(gc, settings.least) * 5 / 4;
+    let rest = whole.saturating_sub(gc.cycle.took).max(whole / 8);
+    let slices = u32::try_from(room / settings.every.max(1)).unwrap_or(u32::MAX);
+    (rest / slices.max(1)).clamp(SHORTEST, LONGEST)
+}
+
 /// Whether the next full collection is one in slices.
 pub(crate) fn wanted(gc: &BoaGc) -> bool {
     let settings = settings();
-    settings.every != usize::MAX
+    let long = if rule() == Rule::Paced50 {
+        settings.long / 2
+    } else {
+        settings.long
+    };
+    rule() != Rule::Flat
+        && settings.every != usize::MAX
         && gc.old.strongs + gc.old.weaks >= settings.least
-        && forecast(gc, settings.least) >= settings.long
+        && forecast(gc, settings.least) >= long
 }
 
 /// How long a full collection in one stop would take now: the time of the last one, times the growth
@@ -279,8 +331,9 @@ fn forecast(gc: &BoaGc, least: usize) -> Duration {
 }
 
 /// Does the next part of the running cycle, if it is time for it. `new_bytes` are those since the
-/// last collection. Returns whether the allocator has stopped long enough.
-pub(crate) fn advance(gc: &mut BoaGc, new_bytes: usize) -> bool {
+/// last collection, `room` those that are left before the bound. Returns whether the allocator has
+/// stopped long enough.
+pub(crate) fn advance(gc: &mut BoaGc, new_bytes: usize, room: usize) -> bool {
     let settings = settings();
     // A collection has set the count of new bytes back.
     let last = if new_bytes < gc.cycle.at {
@@ -298,6 +351,7 @@ pub(crate) fn advance(gc: &mut BoaGc, new_bytes: usize) -> bool {
         last_step(gc);
         return true;
     }
+    gc.cycle.pace = pace(gc, room, settings);
     slice(gc, settings.work);
     settings.every > 0
 }
@@ -313,7 +367,7 @@ pub(crate) fn slice(gc: &mut BoaGc, work: usize) {
         done += 1;
 
         #[cfg(not(target_family = "wasm"))]
-        if done.is_multiple_of(64) && begin.elapsed() >= Duration::from_millis(MILLISECONDS) {
+        if done.is_multiple_of(64) && begin.elapsed() >= gc.cycle.pace {
             break;
         }
     }
