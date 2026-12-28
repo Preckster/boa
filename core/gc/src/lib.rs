@@ -103,8 +103,6 @@ impl Default for GcConfig {
 
 #[derive(Default, Debug, Clone, Copy)]
 struct GcRuntimeData {
-    /// All collections, young and full.
-    collections: usize,
     full_collections: usize,
     /// Those of the full ones that were done in slices.
     sliced_collections: usize,
@@ -559,7 +557,7 @@ impl Collector {
     /// that were freed.
     fn collect_new(gc: &mut BoaGc) -> usize {
         let abort = AbortOnUnwind;
-        gc.runtime.collections += 1;
+        control::count_collection();
 
         #[cfg(debug_assertions)]
         check::old_and_new(gc);

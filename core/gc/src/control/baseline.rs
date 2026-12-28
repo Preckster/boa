@@ -48,7 +48,7 @@ fn state() -> State {
     BOA_GC.with(|current| {
         let gc = current.borrow();
         State {
-            collections: gc.runtime.collections,
+            collections: super::collections(),
             full: gc.runtime.full_collections,
             threshold: gc.config.threshold,
             bytes_allocated: gc.runtime.bytes_allocated,

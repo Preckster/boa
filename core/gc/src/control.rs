@@ -27,6 +27,10 @@ thread_local!(static GROWTH_OFF: Cell<bool> = const { Cell::new(false) });
 thread_local!(static YOUNG: Cell<usize> = const { Cell::new(crate::YOUNG) });
 thread_local!(static YOUNG_BYTES: Cell<(usize, usize)> = const { Cell::new((0, 0)) });
 
+// How many collections have run on this thread. Read at every use of a computed key (`KeyedCache` of
+// `boa_engine`), so it does not go through the borrow of the heap. No destructor, as above.
+thread_local!(static COLLECTIONS: Cell<usize> = const { Cell::new(0) });
+
 /// Returns how many new bytes start a young collection on the calling thread (see [`set_young`]).
 #[must_use]
 pub fn young() -> usize {
@@ -148,9 +152,14 @@ pub fn bytes_allocated() -> usize {
 
 /// Returns the number of collections that have run on the calling thread since it started,
 /// young and full, those of [`force_collect`][crate::force_collect] included.
+#[inline]
 #[must_use]
 pub fn collections() -> usize {
-    BOA_GC.with(|current| current.borrow().runtime.collections)
+    COLLECTIONS.with(Cell::get)
+}
+
+pub(crate) fn count_collection() {
+    COLLECTIONS.with(|count| count.set(count.get() + 1));
 }
 
 /// Returns the number of full collections among [`collections`]. Only after one of these is

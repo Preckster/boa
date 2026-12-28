@@ -588,6 +588,14 @@ impl JsString {
         self.vtable().kind == JsStringKind::Static
     }
 
+    /// The address of what this handle points to. As long as a handle to it is kept, no other string has it. Two
+    /// strings with the same characters can have different addresses.
+    #[inline]
+    #[must_use]
+    pub fn address(&self) -> usize {
+        self.ptr.addr().get()
+    }
+
     /// Get the vtable for this string.
     #[inline]
     #[must_use]

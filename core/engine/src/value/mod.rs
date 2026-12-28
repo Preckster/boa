@@ -347,6 +347,13 @@ impl JsValue {
         self.0.with_object(f)
     }
 
+    /// Calls `f` with the text, without cloning it. `None` if the value is no text.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn with_text<R>(&self, f: impl FnOnce(&JsString) -> R) -> Option<R> {
+        self.0.with_text(f)
+    }
+
     /// Calls `f` with the property key that a number, a text or a symbol is, without cloning it. `None` for every
     /// other value, and for numbers whose key is a text: [`JsValue::to_property_key`] does those.
     #[allow(clippy::inline_always)]

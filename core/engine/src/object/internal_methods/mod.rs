@@ -13,13 +13,15 @@ use super::{
     shape::slot::{Slot, SlotAttributes},
 };
 use crate::{
-    Context, JsNativeError, JsResult,
+    Context, JsNativeError, JsResult, JsString,
+    builtins::typed_array::typed_array_length_at_once,
     context::intrinsics::{StandardConstructor, StandardConstructors},
-    object::JsObject,
+    object::{ErasedObject, JsObject},
     property::{PropertyDescriptor, PropertyKey},
     value::JsValue,
-    vm::source_info::NativeSourceInfo,
+    vm::{Place, source_info::NativeSourceInfo},
 };
+use boa_string::StaticJsStrings;
 
 pub(crate) mod immutable_prototype;
 pub(crate) mod string;
@@ -774,13 +776,7 @@ fn read_own_property(
 pub(crate) fn get_at_once(obj: &JsObject, key: &PropertyKey) -> Option<JsValue> {
     // `Err` is the next object to ask.
     let ask = |obj: &JsObject| -> Option<Result<JsValue, JsPrototype>> {
-        let methods = obj.vtable();
-        if methods.__get__ as usize != ordinary_get as *const () as usize
-            || methods.__get_own_property__ as usize
-                != ordinary_get_own_property as *const () as usize
-            || methods.__get_prototype_of__ as usize
-                != ordinary_get_prototype_of as *const () as usize
-        {
+        if !reads_by_shape(obj) {
             return None;
         }
         let object = obj.borrow();
@@ -797,6 +793,73 @@ pub(crate) fn get_at_once(obj: &JsObject, key: &PropertyKey) -> Option<JsValue> 
             Ok(value) => return Some(value),
             Err(None) => return Some(JsValue::undefined()),
             Err(Some(proto)) => next = ask(&proto)?,
+        }
+    }
+}
+
+/// Whether a read asks nothing but the properties of the object and its prototype.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn reads_by_shape(obj: &JsObject) -> bool {
+    let methods = obj.vtable();
+    methods.__get__ as usize == ordinary_get as *const () as usize
+        && methods.__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
+        && methods.__get_prototype_of__ as usize == ordinary_get_prototype_of as *const () as usize
+}
+
+/// [`get_at_once`] for a key that is a text: where the property stands is remembered ([`KeyedCache`]). The `receiver`
+/// is another value than `obj` in `super[key]`; only a getter can tell.
+#[inline]
+pub(crate) fn get_text_at_once(
+    obj: &JsObject,
+    receiver: &JsValue,
+    key: &JsString,
+    context: &Context,
+) -> Option<JsValue> {
+    if !reads_by_shape(obj) {
+        // The keys of a typed array that are numbers are texts too, but `length` is none. Its getter runs on the
+        // receiver.
+        return if *key == StaticJsStrings::LENGTH
+            && receiver.with_object(|receiver| JsObject::equals(receiver, obj)) == Some(true)
+        {
+            typed_array_length_at_once(obj, context)
+        } else {
+            None
+        };
+    }
+    let cache = &context.vm.keyed_cache;
+    // `Err` is the next object to ask.
+    let read = |object: &ErasedObject, place| match place {
+        Place::Value { index, .. } => Some(Ok(object.properties.storage[index as usize].clone())),
+        Place::Nothing => Some(Err(object.prototype())),
+        Place::Accessor => None,
+    };
+
+    let object = obj.borrow();
+    let place = if let Some(place) = cache.find(object.shape(), key) {
+        place
+    } else if let Some(index) = PropertyKey::index_of_text(key) {
+        drop(object);
+        return get_at_once(obj, &index);
+    } else {
+        cache.look_up(object.shape(), key)
+    };
+    let mut next = read(&object, place)?;
+    drop(object);
+    loop {
+        match next {
+            Ok(value) => return Some(value),
+            Err(None) => return Some(JsValue::undefined()),
+            Err(Some(proto)) => {
+                if !reads_by_shape(&proto) {
+                    return None;
+                }
+                let object = proto.borrow();
+                let place = cache
+                    .find(object.shape(), key)
+                    .unwrap_or_else(|| cache.look_up(object.shape(), key));
+                next = read(&object, place)?;
+            }
         }
     }
 }
@@ -825,6 +888,43 @@ pub(crate) fn set_at_once(obj: &JsObject, key: &PropertyKey, value: &JsValue) ->
         return false;
     };
     object.properties.storage[slot.index as usize] = value.clone();
+    true
+}
+
+/// [`set_at_once`] for a key that is a text: where the property stands is remembered ([`KeyedCache`]).
+#[inline]
+pub(crate) fn set_text_at_once(
+    obj: &JsObject,
+    key: &JsString,
+    value: &JsValue,
+    context: &Context,
+) -> bool {
+    if obj.vtable().__set__ as usize != ordinary_set as *const () as usize {
+        return false;
+    }
+    // Not for an array: a new `length` removes elements.
+    if !has_ordinary_properties(obj) {
+        return PropertyKey::index_of_text(key)
+            .is_some_and(|index| set_at_once(obj, &index, value));
+    }
+    let cache = &context.vm.keyed_cache;
+    let mut object = obj.borrow_mut();
+    let place = if let Some(place) = cache.find(object.shape(), key) {
+        place
+    } else if let Some(index) = PropertyKey::index_of_text(key) {
+        drop(object);
+        return set_at_once(obj, &index, value);
+    } else {
+        cache.look_up(object.shape(), key)
+    };
+    let Place::Value {
+        index,
+        writable: true,
+    } = place
+    else {
+        return false;
+    };
+    object.properties.storage[index as usize] = value.clone();
     true
 }
 
@@ -1167,7 +1267,7 @@ pub(crate) fn ordinary_set(
         // elements: a cached write of the slot would skip that, so it is never cached.
         if obj_is_receiver
             && obj.is_array()
-            && matches!(&key, PropertyKey::String(s) if *s == boa_string::StaticJsStrings::LENGTH)
+            && matches!(&key, PropertyKey::String(s) if *s == StaticJsStrings::LENGTH)
         {
             context.slot().attributes |= SlotAttributes::NOT_CACHEABLE;
         }

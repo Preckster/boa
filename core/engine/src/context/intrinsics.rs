@@ -1168,6 +1168,9 @@ pub struct IntrinsicObjects {
     /// [`%ArrayIteratorPrototype%.next`](https://tc39.es/ecma262/#sec-%arrayiteratorprototype%.next)
     array_iterator_next: JsFunction,
 
+    /// [`get %TypedArray%.prototype.length`](https://tc39.es/ecma262/#sec-get-%typedarray%.prototype.length)
+    typed_array_length: JsFunction,
+
     /// [`Function.prototype[%Symbol.hasInstance%]`](https://tc39.es/ecma262/#sec-function.prototype-%symbol.hasinstance%)
     function_has_instance: JsFunction,
 
@@ -1244,6 +1247,7 @@ impl IntrinsicObjects {
             array_prototype_values: JsFunction::empty_intrinsic_function(false),
             array_prototype_to_string: JsFunction::empty_intrinsic_function(false),
             array_iterator_next: JsFunction::empty_intrinsic_function(false),
+            typed_array_length: JsFunction::empty_intrinsic_function(false),
             function_has_instance: JsFunction::empty_intrinsic_function(false),
             iterator_prototypes: IteratorPrototypes::default(),
             generator: JsObject::with_null_proto(),
@@ -1300,6 +1304,11 @@ impl IntrinsicObjects {
     /// Gets the `next` method that this realm's array iterators inherit.
     pub(crate) const fn array_iterator_next(&self) -> &JsFunction {
         &self.array_iterator_next
+    }
+
+    /// Gets the getter of `length` that this realm's typed arrays inherit.
+    pub(crate) const fn typed_array_length(&self) -> &JsFunction {
+        &self.typed_array_length
     }
 
     /// Gets the `[Symbol.hasInstance]` method that this realm's functions inherit.
