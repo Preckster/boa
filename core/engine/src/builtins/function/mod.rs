@@ -1107,12 +1107,37 @@ pub(crate) fn function_call(
             .with_object(|slot| JsObject::equals(slot, function_object))
             == Some(true);
 
-    let frame = if lendable {
+    #[cfg(feature = "native-backtrace")]
+    {
+        let native_source_info = context.native_source_info();
+        let frames = context.vm.frames.len();
+        context
+            .vm
+            .shadow_stack
+            .patch_last_native(frames, native_source_info);
+    }
+
+    let (lexical_this, strict, has_binding_identifier, has_function_scope) = if lendable {
+        let code = &function.code;
+        let lexical_this = code.this_mode == ThisMode::Lexical;
+        let facts = (
+            lexical_this,
+            code.strict(),
+            code.has_binding_identifier(),
+            code.has_function_scope(),
+        );
+        // The `this` value on the stack is made the right one below.
+        let mut flags = CallFrameFlags::empty();
+        flags.set(CallFrameFlags::THIS_VALUE_CACHED, !lexical_this);
         // SAFETY: The function object is in the frame's slot `fp + 1`, is neither a generator nor
         // async, and its code is not late.
-        let frame = unsafe { CallFrame::lent_from(&function) };
+        unsafe {
+            context
+                .vm
+                .push_lent_frame(&function, argument_count as u32, flags);
+        }
         drop(function);
-        frame
+        facts
     } else {
         let realm = function.realm().clone();
         let code = function.code.clone();
@@ -1135,35 +1160,25 @@ pub(crate) fn function_call(
         };
 
         let env_fp = environments.len() as u32;
-        CallFrame::new(code, script_or_module, environments.into(), realm).with_env_fp(env_fp)
+        let lexical_this = code.this_mode == ThisMode::Lexical;
+        let facts = (
+            lexical_this,
+            code.strict(),
+            code.has_binding_identifier(),
+            code.has_function_scope(),
+        );
+
+        // The `this` value on the stack is made the right one below.
+        let mut flags = CallFrameFlags::empty();
+        flags.set(CallFrameFlags::THIS_VALUE_CACHED, !lexical_this);
+
+        let frame = CallFrame::new(code, script_or_module, environments.into(), realm)
+            .with_argument_count(argument_count as u32)
+            .with_env_fp(env_fp)
+            .with_flags(flags);
+        context.vm.push_frame(frame);
+        facts
     };
-
-    let code = &*frame.code_block;
-    let lexical_this = code.this_mode == ThisMode::Lexical;
-    let strict = code.strict();
-    let has_binding_identifier = code.has_binding_identifier();
-    let has_function_scope = code.has_function_scope();
-
-    // The `this` value on the stack is made the right one below.
-    let mut flags = CallFrameFlags::empty();
-    flags.set(CallFrameFlags::THIS_VALUE_CACHED, !lexical_this);
-
-    let frame = frame
-        .with_argument_count(argument_count as u32)
-        .with_flags(flags);
-
-    #[cfg(feature = "native-backtrace")]
-    {
-        let native_source_info = context.native_source_info();
-        let frames = context.vm.frames.len();
-        context
-            .vm
-            .shadow_stack
-            .patch_last_native(frames, native_source_info);
-    }
-
-    context.vm.push_frame(frame);
-
     let context = context.context();
 
     // `OrdinaryCallBindThis`: in sloppy code `this` is always an object. Most often it is one already.

@@ -189,35 +189,6 @@ impl CallFrame {
         }
     }
 
-    /// SPIKE (#2245): a frame for a call of `function` whose code, realm, script and environments are lent
-    /// from it, not counted (see [`Lent`]).
-    ///
-    /// # Safety
-    ///
-    /// `function` must be the function object in the slot `fp + 1` of this frame, and must be neither a
-    /// generator nor async, nor have a late code block.
-    pub(crate) unsafe fn lent_from(function: &crate::builtins::function::OrdinaryFunction) -> Self {
-        // SAFETY: The caller keeps the function object alive as long as the frame; its fields are not replaced.
-        unsafe {
-            Self {
-                pc: 0,
-                fp: 0,
-                env_fp: function.environments.len() as u32,
-                argument_count: 0,
-                rp: 0,
-                iterators: ThinVec::new(),
-                binding_stack: ThinVec::new(),
-                code_block: Lent::lent(&function.code),
-                loop_iteration_count: 0,
-                active_runnable: Lent::lent(&function.script_or_module),
-                environments: EnvironmentStack::lent(&function.environments),
-                realm: Lent::lent(function.realm()),
-                own_realm: None,
-                flags: CallFrameFlags::empty(),
-            }
-        }
-    }
-
     /// Creates a second `CallFrame` with the same state. Both then share the environments, which move to the
     /// heap for it.
     pub(crate) fn duplicate(&mut self) -> Self {

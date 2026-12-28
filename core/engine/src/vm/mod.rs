@@ -750,6 +750,59 @@ impl Vm {
         self.frames.push(frame);
     }
 
+    /// SPIKE (#2245): pushes the frame of a call of `function` in place, with its code, realm, script and
+    /// environments lent from the function object instead of counted (see [`Lent`]).
+    ///
+    /// # Safety
+    ///
+    /// `function` must be the data of the function object in the slot `fp + 1` of the new frame, and must be
+    /// neither a generator nor async, nor have a late code block.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) unsafe fn push_lent_frame(
+        &mut self,
+        function: &crate::builtins::function::OrdinaryFunction,
+        argument_count: u32,
+        flags: CallFrameFlags,
+    ) {
+        // Each function call starts with an implicit `undefined` return value.
+        self.return_value = JsValue::undefined();
+
+        let height = self.stack.stack.len() as u32;
+        let register_count = function.code.register_count as usize;
+        self.stack
+            .stack
+            .resize_with(height as usize + register_count, JsValue::undefined);
+
+        // Keep carrying the last active runnable in case the current callframe yields.
+        let active_runnable = if function.script_or_module.is_some() {
+            // SAFETY: Up to the caller.
+            unsafe { Lent::lent(&function.script_or_module) }
+        } else {
+            Lent::owned(self.frame().active_runnable.cloned())
+        };
+
+        // SAFETY: Up to the caller.
+        unsafe {
+            self.frames.push(CallFrame {
+                code_block: Lent::lent(&function.code),
+                pc: 0,
+                fp: height - argument_count - CallFrame::FUNCTION_PROLOGUE,
+                argument_count,
+                env_fp: function.environments.len() as u32,
+                rp: height,
+                iterators: thin_vec::ThinVec::new(),
+                binding_stack: thin_vec::ThinVec::new(),
+                loop_iteration_count: 0,
+                active_runnable,
+                environments: crate::environments::EnvironmentStack::lent(&function.environments),
+                realm: Lent::lent(function.realm()),
+                own_realm: None,
+                flags,
+            });
+        }
+    }
+
     pub(crate) fn push_frame_with_stack(
         &mut self,
         frame: CallFrame,
