@@ -21,6 +21,7 @@ mod cell;
 #[cfg(debug_assertions)]
 mod check;
 mod from_ref;
+mod limit;
 mod pointers;
 mod slices;
 mod std_types;
@@ -108,6 +109,10 @@ struct GcRuntimeData {
     full_took: std::time::Duration,
     /// How many nodes there were when it began, or at the last step.
     full_nodes: usize,
+    /// The bytes in the heap that it left.
+    full_alive: usize,
+    /// The limit of the trial's rule `gave` (`limit.rs`); 0 before the first collection by it.
+    limit_now: usize,
     /// The collections in which a finalizer brought something back (`control::brought_back`).
     brought_back: usize,
     bytes_allocated: usize,
@@ -291,13 +296,17 @@ impl Allocator {
         let count = gc.runtime.bytes_allocated.saturating_add(all_outside);
         let new_bytes = gc.runtime.new_bytes.saturating_add(outside);
         let threshold = gc.config.threshold;
+        let reported = gc.runtime.outside_reported.saturating_add(outside);
+        let over = new_bytes > control::young() && reported > limit::limit(gc);
         // Asked first, because this runs at every allocation.
-        let due = count > threshold || slices::settings().always;
+        let due = count > threshold && limit::threshold_starts()
+            || over && limit::starts()
+            || slices::settings().always;
         if control::growth() && (gc.cycle.is_running() || due && slices::wanted(gc)) {
             // A full collection in slices starts at the threshold. If it is not done some way above,
             // the whole heap is collected in one stop.
             let slack = slices::slack(threshold);
-            if count > threshold.saturating_add(slack) {
+            if count > threshold.saturating_add(slack) || reported > limit::HARD {
                 Self::collect_all(gc);
                 return;
             }
@@ -314,8 +323,10 @@ impl Allocator {
         }
 
         if new_bytes > control::young() && control::growth() {
-            if gc.runtime.outside_reported.saturating_add(outside) > MOST_OUTSIDE {
+            if over && !gc.cycle.is_running() {
+                let before = gc.runtime.bytes_allocated;
                 Self::collect_all(gc);
+                limit::gave(gc, before);
             } else if !gc.runtime.young_rests {
                 Collector::collect_young(gc);
             }
@@ -420,6 +431,7 @@ impl Collector {
         gc.runtime.outside_old = 0;
         gc.runtime.outside_reported = 0;
         gc.runtime.young_rests = false;
+        gc.runtime.full_alive = gc.runtime.bytes_allocated;
 
         gc.strongs.shrink_to(gc.strongs.len() >> 2);
         gc.weaks.shrink_to(gc.weaks.len() >> 2);
