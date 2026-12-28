@@ -11,12 +11,14 @@ use crate::{
             InternalMethodPropertyContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
             ordinary_define_own_property, ordinary_delete, ordinary_get, ordinary_get_own_property,
             ordinary_has_property, ordinary_prevent_extensions, ordinary_set, ordinary_try_get,
+            reads_by_shape,
         },
     },
     property::{PropertyDescriptor, PropertyKey},
 };
 use boa_gc::{Finalize, Trace};
 use boa_macros::js_str;
+use boa_string::StaticJsStrings;
 
 use super::{TypedArrayKind, is_valid_integer_index};
 
@@ -192,6 +194,15 @@ impl TypedArray {
         // 8. Assert: byteLength is not detached.
         // 9. Return floor((byteLength - byteOffset) / elementSize).
         (buf_byte_len - byte_offset) / elem_size
+    }
+
+    /// What the getter `length` gives: 0 if the buffer is detached or has become too short.
+    pub(crate) fn length(&self) -> u64 {
+        self.viewed_array_buffer
+            .as_buffer()
+            .bytes(Ordering::SeqCst)
+            .filter(|bytes| !self.is_out_of_bounds(bytes.len()))
+            .map_or(0, |bytes| self.array_length(bytes.len()))
     }
 
     /// Abstract operation [`ValidateTypedArray ( O, order )`][spec].
@@ -747,6 +758,40 @@ pub(crate) fn typed_array_get_at_once(obj: &JsObject, index: u32) -> Option<JsVa
     };
     let start = (index * array.kind.element_size() + array.byte_offset) as usize;
     array.kind.read_number(bytes.get(start..)?)
+}
+
+/// The usual case of `O.length` for a typed array: the first `length` on the way up is the getter of this realm's
+/// `%TypedArray%.prototype`, which then need not be called. `None` if it is another case; nothing was done.
+pub(crate) fn typed_array_length_at_once(obj: &JsObject, context: &Context) -> Option<JsValue> {
+    let array = obj.downcast_ref::<TypedArray>()?;
+    let key = PropertyKey::String(StaticJsStrings::LENGTH);
+    let mut next = {
+        let object = obj.borrow();
+        if object.shape().lookup(&key).is_some() {
+            return None;
+        }
+        object.prototype()?
+    };
+    // A script can put any object there, and a chain of any length.
+    for _ in 0..2 {
+        if !reads_by_shape(&next) {
+            return None;
+        }
+        let object = next.borrow();
+        let Some(slot) = object.shape().lookup(&key) else {
+            let prototype = object.prototype()?;
+            drop(object);
+            next = prototype;
+            continue;
+        };
+        let ours = context.intrinsics().objects().typed_array_length();
+        let found = slot.attributes.has_get()
+            && object.properties().storage[slot.index as usize]
+                .with_object(|getter| JsObject::equals(getter, ours))
+                == Some(true);
+        return found.then(|| array.length().into());
+    }
+    None
 }
 
 /// The usual case of `O[index] = value`, where `O` is the receiver too: `obj` is a typed array of numbers over a

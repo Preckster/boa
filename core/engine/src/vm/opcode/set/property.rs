@@ -7,7 +7,7 @@ use crate::{
     builtins::function::set_function_name,
     object::{
         JsObject,
-        internal_methods::{InternalMethodPropertyContext, set_at_once},
+        internal_methods::{InternalMethodPropertyContext, set_at_once, set_text_at_once},
     },
     property::{PropertyDescriptor, PropertyKey},
     vm::opcode::Operation,
@@ -177,14 +177,14 @@ impl SetPropertyByValue {
                     .vm
                     .get_register(receiver.into())
                     .with_object(|receiver| JsObject::equals(object, receiver));
-                same == Some(true)
-                    && context
-                        .vm
-                        .get_register(key.into())
-                        .with_property_key(|key| {
-                            set_at_once(object, key, context.vm.get_register(value.into()))
-                        })
-                        == Some(true)
+                if same != Some(true) {
+                    return false;
+                }
+                let key = context.vm.get_register(key.into());
+                let value = context.vm.get_register(value.into());
+                key.with_text(|key| set_text_at_once(object, key, value, context))
+                    .or_else(|| key.with_property_key(|key| set_at_once(object, key, value)))
+                    == Some(true)
             });
         if done == Some(true) {
             return Ok(());

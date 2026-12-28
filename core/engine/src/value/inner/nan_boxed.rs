@@ -783,6 +783,17 @@ impl NanBoxedValue {
         }
     }
 
+    /// Calls `f` with the text, without a count of its own. `None` if the value is no text.
+    #[inline(always)]
+    pub(crate) fn with_text<R>(&self, f: impl FnOnce(&JsString) -> R) -> Option<R> {
+        if !self.is_string() {
+            return None;
+        }
+        // SAFETY: The value is a text. It is not dropped here, and `self` keeps it alive as long as `f` runs.
+        let text = unsafe { self.as_string_unchecked() };
+        Some(f(&text))
+    }
+
     /// Calls `f` with the property key that a number, a text or a symbol is, without a count of its own. `None`
     /// for every other value, and for numbers whose key is a text.
     #[inline(always)]

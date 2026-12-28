@@ -276,6 +276,15 @@ impl EnumBasedValue {
         }
     }
 
+    /// Calls `f` with the text. `None` if the value is no text.
+    #[inline]
+    pub(crate) fn with_text<R>(&self, f: impl FnOnce(&JsString) -> R) -> Option<R> {
+        match self {
+            Self::String(string) => Some(f(string)),
+            _ => None,
+        }
+    }
+
     /// Calls `f` with the property key that a number, a text or a symbol is. `None` for every other value, and for
     /// numbers whose key is a text.
     #[inline]
