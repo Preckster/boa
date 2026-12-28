@@ -43,7 +43,12 @@ impl ByteCompiler<'_> {
         later: &Expression,
         inner_fn: impl FnOnce(&mut Self, RegisterOperand),
     ) {
-        if matches!(expr, Expression::Identifier(_)) && may_assign(later) {
+        let has_register = match expr {
+            Expression::Identifier(_) => true,
+            Expression::PropertyAccess(access) => self.element_register(access).is_some(),
+            _ => false,
+        };
+        if has_register && may_assign(later) {
             let reg = self.register_allocator.alloc();
             self.compile_expr(expr, &reg);
             inner_fn(self, reg.variable());

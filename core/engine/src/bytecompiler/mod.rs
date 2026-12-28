@@ -29,6 +29,7 @@ mod expression;
 mod function;
 mod generator;
 mod jump_control;
+mod kept_array;
 mod known_constant;
 mod late;
 mod module;
@@ -542,6 +543,9 @@ pub struct ByteCompiler<'ctx> {
     /// that says whether that case has run. See [`ByteCompiler::compile_switch`].
     pub(crate) declared_in_case: FxHashMap<u32, u32>,
 
+    /// The variables whose arrays are kept in registers.
+    kept_arrays: kept_array::KeptArrays,
+
     /// The current variable scope.
     pub(crate) variable_scope: Scope,
 
@@ -672,6 +676,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             bindings: Vec::default(),
             local_binding_registers: FxHashMap::default(),
             declared_in_case: FxHashMap::default(),
+            kept_arrays: kept_array::KeptArrays::default(),
             this_mode: ThisMode::Global,
             parameter_length: 0,
             mapped_arguments_binding_indices: ThinVec::default(),
@@ -1586,6 +1591,12 @@ impl<'ctx> ByteCompiler<'ctx> {
     }
 
     fn access_get(&mut self, access: Access<'_>, dst: &Register) {
+        if let Access::Property { access } = access
+            && let Some(register) = self.element_register(access)
+        {
+            self.bytecode.emit_move(dst.variable(), register.into());
+            return;
+        }
         match access {
             Access::Variable { name } => {
                 let ident = name;
@@ -1695,6 +1706,13 @@ impl<'ctx> ByteCompiler<'ctx> {
     where
         F: FnOnce(&mut ByteCompiler<'_>) -> &'a Register,
     {
+        if let Access::Property { access } = access
+            && let Some(register) = self.element_register(access)
+        {
+            let value = expr_fn(self);
+            self.bytecode.emit_move(register.into(), value.variable());
+            return;
+        }
         match access {
             Access::Variable { name } => {
                 let name = self.resolve_identifier_expect(name);
@@ -1923,6 +1941,9 @@ impl<'ctx> ByteCompiler<'ctx> {
 
     /// The register that a variable lives in, if the expression is one that has a register.
     fn variable_register(&mut self, expr: &Expression) -> Option<RegisterOperand> {
+        if let Expression::PropertyAccess(access) = expr {
+            return self.element_register(access).map(Into::into);
+        }
         let Expression::Identifier(name) = expr else {
             return None;
         };
@@ -2296,6 +2317,11 @@ impl<'ctx> ByteCompiler<'ctx> {
         for variable in decl.0.as_ref() {
             match variable.binding() {
                 Binding::Identifier(ident) => {
+                    if let Some(expr) = variable.init()
+                        && self.keep_array(*ident, expr, true)
+                    {
+                        continue;
+                    }
                     let ident = ident.to_js_string(self.interner());
                     if let Some(expr) = variable.init() {
                         let binding = self.lexical_scope.get_identifier_reference(ident.clone());
@@ -2339,6 +2365,11 @@ impl<'ctx> ByteCompiler<'ctx> {
                 for variable in decls.as_ref() {
                     match variable.binding() {
                         Binding::Identifier(ident) => {
+                            if let Some(init) = variable.init()
+                                && self.keep_array(*ident, init, true)
+                            {
+                                continue;
+                            }
                             let ident = ident.to_js_string(self.interner());
                             let binding = self.lexical_scope.get_identifier_reference(ident);
                             if binding.local() {
@@ -2389,10 +2420,13 @@ impl<'ctx> ByteCompiler<'ctx> {
                 for variable in decls.as_ref() {
                     match variable.binding() {
                         Binding::Identifier(ident) => {
-                            let ident = ident.to_js_string(self.interner());
                             let init = variable
                                 .init()
                                 .expect("const declaration must have initializer");
+                            if self.keep_array(*ident, init, true) {
+                                continue;
+                            }
+                            let ident = ident.to_js_string(self.interner());
                             let binding =
                                 self.lexical_scope.get_identifier_reference(ident.clone());
                             if binding.local() {
