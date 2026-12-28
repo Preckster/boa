@@ -381,6 +381,31 @@ fn much_memory_outside_the_heap_brings_a_full_collection() {
     });
 }
 
+/// The limit of such reports grows with what the last full collection left alive, and falls with it.
+#[test]
+fn a_large_heap_allows_more_memory_outside_it() {
+    run_test(|| {
+        let rounds = || {
+            force_collect();
+            let full = control::full_collections();
+            (1..20)
+                .find(|_| {
+                    control::set_threshold(usize::MAX);
+                    drop(Gc::new([0_u8; 1024]));
+                    report_in_small_blocks(17 * MIB);
+                    control::full_collections() > full
+                })
+                .unwrap()
+        };
+        control::set_threshold(usize::MAX);
+        let kept: Vec<_> = (0..40 * 1024).map(|_| Gc::new([0_u8; 1024])).collect();
+        // 7 times 17 MiB are more than 64 and the 40 that are alive, 4 times are more than 64.
+        assert_eq!(rounds(), 8);
+        drop(kept);
+        assert_eq!(rounds(), 5);
+    });
+}
+
 /// One large block is kept for many small objects that die. By its share of the new bytes it would
 /// count for next to nothing.
 #[test]

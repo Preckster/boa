@@ -68,10 +68,12 @@ const MOST_GARBAGE: usize = 64 << 20;
 
 /// So many new bytes, in the heap and reported outside it, start a young collection.
 const YOUNG: usize = 8 << 20;
-/// The most bytes that are reported outside the heap in small blocks before the whole heap is
-/// collected, whatever the threshold is: whose they are is only estimated, so the error has to have
-/// a bound. Large blocks are charged whole. About so much garbage can be missed: blocks that live
-/// through one young collection in small boxes are charged next to nothing.
+/// So many bytes reported outside the heap in small blocks, and as many more as the last full
+/// collection left in the heap, bring a full collection, whatever the threshold is: whose they are
+/// is only estimated, so the error has to have a bound. Large blocks are charged whole. About so
+/// much garbage can be missed: blocks that live through one young collection in small boxes are
+/// charged next to nothing. The limit grows with the heap, because a full collection takes longer
+/// the more is alive.
 const MOST_OUTSIDE: usize = 64 << 20;
 
 /// The growth rule: the threshold after a collection that left `alive` bytes. It is always above
@@ -111,6 +113,8 @@ struct GcRuntimeData {
     /// All that was reported outside the heap in small blocks between the last full collection and
     /// the last collection.
     outside_reported: usize,
+    /// The bytes that the last full collection left in the heap.
+    full_alive: usize,
     /// What `external_memory::outside_total` said at the end of the last collection.
     outside_at_collection: usize,
     /// What `external_memory::large_total` said then.
@@ -281,7 +285,8 @@ impl Allocator {
         } else if gc.runtime.new_bytes.saturating_add(outside) > control::young()
             && control::growth()
         {
-            if gc.runtime.outside_reported.saturating_add(outside) > MOST_OUTSIDE {
+            let most_outside = MOST_OUTSIDE.saturating_add(gc.runtime.full_alive);
+            if gc.runtime.outside_reported.saturating_add(outside) > most_outside {
                 Self::collect_all(gc);
             } else if !gc.runtime.young_rests {
                 Collector::collect_young(gc);
@@ -374,6 +379,7 @@ impl Collector {
         Self::collect_new(gc);
         gc.runtime.outside_old = 0;
         gc.runtime.outside_reported = 0;
+        gc.runtime.full_alive = gc.runtime.bytes_allocated;
         gc.runtime.young_rests = false;
 
         gc.strongs.shrink_to(gc.strongs.len() >> 2);
