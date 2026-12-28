@@ -320,7 +320,8 @@ impl Allocator {
             // A full collection in slices starts at the threshold. If it is not done some way above,
             // the whole heap is collected in one stop.
             let bound = threshold.saturating_add(slices::slack(threshold));
-            if count > bound.saturating_add(slices::overtime(threshold)) || reported > MOST_OUTSIDE {
+            if count > bound.saturating_add(slices::overtime(threshold)) || reported > MOST_OUTSIDE
+            {
                 Self::collect_all(gc);
                 return;
             }
