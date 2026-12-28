@@ -1076,8 +1076,6 @@ pub(crate) fn function_call(
     let function = function_object
         .downcast_ref::<OrdinaryFunction>()
         .js_expect("not a function")?;
-    let realm = function.realm().clone();
-
     if function.code.is_class_constructor() {
         debug_assert!(
             function.is_ordinary(),
@@ -1085,7 +1083,7 @@ pub(crate) fn function_call(
         );
         return Err(JsNativeError::typ()
             .with_message("class constructor cannot be invoked without 'new'")
-            .with_realm(realm)
+            .with_realm(function.realm().clone())
             .into());
     }
 
@@ -1095,6 +1093,7 @@ pub(crate) fn function_call(
         return Ok(CallValue::Complete);
     }
 
+    let realm = function.realm().clone();
     let code = function.code.clone();
     let environments = function.environments.clone();
     let script_or_module = function.script_or_module.clone();
