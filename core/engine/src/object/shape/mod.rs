@@ -250,6 +250,16 @@ pub(crate) enum WeakShape {
 }
 
 impl WeakShape {
+    /// Whether the shape is still there. Unlike [`WeakShape::upgrade`] this takes no reference to it.
+    #[inline]
+    #[must_use]
+    pub(crate) fn is_upgradable(&self) -> bool {
+        match self {
+            WeakShape::Shared(shape) => shape.is_upgradable(),
+            WeakShape::Unique(shape) => shape.is_upgradable(),
+        }
+    }
+
     /// Return location in memory of the [`Shape`].
     ///
     /// Returns `0` if the shape has been freed.

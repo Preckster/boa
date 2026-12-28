@@ -7,7 +7,7 @@ use crate::{
     js_string,
     object::{
         ObjectInitializer, internal_methods::InternalMethodPropertyContext,
-        shape::slot::SlotAttributes,
+        shape::{WeakShape, slot::SlotAttributes},
     },
     property::{Attribute, PropertyDescriptor, PropertyKey},
     vm::CodeBlock,
@@ -485,5 +485,84 @@ fn test_megamorphic_inline_cache() -> JsResult<()> {
     assert_eq!(code.ic[0].entries.borrow().len(), 0);
     assert!(code.ic[0].megamorphic.get());
 
+    Ok(())
+}
+
+/// A weak shape whose shape is gone.
+fn a_shape_that_is_gone(context: &mut Context) -> WeakShape {
+    let value = context
+        .eval(Source::from_bytes("({ only_of_this_object: 1 })"))
+        .expect("runs");
+    let shape = WeakShape::from(value.as_object().expect("an object").borrow().shape());
+    drop(value);
+    boa_gc::force_collect();
+    assert!(!shape.is_upgradable(), "nothing holds the shape");
+    shape
+}
+
+#[test]
+fn an_entry_of_a_shape_that_is_gone_is_not_one_for_the_shape_at_its_address() -> JsResult<()> {
+    // A later shape can get the address of one that is gone. That cannot be arranged, so the entry is given a
+    // shape that is gone and keeps the address that it has.
+    for (source, holder) in [("({ test: 1 })", false), ("({ __proto__: { test: 1 } })", true)] {
+        let context = &mut Context::default();
+        let function = context.eval(Source::from_bytes("(function (o) { return o.test; })"))?;
+        let (function, code) = get_codeblock(&function).unwrap();
+        let o = context.eval(Source::from_bytes(source))?;
+        function.call(&JsValue::undefined(), std::slice::from_ref(&o), context)?;
+
+        let gone = a_shape_that_is_gone(context);
+        {
+            let mut entries = code.ic[0].entries.borrow_mut();
+            assert_eq!(entries[0].holder.is_some(), holder);
+            if holder {
+                entries[0].holder = Some(gone);
+            } else {
+                entries[0].shape = gone;
+            }
+        }
+        let object = o.as_object().expect("an object");
+        let object_borrowed = object.borrow();
+        assert!(
+            code.ic[0]
+                .get(object.vtable(), object_borrowed.shape())
+                .is_none()
+        );
+        assert_eq!(code.ic[0].entries.borrow().len(), 0);
+    }
+    Ok(())
+}
+
+#[test]
+fn a_getter_is_called_where_a_read_runs_in_the_loop() -> JsResult<()> {
+    let context = &mut Context::default();
+    let value = context.eval(Source::from_bytes(
+        "var o = { n: 0, get test() { return ++this.n; } };
+         var sum = 0;
+         for (var i = 0; i < 3; i++) sum += o.test;
+         sum",
+    ))?;
+    assert_eq!(value, JsValue::new(6));
+    Ok(())
+}
+
+#[test]
+fn this_before_super_throws_each_time() -> JsResult<()> {
+    let context = &mut Context::default();
+    let value = context.eval(Source::from_bytes(
+        "class A {}
+         class B extends A {
+             constructor() {
+                 let thrown = 0;
+                 for (let i = 0; i < 2; i++) { try { this; } catch (e) { thrown++; } }
+                 super();
+                 this.thrown = thrown;
+                 this.same = this === this;
+             }
+         }
+         const b = new B();
+         String([b.thrown, b.same])",
+    ))?;
+    assert_eq!(value, js_string!("2,true").into());
     Ok(())
 }
