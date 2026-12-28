@@ -20,10 +20,11 @@ use crate::{GcErasedPointer, internals::GcHeader};
 enum Mode {
     /// Marks their targets, and all that those hold: a collection.
     Mark,
-    /// Counts them in their targets, if those are old: the first slices of a full collection.
+    /// Queues them. [`Tracer::settling`] then counts them in their targets, if those are old: the first
+    /// slices of a full collection.
     Count,
-    /// Sets the bit "reached" on their targets, if those are old, and on all that those hold: the
-    /// next slices.
+    /// Queues them too. [`Tracer::settling`] sets the bit "reached" on their targets, if those are old,
+    /// and leaves only those that did not have it in the queue: the next slices.
     Reach,
     /// Takes them out of their targets' counts of handles found in the heap, and counts those
     /// that were not in there.
@@ -51,7 +52,7 @@ impl Tracer {
         Self::with_mode(Mode::Mark)
     }
 
-    /// The tracer of the slices that count. It queues nothing.
+    /// The tracer of the slices that count. Its queue is empty after [`Tracer::settling`].
     pub(crate) fn counting() -> Self {
         Self::with_mode(Mode::Count)
     }
@@ -79,8 +80,8 @@ impl Tracer {
 
     /// Deals with a handle to the node of `header`. Returns whether the node has to be traced.
     ///
-    /// A slice looks at the target here, where its holder is alive, and not when it comes out of the
-    /// queue: a new node may be freed until then.
+    /// A slice looks at the target while its holder is alive, and not when it comes out of the queue: a
+    /// new node may be freed until then.
     fn found(&mut self, header: &GcHeader) -> bool {
         match &mut self.mode {
             Mode::Mark => true,
@@ -116,10 +117,33 @@ impl Tracer {
     }
 
     pub(crate) fn enqueue(&mut self, node: GcErasedPointer) {
-        // SAFETY: the target of a handle is valid while the collector traces.
-        if matches!(self.mode, Mode::Mark) || self.found(unsafe { &node.as_ref().header }) {
-            self.queue.push_back(node);
+        #[cfg(debug_assertions)]
+        if matches!(self.mode, Mode::Compare(_)) {
+            // SAFETY: the target of a handle is valid while the collector traces.
+            self.found(unsafe { &node.as_ref().header });
+            return;
         }
+
+        // Nothing about slices is asked here: this runs for every handle in every collection.
+        self.queue.push_back(node);
+    }
+
+    /// Runs `trace` with the tracer of a slice, and deals with the handles that it was given before
+    /// anything can free their targets.
+    pub(crate) fn settling<R>(&mut self, trace: impl FnOnce(&mut Self) -> R) -> R {
+        let from = self.queue.len();
+        let result = trace(self);
+        let mut kept = from;
+        for i in from..self.queue.len() {
+            let node = self.queue[i];
+            // SAFETY: the handle was found in a live node just now, so its target is valid.
+            if self.found(unsafe { &node.as_ref().header }) {
+                self.queue[kept] = node;
+                kept += 1;
+            }
+        }
+        self.queue.truncate(kept);
+        result
     }
 
     /// Traces through all the queued nodes until the queue is empty.
@@ -155,7 +179,7 @@ impl Tracer {
         // SAFETY: the caller guarantees that the node is valid.
         let trace_fn = unsafe { node.as_ref() }.trace_fn();
         // SAFETY: as above, and the function is of this node's type.
-        unsafe { trace_fn(node, self) };
+        self.settling(|tracer| unsafe { trace_fn(node, tracer) });
         true
     }
 

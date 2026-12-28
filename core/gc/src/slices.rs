@@ -196,7 +196,7 @@ impl Cycle {
     pub(crate) fn new() -> Self {
         Self {
             phase: Phase::Idle,
-            tracer: Tracer::reaching(),
+            tracer: Tracer::counting(),
             pending: Vec::new(),
             keyed: Vec::new(),
             at: 0,
@@ -336,13 +336,17 @@ pub(crate) fn step(gc: &mut BoaGc) {
                 // SAFETY: the lists hold valid nodes only.
                 let trace_fn = unsafe { node.as_ref() }.trace_fn();
                 // SAFETY: the function is of this node's type.
-                unsafe { trace_fn(node, &mut Tracer::counting()) };
+                cycle
+                    .tracer
+                    .settling(|tracer| unsafe { trace_fn(node, tracer) });
             } else if *weaks < old.weaks {
                 let eph = gc.weaks[*weaks];
                 *weaks += 1;
                 // SAFETY: as above.
-                unsafe { eph.as_ref() }.trace_value(&mut Tracer::counting());
+                let eph_ref = unsafe { eph.as_ref() };
+                cycle.tracer.settling(|tracer| eph_ref.trace_value(tracer));
             } else {
+                cycle.tracer = Tracer::reaching();
                 cycle.phase = Phase::Mark {
                     strongs: 0,
                     weaks: 0,
@@ -370,7 +374,7 @@ pub(crate) fn step(gc: &mut BoaGc) {
                 *strongs += 1;
                 // SAFETY: the lists hold valid nodes only.
                 if unsafe { node.as_ref() }.is_rooted() {
-                    cycle.tracer.enqueue(node);
+                    cycle.tracer.settling(|tracer| tracer.enqueue(node));
                 }
             } else if *weaks < old.weaks {
                 let eph = gc.weaks[*weaks];
@@ -381,12 +385,18 @@ pub(crate) fn step(gc: &mut BoaGc) {
                     eph_ref.header().reach();
                 }
                 // SAFETY: as above, and the value is only traced.
-                if !unsafe { eph_ref.trace(&mut cycle.tracer) } {
+                if !cycle
+                    .tracer
+                    .settling(|tracer| unsafe { eph_ref.trace(tracer) })
+                {
                     cycle.pending.push(eph);
                 }
             } else if let Some(eph) = cycle.pending.get(*pending) {
                 // SAFETY: old nodes are freed by the last step only.
-                if unsafe { eph.as_ref().trace(&mut cycle.tracer) } {
+                if cycle
+                    .tracer
+                    .settling(|tracer| unsafe { eph.as_ref().trace(tracer) })
+                {
                     cycle.pending.swap_remove(*pending);
                     *changed = true;
                 } else {
