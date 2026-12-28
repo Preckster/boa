@@ -2863,6 +2863,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             .map_or(0, |last| last + 1);
 
         CodeBlock {
+            operator_body: None,
             length: self.length,
             register_count,
             this_mode: self.this_mode,
