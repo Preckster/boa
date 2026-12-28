@@ -4,6 +4,7 @@ mod allocation;
 mod cell;
 mod erased;
 mod finalizer;
+mod slices;
 mod std_types;
 mod weak;
 mod weak_map;
