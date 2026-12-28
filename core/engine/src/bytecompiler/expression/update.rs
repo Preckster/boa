@@ -139,7 +139,7 @@ impl ByteCompiler<'_> {
                     let object = compiler.register_allocator.alloc();
                     compiler.compile_expr(access.target(), &object);
 
-                    match access.field() {
+                    match &*compiler.named(access.field()) {
                         PropertyAccessField::Const(ident) => {
                             compiler.emit_get_property_by_name(dst, None, &object, ident.sym());
                             let value = compiler.register_allocator.alloc();
@@ -230,7 +230,7 @@ impl ByteCompiler<'_> {
                     compiler.register_allocator.dealloc(value);
                     compiler.register_allocator.dealloc(object);
                 }
-                PropertyAccess::Super(access) => match access.field() {
+                PropertyAccess::Super(access) => match &*compiler.named(access.field()) {
                     PropertyAccessField::Const(ident) => {
                         let object = compiler.register_allocator.alloc();
                         let receiver = compiler.register_allocator.alloc();

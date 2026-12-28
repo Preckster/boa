@@ -4,7 +4,7 @@ use crate::{
     builtins::function::ThisMode,
     bytecompiler::ByteCompiler,
     js_string,
-    vm::{CodeBlock, CodeBlockFlags, source_info::SourcePath},
+    vm::{CodeBlock, CodeBlockFlags, OperatorBody, source_info::SourcePath},
 };
 use boa_ast::stack::DeepTree;
 use boa_ast::{
@@ -273,7 +273,10 @@ impl FunctionCompiler {
 
         compiler.parameter_length = parameters.as_ref().len() as u32;
 
-        let code = compiler.finish();
+        let mut code = compiler.finish();
+        if !self.r#async && !self.generator {
+            code.operator_body = OperatorBody::of(parameters, body);
+        }
 
         Gc::new(code)
     }

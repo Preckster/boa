@@ -20,7 +20,7 @@ use std::{cell::Cell, fmt::Display, fmt::Write as _};
 use thin_vec::ThinVec;
 
 use super::{
-    InlineCache,
+    InlineCache, OperatorBody,
     opcode::{Address, Bytecode, Instruction, InstructionIterator},
     source_info::{SourceInfo, SourceMap, SourcePath},
 };
@@ -194,6 +194,10 @@ pub struct CodeBlock {
     /// Set if the function was not parsed yet: then there are no instructions here.
     pub(crate) late: Option<Box<LateFunction>>,
 
+    /// Set if a call with Numbers needs no frame.
+    #[unsafe_ignore_trace]
+    pub(crate) operator_body: Option<Box<OperatorBody>>,
+
     #[cfg(feature = "trace")]
     #[unsafe_ignore_trace]
     pub(crate) traced: Cell<bool>,
@@ -230,6 +234,7 @@ impl CodeBlock {
             global_block_fns: Box::default(),
             debug_id: CodeBlock::get_next_codeblock_id(),
             late: None,
+            operator_body: None,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }

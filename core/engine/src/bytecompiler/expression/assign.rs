@@ -193,7 +193,7 @@ impl ByteCompiler<'_> {
                     }
                 }
                 Access::Property { access } => match access {
-                    PropertyAccess::Simple(access) => match access.field() {
+                    PropertyAccess::Simple(access) => match &*compiler.named(access.field()) {
                         PropertyAccessField::Const(name) => {
                             let object = compiler.register_allocator.alloc();
                             compiler.compile_expr(access.target(), &object);
@@ -255,7 +255,7 @@ impl ByteCompiler<'_> {
 
                         compiler.register_allocator.dealloc(object);
                     }
-                    PropertyAccess::Super(access) => match access.field() {
+                    PropertyAccess::Super(access) => match &*compiler.named(access.field()) {
                         PropertyAccessField::Const(name) => {
                             let object = compiler.register_allocator.alloc();
                             let receiver = compiler.register_allocator.alloc();

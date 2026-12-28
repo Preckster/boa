@@ -3,7 +3,7 @@
 //! This file belongs to the topic `known-constants` of the Preckster fork of Boa (see `PRECK.md`). It is not
 //! part of Boa 0.22.0.
 
-use super::ByteCompiler;
+use super::{ByteCompiler, constant_text::is_constant};
 use crate::JsString;
 use boa_ast::{
     Declaration, Expression, Statement, StatementListItem,
@@ -35,7 +35,8 @@ impl ByteCompiler<'_> {
         for item in body.statement_list().statements() {
             match item {
                 StatementListItem::Statement(statement) => match &**statement {
-                    Statement::Empty | Statement::Expression(Expression::Literal(_)) => {}
+                    Statement::Empty => {}
+                    Statement::Expression(value) if is_constant(value) => {}
                     Statement::Var(list)
                         if list.0.as_ref().iter().all(|one| {
                             one.init().is_none() && matches!(one.binding(), Binding::Identifier(_))
@@ -135,7 +136,8 @@ impl ByteCompiler<'_> {
             }
             // `(a => a).length`: a new function has a `length` of its own, and nobody else has the function.
             Expression::PropertyAccess(PropertyAccess::Simple(access)) => {
-                let PropertyAccessField::Const(field) = access.field() else {
+                let field = self.named(access.field());
+                let PropertyAccessField::Const(field) = &*field else {
                     return None;
                 };
                 let mut target = access.target();

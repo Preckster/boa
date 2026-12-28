@@ -37,7 +37,7 @@ use crate::{
     string::StaticJsStrings,
     symbol::JsSymbol,
     value::IntegerOrInfinity,
-    vm::{ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock},
+    vm::{ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock, OperatorBody},
 };
 use boa_ast::{
     Position, Span, Spanned, StatementList,
@@ -1089,6 +1089,12 @@ pub(crate) fn function_call(
             .into());
     }
 
+    if let Some(body) = &function.code.operator_body
+        && call_without_frame(body, argument_count, context)?
+    {
+        return Ok(CallValue::Complete);
+    }
+
     let code = function.code.clone();
     let environments = function.environments.clone();
     let script_or_module = function.script_or_module.clone();
@@ -1096,7 +1102,14 @@ pub(crate) fn function_call(
     drop(function);
 
     let code = if code.late.is_some() {
-        finished_code(function_object, &code, &realm, context)?
+        let code = finished_code(function_object, &code, &realm, context)?;
+        // Only now it is known what the body is.
+        if let Some(body) = &code.operator_body
+            && call_without_frame(body, argument_count, context)?
+        {
+            return Ok(CallValue::Complete);
+        }
+        code
     } else {
         code
     };
@@ -1183,6 +1196,20 @@ pub(crate) fn function_call(
     }
 
     Ok(CallValue::Ready)
+}
+
+/// Replaces the call on top of the stack with its value, if `body` can give it without a frame.
+fn call_without_frame(
+    body: &OperatorBody,
+    argument_count: usize,
+    context: &mut Context,
+) -> JsResult<bool> {
+    let Some(value) = body.value(argument_count, context)? else {
+        return Ok(false);
+    };
+    context.vm.stack.drop_call(argument_count);
+    context.vm.stack.push(value);
+    Ok(true)
 }
 
 /// The code of a function whose code block is a late one: parsed and compiled now if this is its first

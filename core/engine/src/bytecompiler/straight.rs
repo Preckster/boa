@@ -5,7 +5,7 @@
 
 use super::{
     BindingAccessOpcode, BindingKind, ByteCompiler, CallResultDest, Callable, Register, ToJsString,
-    expression::may_assign,
+    constant_text::is_constant, expression::may_assign,
 };
 use crate::vm::CallFrame;
 use boa_ast::{
@@ -50,7 +50,7 @@ fn writes_last(expr: &Expression, depth: u32) -> bool {
         Expression::Conditional(conditional) => {
             writes_last(conditional.if_true(), depth) && writes_last(conditional.if_false(), depth)
         }
-        _ => false,
+        _ => is_constant(expr),
     }
 }
 
@@ -110,7 +110,7 @@ impl ByteCompiler<'_> {
                 }
                 _ => self.compile_expr_operand(expr, |_, _| {}),
             },
-            Expression::Literal(_) => {}
+            _ if is_constant(expr) => {}
             _ => self.compile_expr_operand(expr, |_, _| {}),
         }
     }
@@ -146,7 +146,7 @@ impl ByteCompiler<'_> {
             return false;
         };
         let object = Register::persistent(object.into());
-        let function = match access.field() {
+        let function = match &*self.named(access.field()) {
             PropertyAccessField::Const(name) => {
                 let function = self.register_allocator.alloc();
                 self.emit_get_property_by_name(&function, None, &object, name.sym());
@@ -176,7 +176,7 @@ impl ByteCompiler<'_> {
     /// Compiles `object.name = value` or `object[key] = value`, whose own result nobody reads. What is a
     /// variable with a register stays there.
     fn assign_property_straight(&mut self, access: &SimplePropertyAccess, value: &Expression) {
-        match access.field() {
+        match &*self.named(access.field()) {
             PropertyAccessField::Const(name) => {
                 let object = self.held(access.target(), &[value]);
                 let value = self.held(value, &[]);

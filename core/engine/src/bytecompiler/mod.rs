@@ -21,6 +21,7 @@
 //! [evaluation]: https://tc39.es/ecma262/#sec-runtime-semantics-evaluation
 
 mod class;
+mod constant_text;
 mod declaration;
 mod declarations;
 mod env;
@@ -1413,7 +1414,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     ///   with zero instructions inside the loop.
     fn is_loop_invariant(&self, expr: &Expression) -> bool {
         match expr {
-            Expression::Literal(_) => true,
+            _ if constant_text::is_constant(expr) => true,
             Expression::Identifier(name) => {
                 let name = self.resolve_identifier_expect(*name);
                 let binding = self.lexical_scope.get_identifier_reference(name.clone());
@@ -1626,12 +1627,13 @@ impl<'ctx> ByteCompiler<'ctx> {
                 PropertyAccess::Simple(access) => {
                     let mut compiler = self.position_guard(access.field());
 
-                    let object = match access.field() {
+                    let field = compiler.named(access.field());
+                    let object = match &*field {
                         PropertyAccessField::Const(_) => compiler.held(access.target(), &[]),
                         PropertyAccessField::Expr(key) => compiler.held(access.target(), &[key]),
                     };
 
-                    match access.field() {
+                    match &*field {
                         PropertyAccessField::Const(ident) => {
                             compiler.emit_get_property_by_name(dst, None, &object, ident.sym());
                         }
@@ -1668,7 +1670,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                     let receiver = compiler.register_allocator.alloc();
                     compiler.super_(&receiver, &value);
 
-                    match access.field() {
+                    match &*compiler.named(access.field()) {
                         PropertyAccessField::Const(ident) => {
                             compiler.emit_get_property_by_name(
                                 dst,
@@ -1738,7 +1740,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 }
             }
             Access::Property { access } => match access {
-                PropertyAccess::Simple(access) => match access.field() {
+                PropertyAccess::Simple(access) => match &*self.named(access.field()) {
                     PropertyAccessField::Const(name) => {
                         let object = self.register_allocator.alloc();
                         self.compile_expr(access.target(), &object);
@@ -1782,7 +1784,7 @@ impl<'ctx> ByteCompiler<'ctx> {
 
                     self.register_allocator.dealloc(object);
                 }
-                PropertyAccess::Super(access) => match access.field() {
+                PropertyAccess::Super(access) => match &*self.named(access.field()) {
                     PropertyAccessField::Const(name) => {
                         let object = self.register_allocator.alloc();
                         let receiver = self.register_allocator.alloc();
@@ -1831,7 +1833,7 @@ impl<'ctx> ByteCompiler<'ctx> {
     fn access_delete(&mut self, access: Access<'_>, dst: &Register) {
         match access {
             Access::Property { access } => match access {
-                PropertyAccess::Simple(access) => match access.field() {
+                PropertyAccess::Simple(access) => match &*self.named(access.field()) {
                     PropertyAccessField::Const(name) => {
                         let index = self.get_or_insert_name(name.sym());
                         self.compile_expr(access.target(), dst);
@@ -2001,7 +2003,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             PropertyAccess::Simple(access) => {
                 self.compile_expr(access.target(), this);
 
-                match access.field() {
+                match &*self.named(access.field()) {
                     PropertyAccessField::Const(ident) => {
                         self.emit_get_property_by_name(dst, None, this, ident.sym());
                     }
@@ -2029,7 +2031,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 let object = self.register_allocator.alloc();
                 self.super_(this, &object);
 
-                match access.field() {
+                match &*self.named(access.field()) {
                     PropertyAccessField::Const(ident) => {
                         self.emit_get_property_by_name(dst, Some(this), &object, ident.sym());
                     }
@@ -2187,7 +2189,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         match kind {
             OptionalOperationKind::SimplePropertyAccess { field } => {
                 self.bytecode.emit_move(this.variable(), value.variable());
-                match field {
+                match &*self.named(field) {
                     PropertyAccessField::Const(name) => {
                         let index = self.get_or_insert_name(name.sym());
                         self.bytecode.emit_move(dst.variable(), value.variable());
@@ -2240,7 +2242,7 @@ impl<'ctx> ByteCompiler<'ctx> {
         match kind {
             OptionalOperationKind::SimplePropertyAccess { field } => {
                 self.bytecode.emit_move(this.variable(), value.variable());
-                match field {
+                match &*self.named(field) {
                     PropertyAccessField::Const(name) => {
                         self.emit_get_property_by_name(value, None, value, name.sym());
                     }
@@ -2895,6 +2897,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             .map_or(0, |last| last + 1);
 
         CodeBlock {
+            operator_body: None,
             length: self.length,
             register_count,
             this_mode: self.this_mode,
