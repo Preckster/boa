@@ -241,7 +241,8 @@ fn the_check_refuses_them_too() {
         .iter()
         .filter(|text| {
             let units: Vec<u16> = text.encode_utf16().collect();
-            crate::check::functions(&units, false, 0).is_some()
+            let goal = crate::check::Goal::Script { strict: false };
+            crate::check::functions(&units, goal, 0).is_some()
         })
         .collect();
     assert!(taken.is_empty(), "{taken:#?}");

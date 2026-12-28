@@ -1,4 +1,5 @@
-//! Checks the syntax of a whole script without making a tree, and lists its functions.
+//! Checks the syntax of a whole script, module or function body without making a tree, and lists its
+//! functions.
 //!
 //! The parser can then leave a function until it is called: the check has seen that there is no early
 //! error in it, where it ends, and which variables it takes from the code around it.
@@ -30,19 +31,37 @@ use boa_string::JsString;
 use crate::lexer::{identifier::Identifier, regex::RegExpFlags};
 use crate::source::is_high_surrogate;
 
-/// Checks a script. Gives its functions, or `None` if the parser has to decide.
+/// What a text has to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Goal {
+    /// A script, or the text of an indirect `eval`.
+    Script {
+        /// Whether the host makes all code strict.
+        strict: bool,
+    },
+    /// A module.
+    Module,
+    /// The body of a function without its braces, as `Function` and its siblings take it.
+    Body {
+        /// Whether `yield` is an operator in it.
+        generator: bool,
+        /// Whether `await` is an operator in it.
+        asynchronous: bool,
+    },
+}
+
+/// Checks a text. Gives its functions, or `None` if the parser has to decide.
 ///
 /// Functions with a body of less than `least` bytes are left out of the table.
 #[must_use]
-pub fn functions(units: &[u16], strict: bool, least: u32) -> Option<FunctionTable> {
+pub fn functions(units: &[u16], goal: Goal, least: u32) -> Option<FunctionTable> {
     // The check knows only the grammar with annex B. Positions are 32 bits wide here.
     if !cfg!(feature = "annex-b") || units.len() > (u32::MAX / 4) as usize {
         return None;
     }
     let text = utf8(units)?;
     let mut checker = Checker::new(text.as_bytes());
-    checker.context.strict = strict;
-    checker.script().ok()?;
+    checker.check(goal).ok()?;
     Some(checker.table(&text, text.len() == units.len(), least))
 }
 
@@ -281,6 +300,8 @@ struct Context {
     number: u32,
     /// An `eval` that is not strict was seen here, not in a function inside: it can add variables.
     eval: bool,
+    /// In a declaration after `export`, not in a function inside: what is declared is exported.
+    exports: bool,
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -382,6 +403,11 @@ struct Checker<'a> {
     stack_start: usize,
     /// How many bytes were read a second time.
     again: usize,
+    /// Whether the text is a module: `await` is no name anywhere in it, and it has no HTML comments.
+    module: bool,
+    /// The names that the module exports, and those that it has to declare for that.
+    exported: Vec<u32>,
+    exported_from_here: Vec<u32>,
 }
 
 /// Whether a name can have this letter, or start with it.
@@ -474,6 +500,7 @@ impl<'a> Checker<'a> {
             labels: 0,
             number: 0,
             eval: false,
+            exports: false,
         };
         Self {
             text,
@@ -504,6 +531,9 @@ impl<'a> Checker<'a> {
             classes: 0,
             stack_start: stack_address(),
             again: 0,
+            module: false,
+            exported: Vec::new(),
+            exported_from_here: Vec::new(),
             stack: Vec::new(),
             starts_of_scopes: Vec::new(),
             lists: Vec::new(),
@@ -518,9 +548,24 @@ impl<'a> Checker<'a> {
         }
     }
 
-    /// Whether the text is a script; if not, where the error was seen.
-    fn script(&mut self) -> Result<(), usize> {
-        if self.text.starts_with(b"#!") {
+    /// Whether the text is what it has to be; if not, where the error was seen.
+    fn check(&mut self, goal: Goal) -> Result<(), usize> {
+        match goal {
+            Goal::Script { strict } => self.context.strict = strict,
+            Goal::Module => {
+                self.module = true;
+                self.context.strict = true;
+                self.context.asynchronous = true;
+            }
+            Goal::Body {
+                generator,
+                asynchronous,
+            } => {
+                self.enter(Role::Plain, asynchronous, generator);
+                self.context.parameters = false;
+            }
+        }
+        if !matches!(goal, Goal::Body { .. }) && self.text.starts_with(b"#!") {
             self.line_comment();
         }
         self.next();
@@ -530,9 +575,20 @@ impl<'a> Checker<'a> {
     fn whole(&mut self) -> R {
         self.directives(true)?;
         while self.t.tok != Tok::Eof {
-            self.item(true)?;
+            if self.module {
+                self.module_item()?;
+            } else {
+                self.item(true)?;
+            }
         }
-        Some(())
+        if self.context.function {
+            self.settle_evals(0);
+        }
+        // Each name is exported once, and what is exported from here is declared here.
+        self.exported.sort_unstable();
+        let twice = self.exported.windows(2).any(|pair| pair[0] == pair[1]);
+        let declared = |id: &u32| self.last[*id as usize] != NONE;
+        (!twice && self.exported_from_here.iter().all(declared)).then_some(())
     }
 
     // The lexer.
@@ -591,9 +647,12 @@ impl<'a> Checker<'a> {
                     }
                     self.at = at + 2;
                 }
-                b'<' if self.text[self.at..].starts_with(b"<!--") => self.line_comment(),
+                b'<' if !self.module && self.text[self.at..].starts_with(b"<!--") => {
+                    self.line_comment();
+                }
                 // Boa's parser does not take it before the first token.
                 b'-' if self.t.line
+                    && !self.module
                     && self.t.end != 0
                     && self.text[self.at..].starts_with(b"-->") =>
                 {
@@ -1246,7 +1305,10 @@ impl<'a> Checker<'a> {
                 Word::Reserved | Word::Let | Word::Static => !self.context.strict,
                 // In the value of a class field it is a name, and Boa's parser refuses it in some functions.
                 Word::Await => {
-                    !self.context.asynchronous && !self.context.static_block && !self.context.field
+                    !self.module
+                        && !self.context.asynchronous
+                        && !self.context.static_block
+                        && !self.context.field
                 }
                 // Boa's parser reads it as the start of a declaration in most places.
                 Word::Using => false,
@@ -1456,6 +1518,9 @@ impl<'a> Checker<'a> {
     }
 
     fn declare(&mut self, id: u32, kind: Kind) -> R {
+        if self.context.exports {
+            self.exported.push(id);
+        }
         let before = self.last[id as usize];
         if before != NONE {
             let old = self.declared[before as usize];
@@ -1691,6 +1756,215 @@ impl<'a> Checker<'a> {
             }
         }
         self.statement()
+    }
+
+    /// A statement, a declaration, an `import` or an `export` of a module.
+    fn module_item(&mut self) -> R {
+        if self.is(Word::Import) && !matches!(self.peek().tok, Tok::ParenOpen | Tok::Dot) {
+            self.next();
+            return self.import_declaration();
+        }
+        if self.eat_word(Word::Export) {
+            return self.export_declaration();
+        }
+        // A function of a module is declared as one of a block is: once, and not beside a `var`.
+        self.item(false)
+    }
+
+    /// Whether the token is this name, which is no word of the grammar elsewhere.
+    fn is_plain(&self, name: &[u8]) -> bool {
+        self.t.tok == Tok::Name && &self.text[self.t.start..self.t.end] == name
+    }
+
+    fn expect_plain(&mut self, name: &[u8]) -> R {
+        let found = self.is_plain(name);
+        if found {
+            self.next();
+        }
+        found.then_some(())
+    }
+
+    /// After the word `import`.
+    fn import_declaration(&mut self) -> R {
+        if self.t.tok == Tok::Text {
+            return self.requested_module();
+        }
+        let mut more = true;
+        if self.t.tok == Tok::Name {
+            // Right, and Boa's parser refuses it.
+            if matches!(self.t.word, Word::Async | Word::Of) {
+                return None;
+            }
+            self.binding_name(Kind::Lexical)?;
+            more = self.eat(Tok::Comma);
+        }
+        if more {
+            if self.eat(Tok::Star) {
+                self.expect_plain(b"as")?;
+                self.binding_name(Kind::Lexical)?;
+            } else {
+                self.expect(Tok::BraceOpen)?;
+                while self.t.tok != Tok::BraceClose {
+                    self.import_specifier()?;
+                    if self.t.tok != Tok::BraceClose {
+                        self.expect(Tok::Comma)?;
+                    }
+                }
+                self.next();
+            }
+        }
+        self.expect_plain(b"from")?;
+        self.requested_module()
+    }
+
+    /// `a` or `a as b`. A string for the name is right, and left to the parser.
+    fn import_specifier(&mut self) -> R {
+        if self.t.tok != Tok::Name || self.peek().tok != Tok::Name {
+            // Right, and Boa's parser refuses it.
+            if matches!(self.t.word, Word::Async | Word::Of) {
+                return None;
+            }
+            return self.binding_name(Kind::Lexical);
+        }
+        // Boa's parser refuses these before an `as`.
+        if matches!(self.t.word, Word::True | Word::False | Word::Null) {
+            return None;
+        }
+        self.next();
+        self.expect_plain(b"as")?;
+        self.binding_name(Kind::Lexical)
+    }
+
+    /// The text after `from`, with what may follow it. More than one attribute is left to the parser.
+    fn requested_module(&mut self) -> R {
+        self.expect(Tok::Text)?;
+        if self.eat_word(Word::With) {
+            self.expect(Tok::BraceOpen)?;
+            if self.t.tok != Tok::BraceClose {
+                if matches!(self.t.word, Word::True | Word::False | Word::Null)
+                    || !matches!(self.t.tok, Tok::Name | Tok::Text)
+                {
+                    return None;
+                }
+                self.next();
+                self.expect(Tok::Colon)?;
+                self.expect(Tok::Text)?;
+                self.eat(Tok::Comma);
+            }
+            self.expect(Tok::BraceClose)?;
+        }
+        self.semicolon()
+    }
+
+    /// After the word `export`. A string for a name is right, and left to the parser.
+    fn export_declaration(&mut self) -> R {
+        if self.eat(Tok::Star) {
+            if self.is_plain(b"as") {
+                self.next();
+                if self.t.tok != Tok::Name
+                    || matches!(self.t.word, Word::True | Word::False | Word::Null)
+                {
+                    return None;
+                }
+                self.exported.push(self.t.id);
+                self.next();
+            }
+            self.expect_plain(b"from")?;
+            return self.requested_module();
+        }
+        if self.eat(Tok::BraceOpen) {
+            return self.export_list();
+        }
+        if self.is(Word::Default) {
+            self.exported.push(self.t.id);
+            self.next();
+            return self.export_default();
+        }
+        let declares = match self.t.word {
+            _ if self.t.tok != Tok::Name => false,
+            Word::Var | Word::Const | Word::Class | Word::Function => true,
+            Word::Let => self.let_declares(),
+            Word::Async => self.is_async_function(),
+            _ => false,
+        };
+        if !declares {
+            return None;
+        }
+        self.context.exports = true;
+        self.item(false)?;
+        self.context.exports = false;
+        Some(())
+    }
+
+    /// `a, b as c}` and what follows.
+    fn export_list(&mut self) -> R {
+        let from_here = self.exported_from_here.len();
+        let mut all_names = true;
+        while self.t.tok != Tok::BraceClose {
+            if self.t.tok != Tok::Name {
+                return None;
+            }
+            // Whether it can be the name of a variable matters if no `from` follows.
+            all_names &= self.is_identifier() && self.t.word != Word::Let;
+            let mut exported = self.t.id;
+            self.exported_from_here.push(exported);
+            self.next();
+            if self.is_plain(b"as") {
+                self.next();
+                if self.t.tok != Tok::Name {
+                    return None;
+                }
+                exported = self.t.id;
+                self.next();
+            }
+            self.exported.push(exported);
+            if self.t.tok != Tok::BraceClose {
+                self.expect(Tok::Comma)?;
+            }
+        }
+        self.next();
+        if self.is_plain(b"from") {
+            self.exported_from_here.truncate(from_here);
+            self.next();
+            return self.requested_module();
+        }
+        if !all_names {
+            return None;
+        }
+        self.semicolon()
+    }
+
+    fn is_async_function(&mut self) -> bool {
+        self.is(Word::Async) && {
+            let next = self.peek();
+            next.tok == Tok::Name && next.word == Word::Function && !next.line
+        }
+    }
+
+    /// After `export default`.
+    fn export_default(&mut self) -> R {
+        if self.is(Word::Function) || self.is_async_function() {
+            let asynchronous = self.eat_word(Word::Async);
+            self.next();
+            let generator = self.eat(Tok::Star);
+            let mut name = None;
+            if self.t.tok == Tok::Name {
+                if !self.is_identifier() {
+                    return None;
+                }
+                self.declare(self.t.id, Kind::Lexical)?;
+                name = Some(self.t.word);
+                self.next();
+            }
+            self.function(Role::Plain, asynchronous, generator, name)?;
+            return Some(());
+        }
+        if self.eat_word(Word::Class) {
+            let named = self.t.tok == Tok::Name && !self.is(Word::Extends);
+            return self.class(named);
+        }
+        self.value(false)?;
+        self.semicolon()
     }
 
     fn let_declares(&mut self) -> bool {
@@ -2160,6 +2434,7 @@ impl<'a> Checker<'a> {
             labels: self.labels.len(),
             number: self.functions,
             eval: false,
+            exports: false,
         };
         outer
     }
@@ -2232,7 +2507,8 @@ impl<'a> Checker<'a> {
 
     /// An arrow function. The token is its first parameter or the `(`.
     fn arrow(&mut self, asynchronous: bool, no_in: bool) -> R<E> {
-        let first = self.t.start;
+        // Asked now, because an arrow function inside this one sets it anew.
+        let on_the_spot = self.t.start == self.parenthesis_of_arrow;
         let first_record = self.records.len();
         let outer = self.enter(Role::Arrow, asynchronous, false);
         let seen = std::mem::replace(&mut self.seen, LateFlags::empty());
@@ -2276,7 +2552,7 @@ impl<'a> Checker<'a> {
         if let Some(record) = record {
             self.list_names(record, start)?;
         }
-        if first == self.parenthesis_of_arrow {
+        if on_the_spot {
             self.on_the_spot(record);
         }
         self.settle_evals(first_record);
@@ -3009,6 +3285,10 @@ impl<'a> Checker<'a> {
             }
             Word::Import => {
                 self.next();
+                if self.module && self.eat(Tok::Dot) {
+                    self.expect_plain(b"meta")?;
+                    return Some(OTHER);
+                }
                 self.expect(Tok::ParenOpen)?;
                 self.value(false)?;
                 if self.eat(Tok::Comma) && self.t.tok != Tok::ParenClose {
@@ -3107,7 +3387,7 @@ impl<'a> Checker<'a> {
             // Its name is read as if inside it.
             let good = match self.t.word {
                 Word::Yield => !generator && !self.context.strict,
-                Word::Await => !asynchronous && !self.context.static_block,
+                Word::Await => !asynchronous && !self.context.static_block && !self.module,
                 // Right in sloppy code, and Boa's parser refuses it.
                 Word::Let | Word::Using => false,
                 Word::Reserved | Word::Static => !self.context.strict,
@@ -3297,14 +3577,235 @@ impl<'a> Checker<'a> {
 
 #[cfg(all(test, feature = "annex-b"))]
 mod tests {
-    use super::Checker;
+    use super::{Checker, Goal};
     use crate::{Parser, Source};
     use boa_ast::scope::Scope;
     use boa_interner::Interner;
 
+    const SCRIPT: Goal = Goal::Script { strict: false };
+
     fn good(text: &str) -> bool {
-        Checker::new(text.as_bytes()).script().is_ok()
+        Checker::new(text.as_bytes()).check(SCRIPT).is_ok()
     }
+
+    /// Modules that the check takes.
+    const RIGHT_MODULES: &[&str] = &[
+        "import 'a'",
+        "import'a';import\"b\"",
+        "import a from 'b'",
+        "import from from 'b'",
+        "import * as a from 'b';a",
+        "import a,* as b from 'c'",
+        "import {} from 'a'",
+        "import {a,b as c,default as d,if as e} from 'f';a;c",
+        "import a,{b} from 'c'",
+        "import {as} from 'a'",
+        "import {as as as} from 'a'",
+        "import {a as as,} from 'a'",
+        "import a from 'b' with {type:'json'}",
+        "import 'b' with {}",
+        "import 'b' with {'type':'json',}",
+        "import a from 'b'\nimport c from 'd'",
+        "import('a')",
+        "import('a').then(b=>{c})",
+        "import.meta",
+        "import.meta.url;a",
+        "a=import.meta",
+        "function f(){return import.meta.url}",
+        "()=>{import.meta}",
+        "export {}",
+        "export {} from 'a'",
+        "export * from 'a'",
+        "export * as a from 'b'",
+        "export * as default from 'b'",
+        "export * as if from 'b'",
+        "export {a,b as c,if as d,default,default as e} from 'f'",
+        "export {a};var a",
+        "export {a};{var a}",
+        "export {a as b,a as c};let a",
+        "export {a as default};function a(){}",
+        "export {a};import a from 'b'",
+        "export {a as if};class a{}",
+        "export var a",
+        "export var a=1,b=()=>{let c;var a}",
+        "export let a,[b]=c",
+        "export const {a,b:[c],...d}=e",
+        "export function a(){let b;var c}",
+        "export async function a(){await b}",
+        "export function*a(){yield}",
+        "export async function*a(){}",
+        "export class a{b(){let c}static{let d}}",
+        "export class a extends (class b{}){}",
+        "export default function(){}",
+        "export default function a(){}a()",
+        "export default function*(){}",
+        "export default async function(){}",
+        "export default async function*a(){}",
+        "export default class{}",
+        "export default class a{}",
+        "export default class extends a{}",
+        "export default a",
+        "export default a=1;b",
+        "export default a=>{b}",
+        "export default async a=>{await b}",
+        "export default(function(){})",
+        "export default{a(){}}",
+        "export default[a]\nb",
+        "await a",
+        "await a;function f(){a}",
+        "for await(a of b);",
+        "const a=await b,c=()=>{d}",
+        "if(await a)b",
+        "async()=>{await a}",
+        "a<!--b",
+        "a-->b",
+        "#!a\nb",
+        "'use strict';a",
+        "this;()=>{this}",
+        "function a(){}{function a(){}}",
+        "{function a(){}}{let a}",
+        "var a;var a",
+        "function f(){var a;function a(){}}",
+        "let async;async;a",
+        "a=function(){return new.target}",
+    ];
+
+    /// Those that are no modules, though some are scripts.
+    const WRONG_MODULES: &[&str] = &[
+        "with(a)b",
+        "010",
+        "var let",
+        "a=await",
+        "var await",
+        "let await",
+        "function await(){}",
+        "a=function await(){}",
+        "class await{}",
+        "a=class await{}",
+        "function f(){await}",
+        "function f(){await a}",
+        "function f(){var await}",
+        "function f(await){}",
+        "()=>{await a}",
+        "()=>{await}",
+        "()=>await a",
+        "await=>1",
+        "(a=await b)=>1",
+        "({await})",
+        "({await}=a)",
+        "await:a",
+        "class a{b=await}",
+        "class a{static{await}}",
+        "function f(){for await(a of b);}",
+        "a\n-->b",
+        "<!--a",
+        "-->a",
+        "return",
+        "super.a",
+        "new.target",
+        "()=>{new.target}",
+        "yield",
+        "arguments=1",
+        "function a(){}function a(){}",
+        "function a(){}var a",
+        "var a;function a(){}",
+        "let a;function a(){}",
+        "import a from 'b';let a",
+        "import a from 'b';var a",
+        "import a from 'b';function a(){}",
+        "import a,{a} from 'b'",
+        "import {a,a} from 'b'",
+        "import {if} from 'a'",
+        "import {a as if} from 'a'",
+        "import {a as} from 'a'",
+        "import {eval} from 'a'",
+        "import {await} from 'a'",
+        "import {a as await} from 'a'",
+        "import {'a'} from 'b'",
+        "import {,} from 'c'",
+        "import * from 'a'",
+        "import a from b",
+        "import a 'b'",
+        "import a,from 'b'",
+        "import {a}",
+        "import 'a' b",
+        "import a from 'b' with {c:d}",
+        "import a from 'b' with {c:'d' e:'f'}",
+        "import a from 'b' with {c:'d',c:'e'}",
+        "{import a from 'b'}",
+        "function f(){import a from 'b'}",
+        "import.a",
+        "import.meta=1",
+        "import.met\\u0061",
+        "export a",
+        "export",
+        "export default",
+        "export {a}",
+        "export {a};function f(){var a}",
+        "export {a};{let a}",
+        "export {if};",
+        "export {if as a};",
+        "export {'a' as b};var a",
+        "export {a,a};var a",
+        "export {a as b,c as b};var a,c",
+        "export {a};export {a};var a",
+        "export var a;export {a}",
+        "export var a;export var a",
+        "export let a,a",
+        "export function a(){}export {b as a};var b",
+        "export default 1;export default 2",
+        "export default 1;export {a as default};var a",
+        "export default function a(){}let a",
+        "export default class a{}var a",
+        "export default let a",
+        "export default const a=1",
+        "export default a b",
+        "export * as a from 'b';export var a",
+        "export * as a",
+        "export *",
+        "export {a} from b",
+        "export if(a)b",
+        "export async a",
+        "export function(){}",
+        "export class{}",
+        "{export var a}",
+        "function f(){export var a}",
+        "function f(){let a;let a}",
+        "class a{b(){this.#c}}",
+        "function f(){'use strict';010}",
+    ];
+
+    /// Bodies of functions that the check takes.
+    const RIGHT_BODIES: &[&str] = &[
+        "return",
+        "return a",
+        "return function(){return b}",
+        "'use strict';return()=>{this}",
+        "return new.target",
+        "arguments",
+        "var a;return{b(){a}}",
+        "function a(){}function a(){}var a",
+        "if(a)return\nb",
+        "let await;await",
+    ];
+
+    /// Those that are none.
+    const WRONG_BODIES: &[&str] = &[
+        "}",
+        "}{",
+        "return}",
+        "super.a",
+        "super()",
+        "return import.meta",
+        "break",
+        "let a;let a",
+        "let a;function a(){}",
+        "'use strict';with(a)b",
+        "this.#a",
+        "await a",
+        "import a from 'b'",
+        "function f(){let a;var a}",
+    ];
 
     const RIGHT: &[&str] = &[
         "async(a,b)",
@@ -3926,9 +4427,96 @@ mod tests {
     ];
 
     fn parser_takes(text: &str) -> bool {
-        Parser::new(Source::from_bytes(text))
-            .parse_script(&Scope::new_global(), &mut Interner::default())
-            .is_ok()
+        parser_takes_as(SCRIPT, text)
+    }
+
+    fn parser_takes_as(goal: Goal, text: &str) -> bool {
+        let mut parser = Parser::new(Source::from_bytes(text));
+        let interner = &mut Interner::default();
+        let scope = Scope::new_global();
+        match goal {
+            Goal::Script { .. } => parser.parse_script(&scope, interner).is_ok(),
+            Goal::Module => parser.parse_module(&scope, interner).is_ok(),
+            Goal::Body {
+                generator,
+                asynchronous,
+            } => parser
+                .parse_function_body(interner, generator, asynchronous)
+                .is_ok(),
+        }
+    }
+
+    const BODY: Goal = Goal::Body {
+        generator: false,
+        asynchronous: false,
+    };
+
+    #[test]
+    fn modules_and_bodies_are_accepted_and_errors_in_them_are_found() {
+        let mut wrong = Vec::new();
+        for (goal, wanted, list) in [
+            (Goal::Module, true, RIGHT_MODULES),
+            (Goal::Module, false, WRONG_MODULES),
+            (BODY, true, RIGHT_BODIES),
+            (BODY, false, WRONG_BODIES),
+        ] {
+            for text in list {
+                let check = Checker::new(text.as_bytes()).check(goal).is_ok();
+                // `super` and private names in the body of a function are looked for by `Function` itself.
+                let parser = if text.contains("super") || text.contains("this.#a") {
+                    wanted
+                } else {
+                    parser_takes_as(goal, text)
+                };
+                if (check, parser) != (wanted, wanted) {
+                    wrong.push(format!("{goal:?} {text:?}: check {check}, parser {parser}"));
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+    }
+
+    /// `yield` and `await` are operators in the body of a generator or an async function, and names or
+    /// errors in others.
+    #[test]
+    fn the_kind_of_a_body_counts() {
+        for (text, plain, generating, waiting) in [
+            ("yield a", false, true, false),
+            ("await a", false, false, true),
+            ("var yield", true, false, true),
+            ("var await", true, true, false),
+            ("for await(a of b);", false, false, true),
+        ] {
+            for (generator, asynchronous, wanted) in [
+                (false, false, plain),
+                (true, false, generating),
+                (false, true, waiting),
+            ] {
+                let goal = Goal::Body {
+                    generator,
+                    asynchronous,
+                };
+                let check = Checker::new(text.as_bytes()).check(goal).is_ok();
+                let parser = parser_takes_as(goal, text);
+                assert_eq!((check, parser), (wanted, wanted), "{goal:?} {text}");
+            }
+        }
+    }
+
+    /// An `eval` in the body itself can add variables to it, so the functions in it do not wait.
+    #[test]
+    fn an_eval_in_a_body_counts_for_all_functions_in_it() {
+        for (text, wanted) in [
+            ("eval(a);return()=>{b}", false),
+            ("return()=>{b}", true),
+            ("'use strict';eval(a);return()=>{b}", true),
+            ("function f(){eval(a)}return()=>{b}", true),
+        ] {
+            let units: Vec<u16> = text.encode_utf16().collect();
+            let table = super::functions(&units, BODY, 0).expect(text);
+            let last = table.functions().last().expect(text);
+            assert_eq!(last.can_wait(), wanted, "{text}");
+        }
     }
 
     #[test]
@@ -4054,9 +4642,36 @@ mod tests {
             "'__pr\\u006fto__'",
             "__proto__",
         ];
+        const MODULE_WORDS: &[&str] = &[
+            "import ",
+            "export ",
+            "default ",
+            "import a from 'b';",
+            "export{a};",
+            "export default ",
+            " from 'a'",
+            " as b",
+            "import.meta",
+            "with{a:'b'}",
+            "*",
+            "<!--",
+        ];
         let mut wrong = Vec::new();
         let mut accepted = 0;
-        for text in [RIGHT, NOT_TAKEN, TOO_CAREFUL, WRONG].into_iter().flatten() {
+        let scripts = [RIGHT, NOT_TAKEN, TOO_CAREFUL, WRONG]
+            .into_iter()
+            .flatten()
+            .map(|text| (SCRIPT, text));
+        let modules = [RIGHT_MODULES, WRONG_MODULES, RIGHT]
+            .into_iter()
+            .flatten()
+            .map(|text| (Goal::Module, text));
+        let bodies = [RIGHT_BODIES, WRONG_BODIES]
+            .into_iter()
+            .flatten()
+            .filter(|text| !text.contains("super") && !text.contains('#'))
+            .map(|text| (BODY, text));
+        for (goal, text) in scripts.chain(modules).chain(bodies) {
             let word = |c: char| c.is_alphanumeric() || matches!(c, '_' | '$' | '#' | '\\');
             let mut pieces: Vec<&str> = Vec::new();
             let mut start = 0;
@@ -4070,12 +4685,21 @@ mod tests {
             for at in 0..pieces.len() {
                 let (before, after) = (pieces[..at].concat(), pieces[at + 1..].concat());
                 let doubled = format!("{0} {0}", pieces[at]);
-                for piece in ["", &doubled].iter().chain(OTHERS) {
+                let more = if goal == Goal::Module {
+                    MODULE_WORDS
+                } else {
+                    &[]
+                };
+                for piece in ["", &doubled].iter().chain(OTHERS).chain(more) {
+                    // Looked for by `Function` itself.
+                    if goal == BODY && (piece.contains("super") || piece.contains('#')) {
+                        continue;
+                    }
                     let changed = format!("{before}{piece}{after}");
-                    if good(&changed) {
+                    if Checker::new(changed.as_bytes()).check(goal).is_ok() {
                         accepted += 1;
-                        if !parser_takes(&changed) {
-                            wrong.push(format!("{changed:?}"));
+                        if !parser_takes_as(goal, &changed) {
+                            wrong.push(format!("{goal:?} {changed:?}"));
                         }
                     }
                 }
@@ -4187,7 +4811,7 @@ mod tests {
             assert!(good(&text(4)));
             let text = text(30);
             let mut checker = Checker::new(text.as_bytes());
-            assert!(checker.script().is_err());
+            assert!(checker.check(SCRIPT).is_err());
             assert!(checker.again < 50 * text.len(), "{}", checker.again);
         }
         // A long function in brackets, as every bundle has it, is no reason to refuse.
@@ -4200,7 +4824,7 @@ mod tests {
     fn searches_have_a_limit() {
         let steps = |text: &str, wanted: bool| {
             let mut checker = Checker::new(text.as_bytes());
-            assert_eq!(checker.script().is_ok(), wanted, "{:.80}", text);
+            assert_eq!(checker.check(SCRIPT).is_ok(), wanted, "{:.80}", text);
             assert!(
                 checker.steps < 3 * text.len() + 2000,
                 "{} steps",
@@ -4417,7 +5041,7 @@ mod tests {
             checker.intern(7, 0, start + 1, false);
         }
         assert!(checker.steps > text.len() * 2 + 1000);
-        assert!(checker.script().is_err());
+        assert!(checker.check(SCRIPT).is_err());
         // Names of one size with one key are still different names.
         let mut checker = Checker::new(b"abcdefghijkl");
         assert_ne!(
@@ -4429,7 +5053,7 @@ mod tests {
         let text = "\\u0061;".repeat(2000);
         let mut checker = Checker::new(text.as_bytes());
         checker.steps = text.len() * 2 + 1001;
-        assert!(checker.script().is_err());
+        assert!(checker.check(SCRIPT).is_err());
     }
 
     /// Strings with an escape that are names the grammar knows.
@@ -4475,7 +5099,7 @@ mod tests {
     /// The functions with what they take from outside, `!` for one that cannot wait.
     fn table(text: &str) -> String {
         let units: Vec<u16> = text.encode_utf16().collect();
-        let table = super::functions(&units, false, 0).expect(text);
+        let table = super::functions(&units, SCRIPT, 0).expect(text);
         let list: Vec<String> = (0..table.functions().len())
             .map(|index| {
                 let function = table.function(index);
@@ -4521,7 +5145,7 @@ mod tests {
             ),
         ] {
             let units: Vec<u16> = text.encode_utf16().collect();
-            let table = super::functions(&units, false, 0).expect(text);
+            let table = super::functions(&units, SCRIPT, 0).expect(text);
             let found: Vec<_> = table.functions().iter().map(|one| one.flags).collect();
             assert_eq!(found, wanted, "{text}");
         }
@@ -4531,7 +5155,7 @@ mod tests {
     fn strictness_from_outside_and_the_least_length_count() {
         let check = |text: &str, strict, least| {
             let units: Vec<u16> = text.encode_utf16().collect();
-            super::functions(&units, strict, least).map(|table| table.functions().len())
+            super::functions(&units, Goal::Script { strict }, least).map(|table| table.functions().len())
         };
         assert_eq!(check("with(a);", false, 0), Some(0));
         assert_eq!(check("with(a);", true, 0), None);
@@ -4580,6 +5204,7 @@ mod tests {
             ("(function(){a}).call(b)", "!a"),
             ("!function(){a}()", "!a"),
             ("(()=>{a})()", "!a"),
+            ("(()=>{b=>{c};(()=>{d})})()", "!c d|c|!d"),
             ("(a=>{a})()", "!"),
             ("f(()=>{a},function(){b})", "a|b"),
             ("class A{constructor(){a}b(){c}}", "!a|c"),

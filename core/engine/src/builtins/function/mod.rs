@@ -33,7 +33,9 @@ use crate::{
         },
     },
     property::{Attribute, PropertyDescriptor, PropertyKey},
+    read_before::table_of_a_string,
     realm::Realm,
+    spanned_source_text::SourceText,
     string::StaticJsStrings,
     symbol::JsSymbol,
     value::IntegerOrInfinity,
@@ -51,7 +53,7 @@ use boa_ast::{
 use boa_gc::{self, Finalize, Gc, Trace, custom_trace};
 use boa_interner::Sym;
 use boa_macros::js_str;
-use boa_parser::{Parser, Source};
+use boa_parser::{Parser, Source, check::Goal};
 use thin_vec::ThinVec;
 
 use super::Proxy;
@@ -597,8 +599,11 @@ impl BuiltInFunctionObject {
             parameters
         };
 
-        let body = if body.is_empty() {
-            FunctionBody::new(StatementList::default(), Span::new((1, 1), (1, 1)))
+        let (body, source_text) = if body.is_empty() {
+            (
+                FunctionBody::new(StatementList::default(), Span::new((1, 1), (1, 1))),
+                SpannedSourceText::new_empty(),
+            )
         } else {
             // 14. Let bodyParseString be the string-concatenation of 0x000A (LINE FEED), bodyString, and 0x000A (LINE FEED).
             let mut body_parse = Vec::with_capacity(body.len());
@@ -610,10 +615,20 @@ impl BuiltInFunctionObject {
             // 20. If body is a List of errors, throw a SyntaxError exception.
             let mut parser = Parser::new(Source::from_utf16(&body_parse));
             parser.set_identifier(context.next_parser_identifier());
+            // The functions in the body wait for their first call.
+            let goal = Goal::Body {
+                generator,
+                asynchronous: r#async,
+            };
+            if context.late_functions()
+                && let Some(functions) = table_of_a_string(&body_parse, goal)
+            {
+                parser.set_functions(functions);
+            }
 
             // 19. Let body be ParseText(StringToCodePoints(bodyParseString), bodySym).
             // 20. If body is a List of errors, throw a SyntaxError exception.
-            let body = parser
+            let (body, source) = parser
                 .parse_function_body(context.interner_mut(), generator, r#async)
                 .map_err(|e| {
                     JsNativeError::syntax()
@@ -697,7 +712,9 @@ impl BuiltInFunctionObject {
                 }
             }
 
-            body
+            // The functions in the body have a text; the function that is made here has none.
+            let source_text = SpannedSourceText::new_source_only(SourceText::new(source));
+            (body, source_text)
         };
 
         // TODO: create SourceText : "anonymous(" parameters \n ") {" body_parse "}"
@@ -721,9 +738,7 @@ impl BuiltInFunctionObject {
             return Err(js_error!(SyntaxError: "failed to analyze function scope: {}", reason));
         }
 
-        let spanned_source_text = SpannedSourceText::new_empty();
-
-        let code = FunctionCompiler::new(spanned_source_text)
+        let code = FunctionCompiler::new(source_text)
             .name(js_string!("anonymous"))
             .generator(generator)
             .r#async(r#async)

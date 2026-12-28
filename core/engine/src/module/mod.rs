@@ -35,6 +35,7 @@ use boa_engine::property::PropertyKey;
 use boa_engine::value::TryFromJs;
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_interner::Interner;
+use boa_parser::check::Goal;
 use boa_parser::source::ReadChar;
 use boa_parser::{Parser, Source};
 
@@ -281,17 +282,48 @@ impl Module {
         context: &mut Context,
     ) -> JsResult<Self> {
         let path = src.path().map(Path::to_path_buf);
-        let realm = realm.unwrap_or_else(|| context.realm().clone());
+        if !context.late_functions() {
+            return Self::parse_with(Parser::new(src), path, realm, context).map(|parsed| parsed.0);
+        }
+        let units = src
+            .into_code_units()
+            .map_err(|error| JsNativeError::syntax().with_message(error.to_string()))?;
+        let mut parser = Parser::new(Source::from_utf16(&units));
+        // Without a table the parser reads every function now.
+        let mut keep = None;
+        if let Some((functions, key)) = context.read_before.table(&units, Goal::Module) {
+            keep = key.map(|key| (key, functions.clone()));
+            parser.set_functions(functions);
+        }
+        let (module, source_text) = Self::parse_with(parser, path, realm, context)?;
+        if let Some((key, functions)) = keep {
+            context
+                .read_before
+                .keep(key, functions, &units, &source_text);
+        }
+        Ok(module)
+    }
 
-        let mut parser = Parser::new(src);
+    fn parse_with<R: ReadChar>(
+        mut parser: Parser<'_, R>,
+        path: Option<PathBuf>,
+        realm: Option<Realm>,
+        context: &mut Context,
+    ) -> JsResult<(Self, SourceText)> {
+        let realm = realm.unwrap_or_else(|| context.realm().clone());
         parser.set_identifier(context.next_parser_identifier());
         let (module, source) =
             parser.parse_module_with_source(realm.scope(), context.interner_mut())?;
 
         let source_text = SourceText::new(source);
-        let src = SourceTextModule::new(module, context.interner(), source_text, path.clone());
+        let src = SourceTextModule::new(
+            module,
+            context.interner(),
+            source_text.clone(),
+            path.clone(),
+        );
 
-        Ok(Self {
+        let module = Self {
             inner: Gc::new(ModuleRepr {
                 realm,
                 namespace: GcRefCell::default(),
@@ -300,7 +332,8 @@ impl Module {
                 path: path.map(Rc::from),
                 host_data: std::cell::OnceCell::new(),
             }),
-        })
+        };
+        Ok((module, source_text))
     }
 
     /// Abstract operation [`CreateSyntheticModule ( exportNames, evaluationSteps, realm )`][spec].

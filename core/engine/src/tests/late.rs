@@ -1,9 +1,10 @@
 //! Functions that are parsed when they are first called (topic `late-parse`, see `PRECK.md`).
 
 use crate::{
-    Context, JsNativeErrorKind, JsValue, Script, Source, bytecompiler::COMPILED, js_string,
-    read_before::ReadBefore, spanned_source_text::SourceText,
+    Context, JsNativeErrorKind, JsValue, Module, Script, Source, builtins::promise::PromiseState,
+    bytecompiler::COMPILED, js_string, read_before::ReadBefore, spanned_source_text::SourceText,
 };
+use boa_parser::check::Goal;
 
 fn late_context() -> Context {
     let mut context = Context::default();
@@ -497,8 +498,7 @@ fn a_script_is_found_by_the_text_that_it_was_read_from() {
 fn a_source_that_is_not_the_text_is_not_kept() {
     let mut kept = ReadBefore::default();
     let units: Vec<u16> = format!("//{}", "-".repeat(1024)).encode_utf16().collect();
-    let check = || boa_parser::check::functions(&units, false, 0);
-    let (table, key) = kept.table(&units, false, check).unwrap();
+    let (table, key) = kept.table(&units, Goal::Script { strict: false }).unwrap();
     let mut other = boa_ast::SourceText::with_capacity(0);
     other.collect_code_units(&units[1..]);
     kept.keep(key.unwrap(), table, &units, &SourceText::new(other));
@@ -517,5 +517,158 @@ fn a_strict_context_does_not_take_what_a_sloppy_one_read() {
         context.strict(strict);
         let result = context.eval(Source::from_bytes(&script));
         assert_eq!(result.is_err(), strict, "{result:?}");
+    }
+}
+
+/// Runs a module and gives what it left in `globalThis.r`, and how many functions were compiled late.
+fn run_module(context: &mut Context, source: &str) -> (String, usize) {
+    let before = COMPILED.get();
+    let module = Module::parse(Source::from_bytes(source), None, context).expect(source);
+    let promise = module.load_link_evaluate(context);
+    context.run_jobs().expect(source);
+    assert_eq!(
+        promise.state(),
+        PromiseState::Fulfilled(JsValue::undefined()),
+        "{source}"
+    );
+    let value = context.eval(Source::from_bytes("String(r)")).unwrap();
+    (value.display().to_string(), COMPILED.get() - before)
+}
+
+#[test]
+fn the_functions_of_a_module_wait() {
+    for (script, wanted, count) in [
+        ("function f() { return 1; } function g() { return 2; } globalThis.r = f() + f();", "2", 1),
+        ("export default function () { return 1; } globalThis.r = 3;", "3", 0),
+        ("export function f() { return h(); } const h = () => { return 4; }; globalThis.r = f();", "4", 2),
+        // Strict, without `this`, and with names of the module that change.
+        ("function f() { return this === undefined; } globalThis.r = f();", "true", 1),
+        ("globalThis.r = (() => { const f = () => { return this; }; return f(); })() === undefined;", "true", 1),
+        ("let n = 1; const f = () => { return n++; }; f(); n = 5; f(); globalThis.r = n;", "6", 1),
+        ("function f() { try { return n; } catch (e) { return e.name; } } globalThis.r = f(); let n;", "ReferenceError", 1),
+        ("const c = 1; function f() { try { c = 2; } catch (e) { return e.name; } } globalThis.r = f();", "TypeError", 1),
+        // What only a module has.
+        ("function f() { return typeof import.meta; } globalThis.r = f();", "object", 1),
+        ("const n = await 7; function f() { return n; } globalThis.r = f();", "7", 1),
+        ("function f(a) { return a<!--a
+                ; } globalThis.r = f(1);", "false", 1),
+        ("class A { #p = 1; m() { return this.#p; } static s() { return new A().m(); } } globalThis.r = A.s();", "1", 2),
+        ("async function f() { await null; globalThis.r = 9; } await f();", "9", 1),
+        // A direct `eval` in the module itself is strict and adds nothing.
+        ("eval('var a = 1'); function f() { return typeof a; } globalThis.r = f();", "undefined", 1),
+        ("function f() { return eval('1'); } globalThis.r = f();", "1", 0),
+        ("function f ( ) { return 1 } globalThis.r = f.toString();", "function f ( ) { return 1 }", 0),
+    ] {
+        let mut context = late_context();
+        assert_eq!(run_module(&mut context, script), (format!("{wanted:?}"), count), "{script}");
+        context.set_late_functions(false);
+        assert_eq!(run_module(&mut context, script), (format!("{wanted:?}"), 0), "{script}");
+    }
+}
+
+/// Its error comes when the module is parsed, also where the text is a right script.
+#[test]
+fn errors_come_when_the_module_is_parsed() {
+    for source in [
+        "function f() { with (a) b; }",
+        "function f() { await 1; }",
+        "function f() { var await; }",
+        "function f() { return 010; }",
+        "function f() { let a; let a; }",
+        "function f() { export var a; }",
+        "function f() { new.target.#a; }",
+    ] {
+        let mut context = late_context();
+        let result = Module::parse(Source::from_bytes(source), None, &mut context);
+        assert!(result.is_err(), "{source}");
+    }
+}
+
+/// The same text as a script and as a module are two texts.
+#[test]
+fn a_module_does_not_take_what_a_script_read() {
+    let mut context = late_context();
+    let source = format!(
+        "function f() {{ with ({{}}) {{}} }} globalThis.r = 1;\n//{}",
+        "-".repeat(1024)
+    );
+    for _ in 0..3 {
+        assert!(context.eval(Source::from_bytes(&source)).is_ok());
+        assert!(Module::parse(Source::from_bytes(&source), None, &mut context).is_err());
+    }
+}
+
+#[test]
+fn a_module_read_again_does_the_same() {
+    let mut context = late_context();
+    let source = format!(
+        "let n = 1; export function f() {{ return () => {{ return n++; }}; }} f()(); globalThis.r = f()();\n//{}",
+        "-".repeat(1024)
+    );
+    for round in 0..3 {
+        let realm = context.create_realm().unwrap();
+        let outer = context.enter_realm(realm);
+        assert_eq!(run_module(&mut context, &source).0, "\"2\"", "{round}");
+        context.enter_realm(outer);
+    }
+    assert_eq!((context.read_before.scripts(), context.read_before.kept()), (1, 2));
+}
+
+#[test]
+fn the_functions_of_an_indirect_eval_and_of_function_wait() {
+    for (script, wanted) in [
+        ("(0, eval)('function f() { return 1; } function g() {} f() + f()')", 1),
+        ("(0, eval)('let n = 1; var f = () => { return ++n; }; f() + f()')", 1),
+        ("(0, eval)('\"use strict\"; var n = 1; function f() { return n; } f()')", 1),
+        ("Function('a', 'function g() { return a; } function h() {} return g() + g()')(1)", 1),
+        ("Function('return function () { return 1; }')()()", 1),
+        // The function itself is parsed when it is made.
+        ("Function('return 1')()", 0),
+        // A direct one can be run beside others that add variables.
+        ("eval('function f() { return 1; } f()')", 0),
+        // An `eval` in the body of the function.
+        ("Function('eval(\"var a\"); function g() { return 1; } return g()')()", 0),
+    ] {
+        assert_eq!(compiled(script), wanted, "{script}");
+    }
+}
+
+#[test]
+fn a_late_function_of_a_string_sees_what_is_around_it() {
+    all_true(&[
+        "let x = 'out'; function f() { let x = 'in'; return (0, eval)('(function () { return () => { return x; }; })')()(); } f() === 'out'",
+        "(0, eval)('let hidden = 1; var f = function () { return hidden++; }'); f(); f() === 2 && typeof hidden === 'undefined'",
+        "(0, eval)('\"use strict\"; let a = 2; globalThis.g = function () { return [a, this]; }'); g()[0] === 2 && (0, g)()[1] === undefined",
+        "(0, eval)('{ let b = 3; var h = () => { return b; }; }'); h() === 3",
+        "var made = Function('a', 'b = a + 1', '...c', 'let d = 4; return { m() { return [a, b, c.length, d++].join(); } }')(1, undefined, 0, 0);
+         made.m(); made.m() === '1,2,2,5'",
+        "Function('return () => { return arguments[0]; }')(7)() === 7",
+        "const o = {}; Function('return () => { return this; }').call(o)() === o",
+        "new (Function('this.f = () => { return new.target; }'))().f() !== undefined",
+        "with ({ y: 1 }) { var k = Function('return () => { return typeof y; }')()() } k === 'undefined'",
+        "with ({ y: 1 }) { var l = (0, eval)('(() => { return typeof y; })')(); } l === 'undefined'",
+        "Function('return function f ( ) { return 1 }')().toString() === 'function f ( ) { return 1 }'",
+        "var GF = Object.getPrototypeOf(function* () {}).constructor; [...GF('const f = () => { return 3; }; yield f(); yield 4')()].join() === '3,4'",
+    ]);
+}
+
+/// Errors in a function that waits come from `eval` and `Function`, not from the call.
+#[test]
+fn errors_come_when_the_string_is_compiled() {
+    let wrong = [
+        "() => { return 1 +; }",
+        "function f() { let a; let a; }",
+        "() => { super.a; }",
+        "function f() { this.#a; }",
+        "function f() { 'use strict'; with (a) b; }",
+        "() => { import.meta; }",
+    ];
+    for body in wrong {
+        for make in ["(0, eval)", "Function", "eval"] {
+            let script =
+                format!("let e; try {{ {make}({body:?}); }} catch (error) {{ e = error; }} e instanceof SyntaxError");
+            let value = late_context().eval(Source::from_bytes(&script)).unwrap();
+            assert_eq!(value.as_boolean(), Some(true), "{make} {body}");
+        }
     }
 }
