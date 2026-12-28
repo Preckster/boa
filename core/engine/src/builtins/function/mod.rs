@@ -746,12 +746,12 @@ impl BuiltInFunctionObject {
         let fallback = context.fallback_for_a_string();
         let replaced = fallback.is_some();
         if replaced {
-            context.vm.frame_mut().active_runnable = fallback;
+            context.vm.frame_mut().active_runnable.set(fallback);
         }
         let function_object = crate::vm::create_function_object(code, prototype, context);
         if replaced {
             // There was none, or there would be no fallback.
-            context.vm.frame_mut().active_runnable = None;
+            context.vm.frame_mut().active_runnable.set(None);
         }
         context
             .vm
@@ -1076,7 +1076,6 @@ pub(crate) fn function_call(
     let function = function_object
         .downcast_ref::<OrdinaryFunction>()
         .js_expect("not a function")?;
-    let realm = function.realm().clone();
 
     if function.code.is_class_constructor() {
         debug_assert!(
@@ -1085,7 +1084,7 @@ pub(crate) fn function_call(
         );
         return Err(JsNativeError::typ()
             .with_message("class constructor cannot be invoked without 'new'")
-            .with_realm(realm)
+            .with_realm(function.realm().clone())
             .into());
     }
 
@@ -1095,26 +1094,51 @@ pub(crate) fn function_call(
         return Ok(CallValue::Complete);
     }
 
-    let code = function.code.clone();
-    let environments = function.environments.clone();
-    let script_or_module = function.script_or_module.clone();
+    // SPIKE (#2245): a frame that borrows the function's fields instead of counting them, when the
+    // function object itself is in the frame's slot for it (not so for a proxy without an `apply`
+    // trap) and the frame can never be moved to the heap.
+    let lendable = function.code.late.is_none()
+        && !function.code.is_generator()
+        && !function.code.is_async()
+        && context
+            .vm
+            .stack
+            .calling_convention_get_function(argument_count)
+            .as_object()
+            .is_some_and(|slot| JsObject::equals(slot, function_object));
 
-    drop(function);
-
-    let code = if code.late.is_some() {
-        let code = finished_code(function_object, &code, &realm, context)?;
-        // Only now it is known what the body is.
-        if let Some(body) = &code.operator_body
-            && call_without_frame(body, argument_count, context)?
-        {
-            return Ok(CallValue::Complete);
-        }
-        code
+    let frame = if lendable {
+        // SAFETY: The function object is in the frame's slot `fp + 1`, is neither a generator nor
+        // async, and its code is not late.
+        let frame = unsafe { CallFrame::lent_from(&function) };
+        drop(function);
+        frame
     } else {
-        code
+        let realm = function.realm().clone();
+        let code = function.code.clone();
+        let environments = function.environments.clone();
+        let script_or_module = function.script_or_module.clone();
+
+        drop(function);
+
+        let code = if code.late.is_some() {
+            let code = finished_code(function_object, &code, &realm, context)?;
+            // Only now it is known what the body is.
+            if let Some(body) = &code.operator_body
+                && call_without_frame(body, argument_count, context)?
+            {
+                return Ok(CallValue::Complete);
+            }
+            code
+        } else {
+            code
+        };
+
+        let env_fp = environments.len() as u32;
+        CallFrame::new(code, script_or_module, environments.into(), realm).with_env_fp(env_fp)
     };
 
-    let env_fp = environments.len() as u32;
+    let code = &*frame.code_block;
     let lexical_this = code.this_mode == ThisMode::Lexical;
     let strict = code.strict();
     let has_binding_identifier = code.has_binding_identifier();
@@ -1124,9 +1148,8 @@ pub(crate) fn function_call(
     let mut flags = CallFrameFlags::empty();
     flags.set(CallFrameFlags::THIS_VALUE_CACHED, !lexical_this);
 
-    let frame = CallFrame::new(code, script_or_module, environments.into(), realm)
+    let frame = frame
         .with_argument_count(argument_count as u32)
-        .with_env_fp(env_fp)
         .with_flags(flags);
 
     #[cfg(feature = "native-backtrace")]

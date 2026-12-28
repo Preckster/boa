@@ -816,10 +816,10 @@ impl Context {
     /// Swaps the currently active realm with `realm`.
     pub(crate) fn swap_realm(&mut self, realm: &mut Realm) {
         let frame = self.vm.frame_mut();
-        if frame.own_realm.is_none() && frame.realm != *realm {
-            frame.own_realm = Some(frame.realm.clone());
+        if frame.own_realm.is_none() && *frame.realm != *realm {
+            frame.own_realm = Some(frame.realm.cloned());
         }
-        std::mem::swap(&mut frame.realm, realm);
+        std::mem::swap(frame.realm.get_mut(), realm);
     }
 
     /// Increment and get the parser identifier.
@@ -1028,7 +1028,7 @@ impl Context {
         // 1. If the execution context stack is empty, return null.
         // 2. Let ec be the topmost execution context on the execution context stack whose ScriptOrModule component is not null.
         // 3. If no such execution context exists, return null. Otherwise, return ec's ScriptOrModule.
-        if let Some(active_runnable) = &self.vm.frame().active_runnable {
+        if let Some(active_runnable) = &*self.vm.frame().active_runnable {
             return Some(active_runnable.clone());
         }
 
@@ -1036,7 +1036,7 @@ impl Context {
             .frames
             .iter()
             .rev()
-            .find_map(|frame| frame.active_runnable.clone())
+            .find_map(|frame| frame.active_runnable.cloned())
     }
 
     /// Get `active function object`

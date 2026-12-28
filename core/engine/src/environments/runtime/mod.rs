@@ -92,13 +92,35 @@ thread_local! {
 /// The open ones are always the innermost. An object environment (`with`) is never open.
 #[derive(Debug, Default, Trace, Finalize)]
 pub(crate) struct EnvironmentStack {
-    closed: ClosedEnvironments,
+    closed: crate::vm::Lent<ClosedEnvironments>,
     open: ThinVec<DeclarativeEnvironment>,
 }
 
 impl From<ClosedEnvironments> for EnvironmentStack {
     #[inline]
     fn from(closed: ClosedEnvironments) -> Self {
+        Self {
+            closed: crate::vm::Lent::owned(closed),
+            open: ThinVec::new(),
+        }
+    }
+}
+
+impl EnvironmentStack {
+    /// SPIKE (#2245): the environments of a function, lent from it (see [`crate::vm::Lent`]). A class's
+    /// private names are copied with a count; most functions have none.
+    ///
+    /// # Safety
+    ///
+    /// As [`crate::vm::Lent::lent`].
+    #[inline]
+    pub(crate) unsafe fn lent(closed: &ClosedEnvironments) -> Self {
+        let closed = if closed.private_stack.is_empty() {
+            // SAFETY: Up to the caller.
+            unsafe { crate::vm::Lent::lent(closed) }
+        } else {
+            crate::vm::Lent::owned(closed.clone())
+        };
         Self {
             closed,
             open: ThinVec::new(),
@@ -170,7 +192,9 @@ impl EnvironmentStack {
         #[cfg(test)]
         CLOSED.set(CLOSED.get() + self.open.len());
         for env in self.open.drain(..) {
-            self.closed.push(Environment::Declarative(Gc::new(env)));
+            self.closed
+                .get_mut()
+                .push(Environment::Declarative(Gc::new(env)));
         }
     }
 
@@ -193,20 +217,22 @@ impl EnvironmentStack {
     /// Save all current environments and clear the stack, with the private names of the classes
     /// around. Used by indirect `eval` and by the `Function` constructors.
     pub(crate) fn pop_to_global(&mut self) -> SavedEnvironments {
+        let closed = self.closed.get_mut();
         SavedEnvironments {
-            tip: self.closed.tip.take(),
-            depth: std::mem::replace(&mut self.closed.depth, 0),
+            tip: closed.tip.take(),
+            depth: std::mem::replace(&mut closed.depth, 0),
+            private_stack: std::mem::take(&mut closed.private_stack),
             open: std::mem::take(&mut self.open),
-            private_stack: std::mem::take(&mut self.closed.private_stack),
         }
     }
 
     /// Restore environments from a previous `pop_to_global` call.
     pub(crate) fn restore_from_saved(&mut self, saved: SavedEnvironments) {
-        self.closed.tip = saved.tip;
-        self.closed.depth = saved.depth;
+        let closed = self.closed.get_mut();
+        closed.tip = saved.tip;
+        closed.depth = saved.depth;
+        closed.private_stack = saved.private_stack;
         self.open = saved.open;
-        self.closed.private_stack = saved.private_stack;
     }
 
     /// Get the number of current environments (not counting global).
@@ -309,7 +335,7 @@ impl EnvironmentStack {
     /// Push a new object environment on the environments stack.
     pub(crate) fn push_object(&mut self, object: JsObject) {
         self.close();
-        self.closed.push(Environment::Object(object));
+        self.closed.get_mut().push(Environment::Object(object));
     }
 
     /// Push a lexical environment on the environments stack and return it's index.
@@ -409,13 +435,15 @@ impl EnvironmentStack {
 
     #[track_caller]
     fn pop_closed(&mut self) {
-        let node = self
-            .closed
+        let closed = self.closed.get_mut();
+        let parent = closed
             .tip
             .as_ref()
-            .expect("cannot pop empty environment chain");
-        self.closed.tip = node.parent.clone();
-        self.closed.depth -= 1;
+            .expect("cannot pop empty environment chain")
+            .parent
+            .clone();
+        closed.tip = parent;
+        closed.depth -= 1;
     }
 
     /// Get the innermost environment, or `None` if it is an object environment.
@@ -549,12 +577,12 @@ impl EnvironmentStack {
 
     /// Push a private environment to the private environment stack.
     pub(crate) fn push_private(&mut self, environment: Gc<PrivateEnvironment>) {
-        self.closed.push_private(environment);
+        self.closed.get_mut().push_private(environment);
     }
 
     /// Pop a private environment from the private environment stack.
     pub(crate) fn pop_private(&mut self) {
-        self.closed.private_stack.pop();
+        self.closed.get_mut().private_stack.pop();
     }
 
     /// `ResolvePrivateIdentifier ( privEnv, identifier )`

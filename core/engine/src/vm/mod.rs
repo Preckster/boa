@@ -37,7 +37,7 @@ use crate::sys::time::Instant;
 pub(crate) use opcode::{Instruction, InstructionIterator, Opcode};
 
 pub(crate) use {
-    call_frame::CallFrameFlags,
+    call_frame::{CallFrameFlags, Lent},
     code_block::{
         CodeBlockFlags, Constant, Handler, create_function_object, create_function_object_fast,
     },

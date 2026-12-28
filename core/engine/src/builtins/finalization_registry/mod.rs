@@ -135,7 +135,7 @@ impl BuiltInConstructor for FinalizationRegistry {
 
         // 4. Let fn be the active function object.
         // 5. Set finalizationRegistry.[[Realm]] to fn.[[Realm]].
-        let realm = context.vm.frame().realm.clone();
+        let realm = context.vm.frame().realm.cloned();
 
         // 6. Set finalizationRegistry.[[CleanupCallback]] to HostMakeJobCallback(cleanupCallback).
         let callback = JobCallback::of_running_script(callback, context);

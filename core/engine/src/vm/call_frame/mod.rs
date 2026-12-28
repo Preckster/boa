@@ -17,6 +17,9 @@ use boa_gc::{Finalize, Gc, Trace};
 use boa_string::JsString;
 use thin_vec::ThinVec;
 
+mod lent;
+pub(crate) use lent::Lent;
+
 bitflags::bitflags! {
     /// Flags associated with a [`CallFrame`].
     #[derive(Debug, Default, Clone, Copy)]
@@ -46,7 +49,7 @@ pub struct CallFrameLocation {
 /// A `CallFrame` holds the state of a function call.
 #[derive(Debug, Finalize, Trace)]
 pub struct CallFrame {
-    pub(crate) code_block: Gc<CodeBlock>,
+    pub(crate) code_block: Lent<Gc<CodeBlock>>,
     pub(crate) pc: u32,
     /// The frame pointer, points to the start of this frame's data in the stack
     /// (i.e., the `this` value position).
@@ -69,13 +72,13 @@ pub struct CallFrame {
     pub(crate) loop_iteration_count: u64,
 
     /// `[[ScriptOrModule]]`
-    pub(crate) active_runnable: Option<ActiveRunnable>,
+    pub(crate) active_runnable: Lent<Option<ActiveRunnable>>,
 
     /// \[\[Environment\]\]
     pub(crate) environments: EnvironmentStack,
 
     /// \[\[Realm\]\]
-    pub(crate) realm: Realm,
+    pub(crate) realm: Lent<Realm>,
 
     /// The realm that the code of this call was made for, kept once `realm` has been another one: a native
     /// function of another realm, and [`Context::enter_realm`](crate::Context::enter_realm), put theirs there
@@ -176,13 +179,42 @@ impl CallFrame {
             rp: 0,
             iterators: ThinVec::new(),
             binding_stack: ThinVec::new(),
-            code_block,
+            code_block: Lent::owned(code_block),
             loop_iteration_count: 0,
-            active_runnable,
+            active_runnable: Lent::owned(active_runnable),
             environments,
-            realm,
+            realm: Lent::owned(realm),
             own_realm: None,
             flags: CallFrameFlags::empty(),
+        }
+    }
+
+    /// SPIKE (#2245): a frame for a call of `function` whose code, realm, script and environments are lent
+    /// from it, not counted (see [`Lent`]).
+    ///
+    /// # Safety
+    ///
+    /// `function` must be the function object in the slot `fp + 1` of this frame, and must be neither a
+    /// generator nor async, nor have a late code block.
+    pub(crate) unsafe fn lent_from(function: &crate::builtins::function::OrdinaryFunction) -> Self {
+        // SAFETY: The caller keeps the function object alive as long as the frame; its fields are not replaced.
+        unsafe {
+            Self {
+                pc: 0,
+                fp: 0,
+                env_fp: function.environments.len() as u32,
+                argument_count: 0,
+                rp: 0,
+                iterators: ThinVec::new(),
+                binding_stack: ThinVec::new(),
+                code_block: Lent::lent(&function.code),
+                loop_iteration_count: 0,
+                active_runnable: Lent::lent(&function.script_or_module),
+                environments: EnvironmentStack::lent(&function.environments),
+                realm: Lent::lent(function.realm()),
+                own_realm: None,
+                flags: CallFrameFlags::empty(),
+            }
         }
     }
 
@@ -190,7 +222,7 @@ impl CallFrame {
     /// heap for it.
     pub(crate) fn duplicate(&mut self) -> Self {
         Self {
-            code_block: self.code_block.clone(),
+            code_block: Lent::owned(self.code_block.cloned()),
             pc: self.pc,
             fp: self.fp,
             argument_count: self.argument_count,
@@ -199,9 +231,9 @@ impl CallFrame {
             iterators: self.iterators.clone(),
             binding_stack: self.binding_stack.clone(),
             loop_iteration_count: self.loop_iteration_count,
-            active_runnable: self.active_runnable.clone(),
+            active_runnable: Lent::owned(self.active_runnable.cloned()),
             environments: self.environments.close().clone().into(),
-            realm: self.realm.clone(),
+            realm: Lent::owned(self.realm.cloned()),
             own_realm: self.own_realm.clone(),
             flags: self.flags,
         }

@@ -696,11 +696,12 @@ impl JobCallback {
             .vm
             .frame_mut()
             .active_runnable
+            .get_mut()
             .replace(script_or_module);
         let result = context
             .host_hooks()
             .call_job_callback(self, this, args, context);
-        context.vm.frame_mut().active_runnable = previous;
+        context.vm.frame_mut().active_runnable.set(previous);
         result
     }
 
