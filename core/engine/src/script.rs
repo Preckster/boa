@@ -117,10 +117,18 @@ impl Script {
         // Without a table the parser reads every function now.
         let strict = context.is_strict();
         let check = || boa_parser::check::functions(&units, strict, 0);
-        if let Some(functions) = context.read_before.table(&units, strict, check) {
+        let mut keep = None;
+        if let Some((functions, key)) = context.read_before.table(&units, strict, check) {
+            keep = key.map(|key| (key, functions.clone()));
             parser.set_functions(functions);
         }
-        Self::parse_with(parser, path, realm, context)
+        let script = Self::parse_with(parser, path, realm, context)?;
+        if let Some((key, functions)) = keep {
+            context
+                .read_before
+                .keep(key, functions, &units, &script.inner.source_text);
+        }
+        Ok(script)
     }
 
     fn parse_with<R: ReadChar>(

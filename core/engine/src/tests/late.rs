@@ -470,6 +470,28 @@ fn all_that_was_kept_is_dropped_when_a_script_does_not_fit() {
     assert_eq!(read(0), (1, 1));
 }
 
+#[test]
+fn the_kept_text_is_the_source_of_the_script() {
+    let script = "function f() { return 1; }\nf()";
+    let (context, _) = read_again(script, 2);
+    assert_eq!(
+        (context.read_before.shared(), context.read_before.read_twice()),
+        (1, 1)
+    );
+}
+
+/// The parser collects `\n` for `\r\n`, so its text is not the one to look for.
+#[test]
+fn a_script_with_carriage_returns_is_found_again() {
+    let script = "function f() {\r\n return `a\r\nb`; }\r\nf() + f.toString()";
+    let (context, values) = read_again(script, 3);
+    assert_eq!(values[0], values[2]);
+    assert_eq!(
+        (context.read_before.shared(), context.read_before.read_twice()),
+        (0, 1)
+    );
+}
+
 /// The check of a sloppy text takes it for right. A strict context must not take its word.
 #[test]
 fn a_strict_context_does_not_take_what_a_sloppy_one_read() {

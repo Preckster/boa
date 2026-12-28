@@ -8,6 +8,10 @@
 //! from the second time on also what was parsed of each function, as it came from the parser: the
 //! analysis of the scopes and the compiler work on a copy.
 //!
+//! The text of a script is not held twice: what is kept shares it with the source of the script that
+//! was read first. Only a text that the parser does not collect as it stands (`\r` becomes `\n`
+//! there) has a copy of its own.
+//!
 //! Nothing of the collector's heap is in here.
 
 use std::{
@@ -16,11 +20,13 @@ use std::{
 };
 
 use boa_ast::{
-    Span, Spanned, StatementList,
+    LinearPosition, Span, Spanned, StatementList,
     function::{FunctionBody, FunctionTable},
     stack::DeepTree,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
+
+use crate::spanned_source_text::SourceText;
 
 /// Shorter scripts are read again sooner than they are looked up and kept.
 const MIN_SCRIPT: usize = 1024;
@@ -33,12 +39,28 @@ const MAX_SCRIPTS: usize = if cfg!(test) { 4 << 10 } else { 32 << 20 };
 const MAX_BODIES: usize = 4 << 20;
 
 /// The hash of a text, its length and whether the context is strict.
-type Key = (u64, usize, bool);
+pub(crate) type Key = (u64, usize, bool);
+
+#[derive(Debug)]
+enum Text {
+    /// The source of a script holds it.
+    Shared(SourceText),
+    Own(Box<[u16]>),
+}
+
+impl Text {
+    fn units(&self) -> &[u16] {
+        match self {
+            Self::Shared(source) => source.units(),
+            Self::Own(units) => units,
+        }
+    }
+}
 
 #[derive(Debug)]
 struct Script {
     /// The hash only finds the script. This decides.
-    units: Box<[u16]>,
+    text: Text,
     table: Rc<FunctionTable>,
 }
 
@@ -61,25 +83,36 @@ fn address(table: &Rc<FunctionTable>) -> usize {
 
 impl ReadBefore {
     /// The table of the functions of the script `units`: the one from the last time, or what `check`
-    /// makes now. A script that the check refuses is not kept.
+    /// makes now. With a new table that is to be kept comes the key for [`Self::keep`].
     pub(crate) fn table(
         &mut self,
         units: &[u16],
         strict: bool,
         check: impl FnOnce() -> Option<FunctionTable>,
-    ) -> Option<Rc<FunctionTable>> {
+    ) -> Option<(Rc<FunctionTable>, Option<Key>)> {
         if !(MIN_SCRIPT..=MAX_SCRIPTS).contains(&units.len()) {
-            return check().map(Rc::new);
+            return check().map(|table| (Rc::new(table), None));
         }
         let key = (self.hasher.hash_one(units), units.len(), strict);
         if let Some(script) = self.scripts.get(&key) {
-            if *script.units == *units {
+            if script.text.units() == units {
                 self.again.insert(address(&script.table));
-                return Some(script.table.clone());
+                return Some((script.table.clone(), None));
             }
-            return check().map(Rc::new);
+            return check().map(|table| (Rc::new(table), None));
         }
-        let table = Rc::new(check()?);
+        Some((Rc::new(check()?), Some(key)))
+    }
+
+    /// Keeps the script `units`, which was just parsed: `source` is what the parser collected of it,
+    /// `key` and `table` are from [`Self::table`].
+    pub(crate) fn keep(
+        &mut self,
+        key: Key,
+        table: Rc<FunctionTable>,
+        units: &[u16],
+        source: &SourceText,
+    ) {
         if self.script_units + units.len() > MAX_SCRIPTS {
             self.scripts.clear();
             self.again.clear();
@@ -88,14 +121,12 @@ impl ReadBefore {
             self.body_units = 0;
         }
         self.script_units += units.len();
-        self.scripts.insert(
-            key,
-            Script {
-                units: units.into(),
-                table: table.clone(),
-            },
-        );
-        Some(table)
+        let text = if source.units() == units {
+            Text::Shared(source.clone())
+        } else {
+            Text::Own(units.into())
+        };
+        self.scripts.insert(key, Script { text, table });
     }
 
     /// A copy of what the parser made of function `index` of `table`, if it was kept.
@@ -126,6 +157,15 @@ impl ReadBefore {
     #[cfg(test)]
     pub(crate) fn kept(&self) -> usize {
         self.bodies.len()
+    }
+
+    /// How many of the kept texts are shared with the source of a script.
+    #[cfg(test)]
+    pub(crate) fn shared(&self) -> usize {
+        self.scripts
+            .values()
+            .filter(|script| matches!(script.text, Text::Shared(_)))
+            .count()
     }
 
     /// How many scripts are known to have been read a second time.
