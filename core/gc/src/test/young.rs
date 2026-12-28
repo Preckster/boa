@@ -442,6 +442,34 @@ fn young_collections_rest_when_nearly_all_survives() {
     });
 }
 
+/// How long the allocator waits before it looks again belongs to the heap that a shutdown frees.
+#[test]
+fn a_young_collection_runs_in_time_after_a_shutdown() {
+    run_test(|| {
+        control::set_threshold(usize::MAX);
+        // Everything survives, so the young collections rest after the first one, and the allocator
+        // looks again only above the more than 30 MiB that are new by the end.
+        let mut kept = Vec::new();
+        for _ in 0..40 * 1024 {
+            kept.push(Gc::new([0_u8; 1024]));
+        }
+        assert_eq!(control::collections(), 1);
+        drop(kept);
+
+        // SAFETY: no handle to the heap of this thread is left.
+        unsafe { control::shutdown() };
+        Harness::assert_empty_gc();
+
+        for _ in 0..9 * 1024 {
+            drop(Gc::new([0_u8; 1024]));
+        }
+        assert_eq!(
+            (control::collections(), control::full_collections()),
+            (2, 0)
+        );
+    });
+}
+
 /// Random numbers, the same for the same seed (xorshift).
 struct Random(u64);
 

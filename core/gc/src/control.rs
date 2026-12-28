@@ -283,6 +283,8 @@ pub unsafe fn shutdown() {
         gc.runtime.outside_at_collection = crate::external_memory::outside_total();
         gc.runtime.large_at_collection = crate::external_memory::large_total();
         gc.runtime.young_rests = false;
+        // When there is something to do again was worked out for the heap that is gone.
+        gc.runtime.look_again();
         crate::external_memory::count_after_shutdown(&mut gc);
     });
 }
