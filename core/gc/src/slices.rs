@@ -24,7 +24,8 @@
 //! cycle. It never frees what is reachable.
 //!
 //! **When.** A cycle starts at the threshold, or when `SLICES_OUTSIDE` bytes were reported outside the
-//! heap, if one stop is expected to take `LONG`. A slice comes with each `EVERY` new bytes. It takes 5
+//! heap (twice as many if the last full collection found next to no old garbage), if one stop is
+//! expected to take `LONG`. A slice comes with each `EVERY` new bytes. It takes 5
 //! milliseconds, or longer if the cycle would not be done in time (`pace`).
 //!
 //! **Between two slices** young collections run as always. Their premise is that new nodes have no
@@ -552,12 +553,13 @@ pub(crate) fn last_step(gc: &mut BoaGc) {
     gc.runtime.full_collections += 1;
     gc.runtime.sliced_collections += 1;
     gc.runtime.full_nodes = gc.strongs.len() + gc.weaks.len();
-    Collector::collect_new(gc);
-    Collector::after_full(gc);
+    let new = gc.runtime.new_bytes;
+    let freed = Collector::collect_new(gc);
+    Collector::after_full(gc, new, freed);
     // All its parts: in one stop it would take about as long.
     gc.runtime.full_took = gc.cycle.took + begin.elapsed();
     if control::growth() {
-        gc.config.threshold = next_threshold(gc.runtime.bytes_allocated);
+        gc.config.threshold = next_threshold(gc.runtime.bytes_allocated, gc.runtime.patience());
     }
 }
 

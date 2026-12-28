@@ -125,6 +125,17 @@ fn long_strings_that_are_freed_do_not_bring_a_full_collection() {
     assert_eq!(collections, 0);
 }
 
+/// Short texts too, which are most of what a page makes. They bring no young collection either.
+#[test]
+fn short_strings_that_are_freed_bring_no_collection() {
+    let script = "const x = 'x'.repeat(1000); let n = 0; \
+         for (let i = 0; i < 300000; i++) { n += (x + i).length; if (i % 100 === 0) ({}); }";
+    // 300 `MiB` in all.
+    assert_eq!(full_collections_during(script), 0);
+    let collections = collections_during(script);
+    assert!(collections <= 1, "{collections} collections");
+}
+
 /// The same texts, each freed by the young collection that finds its object dead.
 #[test]
 fn long_strings_that_a_young_collection_frees_do_not_bring_a_full_one() {
@@ -180,10 +191,9 @@ fn long_strings_that_old_garbage_keeps_bring_a_full_collection() {
     assert!(collections >= 4, "{collections} full collections");
 }
 
-/// Texts just below the size from which they are charged whole, each kept by a small object that
-/// lives through one young collection. Among many dead objects such a one is charged next to
-/// nothing, so only the bound on all reports finds them. Large texts that come and go do not count
-/// for it.
+/// Short texts, each kept by a small object that lives through one young collection. By its share of
+/// the new bytes such an object would be charged next to nothing, but the texts say when they are
+/// freed. Large texts that come and go do not count.
 #[test]
 fn short_strings_that_old_garbage_keeps_bring_a_full_collection() {
     // 186 `MiB` of short texts, at most 10 `MiB` of them alive, and 260 `MiB` of large ones.
@@ -194,6 +204,23 @@ fn short_strings_that_old_garbage_keeps_bring_a_full_collection() {
          } \
          for (let i = 0; i < 13000; i++) { f(i); if (i % 50 === 0) { const t = m.toUpperCase(); ({ t }); } }",
     );
+    assert!(collections >= 1, "{collections} full collections");
+}
+
+/// The same with less text than any bound on reports: 75 `MiB`, at most 10 `MiB` of them alive. They
+/// count whole, so the threshold finds them.
+#[test]
+fn short_strings_that_old_garbage_keeps_count_whole() {
+    let mut context = Context::default();
+    boa_gc::force_collect();
+    boa_gc::control::set_threshold(40 << 20);
+    let before = boa_gc::control::full_collections();
+    let script = "const k = 'z'.repeat(15000), ring = []; \
+         for (let i = 0; i < 5000; i++) { \
+             const o = { s: k + i }; o.o = o; ring[i % 700] = o; for (let j = 0; j < 60; j++) ({ j }); \
+         }";
+    context.eval(Source::from_bytes(script)).unwrap();
+    let collections = boa_gc::control::full_collections() - before;
     assert!(collections >= 1, "{collections} full collections");
 }
 

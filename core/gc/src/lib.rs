@@ -77,15 +77,21 @@ const YOUNG: usize = 8 << 20;
 const MOST_OUTSIDE: usize = 128 << 20;
 /// So many of them start a full collection in slices, if one stop is expected to take long.
 const SLICES_OUTSIDE: usize = 64 << 20;
+/// So many times as high are the three limits above, `MOST_GARBAGE` among them, after a full collection
+/// that found next to no old garbage. A page that loads grows and drops little of what it keeps, and
+/// each full collection looks at all of that again for nothing.
+const PATIENCE: usize = 2;
+/// "Next to no": less than one part in so many of the bytes that were old.
+const LITTLE: usize = 8;
 /// While there are no young collections, the limit is looked at once for so many new bytes.
 const LOOK: usize = 256 << 10;
 
 /// The growth rule: the threshold after a collection that left `alive` bytes. It is always above
-/// `alive`, and at most `max(FLOOR, alive + MOST_GARBAGE)`.
-fn next_threshold(alive: usize) -> usize {
+/// `alive`, and at most `max(FLOOR, alive + MOST_GARBAGE)`, or with `patience` times that garbage.
+fn next_threshold(alive: usize, patience: usize) -> usize {
     alive
         .saturating_mul(FACTOR)
-        .min(alive.saturating_add(MOST_GARBAGE))
+        .min(alive.saturating_add(patience * MOST_GARBAGE))
         .max(FLOOR)
 }
 
@@ -133,9 +139,16 @@ struct GcRuntimeData {
     /// Nearly all of the last young collection survived, and that was not little. There is no other
     /// one before the next full collection: it would be work for nothing.
     young_rests: bool,
+    /// The last full collection found next to no garbage among the old objects.
+    old_lives: bool,
 }
 
 impl GcRuntimeData {
+    /// How many times as high the limits for the next full collection are.
+    fn patience(&self) -> usize {
+        if self.old_lives { PATIENCE } else { 1 }
+    }
+
     /// Lets the next allocation look whether there is something to do.
     fn look_again(&mut self) {
         self.look_at = 0;
@@ -300,7 +313,7 @@ impl Allocator {
             external_memory::outside_total(),
             gc.runtime.outside_at_collection,
         );
-        // Below 0: large strings that were alive at the last collection are freed.
+        // Below 0: strings that were alive at the last collection are freed.
         let all_outside = gc.runtime.outside_old.saturating_add_signed(outside);
         let outside = outside.max(0).cast_unsigned();
         let count = gc.runtime.bytes_allocated.saturating_add(all_outside);
@@ -320,14 +333,16 @@ impl Allocator {
     fn collect_if_due(gc: &mut BoaGc, count: usize, new_bytes: usize, outside: usize) {
         let threshold = gc.config.threshold;
         let reported = gc.runtime.outside_reported.saturating_add(outside);
+        let patience = gc.runtime.patience();
+        let most_outside = patience * MOST_OUTSIDE;
         let young_due = new_bytes > control::young() && control::growth();
         let due = count > threshold
-            || young_due && reported > SLICES_OUTSIDE
+            || young_due && reported > patience * SLICES_OUTSIDE
             || slices::settings().always;
         if control::growth() && (gc.cycle.is_running() || due && slices::wanted(gc)) {
             // A full collection in slices starts here. If it is not done some way above the threshold,
             // the whole heap is collected in one stop.
-            if count > slices::bound(threshold) || reported > MOST_OUTSIDE {
+            if count > slices::bound(threshold) || reported > most_outside {
                 Self::collect_all(gc);
                 return;
             }
@@ -337,7 +352,7 @@ impl Allocator {
             let room = threshold
                 .saturating_add(slices::slack(threshold))
                 .saturating_sub(count)
-                .min(MOST_OUTSIDE - reported);
+                .min(most_outside - reported);
             if slices::advance(gc, new_bytes, room) {
                 // After the last step nothing is new, and the next allocation looks again.
                 if gc.runtime.new_bytes > 0 {
@@ -352,7 +367,7 @@ impl Allocator {
         }
 
         if young_due {
-            if reported > MOST_OUTSIDE && !gc.cycle.is_running() {
+            if reported > most_outside && !gc.cycle.is_running() {
                 Self::collect_all(gc);
                 return;
             } else if !gc.runtime.young_rests {
@@ -396,7 +411,7 @@ impl Allocator {
         // The next full collection is some way off from what this one left, further or nearer
         // than the last one was.
         if control::growth() {
-            gc.config.threshold = next_threshold(gc.runtime.bytes_allocated);
+            gc.config.threshold = next_threshold(gc.runtime.bytes_allocated, gc.runtime.patience());
         }
     }
 }
@@ -477,14 +492,21 @@ impl Collector {
         let begin = slices::Watch::start();
         gc.runtime.full_collections += 1;
         gc.runtime.full_nodes = gc.strongs.len() + gc.weaks.len();
+        let new = gc.runtime.new_bytes;
         Self::make_all_new(gc);
-        Self::collect_new(gc);
-        Self::after_full(gc);
+        let freed = Self::collect_new(gc);
+        Self::after_full(gc, new, freed);
         gc.runtime.full_took = begin.elapsed();
     }
 
-    /// What a full collection does at its end, in one stop or in slices.
-    fn after_full(gc: &mut BoaGc) {
+    /// What a full collection does at its end, in one stop or in slices. `new` bytes were new when it
+    /// began, or at its last step, and it freed `freed`.
+    fn after_full(gc: &mut BoaGc, new: usize, freed: usize) {
+        // Most of what is new dies, so all of it is taken for garbage. That way the old garbage is rather
+        // too small, by at most what survived of the new.
+        let old = (gc.runtime.bytes_allocated + freed).saturating_sub(new);
+        gc.runtime.old_lives = freed.saturating_sub(new) < old / LITTLE;
+
         gc.runtime.outside_old = 0;
         gc.runtime.outside_reported = 0;
         gc.runtime.young_rests = false;
@@ -504,8 +526,8 @@ impl Collector {
         let survived = new.saturating_sub(Self::collect_new(gc));
         control::count_young(new, survived);
 
-        // What was reported outside the heap since the last collection. Read only now: the large
-        // strings that this one freed are no longer in it.
+        // What was reported outside the heap since the last collection. Read only now: the strings
+        // that this one freed are no longer in it.
         let outside = external_memory::since(gc.runtime.outside_at_collection, outside);
         let large = external_memory::since(gc.runtime.large_at_collection, large);
         // Of small blocks only the allocation is reported, so this does not fall.
@@ -513,8 +535,8 @@ impl Collector {
 
         // Nobody knows whose the reported bytes are, so the survivors get their share by size. A
         // large block is charged whole: the box that holds it is as small as any other, so its
-        // share would be next to nothing while it may well be alive. `large` is below 0 if large
-        // strings that were charged before are freed.
+        // share would be next to nothing while it may well be alive. So are the strings, which say
+        // when they are freed. `large` is below 0 if strings that were charged before are freed.
         let share = if new == 0 {
             small
         } else {

@@ -114,6 +114,8 @@ fn slice_drop(vtable: NonNull<JsStringVTable>) {
         return;
     }
 
+    crate::count_freed_text(size_of::<SliceString>());
+
     // SAFETY: This is the last reference, so we can deallocate.
     // The vtable pointer is actually pointing to a SliceString, so cast it correctly.
     unsafe {

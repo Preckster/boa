@@ -242,8 +242,8 @@ fn threshold_after_a_collection_that_leaves(alive: usize) -> usize {
     })
 }
 
-/// The growth rule: three times what is alive, at least `16 MiB`, and at most `64 MiB` above what is
-/// alive.
+/// The growth rule: three times what is alive, at least `16 MiB`, and at most `128 MiB` above what is
+/// alive if the collection found next to no garbage, as here. (`64 MiB` otherwise: `src/test/waits.rs`.)
 #[test]
 fn the_threshold_follows_what_is_alive_between_a_floor_and_a_bound() {
     assert_eq!(
@@ -256,7 +256,7 @@ fn the_threshold_follows_what_is_alive_between_a_floor_and_a_bound() {
     );
     assert_eq!(
         threshold_after_a_collection_that_leaves(100 * MIB),
-        100 * MIB + SMALL + 64 * MIB
+        100 * MIB + SMALL + 128 * MIB
     );
 }
 
