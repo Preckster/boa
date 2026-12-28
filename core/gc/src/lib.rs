@@ -77,6 +77,8 @@ const YOUNG: usize = 8 << 20;
 const MOST_OUTSIDE: usize = 128 << 20;
 /// So many of them start a full collection in slices, if one stop is expected to take long.
 const SLICES_OUTSIDE: usize = 64 << 20;
+/// While there are no young collections, the limit is looked at once for so many new bytes.
+const LOOK: usize = 256 << 10;
 
 /// The growth rule: the threshold after a collection that left `alive` bytes. It is always above
 /// `alive`, and at most `max(FLOOR, alive + MOST_GARBAGE)`.
@@ -115,6 +117,9 @@ struct GcRuntimeData {
     bytes_allocated: usize,
     /// The sizes of the allocations in the heap since the last collection.
     new_bytes: usize,
+    /// Below so many new bytes, in the heap and outside it, nothing but the threshold can bring a
+    /// collection or a slice (`Allocator::look_again`).
+    look_at: usize,
     /// How much of what was reported outside the heap the old objects are taken to hold. It is an
     /// estimate, since the reports name no owner. A full collection sets it to 0.
     outside_old: usize,
@@ -292,10 +297,22 @@ impl Allocator {
         let outside = outside.max(0).cast_unsigned();
         let count = gc.runtime.bytes_allocated.saturating_add(all_outside);
         let new_bytes = gc.runtime.new_bytes.saturating_add(outside);
+        // This runs at every allocation, and is compiled into every place that allocates. So it asks
+        // only whether there may be something to do.
+        if count > gc.config.threshold || new_bytes > gc.runtime.look_at {
+            Self::collect_if_due(gc, count, new_bytes, outside);
+        }
+    }
+
+    /// Does what is due before an allocation: nothing, a young collection, a full one, or the next
+    /// slice of one. `count` is what the threshold is compared with, `new_bytes` what is new since the
+    /// last collection, `outside` the part of it outside the heap.
+    #[cold]
+    #[inline(never)]
+    fn collect_if_due(gc: &mut BoaGc, count: usize, new_bytes: usize, outside: usize) {
         let threshold = gc.config.threshold;
         let reported = gc.runtime.outside_reported.saturating_add(outside);
-        let young_due = new_bytes > control::young();
-        // Asked first, because this runs at every allocation.
+        let young_due = new_bytes > control::young() && control::growth();
         let due = count > threshold
             || young_due && reported > SLICES_OUTSIDE
             || slices::settings().always;
@@ -310,7 +327,8 @@ impl Allocator {
             if !gc.cycle.is_running() {
                 gc.cycle.start(new_bytes);
             }
-            if gc.cycle.is_running() && slices::advance(gc, new_bytes) {
+            if slices::advance(gc, new_bytes) {
+                Self::look_again(gc, new_bytes);
                 return;
             }
         } else if count > threshold && (gc.runtime.bytes_allocated > threshold || control::growth())
@@ -319,13 +337,37 @@ impl Allocator {
             return;
         }
 
-        if young_due && control::growth() {
+        if young_due {
             if reported > MOST_OUTSIDE && !gc.cycle.is_running() {
                 Self::collect_all(gc);
+                return;
             } else if !gc.runtime.young_rests {
                 Collector::collect_young(gc);
+                return;
             }
         }
+        Self::look_again(gc, new_bytes);
+    }
+
+    /// Sets at how many new bytes there may be something to do again. A collection sets it to 0, and so
+    /// does every change of a setting that it depends on.
+    fn look_again(gc: &mut BoaGc, new_bytes: usize) {
+        let young = control::young();
+        // Passed, and nothing was done: young collections rest, or there are none. What is left is the
+        // limit for memory outside the heap.
+        let mut next = if new_bytes <= young {
+            young
+        } else if gc.runtime.young_rests || !control::growth() {
+            new_bytes.saturating_add(LOOK)
+        } else {
+            new_bytes
+        };
+        if slices::settings().always {
+            next = new_bytes;
+        } else if let Some(slice) = gc.cycle.next_slice() {
+            next = next.min(slice);
+        }
+        gc.runtime.look_at = next;
     }
 
     fn collect_all(gc: &mut BoaGc) {
@@ -614,6 +656,7 @@ impl Collector {
             weak_maps: gc.weak_maps.len(),
         };
         gc.runtime.new_bytes = 0;
+        gc.runtime.look_at = 0;
         external_memory::count_after_collection(gc);
         gc.runtime.outside_at_collection = external_memory::outside_total();
         gc.runtime.large_at_collection = external_memory::large_total();

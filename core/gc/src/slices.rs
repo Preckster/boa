@@ -127,6 +127,7 @@ pub(crate) fn settings() -> Settings {
 
 pub(crate) fn set_settings(settings: Settings) {
     SETTINGS.with(|current| current.set(settings));
+    control::look_again();
 }
 
 #[cfg(test)]
@@ -238,6 +239,13 @@ impl Cycle {
         };
         self.at = new_bytes;
         self.took = Duration::ZERO;
+    }
+
+    /// How many new bytes bring the next slice, if a cycle runs.
+    pub(crate) fn next_slice(&self) -> Option<usize> {
+        // The next is due when there are at least so many, and the allocator asks for more than that.
+        self.is_running()
+            .then(|| self.at.saturating_add(settings().every).saturating_sub(1))
     }
 
     /// Forgets the cycle. The caller sets the headers of the old nodes back.

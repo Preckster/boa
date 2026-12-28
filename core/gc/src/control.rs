@@ -49,6 +49,12 @@ pub fn young() -> usize {
 /// when a collection runs, and each one covers the whole heap.
 pub fn set_young(bytes: usize) {
     YOUNG.with(|young| young.set(bytes));
+    look_again();
+}
+
+/// Lets the next allocation look at the settings.
+pub(crate) fn look_again() {
+    BOA_GC.with(|current| current.borrow_mut().runtime.look_at = 0);
 }
 
 /// Returns the bytes in the heap that the young collections of the calling thread have looked at,
@@ -121,6 +127,7 @@ pub fn growth() -> bool {
 /// Switching the rule back on does not bring an earlier threshold back.
 pub fn set_growth(on: bool) {
     GROWTH_OFF.with(|off| off.set(!on));
+    look_again();
 }
 
 /// Returns the bytes that are allocated in the calling thread's heap, as the collector counts
