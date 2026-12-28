@@ -1,5 +1,6 @@
-use crate::bytecompiler::{
-    Access, BindingAccessOpcode, BindingKind, ByteCompiler, Register, ToJsString,
+use crate::{
+    bytecompiler::{Access, BindingAccessOpcode, BindingKind, ByteCompiler, Register, ToJsString},
+    vm::opcode::RegisterOperand,
 };
 use boa_ast::expression::{
     access::{PropertyAccess, PropertyAccessField},
@@ -7,6 +8,42 @@ use boa_ast::expression::{
 };
 
 impl ByteCompiler<'_> {
+    /// `++` or `--` of what is in the register `local`.
+    fn update_register(
+        &mut self,
+        local: RegisterOperand,
+        dst: &Register,
+        increment: bool,
+        post: bool,
+        discard: bool,
+    ) {
+        if discard {
+            // Result unused — just increment in-place.
+            if increment {
+                self.bytecode.emit_inc(local, local);
+            } else {
+                self.bytecode.emit_dec(local, local);
+            }
+        } else if post {
+            // `Inc` leaves `ToNumeric` of the old value in its source, which is
+            // the result of a post-increment, and the new value in the local.
+            self.bytecode.emit_move(dst.variable(), local);
+            if increment {
+                self.bytecode.emit_inc(local, dst.variable());
+            } else {
+                self.bytecode.emit_dec(local, dst.variable());
+            }
+        } else {
+            if increment {
+                self.bytecode.emit_inc(dst.variable(), local);
+            } else {
+                self.bytecode.emit_dec(dst.variable(), local);
+            }
+            // Write the new value back to the local register.
+            self.bytecode.emit_move(local, dst.variable());
+        }
+    }
+
     pub(crate) fn compile_update(&mut self, update: &Update, dst: &Register, discard: bool) {
         let mut compiler = self.position_guard(update);
         let increment = matches!(
@@ -18,7 +55,15 @@ impl ByteCompiler<'_> {
             UpdateOp::IncrementPost | UpdateOp::DecrementPost
         );
 
-        match Access::from_update_target(update.target()) {
+        let access = Access::from_update_target(update.target());
+        if let Access::Property { access } = &access
+            && let Some(register) = compiler.element_register(access)
+        {
+            compiler.update_register(register.into(), dst, increment, post, discard);
+            return;
+        }
+
+        match access {
             Access::Variable { name } => {
                 let name = name.to_js_string(compiler.interner());
                 let binding = compiler
@@ -46,37 +91,8 @@ impl ByteCompiler<'_> {
                     .is_ok()
                     && let BindingKind::Local(Some(local_reg)) = &index
                 {
-                    let local_op = (*local_reg).into();
                     compiler.emit_check_declared(*local_reg);
-
-                    if discard {
-                        // Result unused — just increment in-place.
-                        if increment {
-                            compiler.bytecode.emit_inc(local_op, local_op);
-                        } else {
-                            compiler.bytecode.emit_dec(local_op, local_op);
-                        }
-                        return;
-                    }
-
-                    if post {
-                        // `Inc` leaves `ToNumeric` of the old value in its source, which is
-                        // the result of a post-increment, and the new value in the local.
-                        compiler.bytecode.emit_move(dst.variable(), local_op);
-                        if increment {
-                            compiler.bytecode.emit_inc(local_op, dst.variable());
-                        } else {
-                            compiler.bytecode.emit_dec(local_op, dst.variable());
-                        }
-                    } else {
-                        if increment {
-                            compiler.bytecode.emit_inc(dst.variable(), local_op);
-                        } else {
-                            compiler.bytecode.emit_dec(dst.variable(), local_op);
-                        }
-                        // Write the new value back to the local register.
-                        compiler.bytecode.emit_move(local_op, dst.variable());
-                    }
+                    compiler.update_register((*local_reg).into(), dst, increment, post, discard);
                     return;
                 }
 

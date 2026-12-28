@@ -11,6 +11,7 @@ use crate::vm::CallFrame;
 use boa_ast::{
     Expression,
     expression::{
+        Identifier,
         access::{PropertyAccess, PropertyAccessField, SimplePropertyAccess},
         operator::{
             Assign,
@@ -203,31 +204,35 @@ impl ByteCompiler<'_> {
     /// Compiles `variable = value` or `variable += value`, whose own result nobody reads, without a copy, if the
     /// variable has a register, and `object[key] = value`. Returns whether it did; if not, nothing is compiled.
     fn assign_straight(&mut self, assign: &Assign) -> bool {
-        let name = match assign.lhs() {
-            AssignTarget::Identifier(name) => name,
-            AssignTarget::Access(PropertyAccess::Simple(access))
-                if assign.op() == AssignOp::Assign =>
-            {
-                self.position_guard(assign)
-                    .assign_property_straight(access, assign.rhs());
-                return true;
+        let variable = match assign.lhs() {
+            AssignTarget::Identifier(name) => {
+                if assign.op() == AssignOp::Assign
+                    && self
+                        .position_guard(assign)
+                        .keep_array(*name, assign.rhs(), false)
+                {
+                    return true;
+                }
+                self.assignable_register(*name)
             }
-            _ => return false,
+            AssignTarget::Access(access) => {
+                let element = self.element_register(access);
+                if element.is_none()
+                    && assign.op() == AssignOp::Assign
+                    && let PropertyAccess::Simple(access) = access
+                {
+                    self.position_guard(assign)
+                        .assign_property_straight(access, assign.rhs());
+                    return true;
+                }
+                element
+            }
+            _ => None,
         };
-        let name = name.to_js_string(self.interner());
-        let binding = self.lexical_scope.get_identifier_reference(name.clone());
-        let BindingKind::Local(Some(index)) = self.get_binding(&binding) else {
+        let Some(variable) = variable else {
             return false;
         };
-        // A case of a `switch` may have gone past the declaration, which has to be asked first.
-        if self.declared_in_case.contains_key(&index) {
-            return false;
-        }
-        // A `const` has to throw, and the name of a function expression keeps its value.
-        if self.lexical_scope.set_mutable_binding(name).is_err() {
-            return false;
-        }
-        let variable = Register::persistent(index);
+        let variable = Register::persistent(variable);
 
         let op = match assign.op() {
             AssignOp::Assign => {
@@ -263,6 +268,22 @@ impl ByteCompiler<'_> {
             variable.variable(),
         );
         true
+    }
+
+    /// The register of a variable that can be set here.
+    pub(super) fn assignable_register(&mut self, name: Identifier) -> Option<u32> {
+        let name = name.to_js_string(self.interner());
+        let binding = self.lexical_scope.get_identifier_reference(name.clone());
+        let BindingKind::Local(Some(index)) = self.get_binding(&binding) else {
+            return None;
+        };
+        // A case of a `switch` may have gone past the declaration, which has to be asked first.
+        if self.declared_in_case.contains_key(&index) {
+            return None;
+        }
+        // A `const` has to throw, and the name of a function expression keeps its value.
+        self.lexical_scope.set_mutable_binding(name).ok()?;
+        Some(index)
     }
 
     /// Gives a `var` its first value, `undefined`, at the start of a function. A register that nothing has used

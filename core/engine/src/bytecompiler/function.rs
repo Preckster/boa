@@ -249,6 +249,10 @@ impl FunctionCompiler {
             scopes,
         );
 
+        if !contains_direct_eval {
+            compiler.find_kept_arrays(parameters, body, &scopes.body_scope());
+        }
+
         // Taken from:
         // - 27.6.3.2 AsyncGeneratorStart ( generator, generatorBody ): <https://tc39.es/ecma262/#sec-asyncgeneratorstart>
         //
