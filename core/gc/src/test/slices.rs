@@ -84,12 +84,30 @@ fn a_cycle_frees_old_garbage_and_nothing_else() {
         drop((root, weak));
         start();
         finish();
-        start();
-        finish();
         assert_eq!(counts.dropped.get(), 4);
         // The one that `collect_young` leaves behind.
         force_collect();
         Harness::assert_empty_gc();
+    });
+}
+
+/// Each cycle starts afresh: one after another finds rings, which only the counting can tell from what
+/// lives.
+#[test]
+fn every_cycle_frees_the_old_rings_of_its_time() {
+    run_test(|| {
+        let counts = Rc::<Counts>::default();
+        for round in 1..=4 {
+            let (a, b) = (node(0, &counts), node(1, &counts));
+            a.next.borrow_mut().push(b.clone());
+            b.next.borrow_mut().push(a.clone());
+            collect_young();
+            drop((a, b));
+
+            start();
+            finish();
+            assert_eq!(counts.dropped.get(), 2 * round);
+        }
     });
 }
 
