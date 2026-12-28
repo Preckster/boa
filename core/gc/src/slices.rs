@@ -243,6 +243,8 @@ impl Cycle {
         };
         self.at = new_bytes;
         self.took = Duration::ZERO;
+        // The last cycle has left the tracer that marks.
+        self.tracer = Tracer::counting();
     }
 
     /// How many new bytes bring the next slice, if a cycle runs.
