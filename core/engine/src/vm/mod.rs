@@ -58,6 +58,7 @@ mod call_frame;
 mod code_block;
 mod completion_record;
 mod inline_cache;
+mod operator_call;
 #[cfg(test)]
 pub(crate) use inline_cache::SWITCHED_OFF;
 mod runtime_limits;
@@ -65,6 +66,10 @@ mod runtime_limits;
 pub(crate) mod opcode;
 pub(crate) mod shadow_stack;
 pub(crate) mod source_info;
+
+pub(crate) use operator_call::OperatorBody;
+#[cfg(test)]
+pub(crate) use operator_call::TAKEN as TAKEN_OPERATOR_CALLS;
 
 #[cfg(feature = "flowgraph")]
 pub mod flowgraph;
