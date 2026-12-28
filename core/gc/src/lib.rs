@@ -564,6 +564,9 @@ impl Collector {
         gc.runtime.outside_at_collection = external_memory::outside_total();
         gc.runtime.large_at_collection = external_memory::large_total();
 
+        // Once more: a finalizer or a `Drop` may have noted an address of what is freed now.
+        control::next_epoch();
+
         mem::forget(abort);
         freed
     }
