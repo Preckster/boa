@@ -186,13 +186,13 @@ fn long_strings_that_old_garbage_keeps_bring_a_full_collection() {
 /// for it.
 #[test]
 fn short_strings_that_old_garbage_keeps_bring_a_full_collection() {
-    // 95 `MiB` of short texts, at most 10 `MiB` of them alive, and 134 `MiB` of large ones.
+    // 186 `MiB` of short texts, at most 10 `MiB` of them alive, and 260 `MiB` of large ones.
     let collections = full_collections_during(
         "const k = 'z'.repeat(15000), m = 'y'.repeat(1 << 20), ring = []; \
          function f(i) { \
              const o = { s: k + i }; o.o = o; ring[i % 700] = o; for (let j = 0; j < 60; j++) ({ j }); \
          } \
-         for (let i = 0; i < 6700; i++) { f(i); if (i % 50 === 0) { const t = m.toUpperCase(); ({ t }); } }",
+         for (let i = 0; i < 13000; i++) { f(i); if (i % 50 === 0) { const t = m.toUpperCase(); ({ t }); } }",
     );
     assert!(collections >= 1, "{collections} full collections");
 }
