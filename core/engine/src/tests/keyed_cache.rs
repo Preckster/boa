@@ -2,8 +2,16 @@
 //! see `PRECK.md`), and the `length` of a typed array is read without a call. No script may see a difference: each
 //! script changes something between two uses of one key at one place. V8 gives the same answers.
 
+use std::{cell::Cell, rc::Rc};
+
+use boa_gc::{Finalize, Gc, Trace};
+
 use super::own_write::all_true;
-use crate::{Context, JsValue, Source, vm::SWITCHED_OFF};
+use crate::{
+    Context, JsString, JsValue, Source, js_string,
+    object::shape::Shape,
+    vm::{KeyedCache, SWITCHED_OFF},
+};
 
 /// The keys come out of an array, so that the compiler does not know them.
 const SCRIPTS: &[&str] = &[
@@ -119,4 +127,45 @@ fn the_table_answers() {
     boa_gc::force_collect();
     assert_eq!(hits(context, read), 99, "a collection empties the table");
     assert_eq!(hits(context, read), 100);
+}
+
+/// Looks a property up when it is finalized.
+#[derive(Trace)]
+struct LooksUp {
+    shape: Shape,
+    #[unsafe_ignore_trace]
+    key: JsString,
+    #[unsafe_ignore_trace]
+    cache: Rc<KeyedCache>,
+    #[unsafe_ignore_trace]
+    kept: Rc<Cell<bool>>,
+}
+
+impl Finalize for LooksUp {
+    fn finalize(&self) {
+        self.cache.look_up(&self.shape, &self.key);
+        self.kept
+            .set(self.cache.find(&self.shape, &self.key).is_some());
+    }
+}
+
+/// The sweep comes after the finalizers and may free the shape.
+#[test]
+fn what_a_finalizer_looks_up_is_forgotten_after_the_collection() {
+    let context = &mut Context::default();
+    let object = context.eval(Source::from_bytes("({ a: 1 })")).unwrap();
+    let shape = object.as_object().unwrap().borrow().shape().clone();
+    let key = js_string!("a");
+    let cache = Rc::new(KeyedCache::default());
+    let kept = Rc::new(Cell::new(false));
+
+    drop(Gc::new(LooksUp {
+        shape: shape.clone(),
+        key: key.clone(),
+        cache: cache.clone(),
+        kept: kept.clone(),
+    }));
+    boa_gc::force_collect();
+    assert!(kept.get(), "the finalizer made an entry");
+    assert_eq!(cache.find(&shape, &key), None);
 }
