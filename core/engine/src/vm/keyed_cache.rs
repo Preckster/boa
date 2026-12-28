@@ -14,8 +14,8 @@
 //!   the object a shape at another address. An entry that says that there is *no* such property is made for shared
 //!   shapes only: a unique shape can get a new property and stay where it is.
 //! - **An address means the same shape until the collector runs.** The table does not keep the shapes alive, and only
-//!   a collection frees one. So the table is empty again after each collection, young or full
-//!   ([`boa_gc::control::collections`]). It does keep its texts alive, so the address of a text cannot be used again;
+//!   a collection frees one. So the table is empty again after each collection, young or full, also of what a
+//!   finalizer looked up during it ([`boa_gc::control::epoch`]). It does keep its texts alive, so the address of a text cannot be used again;
 //!   they are short, and few.
 //! - **The shape does not say of which kind the object is.** Whoever asks here has made sure that the object finds
 //!   its properties by its shape.
@@ -57,8 +57,8 @@ struct Entry {
 /// See the [module](self).
 #[derive(Debug, Default)]
 pub(crate) struct KeyedCache {
-    /// How many collections had run when the table was last empty.
-    collections: Cell<usize>,
+    /// The collector's epoch when the table was last empty.
+    epoch: Cell<usize>,
     /// Empty until the first entry is made.
     entries: RefCell<Vec<Entry>>,
     #[cfg(test)]
@@ -77,7 +77,7 @@ impl KeyedCache {
     #[allow(clippy::inline_always)]
     #[inline(always)]
     pub(crate) fn find(&self, shape: &Shape, key: &JsString) -> Option<Place> {
-        if self.collections.get() != boa_gc::control::collections() {
+        if self.epoch.get() != boa_gc::control::epoch() {
             return None;
         }
         #[cfg(test)]
@@ -119,8 +119,8 @@ impl KeyedCache {
 
     fn keep(&self, shape: usize, key: &JsString, place: Place) {
         let mut entries = self.entries.borrow_mut();
-        let collections = boa_gc::control::collections();
-        if self.collections.replace(collections) != collections {
+        let epoch = boa_gc::control::epoch();
+        if self.epoch.replace(epoch) != epoch {
             entries.clear();
         }
         if entries.is_empty() {

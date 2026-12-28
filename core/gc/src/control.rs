@@ -27,9 +27,12 @@ thread_local!(static GROWTH_OFF: Cell<bool> = const { Cell::new(false) });
 thread_local!(static YOUNG: Cell<usize> = const { Cell::new(crate::YOUNG) });
 thread_local!(static YOUNG_BYTES: Cell<(usize, usize)> = const { Cell::new((0, 0)) });
 
-// How many collections have run on this thread. Read at every use of a computed key (`KeyedCache` of
-// `boa_engine`), so it does not go through the borrow of the heap. No destructor, as above.
+// How many collections have run on this thread. No destructor, as above.
 thread_local!(static COLLECTIONS: Cell<usize> = const { Cell::new(0) });
+
+// See `epoch`. Read at every use of a computed key (`KeyedCache` of `boa_engine`), so it does not go
+// through the borrow of the heap. No destructor, as above.
+thread_local!(static EPOCH: Cell<usize> = const { Cell::new(0) });
 
 /// Returns how many new bytes start a young collection on the calling thread (see [`set_young`]).
 #[must_use]
@@ -160,6 +163,21 @@ pub fn collections() -> usize {
 
 pub(crate) fn count_collection() {
     COLLECTIONS.with(|count| count.set(count.get() + 1));
+    next_epoch();
+}
+
+/// Returns a number that is another one after each start and after each end of a collection on the
+/// calling thread. While it stays the same, no value of the heap has been freed, so an address
+/// still belongs to the value that it was taken from. This holds for an address that a finalizer
+/// or a `Drop` took during a collection too, which [`collections`] would not show.
+#[inline]
+#[must_use]
+pub fn epoch() -> usize {
+    EPOCH.with(Cell::get)
+}
+
+pub(crate) fn next_epoch() {
+    EPOCH.with(|epoch| epoch.set(epoch.get().wrapping_add(1)));
 }
 
 /// Returns the number of full collections among [`collections`]. Only after one of these is
