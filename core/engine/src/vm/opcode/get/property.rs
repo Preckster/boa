@@ -249,11 +249,8 @@ impl GetPropertyByName {
         (dst, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        let ic = &context.vm.frame().code_block().ic[usize::from(index)];
-        if let Some(value) = get_cached(context.vm.get_register(object.into()), ic) {
-            context.vm.set_register(dst.into(), value);
-            return Ok(());
-        }
+        // The loop of the machine has asked `get_cached` already, so it is not asked again here: what it refused
+        // goes to the full read. Builds without that loop (`trace`, `fuzz`) get their cache hits there too.
         Self::not_cached((dst, object, index), context)
     }
 
