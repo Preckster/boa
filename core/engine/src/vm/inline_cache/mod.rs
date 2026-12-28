@@ -242,7 +242,8 @@ impl InlineCache {
     /// prototype if the slot is one of the prototype's storage.
     ///
     /// An entry of a shape that is gone is taken out if a new shape has got its address.
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(crate) fn get(
         &self,
         methods: &'static InternalObjectMethods,
@@ -266,8 +267,8 @@ impl InlineCache {
             // The shape of the entry can be gone and its address be that of `shape` now.
             if !entry.shape.is_upgradable() {
                 drop(entries);
-                self.entries.borrow_mut().swap_remove(i);
-                return self.get(methods, shape);
+                self.remove(i);
+                break;
             }
 
             let Some(holder) = &entry.holder else {
@@ -281,10 +282,17 @@ impl InlineCache {
             }
             // The prototype has changed since.
             drop(entries);
-            self.entries.borrow_mut().swap_remove(i);
+            self.remove(i);
             break;
         }
 
         None
+    }
+
+    /// Takes out an entry that no longer holds.
+    #[cold]
+    #[inline(never)]
+    fn remove(&self, index: usize) {
+        self.entries.borrow_mut().swap_remove(index);
     }
 }
