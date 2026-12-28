@@ -80,14 +80,30 @@ function replaced during its own call, bound functions, callbacks, getters, priv
 the collector set to collect at every allocation, young (1,579 collections in the run) and full (1,639). That
 is no proof of the `unsafe` part: a sanitizer run and Test262 were not done.
 
-## 3. What it would take for 5 %
+## 3. Replays of positions 14 and 26
+
+Servoshell of `dev` (pin `263aa912`) with the base and with the second form, one recording of each site, six
+replays of each side in turns (A B, B A, ...). The machine allowed no counters of instructions to the user that
+ran them, so only the processor time of the script thread was taken, on a machine that other jobs kept at a
+load of 18 to 56 on 32 cores:
+
+| Script thread, seconds | Base, median of 6 | Spike 2, median of 6 | Spread of the base |
+| --- | ---: | ---: | ---: |
+| Position 14 | 26.3 | 26.7 (+1.4 %) | 15.5 to 27.1 |
+| Position 26 | 21.2 | 21.9 (+3.6 %) | 11.9 to 23.6 |
+
+At the lowest load (the first pair at 14, load 18) the two were 15.48 and 15.38 s. This does not resolve 1 or
+2 %, but a gain of 5 % would have to show against the kernels above, which say +1 % per call, and it does not.
+With the call counts of section 4 the kernels give about +0.8 % of instructions at 26 for the second form.
+
+## 4. What it would take for 5 %
 
 At position 26 a visit runs about 124 G instructions and 48.8 M `Return` opcodes, one for each call of a script
 function (opcode counts of the replay tools, pin `b66d35d5`). 5 % is 6.2 G: **at least 127 instructions less for
 every call.** Calls are a smaller share at position 14 (17 % of its time against 22 % at 26), so it needs at
 least as much there. The borrow is worth about 40 at best, 1.6 % at 26, before its costs.
 
-## 4. Frames on the value stack: the design that was weighed
+## 5. Frames on the value stack: the design that was weighed
 
 What a full redesign would be, and what each part of the engine asks of it:
 
@@ -112,20 +128,32 @@ What a full redesign would be, and what each part of the engine asks of it:
   and arguments the same way, so the slot holds the callee. Proxies without `apply` and other paths that call a
   target other than the slot's object need an owned frame (one pointer comparison).
 
-The 850 instructions of the protocol stay with such a redesign unless values on the stack stop being counted
-too, which is a change of the collector (the stack scanned as a root instead of counted), of every handler that
-pops a value, and of every `unsafe` read of a register. That is not a series of small pull requests.
+What such a redesign could win is the frame's own part, about 250 of the 1,100: building, copying and dropping
+the frame struct and its four counts. Only a frame without a struct, its header written where it stays, would
+win most of it; the spike shows that borrowing within today's struct wins nothing, because the struct is then
+copied. That redesign touches about 400 lines that reach a frame (`frame()`, `frame_mut()`, `vm.frames`, `CallFrame`), the generators and the
+collector's rules, and it is one change, not a series: the struct cannot be half on the stack. The 850 of the
+protocol stay with it unless values on the stack stop being counted too, which is a change of the collector
+(the stack scanned as a root instead of counted), of every handler that pops a value and of every `unsafe` read
+of a register.
 
-## 5. Verdict
+The protocol has a cheaper part that needs no `unsafe`: the bytecode. `return expr` always compiles to
+`PushTemporary; PopIntoRegister; SetAccumulator; CheckReturn; Return`, the result of a call is pushed and popped
+again, and an argument is often moved to a second register. One opcode that returns a register, and a call that
+writes its result into a register, take 4 to 6 opcodes off every call; at about 18 instructions each that is 70
+to 110 a call, 3 to 4 % at 26 by the counts above (an estimate, not measured).
+
+## 6. Verdict
 
 **Not worth building.** For `after-switch.md`:
 
 > A call of a script function costs Boa about 1,100 instructions more than the same code written in place.
 > Frames that borrow their code, realm, script and environments instead of counting them save about 40 of
 > these; a spike of it (fork branch `spike/lean-call-2245`) made calls 1 to 6 % slower, because the larger frame
-> is then copied instead of built in place. At position 26, 5 % needs 127 instructions less for every call, so
-> the frame is not where the time goes: three quarters of a call are the protocol around it (12 more opcodes to
-> dispatch, values pushed and popped with a count each, the generic call path). Moving the whole frame onto the
-> value stack would reach the 127 only together with values on the stack that are not counted, which is a change
-> of the collector, not of the call. The next steps for calls are in the bytecode and the loop: fewer opcodes for
-> passing arguments and for returning, `this` and reads that the cache answers within the loop.
+> is then copied instead of built in place, and replays of 14 and 26 showed no gain. At position 26, 5 % needs
+> 127 instructions less for every call. The frame struct as a whole is about 250 of the 1,100; only a frame
+> without a struct, written in place on the value stack, could win most of that, and it is one large change of
+> every user of `CallFrame` and of the collector's rules, not a series of small steps. Three quarters of a call
+> are the protocol around the frame: 12 more opcodes to dispatch, values pushed and popped with a count each, the
+> generic call path. The next step for calls is there, without `unsafe`: fewer opcodes for passing the result and
+> for returning (an estimated 3 to 4 % at 26), then `this` and the reads that the cache answers within the loop.
