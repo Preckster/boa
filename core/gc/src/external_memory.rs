@@ -44,7 +44,7 @@
 //! With the growth rule on, the allocator adds what was reported since the last collection to the
 //! count when it compares it with the threshold, and every full collection starts again from zero.
 //! A young collection keeps the part that its survivors are taken to hold, by their share of the
-//! new bytes in the heap, and blocks of `16 KiB` and more whole. After `64 MiB` of reports of
+//! new bytes in the heap, and blocks of `16 KiB` and more whole. After `128 MiB` of reports of
 //! smaller blocks the next collection is a full one.
 //!
 //! Boa reports this way the data of array buffers, the elements and named properties of

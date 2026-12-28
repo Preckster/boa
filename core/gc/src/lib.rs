@@ -72,7 +72,7 @@ const YOUNG: usize = 8 << 20;
 /// collected, whatever the threshold is: whose they are is only estimated, so the error has to have
 /// a bound. Large blocks are charged whole. About so much garbage can be missed: blocks that live
 /// through one young collection in small boxes are charged next to nothing.
-const MOST_OUTSIDE: usize = 64 << 20;
+const MOST_OUTSIDE: usize = 128 << 20;
 
 /// The growth rule: the threshold after a collection that left `alive` bytes. It is always above
 /// `alive`, and at most `max(FLOOR, alive + MOST_GARBAGE)`.
