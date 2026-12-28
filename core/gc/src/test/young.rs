@@ -365,18 +365,18 @@ fn what_survivors_hold_outside_the_heap_is_not_forgotten() {
     });
 }
 
-/// More than 64 `MiB` of reports bring a full collection below the threshold, whatever survives.
+/// More than 128 `MiB` of reports bring a full collection below the threshold, whatever survives.
 #[test]
 fn much_memory_outside_the_heap_brings_a_full_collection() {
     run_test(|| {
-        // Each allocation after the first runs a collection. The first 4 report 68 MiB.
-        for i in 1..=6 {
+        // Each allocation after the first runs a collection. The first 8 report 136 MiB.
+        for i in 1..=10 {
             // The full collection sets a new threshold, which 17 MiB would pass.
             control::set_threshold(usize::MAX);
             drop(Gc::new([0_u8; 1024]));
             report_in_small_blocks(17 * MIB);
             assert_eq!(control::collections(), i - 1);
-            assert_eq!(control::full_collections(), usize::from(i >= 5));
+            assert_eq!(control::full_collections(), usize::from(i >= 9));
         }
     });
 }
