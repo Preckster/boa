@@ -49,6 +49,11 @@ const SCRIPTS: &[&str] = &[
     "const K = ['length']; const t = Object.setPrototypeOf(new Uint8Array(3), { get length() { return 'mine'; } }), u = Object.setPrototypeOf(new Uint8Array(3), null), v = Object.setPrototypeOf(new Uint8Array(3), new Proxy({}, { get: (t, k) => k })); [t.length, t[K[0]], u.length, u[K[0]], v.length, v[K[0]]].join() === 'mine,mine,,,length,length'",
     "const K = ['length']; class T extends Uint8Array {} const t = new T(4), below = Object.create(t); let e = 0; for (const o of [below]) { try { o.length; } catch (x) { e += x instanceof TypeError; } try { o[K[0]]; } catch (x) { e += x instanceof TypeError; } } t.length === 4 && t[K[0]] === 4 && e === 2",
     "const K = ['length']; const b = new ArrayBuffer(4, { maxByteLength: 8 }), fixed = new Uint8Array(b, 0, 4), free = new Uint8Array(b), seen = []; for (const size of [4, 8, 2]) { b.resize(size); seen.push(fixed.length, free[K[0]]); } b.transfer(); seen.push(fixed[K[0]], free.length); seen.join() === '4,4,4,8,0,2,0,0'",
+    // In `super[k]` the getter gets `this`, not the object that was asked.
+    "const K = ['length']; const o = { __proto__: new Uint8Array(3), f() { return super[K[0]]; } }; let e = 0; for (let i = 0; i < 3; i++) try { o.f(); } catch (x) { e += x instanceof TypeError; } e === 3",
+    "const K = ['length']; const o = { __proto__: new Uint8Array(3), f() { return super[K[0]]; } }, seen = []; for (let i = 0; i < 3; i++) seen.push(o.f.call(new Uint8Array(7)), o.f.call(Object.getPrototypeOf(o))); seen.join() === '7,3,7,3,7,3'",
+    "'use strict'; const K = ['length']; const o = { __proto__: new Uint8Array(3), f() { return super[K[0]]; } }; let e = 0; for (const t of [5, undefined, 'text']) try { o.f.call(t); } catch (x) { e += x instanceof TypeError; } e === 3",
+    "const K = ['length']; const o = { __proto__: new Uint8Array(3), f() { return super[K[0]]++; } }, seen = []; for (let i = 0; i < 3; i++) seen.push(o.f.call(new Uint8Array(7))); seen.join() === '7,7,7'",
 ];
 
 #[test]

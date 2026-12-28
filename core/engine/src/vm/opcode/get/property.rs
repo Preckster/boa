@@ -123,12 +123,13 @@ fn get_by_value<const PUSH_KEY: bool>(
     // The key stays in its register as it is, also with `PUSH_KEY`: to turn it into a key again changes nothing
     // and runs no script.
     let key_value = context.vm.get_register(key.into());
+    let this = context.vm.get_register(receiver.into());
     let value = context
         .vm
         .get_register(object.into())
         .with_object(|object| {
             key_value
-                .with_text(|key| get_text_at_once(object, key, context))
+                .with_text(|key| get_text_at_once(object, this, key, context))
                 .or_else(|| key_value.with_property_key(|key| get_at_once(object, key)))
         });
     if let Some(Some(Some(value))) = value {

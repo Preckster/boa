@@ -807,16 +807,21 @@ pub(crate) fn reads_by_shape(obj: &JsObject) -> bool {
         && methods.__get_prototype_of__ as usize == ordinary_get_prototype_of as *const () as usize
 }
 
-/// [`get_at_once`] for a key that is a text: where the property stands is remembered ([`KeyedCache`]).
+/// [`get_at_once`] for a key that is a text: where the property stands is remembered ([`KeyedCache`]). The `receiver`
+/// is another value than `obj` in `super[key]`; only a getter can tell.
 #[inline]
 pub(crate) fn get_text_at_once(
     obj: &JsObject,
+    receiver: &JsValue,
     key: &JsString,
     context: &Context,
 ) -> Option<JsValue> {
     if !reads_by_shape(obj) {
-        // The keys of a typed array that are numbers are texts too, but `length` is none.
-        return if *key == StaticJsStrings::LENGTH {
+        // The keys of a typed array that are numbers are texts too, but `length` is none. Its getter runs on the
+        // receiver.
+        return if *key == StaticJsStrings::LENGTH
+            && receiver.with_object(|receiver| JsObject::equals(receiver, obj)) == Some(true)
+        {
             typed_array_length_at_once(obj, context)
         } else {
             None
