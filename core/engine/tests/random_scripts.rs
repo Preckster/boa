@@ -635,9 +635,9 @@ impl Kind {
             Self::Expression => expression_case(r),
             Self::Program | Self::Late | Self::LateString => program_case(r, false),
             Self::Module => module_case(r),
-            Self::LateModule => {
-                program_case(r, true).cow_replace(RESULTS, "globalThis.results = L.join('|');").into()
-            }
+            Self::LateModule => program_case(r, true)
+                .cow_replace(RESULTS, "globalThis.results = L.join('|');")
+                .into(),
         }
     }
 
@@ -687,7 +687,10 @@ fn run_module(source: &str, late: bool) -> String {
 fn run_string(source: &str, late: bool) -> String {
     let body = source.cow_replace(RESULTS, "return L.join('|');");
     let eval = run(&format!("(0, eval)({source:?})"), late, 1);
-    format!("{eval} and {}", run(&format!("Function({body:?})()"), late, 1))
+    format!(
+        "{eval} and {}",
+        run(&format!("Function({body:?})()"), late, 1)
+    )
 }
 
 /// What both ways give, or a panic if it is not the same.

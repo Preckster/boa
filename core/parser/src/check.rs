@@ -5155,7 +5155,8 @@ mod tests {
     fn strictness_from_outside_and_the_least_length_count() {
         let check = |text: &str, strict, least| {
             let units: Vec<u16> = text.encode_utf16().collect();
-            super::functions(&units, Goal::Script { strict }, least).map(|table| table.functions().len())
+            super::functions(&units, Goal::Script { strict }, least)
+                .map(|table| table.functions().len())
         };
         assert_eq!(check("with(a);", false, 0), Some(0));
         assert_eq!(check("with(a);", true, 0), None);

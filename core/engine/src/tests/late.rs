@@ -538,31 +538,103 @@ fn run_module(context: &mut Context, source: &str) -> (String, usize) {
 #[test]
 fn the_functions_of_a_module_wait() {
     for (script, wanted, count) in [
-        ("function f() { return 1; } function g() { return 2; } globalThis.r = f() + f();", "2", 1),
-        ("export default function () { return 1; } globalThis.r = 3;", "3", 0),
-        ("export function f() { return h(); } const h = () => { return 4; }; globalThis.r = f();", "4", 2),
+        (
+            "function f() { return 1; } function g() { return 2; } globalThis.r = f() + f();",
+            "2",
+            1,
+        ),
+        (
+            "export default function () { return 1; } globalThis.r = 3;",
+            "3",
+            0,
+        ),
+        (
+            "export function f() { return h(); } const h = () => { return 4; }; globalThis.r = f();",
+            "4",
+            2,
+        ),
         // Strict, without `this`, and with names of the module that change.
-        ("function f() { return this === undefined; } globalThis.r = f();", "true", 1),
-        ("globalThis.r = (() => { const f = () => { return this; }; return f(); })() === undefined;", "true", 1),
-        ("let n = 1; const f = () => { return n++; }; f(); n = 5; f(); globalThis.r = n;", "6", 1),
-        ("function f() { try { return n; } catch (e) { return e.name; } } globalThis.r = f(); let n;", "ReferenceError", 1),
-        ("const c = 1; function f() { try { c = 2; } catch (e) { return e.name; } } globalThis.r = f();", "TypeError", 1),
+        (
+            "function f() { return this === undefined; } globalThis.r = f();",
+            "true",
+            1,
+        ),
+        (
+            "globalThis.r = (() => { const f = () => { return this; }; return f(); })() === undefined;",
+            "true",
+            1,
+        ),
+        (
+            "let n = 1; const f = () => { return n++; }; f(); n = 5; f(); globalThis.r = n;",
+            "6",
+            1,
+        ),
+        (
+            "function f() { try { return n; } catch (e) { return e.name; } } globalThis.r = f(); let n;",
+            "ReferenceError",
+            1,
+        ),
+        (
+            "const c = 1; function f() { try { c = 2; } catch (e) { return e.name; } } globalThis.r = f();",
+            "TypeError",
+            1,
+        ),
         // What only a module has.
-        ("function f() { return typeof import.meta; } globalThis.r = f();", "object", 1),
-        ("const n = await 7; function f() { return n; } globalThis.r = f();", "7", 1),
-        ("function f(a) { return a<!--a
-                ; } globalThis.r = f(1);", "false", 1),
-        ("class A { #p = 1; m() { return this.#p; } static s() { return new A().m(); } } globalThis.r = A.s();", "1", 2),
-        ("async function f() { await null; globalThis.r = 9; } await f();", "9", 1),
+        (
+            "function f() { return typeof import.meta; } globalThis.r = f();",
+            "object",
+            1,
+        ),
+        (
+            "const n = await 7; function f() { return n; } globalThis.r = f();",
+            "7",
+            1,
+        ),
+        (
+            "function f(a) { return a<!--a
+                ; } globalThis.r = f(1);",
+            "false",
+            1,
+        ),
+        (
+            "class A { #p = 1; m() { return this.#p; } static s() { return new A().m(); } } globalThis.r = A.s();",
+            "1",
+            2,
+        ),
+        (
+            "async function f() { await null; globalThis.r = 9; } await f();",
+            "9",
+            1,
+        ),
         // A direct `eval` in the module itself is strict and adds nothing.
-        ("eval('var a = 1'); function f() { return typeof a; } globalThis.r = f();", "undefined", 1),
-        ("function f() { return eval('1'); } globalThis.r = f();", "1", 0),
-        ("function f ( ) { return 1 } globalThis.r = f.toString();", "function f ( ) { return 1 }", 0),
+        (
+            "eval('var a = 1'); function f() { return typeof a; } globalThis.r = f();",
+            "undefined",
+            1,
+        ),
+        (
+            "function f() { return eval('1'); } globalThis.r = f();",
+            "1",
+            0,
+        ),
+        (
+            "function f ( ) { return 1 } globalThis.r = f.toString();",
+            "function f ( ) { return 1 }",
+            0,
+        ),
     ] {
         let mut context = late_context();
-        assert_eq!(run_module(&mut context, script), (format!("{wanted:?}"), count), "{script}");
+        assert_eq!(
+            run_module(&mut context, script),
+            (format!("{wanted:?}"), count),
+            "{script}"
+        );
         context.set_late_functions(false);
-        assert_eq!(run_module(&mut context, script), (format!("{wanted:?}"), 0), "{script}");
+        assert_eq!(
+            run_module(&mut context, script),
+            (format!("{wanted:?}"), 0),
+            "{script}"
+        );
     }
 }
 
@@ -611,23 +683,41 @@ fn a_module_read_again_does_the_same() {
         assert_eq!(run_module(&mut context, &source).0, "\"2\"", "{round}");
         context.enter_realm(outer);
     }
-    assert_eq!((context.read_before.scripts(), context.read_before.kept()), (1, 2));
+    assert_eq!(
+        (context.read_before.scripts(), context.read_before.kept()),
+        (1, 2)
+    );
 }
 
 #[test]
 fn the_functions_of_an_indirect_eval_and_of_function_wait() {
     for (script, wanted) in [
-        ("(0, eval)('function f() { return 1; } function g() {} f() + f()')", 1),
-        ("(0, eval)('let n = 1; var f = () => { return ++n; }; f() + f()')", 1),
-        ("(0, eval)('\"use strict\"; var n = 1; function f() { return n; } f()')", 1),
-        ("Function('a', 'function g() { return a; } function h() {} return g() + g()')(1)", 1),
+        (
+            "(0, eval)('function f() { return 1; } function g() {} f() + f()')",
+            1,
+        ),
+        (
+            "(0, eval)('let n = 1; var f = () => { return ++n; }; f() + f()')",
+            1,
+        ),
+        (
+            "(0, eval)('\"use strict\"; var n = 1; function f() { return n; } f()')",
+            1,
+        ),
+        (
+            "Function('a', 'function g() { return a; } function h() {} return g() + g()')(1)",
+            1,
+        ),
         ("Function('return function () { return 1; }')()()", 1),
         // The function itself is parsed when it is made.
         ("Function('return 1')()", 0),
         // A direct one can be run beside others that add variables.
         ("eval('function f() { return 1; } f()')", 0),
         // An `eval` in the body of the function.
-        ("Function('eval(\"var a\"); function g() { return 1; } return g()')()", 0),
+        (
+            "Function('eval(\"var a\"); function g() { return 1; } return g()')()",
+            0,
+        ),
     ] {
         assert_eq!(compiled(script), wanted, "{script}");
     }
@@ -665,8 +755,9 @@ fn errors_come_when_the_string_is_compiled() {
     ];
     for body in wrong {
         for make in ["(0, eval)", "Function", "eval"] {
-            let script =
-                format!("let e; try {{ {make}({body:?}); }} catch (error) {{ e = error; }} e instanceof SyntaxError");
+            let script = format!(
+                "let e; try {{ {make}({body:?}); }} catch (error) {{ e = error; }} e instanceof SyntaxError"
+            );
             let value = late_context().eval(Source::from_bytes(&script)).unwrap();
             assert_eq!(value.as_boolean(), Some(true), "{make} {body}");
         }
