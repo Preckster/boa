@@ -53,6 +53,10 @@ pub(crate) fn table_of_a_string(units: &[u16], goal: Goal) -> Option<Rc<Function
 /// Whether a `{` follows a `)` or a `=>` somewhere, as that of a function does. Much of what `eval` gets is
 /// data and has none, so the check would be for nothing. Pages give it texts of a million units again and
 /// again, so the search for a `{` goes by blocks, which the compiler turns into vector instructions.
+#[allow(
+    clippy::needless_bitwise_bool,
+    reason = "`||` would end early, and the block would go unit by unit"
+)]
 pub(crate) fn may_have_a_function(units: &[u16]) -> bool {
     const BLOCK: usize = 32;
     const OPEN: u16 = b'{' as u16;
