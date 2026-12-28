@@ -32,8 +32,9 @@ impl SourceText {
 
     /// The whole text, or nothing if there is none.
     pub(crate) fn units(&self) -> &[u16] {
-        self.inner()
-            .map_or(&[], |text| text.get_code_points_from_pos(LinearPosition::new(0)))
+        self.inner().map_or(&[], |text| {
+            text.get_code_points_from_pos(LinearPosition::new(0))
+        })
     }
 
     #[inline]

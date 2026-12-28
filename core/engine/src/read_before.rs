@@ -9,8 +9,7 @@
 //! analysis of the scopes and the compiler work on a copy.
 //!
 //! The text of a script is not held twice: what is kept shares it with the source of the script that
-//! was read first. Only a text that the parser does not collect as it stands (`\r` becomes `\n`
-//! there) has a copy of its own.
+//! was read first.
 //!
 //! Nothing of the collector's heap is in here.
 
@@ -20,7 +19,7 @@ use std::{
 };
 
 use boa_ast::{
-    LinearPosition, Span, Spanned, StatementList,
+    Span, Spanned, StatementList,
     function::{FunctionBody, FunctionTable},
     stack::DeepTree,
 };
@@ -42,25 +41,10 @@ const MAX_BODIES: usize = 4 << 20;
 pub(crate) type Key = (u64, usize, bool);
 
 #[derive(Debug)]
-enum Text {
-    /// The source of a script holds it.
-    Shared(SourceText),
-    Own(Box<[u16]>),
-}
-
-impl Text {
-    fn units(&self) -> &[u16] {
-        match self {
-            Self::Shared(source) => source.units(),
-            Self::Own(units) => units,
-        }
-    }
-}
-
-#[derive(Debug)]
 struct Script {
-    /// The hash only finds the script. This decides.
-    text: Text,
+    /// What the parser collected of the script, which the script holds too. The hash only finds the
+    /// script. This decides.
+    source: SourceText,
     table: Rc<FunctionTable>,
 }
 
@@ -95,7 +79,7 @@ impl ReadBefore {
         }
         let key = (self.hasher.hash_one(units), units.len(), strict);
         if let Some(script) = self.scripts.get(&key) {
-            if script.text.units() == units {
+            if script.source.units() == units {
                 self.again.insert(address(&script.table));
                 return Some((script.table.clone(), None));
             }
@@ -105,7 +89,8 @@ impl ReadBefore {
     }
 
     /// Keeps the script `units`, which was just parsed: `source` is what the parser collected of it,
-    /// `key` and `table` are from [`Self::table`].
+    /// `key` and `table` are from [`Self::table`]. The collector takes a text as it stands. If it ever
+    /// did not, the script is not kept: what is looked for is the text that was checked.
     pub(crate) fn keep(
         &mut self,
         key: Key,
@@ -113,6 +98,9 @@ impl ReadBefore {
         units: &[u16],
         source: &SourceText,
     ) {
+        if source.units() != units {
+            return;
+        }
         if self.script_units + units.len() > MAX_SCRIPTS {
             self.scripts.clear();
             self.again.clear();
@@ -121,12 +109,8 @@ impl ReadBefore {
             self.body_units = 0;
         }
         self.script_units += units.len();
-        let text = if source.units() == units {
-            Text::Shared(source.clone())
-        } else {
-            Text::Own(units.into())
-        };
-        self.scripts.insert(key, Script { text, table });
+        let source = source.clone();
+        self.scripts.insert(key, Script { source, table });
     }
 
     /// A copy of what the parser made of function `index` of `table`, if it was kept.
@@ -159,13 +143,10 @@ impl ReadBefore {
         self.bodies.len()
     }
 
-    /// How many of the kept texts are shared with the source of a script.
+    /// How many scripts are kept.
     #[cfg(test)]
-    pub(crate) fn shared(&self) -> usize {
-        self.scripts
-            .values()
-            .filter(|script| matches!(script.text, Text::Shared(_)))
-            .count()
+    pub(crate) fn scripts(&self) -> usize {
+        self.scripts.len()
     }
 
     /// How many scripts are known to have been read a second time.

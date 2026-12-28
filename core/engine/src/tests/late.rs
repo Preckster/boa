@@ -2,6 +2,7 @@
 
 use crate::{
     Context, JsNativeErrorKind, JsValue, Script, Source, bytecompiler::COMPILED, js_string,
+    read_before::ReadBefore, spanned_source_text::SourceText,
 };
 
 fn late_context() -> Context {
@@ -470,26 +471,38 @@ fn all_that_was_kept_is_dropped_when_a_script_does_not_fit() {
     assert_eq!(read(0), (1, 1));
 }
 
+/// What is kept holds the source of the script and is found by the text that was read. That needs a
+/// parser that collects each text as it stands.
 #[test]
-fn the_kept_text_is_the_source_of_the_script() {
-    let script = "function f() { return 1; }\nf()";
-    let (context, _) = read_again(script, 2);
-    assert_eq!(
-        (context.read_before.shared(), context.read_before.read_twice()),
-        (1, 1)
-    );
+fn a_script_is_found_by_the_text_that_it_was_read_from() {
+    for script in [
+        "function f() { return 1; }\nf()",
+        "#!x\r\nfunction f() {\r\n return `a\r\nb`; }\r\nf() + f.toString()\r",
+        "function f() { return '\u{1F600}\u{2028}'; } // \u{1F600}\r\r\nf()",
+    ] {
+        let (context, values) = read_again(script, 3);
+        assert_eq!(values[0], values[2]);
+        assert_eq!(
+            (
+                context.read_before.scripts(),
+                context.read_before.read_twice()
+            ),
+            (1, 1),
+            "{script:?}"
+        );
+    }
 }
 
-/// The parser collects `\n` for `\r\n`, so its text is not the one to look for.
 #[test]
-fn a_script_with_carriage_returns_is_found_again() {
-    let script = "function f() {\r\n return `a\r\nb`; }\r\nf() + f.toString()";
-    let (context, values) = read_again(script, 3);
-    assert_eq!(values[0], values[2]);
-    assert_eq!(
-        (context.read_before.shared(), context.read_before.read_twice()),
-        (0, 1)
-    );
+fn a_source_that_is_not_the_text_is_not_kept() {
+    let mut kept = ReadBefore::default();
+    let units: Vec<u16> = format!("//{}", "-".repeat(1024)).encode_utf16().collect();
+    let check = || boa_parser::check::functions(&units, false, 0);
+    let (table, key) = kept.table(&units, false, check).unwrap();
+    let mut other = boa_ast::SourceText::with_capacity(0);
+    other.collect_code_units(&units[1..]);
+    kept.keep(key.unwrap(), table, &units, &SourceText::new(other));
+    assert_eq!(kept.scripts(), 0);
 }
 
 /// The check of a sloppy text takes it for right. A strict context must not take its word.
