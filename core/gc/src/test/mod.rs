@@ -14,12 +14,7 @@ struct Harness;
 impl Harness {
     #[track_caller]
     fn assert_collections(o: usize) {
-        let collections = BOA_GC.with(|current| {
-            let gc = current.borrow();
-            gc.runtime.collections
-        });
-
-        assert_eq!(collections, o);
+        assert_eq!(crate::control::collections(), o);
     }
 
     #[track_caller]

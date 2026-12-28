@@ -1,8 +1,10 @@
 use boa_string::StaticJsStrings;
 
 use crate::{
-    Context, JsResult, JsValue, js_string,
-    object::internal_methods::{InternalMethodPropertyContext, get_at_once},
+    Context, JsResult, JsValue,
+    builtins::typed_array::typed_array_length_at_once,
+    js_string,
+    object::internal_methods::{InternalMethodPropertyContext, get_at_once, get_text_at_once},
     property::PropertyKey,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
@@ -17,6 +19,11 @@ fn get_by_name<const LENGTH: bool>(
         {
             let value = object.borrow().properties().storage[0].clone();
             context.vm.set_register(dst.into(), value);
+            return Ok(());
+        } else if let Some(Some(length)) =
+            object.with_object(|object| typed_array_length_at_once(object, context))
+        {
+            context.vm.set_register(dst.into(), length);
             return Ok(());
         } else if let Some(string) = object.as_string() {
             // NOTE: Since we’re using the prototype returned directly by `base_class()`,
@@ -116,10 +123,15 @@ fn get_by_value<const PUSH_KEY: bool>(
     // The key stays in its register as it is, also with `PUSH_KEY`: to turn it into a key again changes nothing
     // and runs no script.
     let key_value = context.vm.get_register(key.into());
+    let this = context.vm.get_register(receiver.into());
     let value = context
         .vm
         .get_register(object.into())
-        .with_object(|object| key_value.with_property_key(|key| get_at_once(object, key)));
+        .with_object(|object| {
+            key_value
+                .with_text(|key| get_text_at_once(object, this, key, context))
+                .or_else(|| key_value.with_property_key(|key| get_at_once(object, key)))
+        });
     if let Some(Some(Some(value))) = value {
         context.vm.set_register(dst.into(), value);
         return Ok(());

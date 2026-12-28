@@ -97,8 +97,6 @@ impl Default for GcConfig {
 
 #[derive(Default, Debug, Clone, Copy)]
 struct GcRuntimeData {
-    /// All collections, young and full.
-    collections: usize,
     full_collections: usize,
     /// The collections in which a finalizer brought something back (`control::brought_back`).
     brought_back: usize,
@@ -443,7 +441,7 @@ impl Collector {
     /// that were freed.
     fn collect_new(gc: &mut BoaGc) -> usize {
         let abort = AbortOnUnwind;
-        gc.runtime.collections += 1;
+        control::count_collection();
 
         #[cfg(debug_assertions)]
         check::old_and_new(gc);

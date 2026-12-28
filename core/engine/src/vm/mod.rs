@@ -58,9 +58,11 @@ mod call_frame;
 mod code_block;
 mod completion_record;
 mod inline_cache;
+mod keyed_cache;
 mod operator_call;
 #[cfg(test)]
 pub(crate) use inline_cache::SWITCHED_OFF;
+pub(crate) use keyed_cache::{KeyedCache, Place};
 mod runtime_limits;
 
 pub(crate) mod opcode;
@@ -89,6 +91,9 @@ pub struct Vm {
     pub(crate) stack: Stack,
 
     pub(crate) spare_environments: SpareEnvironments,
+
+    /// Where the properties stand that were asked for with a computed key.
+    pub(crate) keyed_cache: KeyedCache,
 
     pub(crate) return_value: JsValue,
 
@@ -536,6 +541,7 @@ impl Vm {
             frames,
             stack: Stack::new(1024),
             spare_environments: SpareEnvironments::default(),
+            keyed_cache: KeyedCache::default(),
             return_value: JsValue::undefined(),
             completion: None,
             pending_exception: None,
