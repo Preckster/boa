@@ -376,3 +376,111 @@ fn a_late_function_and_a_script_that_is_parsed_and_has_not_run() {
     }
     assert!(wrong.is_empty(), "WRONG:\n{}", wrong.join("\n"));
 }
+
+/// A script that is read again in another realm, long enough to be kept: `read-before`.
+fn read_again(script: &str, times: usize) -> (Context, Vec<JsValue>) {
+    let mut context = late_context();
+    let script = format!("{script}\n//{}", "-".repeat(1024));
+    let values = (0..times)
+        .map(|_| {
+            let realm = context.create_realm().unwrap();
+            let outer = context.enter_realm(realm);
+            let value = context
+                .eval(Source::from_bytes(&script))
+                .and_then(|value| value.to_string(&mut context))
+                .expect(&script);
+            context.enter_realm(outer);
+            value.into()
+        })
+        .collect();
+    (context, values)
+}
+
+#[test]
+fn a_script_read_again_does_the_same() {
+    let script = "let outer = 'o';
+        function f(a, b = a + 1) {
+            const x = [a, b, outer, this === undefined];
+            for (let i = 0; i < 2; i++) x.push(() => i + a);
+            try { throw 1; } catch (e) { x.push(e); }
+            class C { #p = a; static s = 2; get p() { return this.#p; } }
+            x.push(new C().p, C.s);
+            const o = { m() { return super.toString !== undefined; }, [a + 'k']: function g() { return typeof g; } };
+            x.push(o.m(), o[a + 'k']());
+            { function inner() { return arguments.length; } x.push(inner(1, 2)); }
+            return x.map(v => typeof v === 'function' ? v() : v).join();
+        }
+        function* g(n) { yield n; yield* [n + 1]; }
+        f(1) + [...g(5)]";
+    let (context, values) = read_again(script, 4);
+    for value in &values {
+        assert_eq!(value, &values[0]);
+    }
+    assert!(
+        context.read_before.kept() >= 2,
+        "{}",
+        context.read_before.kept()
+    );
+}
+
+#[test]
+fn bodies_are_kept_from_the_second_reading_on() {
+    let script = "function f() { return 1; } f()";
+    assert_eq!(read_again(script, 1).0.read_before.kept(), 0);
+    let before = COMPILED.get();
+    assert_eq!(read_again(script, 3).0.read_before.kept(), 1);
+    assert_eq!(COMPILED.get() - before, 3, "each realm compiles its own");
+}
+
+/// Each reading of a tagged template is a site of its own.
+#[test]
+fn a_function_with_a_tagged_template_is_not_kept() {
+    let script = format!(
+        "function f() {{ const t = s => s; return t`a`; }}
+        var v = f(), same = v === globalThis.last && v === f(); globalThis.last = v; same\n//{}",
+        "-".repeat(1024)
+    );
+    let mut context = late_context();
+    for _ in 0..4 {
+        let value = context.eval(Source::from_bytes(&script)).unwrap();
+        assert_eq!(value.as_boolean(), Some(false));
+    }
+    assert_eq!(context.read_before.kept(), 0);
+}
+
+/// A table that is made after a drop can be at the address of a dropped one, so nothing that is
+/// known by that address may stay.
+#[test]
+fn all_that_was_kept_is_dropped_when_a_script_does_not_fit() {
+    let mut context = late_context();
+    // Three of these fit in the limit of the tests, the fourth does not.
+    let mut read = |n: i32| {
+        let script = format!("function f() {{ return {n}; }} f()\n//{}", "-".repeat(1024));
+        let value = context.eval(Source::from_bytes(&script)).unwrap();
+        assert_eq!(value.as_i32(), Some(n));
+        (context.read_before.read_twice(), context.read_before.kept())
+    };
+    assert_eq!(read(0), (0, 0));
+    assert_eq!(read(0), (1, 1));
+    assert_eq!(read(1), (1, 1));
+    assert_eq!(read(2), (1, 1));
+    assert_eq!(read(3), (0, 0));
+    assert_eq!(read(3), (1, 1));
+    // It was dropped, so this is a first reading again.
+    assert_eq!(read(0), (1, 1));
+}
+
+/// The check of a sloppy text takes it for right. A strict context must not take its word.
+#[test]
+fn a_strict_context_does_not_take_what_a_sloppy_one_read() {
+    let mut context = late_context();
+    let script = format!(
+        "function f() {{ with ({{}}) {{}} }} 1\n//{}",
+        "-".repeat(1024)
+    );
+    for strict in [false, false, true, true, false] {
+        context.strict(strict);
+        let result = context.eval(Source::from_bytes(&script));
+        assert_eq!(result.is_err(), strict, "{result:?}");
+    }
+}

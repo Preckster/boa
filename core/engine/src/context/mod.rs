@@ -27,6 +27,7 @@ use crate::error::RuntimeLimitError;
 use crate::job::Job;
 use crate::js_error;
 use crate::module::DynModuleLoader;
+use crate::read_before::ReadBefore;
 use crate::vm::{CodeBlock, RuntimeLimits, create_function_object_fast};
 use crate::{
     HostDefined, JsNativeError, JsResult, JsString, JsValue, Source,
@@ -144,6 +145,9 @@ pub struct Context {
 
     /// Whether a function of a script is parsed when it is first called.
     late_functions: bool,
+
+    /// What is kept of the scripts that were read, for when one of them is read again.
+    pub(crate) read_before: ReadBefore,
 
     /// The script or module of code that is made from a string while none is running.
     fallback_script_or_module: Option<ActiveRunnable>,
@@ -1498,6 +1502,7 @@ impl ContextBuilder {
             module_loader,
             optimizer_options: OptimizerOptions::OPTIMIZE_ALL,
             late_functions: true,
+            read_before: ReadBefore::default(),
             fallback_script_or_module: None,
             root_shape,
             parser_identifier: 0,

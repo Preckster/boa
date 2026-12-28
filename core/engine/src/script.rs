@@ -115,8 +115,10 @@ impl Script {
             .map_err(|error| JsNativeError::syntax().with_message(error.to_string()))?;
         let mut parser = Parser::new(Source::from_utf16(&units));
         // Without a table the parser reads every function now.
-        if let Some(functions) = boa_parser::check::functions(&units, context.is_strict(), 0) {
-            parser.set_functions(Rc::new(functions));
+        let strict = context.is_strict();
+        let check = || boa_parser::check::functions(&units, strict, 0);
+        if let Some(functions) = context.read_before.table(&units, strict, check) {
+            parser.set_functions(functions);
         }
         Self::parse_with(parser, path, realm, context)
     }

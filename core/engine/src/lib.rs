@@ -105,6 +105,7 @@ pub mod value;
 pub mod vm;
 
 mod host_defined;
+mod read_before;
 mod recursion;
 mod sys;
 
