@@ -742,6 +742,31 @@ fn a_late_function_of_a_string_sees_what_is_around_it() {
     ]);
 }
 
+#[test]
+fn a_text_with_a_function_is_told_from_data() {
+    let answer = |text: &str| {
+        let units: Vec<_> = text.encode_utf16().collect();
+        crate::read_before::may_have_a_function(&units)
+    };
+    // Wherever the search is cut into blocks, also between the two signs.
+    for length in 0..70 {
+        let data = "a".repeat(length);
+        for space in ["", " ", "\n\t \r", &" ".repeat(40)] {
+            for (text, wanted) in [
+                (format!("{data}){space}{{"), true),
+                (format!("{data}=>{space}{{}}{data}"), true),
+                (format!("{{{data}{{){space}{{"), true),
+                (format!("{data}{space}{{"), false),
+                (format!("{data}){space}a{{"), false),
+                (format!("{data}){space}{data}"), false),
+            ] {
+                assert_eq!(answer(&text), wanted, "{text:?}");
+            }
+        }
+    }
+    assert!(!answer(""));
+}
+
 /// Errors in a function that waits come from `eval` and `Function`, not from the call.
 #[test]
 fn errors_come_when_the_string_is_compiled() {

@@ -44,23 +44,33 @@ pub(crate) type Key = (u64, usize, Goal);
 /// The functions that can wait of a text which `eval` or `Function` compiles. It is not kept: a page can
 /// make any number of such texts, and most of them are run once.
 pub(crate) fn table_of_a_string(units: &[u16], goal: Goal) -> Option<Rc<FunctionTable>> {
-    // A function has its `{` after a `)` or a `=>`. Much of what comes here is data and has none, so the
-    // check would be for nothing.
-    let mut before = 0;
-    let mut may_have_one = false;
-    for &unit in units {
-        if unit == u16::from(b'{') && (before == u16::from(b')') || before == u16::from(b'>')) {
-            may_have_one = true;
-            break;
-        }
-        if !matches!(unit, 0x20 | 0x09 | 0x0A | 0x0D) {
-            before = unit;
-        }
-    }
-    if !may_have_one {
+    if !may_have_a_function(units) {
         return None;
     }
     check::functions(units, goal, 0).map(Rc::new)
+}
+
+/// Whether a `{` follows a `)` or a `=>` somewhere, as that of a function does. Much of what `eval` gets is
+/// data and has none, so the check would be for nothing. Pages give it texts of a million units again and
+/// again, so the search for a `{` goes by blocks, which the compiler turns into vector instructions.
+pub(crate) fn may_have_a_function(units: &[u16]) -> bool {
+    const BLOCK: usize = 32;
+    const OPEN: u16 = b'{' as u16;
+    units.chunks(BLOCK).enumerate().any(|(number, block)| {
+        // No early end: that would keep the compiler from it.
+        let found = block
+            .iter()
+            .fold(false, |found, &unit| found | (unit == OPEN));
+        found
+            && block.iter().enumerate().any(|(index, &unit)| {
+                let before = &units[..number * BLOCK + index];
+                unit == OPEN
+                    && before
+                        .iter()
+                        .rfind(|unit| !matches!(**unit, 0x20 | 0x09 | 0x0A | 0x0D))
+                        .is_some_and(|&unit| unit == u16::from(b')') || unit == u16::from(b'>'))
+            })
+    })
 }
 
 #[derive(Debug)]
