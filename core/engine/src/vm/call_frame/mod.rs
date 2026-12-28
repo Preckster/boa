@@ -95,7 +95,7 @@ impl CallFrame {
     /// Retrieves the [`CodeBlock`] of this call frame.
     #[inline]
     #[must_use]
-    pub const fn code_block(&self) -> &Gc<CodeBlock> {
+    pub fn code_block(&self) -> &Gc<CodeBlock> {
         &self.code_block
     }
 
@@ -117,7 +117,7 @@ impl CallFrame {
     /// [`Context::set_fallback_script_or_module`]: crate::Context::set_fallback_script_or_module
     #[inline]
     #[must_use]
-    pub const fn script_or_module(&self) -> Option<&ActiveRunnable> {
+    pub fn script_or_module(&self) -> Option<&ActiveRunnable> {
         self.active_runnable.as_ref()
     }
 

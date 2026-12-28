@@ -1104,8 +1104,8 @@ pub(crate) fn function_call(
             .vm
             .stack
             .calling_convention_get_function(argument_count)
-            .as_object()
-            .is_some_and(|slot| JsObject::equals(slot, function_object));
+            .with_object(|slot| JsObject::equals(slot, function_object))
+            == Some(true);
 
     let frame = if lendable {
         // SAFETY: The function object is in the frame's slot `fp + 1`, is neither a generator nor
