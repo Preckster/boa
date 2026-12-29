@@ -459,6 +459,14 @@ impl CodeBlock {
             | Instruction::InstanceOf { lhs, rhs, dst } => {
                 format!("lhs:{lhs}, rhs:{rhs}, dst:{dst}")
             }
+            Instruction::AddInt { lhs, rhs, dst }
+            | Instruction::SubInt { lhs, rhs, dst }
+            | Instruction::BitAndInt { lhs, rhs, dst }
+            | Instruction::ShiftLeftInt { lhs, rhs, dst }
+            | Instruction::ShiftRightInt { lhs, rhs, dst }
+            | Instruction::UnsignedShiftRightInt { lhs, rhs, dst } => {
+                format!("lhs:{lhs}, rhs:{}, dst:{dst}", rhs.cast_signed())
+            }
             Instruction::InPrivate { dst, index, rhs } => {
                 format!("rhs:{rhs}, index:{index}, dst:{dst}")
             }

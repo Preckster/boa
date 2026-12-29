@@ -55,6 +55,12 @@ impl CodeBlock {
                 | Instruction::Pow { .. }
                 | Instruction::ShiftRight { .. }
                 | Instruction::ShiftLeft { .. }
+                | Instruction::AddInt { .. }
+                | Instruction::SubInt { .. }
+                | Instruction::BitAndInt { .. }
+                | Instruction::ShiftLeftInt { .. }
+                | Instruction::ShiftRightInt { .. }
+                | Instruction::UnsignedShiftRightInt { .. }
                 | Instruction::UnsignedShiftRight { .. }
                 | Instruction::BitOr { .. }
                 | Instruction::BitAnd { .. }

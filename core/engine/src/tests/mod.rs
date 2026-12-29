@@ -9,6 +9,7 @@ mod borrowed_keys;
 mod borrows;
 mod call_bytecode;
 mod class;
+mod constant_operands;
 mod constant_texts;
 mod control_flow;
 mod derived_return;

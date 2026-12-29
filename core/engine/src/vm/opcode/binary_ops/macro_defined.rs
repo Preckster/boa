@@ -46,6 +46,45 @@ macro_rules! implement_bin_ops {
     };
 }
 
+/// The same operators with a whole number on the right that the instruction holds, so that no register has to
+/// be filled with it first.
+macro_rules! implement_int_bin_ops {
+    ($name:ident, $op:ident, $doc_string:literal, $fast_fn:ident) => {
+        #[doc= concat!("`", stringify!($name), "` implements the `OpCode` Operation for `Opcode::", stringify!($name), "`\n")]
+        #[doc= "\n"]
+        #[doc="Operation:\n"]
+        #[doc= concat!(" - ", $doc_string)]
+        #[derive(Debug, Clone, Copy)]
+        pub(crate) struct $name;
+
+        impl $name {
+            #[inline]
+            pub(crate) fn operation(
+                (dst, lhs, rhs): (RegisterOperand, RegisterOperand, u32),
+                context: &mut Context,
+            ) -> JsResult<()> {
+                let rhs = JsValue::new(rhs.cast_signed());
+                let lhs = context.vm.get_register(lhs.into());
+                if let Some(value) = JsValue::$fast_fn(lhs, &rhs) {
+                    context.vm.set_register(dst.into(), value.into());
+                    return Ok(());
+                }
+
+                let lhs = lhs.clone();
+                let value = lhs.$op(&rhs, context)?;
+                context.vm.set_register(dst.into(), value.into());
+                Ok(())
+            }
+        }
+
+        impl Operation for $name {
+            const NAME: &'static str = stringify!($name);
+            const INSTRUCTION: &'static str = stringify!("INST - " + $name);
+            const COST: u8 = 2;
+        }
+    };
+}
+
 implement_bin_ops!(Add, add, "Binary `+` operator.", add_fast);
 implement_bin_ops!(Sub, sub, "Binary `-` operator.", sub_fast);
 implement_bin_ops!(Mul, mul, "Binary `*` operator.", mul_fast);
@@ -70,3 +109,10 @@ implement_bin_ops!(GreaterThanOrEq, ge, "Binary `>=` operator.", ge_fast);
 implement_bin_ops!(LessThan, lt, "Binary `<` operator.", lt_fast);
 implement_bin_ops!(LessThanOrEq, le, "Binary `<=` operator.", le_fast);
 implement_bin_ops!(InstanceOf, instance_of, "Binary `instanceof` operator.");
+
+implement_int_bin_ops!(AddInt, add, "Binary `+` with a whole number.", add_fast);
+implement_int_bin_ops!(SubInt, sub, "Binary `-` with a whole number.", sub_fast);
+implement_int_bin_ops!(BitAndInt, bitand, "Binary `&` with a whole number.", bitand_fast);
+implement_int_bin_ops!(ShiftLeftInt, shl, "Binary `<<` with a whole number.", shl_fast);
+implement_int_bin_ops!(ShiftRightInt, shr, "Binary `>>` with a whole number.", shr_fast);
+implement_int_bin_ops!(UnsignedShiftRightInt, ushr, "Binary `>>>` with a whole number.", ushr_fast);
