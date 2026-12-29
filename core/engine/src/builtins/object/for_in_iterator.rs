@@ -8,7 +8,10 @@
 use crate::{
     Context, JsData, JsResult, JsString, JsValue,
     error::JsNativeError,
-    object::{JsObject, internal_methods::InternalMethodPropertyContext},
+    object::{
+        JsObject,
+        internal_methods::{InternalMethodPropertyContext, PrototypeWalk},
+    },
     property::PropertyKey,
 };
 use boa_gc::{Finalize, Trace};
@@ -72,9 +75,9 @@ impl ForInIterator {
             .downcast_mut::<Self>()
             .ok_or_else(|| JsNativeError::typ().with_message("`this` is not a ForInIterator"))?;
         let mut object = iterator.object.to_object(context)?;
+        // A proxy can stand in a chain of prototypes, so the chain can be a cycle.
+        let mut walk = PrototypeWalk::default();
         loop {
-            // A proxy can stand in a chain of prototypes, so the chain can be a cycle.
-            context.check_interrupt()?;
             if !iterator.object_was_visited {
                 let keys = object
                     .__own_property_keys__(&mut InternalMethodPropertyContext::new(context))?;
@@ -105,9 +108,7 @@ impl ForInIterator {
                 }
             }
             // `[[GetPrototypeOf]]`, not the object's field: only this asks a proxy.
-            let proto =
-                object.__get_prototype_of__(&mut InternalMethodPropertyContext::new(context))?;
-            match proto {
+            match walk.next(&object, context)? {
                 Some(o) => {
                     object = o;
                 }
