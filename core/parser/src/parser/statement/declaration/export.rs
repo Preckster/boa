@@ -58,23 +58,9 @@ where
                 let next = cursor.peek(0, interner).or_abrupt()?;
 
                 let (kind, specifier) = match next.kind() {
-                    TokenKind::IdentifierName((Sym::AS, _)) => {
+                    TokenKind::IdentifierName((Sym::AS, ContainsEscapeSequence(false))) => {
                         cursor.advance(interner);
-                        let tok = cursor.next(interner).or_abrupt()?;
-
-                        let alias = match tok.kind() {
-                            TokenKind::StringLiteral((export_name, _))
-                            | TokenKind::IdentifierName((export_name, _)) => *export_name,
-                            TokenKind::Keyword((kw, _)) => kw.to_sym(),
-                            _ => {
-                                return Err(Error::expected(
-                                    ["identifier name".to_owned(), "string literal".to_owned()],
-                                    tok.to_string(interner),
-                                    tok.span(),
-                                    "export declaration",
-                                ));
-                            }
-                        };
+                        let (alias, _) = ModuleExportName.parse(cursor, interner)?;
 
                         let specifier =
                             FromClause::new("export declaration").parse(cursor, interner)?;
@@ -272,31 +258,37 @@ where
                     cursor.advance(interner);
                     break;
                 }
-                TokenKind::Punctuator(Punctuator::Comma) => {
-                    if list.is_empty() {
-                        return Err(Error::expected(
-                            [
-                                Punctuator::CloseBlock.to_string(),
-                                "string literal".to_owned(),
-                                "identifier".to_owned(),
-                            ],
-                            tok.to_string(interner),
-                            tok.span(),
-                            "export declaration",
-                        ));
-                    }
-                    cursor.advance(interner);
-                }
                 TokenKind::StringLiteral(_)
                 | TokenKind::IdentifierName(_)
-                | TokenKind::Keyword(_) => {
+                | TokenKind::Keyword(_)
+                | TokenKind::BooleanLiteral(_)
+                | TokenKind::NullLiteral(_) => {
                     list.push(ExportSpecifier.parse(cursor, interner)?);
                 }
                 _ => {
                     return Err(Error::expected(
                         [
                             Punctuator::CloseBlock.to_string(),
+                            "string literal".to_owned(),
+                            "identifier".to_owned(),
+                        ],
+                        tok.to_string(interner),
+                        tok.span(),
+                        "export declaration",
+                    ));
+                }
+            }
+
+            // One comma stands between two specifiers, and one may follow the last.
+            let tok = cursor.peek(0, interner).or_abrupt()?;
+            match tok.kind() {
+                TokenKind::Punctuator(Punctuator::Comma) => cursor.advance(interner),
+                TokenKind::Punctuator(Punctuator::CloseBlock) => {}
+                _ => {
+                    return Err(Error::expected(
+                        [
                             Punctuator::Comma.to_string(),
+                            Punctuator::CloseBlock.to_string(),
                         ],
                         tok.to_string(interner),
                         tok.span(),
@@ -332,7 +324,7 @@ where
             TokenKind::StringLiteral((ident, _)) => {
                 if interner.resolve_expect(*ident).utf8().is_none() {
                     return Err(Error::general(
-                        "import specifiers don't allow unpaired surrogates",
+                        "module export names don't allow unpaired surrogates",
                         tok.span().end(),
                     ));
                 }
