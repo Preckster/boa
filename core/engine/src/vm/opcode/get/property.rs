@@ -6,6 +6,7 @@ use crate::{
     js_string,
     object::internal_methods::{InternalMethodPropertyContext, get_at_once, get_text_at_once},
     property::PropertyKey,
+    vm::inline_cache::InlineCache,
     vm::opcode::{IndexOperand, Operation, RegisterOperand},
 };
 
@@ -90,8 +91,7 @@ fn get_by_name<const LENGTH: bool>(
 /// A read by name that the inline cache answers and that calls no getter. `None` for all others.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn get_cached(object: &JsValue, index: IndexOperand, context: &Context) -> Option<JsValue> {
-    let ic = &context.vm.frame().code_block().ic[usize::from(index)];
+pub(crate) fn get_cached(object: &JsValue, ic: &InlineCache) -> Option<JsValue> {
     object.with_object(|object| {
         let methods = object.vtable();
         let object = object.borrow();
@@ -249,10 +249,8 @@ impl GetPropertyByName {
         (dst, object, index): (RegisterOperand, RegisterOperand, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        if let Some(value) = get_cached(context.vm.get_register(object.into()), index, context) {
-            context.vm.set_register(dst.into(), value);
-            return Ok(());
-        }
+        // The loop of the machine has asked `get_cached` already, so it is not asked again here: what it refused
+        // goes to the full read. Builds without that loop (`trace`, `fuzz`) get their cache hits there too.
         Self::not_cached((dst, object, index), context)
     }
 

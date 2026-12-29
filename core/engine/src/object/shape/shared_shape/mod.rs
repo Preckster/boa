@@ -467,6 +467,13 @@ pub(crate) struct WeakSharedShape {
 }
 
 impl WeakSharedShape {
+    /// Whether the shape is still there.
+    #[inline]
+    #[must_use]
+    pub(crate) fn is_upgradable(&self) -> bool {
+        self.inner.is_upgradable()
+    }
+
     /// Upgrade returns a [`SharedShape`] pointer for the internal value if the pointer is still live,
     /// or [`None`] if the value was already garbage collected.
     #[inline]
