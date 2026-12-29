@@ -108,7 +108,10 @@ where
                 ImportClause::Namespace(None, alias)
             }
             TokenKind::IdentifierName(_)
-            | TokenKind::Keyword((Keyword::Await | Keyword::Yield, _)) => {
+            | TokenKind::Keyword((
+                Keyword::Await | Keyword::Yield | Keyword::Let | Keyword::Async | Keyword::Of,
+                _,
+            )) => {
                 let imported_binding = ImportedBinding.parse(cursor, interner)?;
 
                 let tok = cursor.peek(0, interner).or_abrupt()?;
@@ -215,21 +218,6 @@ where
                     cursor.advance(interner);
                     break;
                 }
-                TokenKind::Punctuator(Punctuator::Comma) => {
-                    if list.is_empty() {
-                        return Err(Error::expected(
-                            [
-                                Punctuator::CloseBlock.to_string(),
-                                "string literal".to_owned(),
-                                "identifier".to_owned(),
-                            ],
-                            tok.to_string(interner),
-                            tok.span(),
-                            "import declaration",
-                        ));
-                    }
-                    cursor.advance(interner);
-                }
                 TokenKind::StringLiteral(_)
                 | TokenKind::IdentifierName(_)
                 | TokenKind::Keyword(_) => {
@@ -239,7 +227,26 @@ where
                     return Err(Error::expected(
                         [
                             Punctuator::CloseBlock.to_string(),
+                            "string literal".to_owned(),
+                            "identifier".to_owned(),
+                        ],
+                        tok.to_string(interner),
+                        tok.span(),
+                        "import declaration",
+                    ));
+                }
+            }
+
+            // One comma stands between two specifiers, and one may follow the last.
+            let tok = cursor.peek(0, interner).or_abrupt()?;
+            match tok.kind() {
+                TokenKind::Punctuator(Punctuator::Comma) => cursor.advance(interner),
+                TokenKind::Punctuator(Punctuator::CloseBlock) => {}
+                _ => {
+                    return Err(Error::expected(
+                        [
                             Punctuator::Comma.to_string(),
+                            Punctuator::CloseBlock.to_string(),
                         ],
                         tok.to_string(interner),
                         tok.span(),
@@ -318,7 +325,7 @@ where
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
         let tok = cursor.peek(0, interner).or_abrupt()?;
 
-        match tok.kind() {
+        let name = match tok.kind() {
             TokenKind::StringLiteral((name, _)) => {
                 let name = *name;
                 if interner.resolve_expect(name).utf8().is_none() {
@@ -338,50 +345,34 @@ where
 
                 let binding = ImportedBinding.parse(cursor, interner)?;
 
-                Ok(AstImportSpecifier::new(binding, name))
+                return Ok(AstImportSpecifier::new(binding, name));
             }
-            TokenKind::Keyword((kw, _)) => {
-                let export_name = kw.to_sym();
-
-                cursor.advance(interner);
-
-                cursor.expect(
-                    TokenKind::identifier(Sym::AS),
+            TokenKind::Keyword((kw, _)) => kw.to_sym(),
+            TokenKind::IdentifierName((name, _)) => *name,
+            _ => {
+                return Err(Error::expected(
+                    ["string literal".to_owned(), "identifier".to_owned()],
+                    tok.to_string(interner),
+                    tok.span(),
                     "import declaration",
-                    interner,
-                )?;
-
-                let binding = ImportedBinding.parse(cursor, interner)?;
-
-                Ok(AstImportSpecifier::new(binding, export_name))
+                ));
             }
-            TokenKind::IdentifierName((name, _)) => {
-                let name = *name;
+        };
 
-                if let Some(token) = cursor.peek(1, interner)?
-                    && token.kind() == &TokenKind::identifier(Sym::AS)
-                {
-                    // export name
-                    cursor.advance(interner);
+        if let Some(token) = cursor.peek(1, interner)?
+            && token.kind() == &TokenKind::identifier(Sym::AS)
+        {
+            // export name
+            cursor.advance(interner);
 
-                    // `as`
-                    cursor.advance(interner);
-
-                    let binding = ImportedBinding.parse(cursor, interner)?;
-                    return Ok(AstImportSpecifier::new(binding, name));
-                }
-
-                let name = ImportedBinding.parse(cursor, interner)?;
-
-                Ok(AstImportSpecifier::new(name, name.sym()))
-            }
-            _ => Err(Error::expected(
-                ["string literal".to_owned(), "identifier".to_owned()],
-                tok.to_string(interner),
-                tok.span(),
-                "import declaration",
-            )),
+            // `as`
+            cursor.advance(interner);
         }
+
+        // Without an `as` the name is the binding too: `of` can be one, `if` cannot.
+        let binding = ImportedBinding.parse(cursor, interner)?;
+
+        Ok(AstImportSpecifier::new(binding, name))
     }
 }
 
