@@ -1,4 +1,4 @@
-use super::internal_methods::{InternalMethodPropertyContext, create_at_once};
+use super::internal_methods::{InternalMethodPropertyContext, PrototypeWalk, create_at_once};
 use crate::js_error;
 use crate::value::JsVariant;
 use crate::{
@@ -1616,12 +1616,10 @@ impl JsValue {
         })?;
 
         // 6. Repeat,
+        let mut walk = PrototypeWalk::default();
         loop {
-            context.check_interrupt()?;
             // a. Set O to ? O.[[GetPrototypeOf]]().
-            object = match object
-                .__get_prototype_of__(&mut InternalMethodPropertyContext::new(context))?
-            {
+            object = match walk.next(&object, context)? {
                 Some(obj) => obj,
                 // b. If O is null, return false.
                 None => return Ok(false),
