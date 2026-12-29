@@ -2267,18 +2267,54 @@ generate_opcodes! {
     /// - Registers:
     ///   - Input: src
     ReturnFrom { src: RegisterOperand },
-    /// Reserved [`Opcode`].
-    Reserved12 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved13 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved14 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved15 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved16 => Reserved,
-    /// Reserved [`Opcode`].
-    Reserved17 => Reserved,
+    /// Binary `+` operator with a whole number on the right, which the instruction holds.
+    ///
+    /// - Registers:
+    ///   - Input: lhs
+    ///   - Output: dst
+    ///
+    /// `rhs` is the bits of an `i32`.
+    AddInt { dst: RegisterOperand, lhs: RegisterOperand, rhs: u32 },
+    /// Binary `-` operator with a whole number on the right, which the instruction holds.
+    ///
+    /// - Registers:
+    ///   - Input: lhs
+    ///   - Output: dst
+    ///
+    /// `rhs` is the bits of an `i32`.
+    SubInt { dst: RegisterOperand, lhs: RegisterOperand, rhs: u32 },
+    /// Binary `&` operator with a whole number on the right, which the instruction holds.
+    ///
+    /// - Registers:
+    ///   - Input: lhs
+    ///   - Output: dst
+    ///
+    /// `rhs` is the bits of an `i32`.
+    BitAndInt { dst: RegisterOperand, lhs: RegisterOperand, rhs: u32 },
+    /// Binary `<<` operator with a whole number on the right, which the instruction holds.
+    ///
+    /// - Registers:
+    ///   - Input: lhs
+    ///   - Output: dst
+    ///
+    /// `rhs` is the bits of an `i32`.
+    ShiftLeftInt { dst: RegisterOperand, lhs: RegisterOperand, rhs: u32 },
+    /// Binary `>>` operator with a whole number on the right, which the instruction holds.
+    ///
+    /// - Registers:
+    ///   - Input: lhs
+    ///   - Output: dst
+    ///
+    /// `rhs` is the bits of an `i32`.
+    ShiftRightInt { dst: RegisterOperand, lhs: RegisterOperand, rhs: u32 },
+    /// Binary `>>>` operator with a whole number on the right, which the instruction holds.
+    ///
+    /// - Registers:
+    ///   - Input: lhs
+    ///   - Output: dst
+    ///
+    /// `rhs` is the bits of an `i32`.
+    UnsignedShiftRightInt { dst: RegisterOperand, lhs: RegisterOperand, rhs: u32 },
     /// Reserved [`Opcode`].
     Reserved18 => Reserved,
     /// Reserved [`Opcode`].

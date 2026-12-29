@@ -97,6 +97,18 @@ impl Context {
                 pc = next;
             }};
         }
+        // As `binary`, with the right operand in the instruction.
+        macro_rules! binary_int {
+            ($opcode:expr, $fast:ident) => {{
+                let ([dst, lhs, rhs], next) = read::<[u32; 3]>(code, pc + 1);
+                let rhs = JsValue::new(rhs.cast_signed());
+                let Some(value) = JsValue::$fast(register!(lhs), &rhs) else {
+                    return Some(($opcode, pc));
+                };
+                set!(dst, value);
+                pc = next;
+            }};
+        }
         // A comparison that gives a value.
         macro_rules! compare {
             ($opcode:expr, $fast:ident) => {{
@@ -312,6 +324,12 @@ impl Context {
                 Opcode::ShiftLeft => binary!(opcode, shl_fast),
                 Opcode::ShiftRight => binary!(opcode, shr_fast),
                 Opcode::UnsignedShiftRight => binary!(opcode, ushr_fast),
+                Opcode::AddInt => binary_int!(opcode, add_fast),
+                Opcode::SubInt => binary_int!(opcode, sub_fast),
+                Opcode::BitAndInt => binary_int!(opcode, bitand_fast),
+                Opcode::ShiftLeftInt => binary_int!(opcode, shl_fast),
+                Opcode::ShiftRightInt => binary_int!(opcode, shr_fast),
+                Opcode::UnsignedShiftRightInt => binary_int!(opcode, ushr_fast),
                 Opcode::LessThan => compare!(opcode, lt_fast),
                 Opcode::LessThanOrEq => compare!(opcode, le_fast),
                 Opcode::GreaterThan => compare!(opcode, gt_fast),
