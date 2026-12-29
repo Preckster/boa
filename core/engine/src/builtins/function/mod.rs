@@ -62,6 +62,7 @@ use super::Proxy;
 
 pub(crate) mod arguments;
 mod bound;
+pub(crate) mod late_prototype;
 
 pub use bound::BoundFunction;
 
@@ -201,14 +202,8 @@ impl JsData for OrdinaryFunction {
             ..ORDINARY_INTERNAL_METHODS
         };
 
-        static CONSTRUCTOR_METHODS: InternalObjectMethods = InternalObjectMethods {
-            __call__: function_call,
-            __construct__: function_construct,
-            ..ORDINARY_INTERNAL_METHODS
-        };
-
         if self.code.has_prototype_property() {
-            &CONSTRUCTOR_METHODS
+            &late_prototype::CONSTRUCTOR_METHODS
         } else {
             &FUNCTION_METHODS
         }
