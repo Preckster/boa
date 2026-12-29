@@ -1791,10 +1791,6 @@ impl<'a> Checker<'a> {
         }
         let mut more = true;
         if self.t.tok == Tok::Name {
-            // Right, and Boa's parser refuses it.
-            if matches!(self.t.word, Word::Async | Word::Of) {
-                return None;
-            }
             self.binding_name(Kind::Lexical)?;
             more = self.eat(Tok::Comma);
         }
@@ -1820,10 +1816,6 @@ impl<'a> Checker<'a> {
     /// `a` or `a as b`. A string for the name is right, and left to the parser.
     fn import_specifier(&mut self) -> R {
         if self.t.tok != Tok::Name || self.peek().tok != Tok::Name {
-            // Right, and Boa's parser refuses it.
-            if matches!(self.t.word, Word::Async | Word::Of) {
-                return None;
-            }
             return self.binding_name(Kind::Lexical);
         }
         // Boa's parser refuses these before an `as`.
@@ -3614,6 +3606,11 @@ mod tests {
         "import {as} from 'a'",
         "import {as as as} from 'a'",
         "import {a as as,} from 'a'",
+        "import async from 'a'",
+        "import of from 'a';of",
+        "import {of,async} from 'a';of(async)",
+        "import {of as a,a as async} from 'b'",
+        "import * as of from 'a'",
         "import a from 'b' with {type:'json'}",
         "import 'b' with {}",
         "import 'b' with {'type':'json',}",
@@ -3738,6 +3735,13 @@ mod tests {
         "import {a as await} from 'a'",
         "import {'a'} from 'b'",
         "import {,} from 'c'",
+        "import {a b} from 'c'",
+        "import {a,,b} from 'c'",
+        "import {a,,} from 'c'",
+        "import let from 'a'",
+        "import {let} from 'a'",
+        "import {static} from 'a'",
+        "import {yield} from 'a'",
         "import * from 'a'",
         "import a from b",
         "import a 'b'",
