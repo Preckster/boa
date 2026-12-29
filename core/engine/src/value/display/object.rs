@@ -36,6 +36,7 @@ fn print_obj_value_props(
     encounters: &mut HashSet<usize>,
     print_internals: bool,
 ) -> fmt::Result {
+    obj.complete_properties();
     let mut keys: Vec<_> = obj
         .borrow()
         .properties()
@@ -170,6 +171,7 @@ pub(super) fn log_plain_object_compact(
     }
     encounters.insert(addr);
 
+    obj.complete_properties();
     let mut keys: Vec<_> = obj
         .borrow()
         .properties()

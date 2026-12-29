@@ -139,6 +139,7 @@ impl JsValue {
                         .into());
                 }
                 seen_objects.insert(obj.clone());
+                obj.complete_properties();
                 let mut value_by_prop_key = |property_key, context: &mut Context| {
                     obj.borrow()
                         .properties()
