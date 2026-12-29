@@ -112,7 +112,27 @@ implement_bin_ops!(InstanceOf, instance_of, "Binary `instanceof` operator.");
 
 implement_int_bin_ops!(AddInt, add, "Binary `+` with a whole number.", add_fast);
 implement_int_bin_ops!(SubInt, sub, "Binary `-` with a whole number.", sub_fast);
-implement_int_bin_ops!(BitAndInt, bitand, "Binary `&` with a whole number.", bitand_fast);
-implement_int_bin_ops!(ShiftLeftInt, shl, "Binary `<<` with a whole number.", shl_fast);
-implement_int_bin_ops!(ShiftRightInt, shr, "Binary `>>` with a whole number.", shr_fast);
-implement_int_bin_ops!(UnsignedShiftRightInt, ushr, "Binary `>>>` with a whole number.", ushr_fast);
+implement_int_bin_ops!(
+    BitAndInt,
+    bitand,
+    "Binary `&` with a whole number.",
+    bitand_fast
+);
+implement_int_bin_ops!(
+    ShiftLeftInt,
+    shl,
+    "Binary `<<` with a whole number.",
+    shl_fast
+);
+implement_int_bin_ops!(
+    ShiftRightInt,
+    shr,
+    "Binary `>>` with a whole number.",
+    shr_fast
+);
+implement_int_bin_ops!(
+    UnsignedShiftRightInt,
+    ushr,
+    "Binary `>>>` with a whole number.",
+    ushr_fast
+);

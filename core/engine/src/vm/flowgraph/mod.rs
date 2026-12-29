@@ -403,13 +403,7 @@ impl CodeBlock {
                 Instruction::Return | Instruction::ReturnFrom { .. } => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Reserved12
-                | Instruction::Reserved13
-                | Instruction::Reserved14
-                | Instruction::Reserved15
-                | Instruction::Reserved16
-                | Instruction::Reserved17
-                | Instruction::Reserved18
+                Instruction::Reserved18
                 | Instruction::Reserved19
                 | Instruction::Reserved20
                 | Instruction::Reserved21
