@@ -176,6 +176,34 @@ impl<const ORDINARY: bool> HostExotic for InFront<ORDINARY> {
     }
 }
 
+/// Counts the writes that come to it, and does what an ordinary object does: the receiver gets the property.
+#[derive(Trace, Finalize, Default)]
+struct PassedOn {
+    #[unsafe_ignore_trace]
+    sets: Cell<i32>,
+}
+
+impl HostExotic for PassedOn {
+    fn set(
+        object: &JsObject,
+        key: PropertyKey,
+        value: JsValue,
+        receiver: JsValue,
+        context: &mut Context,
+    ) -> JsResult<bool> {
+        let data = object.downcast_ref::<Exotic<Self>>().expect("its data");
+        data.host().sets.set(data.host().sets.get() + 1);
+        let descriptor = PropertyDescriptor::builder()
+            .value(value)
+            .writable(true)
+            .enumerable(true)
+            .configurable(true)
+            .build();
+        let receiver = receiver.as_object().expect("the scripts write to objects");
+        host::define_own_property(&receiver, &key, descriptor, context)
+    }
+}
+
 fn register<T: HostExotic>(
     context: &mut Context,
     name: &str,
@@ -304,6 +332,36 @@ fn a_warm_write_site_asks_the_host() {
     run(context, "for (let i = 0; i < 4; i++) write(host, i); true");
     let data = host.downcast_ref::<Exotic<Counted>>().expect("its data");
     assert_eq!(data.host().sets.get(), 4);
+}
+
+/// A write that adds a property asks a host's object further up each time, though the object below it looks afterwards
+/// as if nobody had been asked: directly above, two higher, and put there after the place was warm.
+#[test]
+fn a_host_above_added_properties_is_asked() {
+    let context = &mut Context::default();
+    let host = register(context, "host", None, PassedOn::default());
+    let sets = || {
+        let data = host.downcast_ref::<Exotic<PassedOn>>().expect("its data");
+        data.host().sets.get()
+    };
+    for (above, count) in [("host", 4), ("Object.create(Object.create(host))", 8)] {
+        run(
+            context,
+            &format!(
+                "{{ const p = {above}; const put = v => {{ const o = {{ __proto__: p }}; o.x = v; return Object.keys(o).join() + o.x; }};
+                 put(1) === 'x1' && put(2) === 'x2' && put(3) === 'x3' && put(4) === 'x4' }}"
+            ),
+        );
+        assert_eq!(sets(), count, "{above}");
+    }
+    run(
+        context,
+        "{ const mid = {}, p = { __proto__: mid };
+         const put = v => { const o = { __proto__: p }; o.y = v; return Object.keys(o).join() + o.y; };
+         const before = put(1) + put(2) + put(3); Object.setPrototypeOf(mid, host);
+         before === 'y1y2y3' && put(4) === 'y4' && put(5) === 'y5' }",
+    );
+    assert_eq!(sets(), 10);
 }
 
 #[test]
