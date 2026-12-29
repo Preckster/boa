@@ -53,9 +53,9 @@ impl CheckReturn {
 
         let result = if result.is_object() {
             result
-        } else if !this.is_undefined() {
-            this.clone()
-        } else if !result.is_undefined() {
+        } else if !result.is_undefined() && context.vm.frame().code_block().is_derived_constructor()
+        {
+            // Before the test of `this`, which is set as soon as the constructor has read it.
             context.vm.pending_exception = Some(
                 // Avoid setting the realm here, since it needs to be set by the parent
                 // execution context.
@@ -64,6 +64,8 @@ impl CheckReturn {
                     .into(),
             );
             return Some(context.handle_throw());
+        } else if !this.is_undefined() {
+            this.clone()
         } else {
             let frame = context.vm.frame();
             if frame.has_this_value_cached() {

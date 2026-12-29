@@ -11,6 +11,7 @@ mod call_bytecode;
 mod class;
 mod constant_texts;
 mod control_flow;
+mod derived_return;
 mod direct_iteration;
 mod downcast;
 mod early_write;
