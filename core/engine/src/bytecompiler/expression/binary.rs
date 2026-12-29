@@ -4,6 +4,7 @@ use crate::{
 };
 use boa_ast::{
     Expression,
+    expression::literal::LiteralKind,
     expression::operator::{
         Assign, Binary, BinaryInPrivate, Update,
         binary::{ArithmeticOp, BinaryOp, BitwiseOp, LogicalOp, RelationalOp},
@@ -30,6 +31,17 @@ pub(in crate::bytecompiler) fn may_assign(expr: &Expression) -> bool {
     }
 
     expr.visit_with(&mut Finder).is_break()
+}
+
+/// The bits of `expr` if it is a whole number that is written there, so that an instruction can hold it.
+fn whole_number(expr: &Expression) -> Option<u32> {
+    match expr {
+        Expression::Literal(literal) => match literal.kind() {
+            LiteralKind::Int(value) => Some(value.cast_unsigned()),
+            _ => None,
+        },
+        _ => None,
+    }
 }
 
 impl ByteCompiler<'_> {
@@ -123,6 +135,14 @@ impl ByteCompiler<'_> {
         dst: &Register,
         lhs: RegisterOperand,
     ) {
+        if let Some(rhs) = whole_number(rhs_expr) {
+            let (bytecode, dst) = (&mut self.bytecode, dst.variable());
+            match op {
+                ArithmeticOp::Add => return bytecode.emit_add_int(dst, lhs, rhs),
+                ArithmeticOp::Sub => return bytecode.emit_sub_int(dst, lhs, rhs),
+                _ => {}
+            }
+        }
         self.compile_expr_operand(rhs_expr, |self_, rhs| {
             let bytecode = &mut self_.bytecode;
             match op {
@@ -143,6 +163,16 @@ impl ByteCompiler<'_> {
         dst: &Register,
         lhs: RegisterOperand,
     ) {
+        if let Some(rhs) = whole_number(rhs_expr) {
+            let (bytecode, dst) = (&mut self.bytecode, dst.variable());
+            match op {
+                BitwiseOp::And => return bytecode.emit_bit_and_int(dst, lhs, rhs),
+                BitwiseOp::Shl => return bytecode.emit_shift_left_int(dst, lhs, rhs),
+                BitwiseOp::Shr => return bytecode.emit_shift_right_int(dst, lhs, rhs),
+                BitwiseOp::UShr => return bytecode.emit_unsigned_shift_right_int(dst, lhs, rhs),
+                _ => {}
+            }
+        }
         self.compile_expr_operand(rhs_expr, |self_, rhs| {
             let bytecode = &mut self_.bytecode;
             match op {
