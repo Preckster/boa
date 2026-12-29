@@ -161,3 +161,24 @@ impl ScopeCopies {
         (!found.is_global()).then_some(found)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Locators and copies are found by the unique ID, so no two scopes of a tree may share one.
+    #[test]
+    fn a_scope_made_after_the_copies_has_an_id_of_its_own() {
+        let from = Scope::new(Scope::new_global(), true);
+        let after = from.last_unique_id();
+        let inner = Scope::new(from.clone(), true);
+        let to = Scope::new(Scope::new_global(), true);
+
+        let mut copies = ScopeCopies::new(from, to.clone(), after, inner.last_unique_id());
+        let copy = copies.scope(&inner).expect("a scope of the function");
+        let later = Scope::new(to.clone(), true);
+
+        assert_ne!(copy.unique_id(), to.unique_id());
+        assert_ne!(copy.unique_id(), later.unique_id());
+    }
+}
