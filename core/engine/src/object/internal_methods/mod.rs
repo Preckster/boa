@@ -623,6 +623,41 @@ pub(crate) fn would_make_a_circle(obj: &JsObject, val: &JsPrototype) -> bool {
     false
 }
 
+/// How many prototypes one [`PrototypeWalk`] takes from methods that are not the ordinary one.
+const MAX_ASKED_PROTOTYPES: usize = 100_000;
+
+/// A loop up a chain of prototypes with `[[GetPrototypeOf]]`.
+///
+/// A proxy can close a circle of prototypes, or name another prototype each time it is asked, and the loops of the
+/// standard then never end. A chain of ordinary objects always ends, so only the other objects are counted.
+#[derive(Debug, Default)]
+pub(crate) struct PrototypeWalk {
+    asked: usize,
+}
+
+impl PrototypeWalk {
+    /// `object.[[GetPrototypeOf]]()`, or a `RangeError` if the walk is too long.
+    pub(crate) fn next(
+        &mut self,
+        object: &JsObject,
+        context: &mut Context,
+    ) -> JsResult<JsPrototype> {
+        context.check_interrupt()?;
+        if object.vtable().__get_prototype_of__ as usize
+            == ordinary_get_prototype_of as *const () as usize
+        {
+            return Ok(object.prototype());
+        }
+        if self.asked == MAX_ASKED_PROTOTYPES {
+            return Err(JsNativeError::range()
+                .with_message("the chain of prototypes is a circle or too long")
+                .into());
+        }
+        self.asked += 1;
+        object.__get_prototype_of__(context)
+    }
+}
+
 /// Abstract operation `OrdinaryIsExtensible`.
 ///
 /// More information:

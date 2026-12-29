@@ -2,7 +2,7 @@ use super::{IndexOperand, RegisterOperand};
 use crate::{
     Context, JsExpect, JsResult, JsValue,
     error::JsNativeError,
-    object::internal_methods::InternalMethodPropertyContext,
+    object::{JsObject, internal_methods::InternalMethodPropertyContext},
     vm::{CallFrameFlags, opcode::Operation},
 };
 
@@ -256,15 +256,14 @@ impl SuperCallDerived {
             .clone();
         let active_function = this_env.slots().function_object().clone();
         let super_constructor = active_function
-            .__get_prototype_of__(&mut InternalMethodPropertyContext::new(context))
-            .js_expect("function object must have prototype")?
-            .js_expect("function object must have prototype")?;
+            .__get_prototype_of__(&mut InternalMethodPropertyContext::new(context))?;
 
-        if !super_constructor.is_constructor() {
+        // A script can have set the prototype of the class to `null` or to what is no constructor.
+        let Some(super_constructor) = super_constructor.filter(JsObject::is_constructor) else {
             return Err(JsNativeError::typ()
                 .with_message("super constructor object must be constructor")
                 .into());
-        }
+        };
 
         context.vm.stack.push(JsValue::undefined());
         context.vm.stack.push(super_constructor.clone());
