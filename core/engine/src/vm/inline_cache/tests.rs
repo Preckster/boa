@@ -6,7 +6,8 @@ use crate::{
     builtins::{OrdinaryObject, function::OrdinaryFunction},
     js_string,
     object::{
-        ObjectInitializer, internal_methods::InternalMethodPropertyContext,
+        ObjectInitializer,
+        internal_methods::InternalMethodPropertyContext,
         shape::{WeakShape, slot::SlotAttributes},
     },
     property::{Attribute, PropertyDescriptor, PropertyKey},
@@ -504,7 +505,10 @@ fn a_shape_that_is_gone(context: &mut Context) -> WeakShape {
 fn an_entry_of_a_shape_that_is_gone_is_not_one_for_the_shape_at_its_address() -> JsResult<()> {
     // A later shape can get the address of one that is gone. That cannot be arranged, so the entry is given a
     // shape that is gone and keeps the address that it has.
-    for (source, holder) in [("({ test: 1 })", false), ("({ __proto__: { test: 1 } })", true)] {
+    for (source, holder) in [
+        ("({ test: 1 })", false),
+        ("({ __proto__: { test: 1 } })", true),
+    ] {
         let context = &mut Context::default();
         let function = context.eval(Source::from_bytes("(function (o) { return o.test; })"))?;
         let (function, code) = get_codeblock(&function).unwrap();
