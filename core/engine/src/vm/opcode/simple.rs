@@ -157,6 +157,14 @@ impl Context {
                     self.vm.stack.stack.push(value);
                     pc = next;
                 }
+                Opcode::InitializeOwnProperty => {
+                    let ([object, value, place], next) = read::<[u32; 3]>(code, pc + 1);
+                    let value = std::mem::take(register!(value));
+                    register!(object).with_object(|object| {
+                        object.borrow_mut().properties_mut().storage[place as usize] = value;
+                    });
+                    pc = next;
+                }
                 Opcode::PushFromRegister => {
                     let ([src], next) = read::<[u32; 1]>(code, pc + 1);
                     let value = register!(src).clone();

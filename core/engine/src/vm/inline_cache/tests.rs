@@ -11,7 +11,7 @@ use crate::{
         shape::{WeakShape, slot::SlotAttributes},
     },
     property::{Attribute, PropertyDescriptor, PropertyKey},
-    vm::CodeBlock,
+    vm::{CodeBlock, inline_cache::Holder},
 };
 
 #[test]
@@ -518,9 +518,9 @@ fn an_entry_of_a_shape_that_is_gone_is_not_one_for_the_shape_at_its_address() ->
         let gone = a_shape_that_is_gone(context);
         {
             let mut entries = code.ic[0].entries.borrow_mut();
-            assert_eq!(entries[0].holder.is_some(), holder);
+            assert_eq!(matches!(entries[0].holder, Holder::Prototype(_)), holder);
             if holder {
-                entries[0].holder = Some(gone);
+                entries[0].holder = Holder::Prototype(gone);
             } else {
                 entries[0].shape = gone;
             }

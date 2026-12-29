@@ -1120,6 +1120,23 @@ pub(crate) fn create_at_once(obj: &JsObject, key: &PropertyKey, value: &JsValue)
     is_new_and_allowed(obj, key) && add_at_once(obj, key, value)
 }
 
+/// Whether an object of a chain of prototypes looks a name up by its shape, and then asks the prototype of its shape,
+/// when a property is written to an object below it.
+pub(crate) fn looks_up_by_shape(obj: &JsObject) -> bool {
+    let methods = obj.vtable();
+    methods.__set__ as usize == ordinary_set as *const () as usize
+        && methods.__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
+        && methods.__get_prototype_of__ as usize == ordinary_get_prototype_of as *const () as usize
+}
+
+/// Whether a write of a name that is nowhere on the chain of prototypes adds it to `obj` as its last property, if the
+/// object can get new ones.
+pub(crate) fn adds_by_shape(obj: &JsObject) -> bool {
+    looks_up_by_shape(obj)
+        && (has_ordinary_properties(obj) || obj.is_array())
+        && obj.vtable().__is_extensible__ as usize == ordinary_is_extensible as *const () as usize
+}
+
 /// Whether a write to `obj` can add the property `key` to it at once: the object can get new properties, neither
 /// it nor an object of its chain of prototypes has the property, and all of them look it up in the ordinary way.
 /// Then no script runs and `[[DefineOwnProperty]]` has nothing to refuse.
@@ -1132,13 +1149,7 @@ pub(crate) fn can_add_at_once(obj: &JsObject, key: &PropertyKey) -> bool {
     }
     let mut parent = obj.borrow().prototype();
     while let Some(proto) = parent {
-        let methods = proto.vtable();
-        if methods.__set__ as usize != ordinary_set as *const () as usize
-            || methods.__get_own_property__ as usize
-                != ordinary_get_own_property as *const () as usize
-            || methods.__get_prototype_of__ as usize
-                != ordinary_get_prototype_of as *const () as usize
-        {
+        if !looks_up_by_shape(&proto) {
             return false;
         }
         let object = proto.borrow();

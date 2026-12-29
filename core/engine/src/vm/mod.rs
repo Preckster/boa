@@ -43,6 +43,7 @@ pub(crate) use {
     },
     completion_record::CompletionRecord,
     inline_cache::InlineCache,
+    literal_keys::LiteralKeys,
 };
 
 pub use runtime_limits::RuntimeLimits;
@@ -59,9 +60,10 @@ mod code_block;
 mod completion_record;
 mod inline_cache;
 mod keyed_cache;
+mod literal_keys;
 mod operator_call;
 #[cfg(test)]
-pub(crate) use inline_cache::SWITCHED_OFF;
+pub(crate) use inline_cache::{Holder, SWITCHED_OFF};
 pub(crate) use keyed_cache::{KeyedCache, Place};
 mod runtime_limits;
 
