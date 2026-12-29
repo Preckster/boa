@@ -7,7 +7,9 @@ use crate::{
     builtins::function::set_function_name,
     object::{
         JsObject,
-        internal_methods::{InternalMethodPropertyContext, set_at_once, set_text_at_once},
+        internal_methods::{
+            InternalMethodPropertyContext, append_at_once, set_at_once, set_text_at_once,
+        },
     },
     property::{PropertyDescriptor, PropertyKey},
     vm::{inline_cache::CachedWrite, opcode::Operation},
@@ -258,17 +260,23 @@ impl SetPropertyByValue {
                     == Some(true)
                 && let PropertyKey::Index(index) = &key
             {
-                let mut object_borrowed = object.borrow_mut();
+                {
+                    let mut object_borrowed = object.borrow_mut();
 
-                // Cannot modify if not extensible.
-                if !object_borrowed.extensible {
-                    break 'fast_path;
+                    // Cannot modify if not extensible.
+                    if !object_borrowed.extensible {
+                        break 'fast_path;
+                    }
+
+                    if object_borrowed
+                        .properties_mut()
+                        .set_dense_property(index.get(), &value)
+                    {
+                        return Ok(());
+                    }
                 }
 
-                if object_borrowed
-                    .properties_mut()
-                    .set_dense_property(index.get(), &value)
-                {
+                if append_at_once(&object, &key, &value, context) {
                     return Ok(());
                 }
             }
