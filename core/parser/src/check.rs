@@ -1818,10 +1818,6 @@ impl<'a> Checker<'a> {
         if self.t.tok != Tok::Name || self.peek().tok != Tok::Name {
             return self.binding_name(Kind::Lexical);
         }
-        // Boa's parser refuses these before an `as`.
-        if matches!(self.t.word, Word::True | Word::False | Word::Null) {
-            return None;
-        }
         self.next();
         self.expect_plain(b"as")?;
         self.binding_name(Kind::Lexical)
@@ -1841,10 +1837,7 @@ impl<'a> Checker<'a> {
         if self.eat_word(Word::With) {
             self.expect(Tok::BraceOpen)?;
             if self.t.tok != Tok::BraceClose {
-                if matches!(self.t.word, Word::True | Word::False | Word::Null)
-                    || !matches!(self.t.tok, Tok::Name | Tok::Text)
-                    || self.t.odd
-                {
+                if !matches!(self.t.tok, Tok::Name | Tok::Text) || self.t.odd {
                     return None;
                 }
                 self.next();
@@ -1862,9 +1855,7 @@ impl<'a> Checker<'a> {
         if self.eat(Tok::Star) {
             if self.is_plain(b"as") {
                 self.next();
-                if self.t.tok != Tok::Name
-                    || matches!(self.t.word, Word::True | Word::False | Word::Null)
-                {
+                if self.t.tok != Tok::Name {
                     return None;
                 }
                 self.exported.push(self.t.id);
@@ -1902,10 +1893,7 @@ impl<'a> Checker<'a> {
         let from_here = self.exported_from_here.len();
         let mut all_names = true;
         while self.t.tok != Tok::BraceClose {
-            // Boa's parser refuses these three, but takes them after an `as`.
-            if self.t.tok != Tok::Name
-                || matches!(self.t.word, Word::True | Word::False | Word::Null)
-            {
+            if self.t.tok != Tok::Name {
                 return None;
             }
             // Whether it can be the name of a variable matters if no `from` follows.
@@ -3630,6 +3618,18 @@ mod tests {
         "export * as if from 'b'",
         "export {a,b as c,if as d,default,default as e} from 'f'",
         "export {a as true,b as false,c as null} from 'd'",
+        "export {true} from 'a'",
+        "export {false as a} from 'b'",
+        "export {a,null} from 'b'",
+        "export {a,b,} from 'c'",
+        "export {as as as,from} from 'a'",
+        "export * as true from 'a'",
+        "export * as false from 'a'",
+        "export * as null from 'a'",
+        "import {null as a,true as b,false as c} from 'd';a;b;c",
+        "import a from 'b' with {null:'c'}",
+        "import 'a' with {true:'b'}",
+        "export * from 'a' with {false:'b'}",
         "export {a as true};var a",
         "import '\\x61\\0'",
         "export {a};var a",
@@ -3783,10 +3783,25 @@ mod tests {
         "export * as a",
         "export *",
         "export {a} from b",
-        "export {true} from 'a'",
-        "export {false as a} from 'b'",
-        "export {a,null} from 'b'",
-        "export * as true from 'a'",
+        "export {null}",
+        "export {true as a}",
+        "export {a b};var a,b",
+        "export {a,,b};var a,b",
+        "export {a,,};var a",
+        "export {,}",
+        "export {,a};var a",
+        "export {a b} from 'c'",
+        "export {a as b c} from 'd'",
+        "export {a,,b} from 'c'",
+        "export {a as} from 'b'",
+        "export {null,null} from 'a'",
+        "export * \\u0061s a from 'b'",
+        "export {a \\u0061s b} from 'c'",
+        "import {null} from 'a'",
+        "import {a as true} from 'b'",
+        "import null from 'a'",
+        "import * as false from 'a'",
+        "import 'a' w\\u0069th {}",
         "import '\\1'",
         "import a from '\\01'",
         "export * from '\\1'",
