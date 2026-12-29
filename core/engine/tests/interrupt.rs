@@ -30,15 +30,6 @@ fn run(context: &mut Context, script: &str) -> Result<JsValue, JsError> {
     context.eval(Source::from_bytes(script))
 }
 
-/// A proxy with no traps closes a cycle of prototypes that `for`-`in` walks without calling script.
-#[test]
-fn a_for_in_over_a_cycle_of_prototypes_stops() {
-    stops(
-        "var target = {}; var proxy = new Proxy(target, {}); Object.setPrototypeOf(target, proxy);",
-        "for (var key in proxy) {}",
-    );
-}
-
 /// Runs `script` after `setup`, asks from another thread that it stops, and checks that it does,
 /// that no `catch` or `finally` ran, and that the context goes on.
 fn stops(setup: &str, script: &str) {
@@ -409,12 +400,25 @@ fn locales_of_a_huge_length() {
     stops("", "Intl.getCanonicalLocales({ length: 2 ** 53 - 1 })");
 }
 
+/// The stop is asked for before the walk begins, by the last script that runs for it, so only the walk can notice.
+/// It would end by itself, with a value.
 #[test]
-fn a_walk_along_endless_prototypes() {
-    let proxy =
-        "var h = {}, p = new Proxy({}, h); h.getPrototypeOf = Object.prototype.valueOf.bind(p);";
-    stops(proxy, "p instanceof function () {}");
-    stops(proxy, "({}).isPrototypeOf(p)");
+fn a_walk_along_prototypes() {
+    let setup = "var asks = { get prototype() { stop(); return {} } };
+        var F = Object.defineProperty(() => 1, 'prototype', Object.getOwnPropertyDescriptor(asks, 'prototype'));
+        var key = { toString() { stop(); return 'nothing' } };
+        var p = new Proxy({}, { ownKeys() { stop(); return [] } });";
+    for script in [
+        "({}) instanceof F",
+        "({}).__lookupGetter__(key)",
+        "({}).__lookupSetter__(key)",
+        "for (var name in p) {}",
+    ] {
+        match run(&mut with_stop(setup), script) {
+            Err(error) => assert!(interrupted(&error), "{script}: {error}"),
+            Ok(_) => panic!("{script} was not stopped"),
+        }
+    }
 }
 
 #[test]

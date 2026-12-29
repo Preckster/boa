@@ -26,7 +26,9 @@ use crate::{
     native_function::NativeFunction,
     object::{
         FunctionObjectBuilder, IntegrityLevel, JsObject,
-        internal_methods::{InternalMethodPropertyContext, get_prototype_from_constructor},
+        internal_methods::{
+            InternalMethodPropertyContext, PrototypeWalk, get_prototype_from_constructor,
+        },
     },
     property::{Attribute, PropertyDescriptor, PropertyKey, PropertyNameKind},
     realm::Realm,
@@ -369,6 +371,7 @@ impl OrdinaryObject {
         let key = args.get_or_undefined(0).to_property_key(context)?;
 
         // 3. Repeat
+        let mut walk = PrototypeWalk::default();
         loop {
             // a. Let desc be ? O.[[GetOwnProperty]](key).
 
@@ -385,7 +388,7 @@ impl OrdinaryObject {
                     Ok(JsValue::undefined())
                 };
             }
-            match obj.__get_prototype_of__(&mut InternalMethodPropertyContext::new(context))? {
+            match walk.next(&obj, context)? {
                 // c. Set O to ? O.[[GetPrototypeOf]]().
                 Some(o) => obj = o,
                 // d. If O is null, return undefined.
@@ -415,6 +418,7 @@ impl OrdinaryObject {
         let key = args.get_or_undefined(0).to_property_key(context)?;
 
         // 3. Repeat
+        let mut walk = PrototypeWalk::default();
         loop {
             // a. Let desc be ? O.[[GetOwnProperty]](key).
 
@@ -431,7 +435,7 @@ impl OrdinaryObject {
                     Ok(JsValue::undefined())
                 };
             }
-            match obj.__get_prototype_of__(&mut InternalMethodPropertyContext::new(context))? {
+            match walk.next(&obj, context)? {
                 // c. Set O to ? O.[[GetPrototypeOf]]().
                 Some(o) => obj = o,
                 // d. If O is null, return undefined.
@@ -724,22 +728,18 @@ impl OrdinaryObject {
         args: &[JsValue],
         context: &mut Context,
     ) -> JsResult<JsValue> {
-        let v = args.get_or_undefined(0);
-        if !v.is_object() {
+        let Some(mut v) = args.get_or_undefined(0).as_object() else {
             return Ok(JsValue::new(false));
-        }
-        let mut v = v.clone();
-        let o = JsValue::new(this.to_object(context)?);
-        loop {
-            context.check_interrupt()?;
-            v = Self::get_prototype_of(this, &[v], context)?;
-            if v.is_null() {
-                return Ok(JsValue::new(false));
-            }
-            if JsValue::same_value(&o, &v) {
+        };
+        let o = this.to_object(context)?;
+        let mut walk = PrototypeWalk::default();
+        while let Some(prototype) = walk.next(&v, context)? {
+            if JsObject::equals(&o, &prototype) {
                 return Ok(JsValue::new(true));
             }
+            v = prototype;
         }
+        Ok(JsValue::new(false))
     }
 
     /// Define a property in an object
