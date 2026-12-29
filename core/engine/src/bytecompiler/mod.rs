@@ -34,6 +34,7 @@ mod known_constant;
 mod late;
 mod module;
 mod register;
+mod same_text;
 mod statement;
 mod straight;
 mod utils;
@@ -95,10 +96,11 @@ pub(crate) use declarations::{
 };
 pub(crate) use function::FunctionCompiler;
 pub(crate) use jump_control::JumpControlInfo;
-#[cfg(all(test, feature = "annex-b"))]
-pub(crate) use late::COMPILED;
 pub(crate) use late::LateFunction;
+#[cfg(all(test, feature = "annex-b"))]
+pub(crate) use late::{COMPILED, COPIED};
 pub(crate) use register::*;
+pub(crate) use same_text::{KeptCode, Key as CodeKey};
 
 pub(crate) trait ToJsString {
     fn to_js_string(&self, interner: &Interner) -> JsString;

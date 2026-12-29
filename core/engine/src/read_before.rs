@@ -11,7 +11,9 @@
 //! The text of a script is not held twice: what is kept shares it with the source of the script that
 //! was read first.
 //!
-//! Nothing of the collector's heap is in here.
+//! The finished code of functions is kept too, by the text of the function alone: see
+//! `bytecompiler/same_text.rs`. It is all that is in here of the collector's heap, and nothing in it holds a
+//! realm or an object of one.
 
 use std::{
     hash::{BuildHasher, RandomState},
@@ -26,7 +28,10 @@ use boa_ast::{
 use boa_parser::check::{self, Goal};
 use rustc_hash::{FxHashMap, FxHashSet};
 
-use crate::spanned_source_text::SourceText;
+use crate::{
+    bytecompiler::{CodeKey, KeptCode},
+    spanned_source_text::SourceText,
+};
 
 /// Shorter scripts are read again sooner than they are looked up and kept.
 const MIN_SCRIPT: usize = 1024;
@@ -37,6 +42,10 @@ const MAX_SCRIPTS: usize = if cfg!(test) { 4 << 10 } else { 32 << 20 };
 
 /// How many code units of function bodies are kept parsed.
 const MAX_BODIES: usize = 4 << 20;
+
+/// How many code units of functions whose code is kept [`ReadBefore::codes`] takes before it is emptied into
+/// [`ReadBefore::older_codes`].
+const MAX_CODES: usize = if cfg!(test) { 4 << 10 } else { 2 << 20 };
 
 /// The hash of a text, its length and what it was read as.
 pub(crate) type Key = (u64, usize, Goal);
@@ -96,6 +105,11 @@ pub(crate) struct ReadBefore {
     bodies: FxHashMap<(usize, usize), (DeepTree<StatementList>, Span)>,
     script_units: usize,
     body_units: usize,
+    /// The finished code of functions by their text: what was kept or taken lately, and what was before that.
+    /// So a page that has left gives its code back when others were read.
+    codes: FxHashMap<CodeKey, KeptCode>,
+    older_codes: FxHashMap<CodeKey, KeptCode>,
+    code_units: usize,
 }
 
 fn address(table: &Rc<FunctionTable>) -> usize {
@@ -172,6 +186,31 @@ impl ReadBefore {
         self.body_units += units;
         let copy = DeepTree::new(body.statement_list().clone());
         self.bodies.insert((table, index), (copy, body.span()));
+    }
+
+    /// The code of the last function with this key that was compiled.
+    pub(crate) fn code(&mut self, key: CodeKey) -> Option<&KeptCode> {
+        if let Some(kept) = self.older_codes.remove(&key) {
+            self.keep_code(key, kept);
+        }
+        self.codes.get(&key)
+    }
+
+    /// Keeps the code of a function.
+    pub(crate) fn keep_code(&mut self, key: CodeKey, kept: KeptCode) {
+        if self.code_units + key.1 > MAX_CODES {
+            self.older_codes = std::mem::take(&mut self.codes);
+            self.code_units = 0;
+        }
+        if key.1 <= MAX_CODES && self.codes.insert(key, kept).is_none() {
+            self.code_units += key.1;
+        }
+    }
+
+    /// The codes that are kept: how many lately, and how many before.
+    #[cfg(test)]
+    pub(crate) fn kept_codes(&self) -> (usize, usize) {
+        (self.codes.len(), self.older_codes.len())
     }
 
     /// How many function bodies are kept.

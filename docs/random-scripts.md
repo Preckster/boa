@@ -10,7 +10,8 @@ There are six kinds of run:
 - **programs**: names, bindings, `eval`, `with`, closures and classes, run with limits on loops and
   recursion;
 - **late**: the same programs, each run twice with and twice without `Context::set_late_functions(true)`; a program
-  that does not give the same both times counts as a panic;
+  that does not give the same both times counts as a panic. It is also read again in other realms of one
+  context, at the same place, after other code and inside a function;
 - **modules**: `using` declarations in a module, run;
 - **late-strings**: the programs as the text of an indirect `eval` and as the body of a `Function`, with and
   without late functions, compared like **late**;

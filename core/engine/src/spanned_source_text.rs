@@ -95,6 +95,23 @@ impl SpannedSourceText {
         self.source_text.clone()
     }
 
+    /// The part of the source that this is, if it is not all of it.
+    pub(crate) fn span(&self) -> Option<LinearSpan> {
+        self.span
+    }
+
+    /// Whether both are of one source.
+    #[cfg(debug_assertions)]
+    pub(crate) fn has_source_of(&self, other: &Self) -> bool {
+        match (
+            &self.source_text.source_text,
+            &other.source_text.source_text,
+        ) {
+            (Some(ours), Some(theirs)) => Rc::ptr_eq(ours, theirs),
+            (ours, theirs) => ours.is_none() && theirs.is_none(),
+        }
+    }
+
     /// Test if the span is empty.
     #[inline]
     #[must_use]

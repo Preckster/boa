@@ -113,6 +113,38 @@ impl FunctionCompiler {
         self
     }
 
+    /// The name of the function.
+    pub(super) fn function_name(&self) -> &JsString {
+        &self.name
+    }
+
+    /// The path of the source.
+    pub(super) fn path(&self) -> &SourcePath {
+        &self.source_path
+    }
+
+    /// Whether `other` makes the same of a function, but for its name and where it is.
+    pub(super) fn is_like(&self, other: &Self) -> bool {
+        self.generator == other.generator
+            && self.r#async == other.r#async
+            && self.strict == other.strict
+            && self.arrow == other.arrow
+            && self.method == other.method
+            && self.force_function_scope == other.force_function_scope
+            && self.in_with == other.in_with
+            && self.name_scope.is_none()
+            && other.name_scope.is_none()
+    }
+
+    /// The same for a function that is in another source. `None` if it has a scope for its name already.
+    pub(super) fn moved(&self, text: SpannedSourceText, path: SourcePath) -> Option<Self> {
+        self.name_scope.is_none().then(|| Self {
+            spanned_source_text: text,
+            source_path: path,
+            ..self.clone()
+        })
+    }
+
     /// Compile a function statement list and it's parameters into bytecode.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn compile(

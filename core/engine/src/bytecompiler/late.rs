@@ -3,7 +3,10 @@
 //! This file belongs to the topic `late-parse` of the Preckster fork of Boa (see `PRECK.md`). It is not
 //! part of Boa 0.22.0.
 
-use super::FunctionCompiler;
+use super::{
+    FunctionCompiler,
+    same_text::{self, KeptCode},
+};
 use crate::{Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm, vm::CodeBlock};
 use boa_ast::{
     LinearPosition, LinearSpan,
@@ -37,6 +40,8 @@ pub(crate) struct LateFunction {
 thread_local! {
     /// How many functions were compiled late on this thread.
     pub(crate) static COMPILED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// How many of them took the code of another function with the same text.
+    pub(crate) static COPIED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 impl LateFunction {
@@ -60,7 +65,37 @@ impl LateFunction {
         Ok(code)
     }
 
+    /// The code of a function with the same text, put right for this one, or what the compiler makes.
     fn compile(&self, context: &mut Context) -> Result<Gc<CodeBlock>, String> {
+        let options = context.optimizer_options();
+        let key = same_text::key(self);
+        if let Some(key) = key
+            && let Some(kept) = context.read_before.code(key)
+            && let Some(code) = kept.copy_for(self, options)
+        {
+            #[cfg(test)]
+            COPIED.set(COPIED.get() + 1);
+            #[cfg(debug_assertions)]
+            same_text::assert_same(&code, &self.read(context)?.0);
+            return Ok(code);
+        }
+        let before = self.body.scope().map_or(0, Scope::last_unique_id);
+        let (code, is_kept) = self.read(context)?;
+        if is_kept && let Some(key) = key {
+            let after = self.body.scope().map_or(0, Scope::last_unique_id);
+            if let Some(kept) = KeptCode::new(code.clone(), self, options, (before, after)) {
+                // The function itself could take the copy.
+                #[cfg(debug_assertions)]
+                same_text::assert_same(&kept.copy_for(self, options).expect("a copy"), &code);
+                context.read_before.keep_code(key, kept);
+            }
+        }
+        Ok(code)
+    }
+
+    /// Parses, analyses and compiles the function. Gives also whether a function with the same text can have
+    /// the same code.
+    fn read(&self, context: &mut Context) -> Result<(Gc<CodeBlock>, bool), String> {
         let function = self.body.function();
         let span = LinearSpan::new(
             LinearPosition::new(function.open as usize),
@@ -70,6 +105,7 @@ impl LateFunction {
         let text = source.to_code_points().ok_or("its text is gone")?;
 
         let (table, index) = (&self.body.table, self.body.index);
+        let mut is_kept = true;
         let mut body = if let Some(body) = context.read_before.body(table, index) {
             body
         } else {
@@ -80,7 +116,8 @@ impl LateFunction {
             let body = parser
                 .parse_late_body(&self.body, context.interner_mut())
                 .map_err(|error| error.to_string())?;
-            if !parser.has_tagged_templates() {
+            is_kept = !parser.has_tagged_templates();
+            if is_kept {
                 context
                     .read_before
                     .keep_body(table, index, &body, text.len());
@@ -98,7 +135,7 @@ impl LateFunction {
         if !context.optimizer_options().is_empty() {
             Optimizer::new(context).apply(body.statement_list_mut());
         }
-        Ok(self.compiler.clone().name_scope(name_scope).compile(
+        let code = self.compiler.clone().name_scope(name_scope).compile(
             &parameters,
             &body,
             self.variable_scope.clone(),
@@ -106,6 +143,7 @@ impl LateFunction {
             &scopes,
             false,
             context.interner_mut(),
-        ))
+        );
+        Ok((code, is_kept))
     }
 }

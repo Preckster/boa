@@ -716,22 +716,49 @@ fn run(source: &str, late: bool, times: usize) -> String {
 
 /// The same as `run(source, true, 2)`, in a context that has read the text twice before, so that what
 /// it kept of it is used (`read-before`). Each reading has a realm of its own.
+///
+/// The later readings have other code before the program, on its first line and before that, and the last two
+/// have it in a function and in one more function around that. So the code of its functions is that of the same
+/// functions in another place (`same-text`), also with the same variables at another depth.
 fn run_again(source: &str) -> String {
     // Only a long script is kept.
     let source = format!("{source}\n//{}", "-".repeat(1024));
     let context = &mut Context::default();
     context.runtime_limits_mut().set_loop_iteration_limit(5000);
     context.runtime_limits_mut().set_recursion_limit(80);
-    let mut last = String::new();
-    for _ in 0..3 {
+    let mut read = |source: &str| {
         let realm = context.create_realm().expect("a realm");
         context.enter_realm(realm);
-        last = match Script::parse(Source::from_bytes(&source), None, context) {
+        match Script::parse(Source::from_bytes(source), None, context) {
             Ok(script) => evaluated(&script, context, 2),
             Err(e) => format!("syntax {e}"),
-        };
+        }
+    };
+    let first = read(&source);
+    let moved = format!("\n\n  var Q = function () {{ return Q; }}; Q(); {source}");
+    let inside = format!(
+        "(function () {{ let P = 1, Q = () => {{ return P; }}; Q();\n {}\n }})()",
+        source.cow_replace(RESULTS, "return L.join('|');")
+    );
+    let deeper = format!(
+        "(function () {{ let P = 1, Q = () => {{ return P; }}; Q(); return {inside}; }})()"
+    );
+    for (now, is_the_same) in [
+        (read(&source), true),
+        (read(&source), true),
+        // The place of a syntax error is another one.
+        (read(&moved), !first.starts_with("syntax")),
+        // The names of the program are not those of the global object here.
+        (read(&inside), false),
+        (read(&deeper), false),
+    ] {
+        // The same text is right or wrong in all of these places.
+        let is_read = now.starts_with("syntax") == first.starts_with("syntax");
+        if now.starts_with("PANIC") || !is_read || is_the_same && now != first {
+            return format!("{now}, and first {first}");
+        }
     }
-    last
+    first
 }
 
 fn evaluated(script: &Script, context: &mut Context, times: usize) -> String {

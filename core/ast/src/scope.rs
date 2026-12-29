@@ -13,6 +13,10 @@ use std::{
     rc::Rc,
 };
 
+mod copies;
+
+pub use copies::{NameOutside, ScopeCopies};
+
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]
     struct BindingFlags: u8 {
