@@ -220,7 +220,9 @@ where
                 }
                 TokenKind::StringLiteral(_)
                 | TokenKind::IdentifierName(_)
-                | TokenKind::Keyword(_) => {
+                | TokenKind::Keyword(_)
+                | TokenKind::BooleanLiteral(_)
+                | TokenKind::NullLiteral(_) => {
                     list.push(ImportSpecifier.parse(cursor, interner)?);
                 }
                 _ => {
@@ -349,6 +351,9 @@ where
             }
             TokenKind::Keyword((kw, _)) => kw.to_sym(),
             TokenKind::IdentifierName((name, _)) => *name,
+            TokenKind::BooleanLiteral((true, _)) => Sym::TRUE,
+            TokenKind::BooleanLiteral((false, _)) => Sym::FALSE,
+            TokenKind::NullLiteral(_) => Sym::NULL,
             _ => {
                 return Err(Error::expected(
                     ["string literal".to_owned(), "identifier".to_owned()],

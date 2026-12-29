@@ -197,7 +197,7 @@ where
             return Ok(Box::default());
         };
 
-        if !matches!(tok.kind(), TokenKind::Keyword((Keyword::With, _))) {
+        if !matches!(tok.kind(), TokenKind::Keyword((Keyword::With, false))) {
             return Ok(Box::default());
         }
 
@@ -226,6 +226,9 @@ where
             let key = match key_tok.kind() {
                 TokenKind::IdentifierName((name, _)) | TokenKind::StringLiteral((name, _)) => *name,
                 TokenKind::Keyword((kw, _)) => kw.to_sym(),
+                TokenKind::BooleanLiteral((true, _)) => Sym::TRUE,
+                TokenKind::BooleanLiteral((false, _)) => Sym::FALSE,
+                TokenKind::NullLiteral(_) => Sym::NULL,
                 _ => {
                     return Err(Error::expected(
                         ["identifier".to_owned(), "string literal".to_owned()],
