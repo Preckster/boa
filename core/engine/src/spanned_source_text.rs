@@ -47,6 +47,10 @@ impl SourceText {
     }
 }
 
+/// The address of a source. It is only compared, and says nothing once the source is gone.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+pub(crate) struct SourceId(Option<*const Inner>);
+
 /// Contains pointer to source code and span of the object.
 #[derive(Default, Clone)]
 pub struct SpannedSourceText {
@@ -95,6 +99,12 @@ impl SpannedSourceText {
         self.source_text.clone()
     }
 
+    /// What tells the source from every other one that is alive, and the length of all of it.
+    pub(crate) fn source_id(&self) -> (SourceId, usize) {
+        let id = self.source_text.source_text.as_ref().map(Rc::as_ptr);
+        (SourceId(id), self.source_text.units().len())
+    }
+
     /// The part of the source that this is, if it is not all of it.
     pub(crate) fn span(&self) -> Option<LinearSpan> {
         self.span
@@ -138,6 +148,11 @@ impl SpannedSourceText {
 impl std::fmt::Debug for SpannedSourceText {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SourceTextSpanned").finish()
+    }
+}
+impl std::fmt::Debug for SourceId {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SourceId").finish()
     }
 }
 impl std::fmt::Debug for SourceText {

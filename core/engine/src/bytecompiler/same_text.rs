@@ -18,6 +18,7 @@ use crate::{
     SpannedSourceText,
     environments::GlobalNameCache,
     optimizer::OptimizerOptions,
+    spanned_source_text::SourceId,
     vm::{
         CodeBlock, Constant, InlineCache,
         source_info::{Entry, SourceInfo, SourceMap, SourcePath},
@@ -109,6 +110,12 @@ impl KeptCode {
             names,
             ids,
         })
+    }
+
+    /// The source that the function is in, and its length. All of it stays as long as the code is kept, with
+    /// the table of its functions and the scopes around this one.
+    pub(crate) fn source(&self) -> (SourceId, usize) {
+        self.compiler.spanned_source_text.source_id()
     }
 
     /// The code for `function`, whose key is the same.

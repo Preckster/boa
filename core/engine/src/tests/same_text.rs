@@ -344,6 +344,68 @@ fn code_that_nobody_takes_is_dropped() {
     assert_eq!(run(&mut context, &first), ("500".into(), 0));
 }
 
+/// A kept function holds the whole text of its script, however short it is itself.
+#[test]
+fn long_scripts_with_a_short_function_are_dropped() {
+    let mut context = context();
+    let padding = "-".repeat(8 << 10);
+    let one = "function one() { return 'one'; } one()";
+    run(&mut context, one);
+    for n in 0..50 {
+        let script = format!("var f = function () {{ return {n}; }}; f(); /*{padding}*/");
+        assert_eq!(run(&mut context, &script).0, n.to_string());
+        let units = context.read_before.kept_source_units();
+        assert!(units <= 2 * (32 << 10), "{n}: {units}");
+        // What is used stays.
+        assert_eq!(run(&mut context, one), ("one".into(), 1), "{n}");
+        assert_eq!(run(&mut context, &script), (n.to_string(), 1));
+    }
+    // One that is too long by itself is not kept, and takes no room from the others.
+    let before = context.read_before.kept_codes();
+    let script = format!(
+        "var f = function () {{ return 'long'; }}; f(); /*{}*/",
+        "-".repeat(32 << 10)
+    );
+    for _ in 0..2 {
+        assert_eq!(run(&mut context, &script), ("long".into(), 0));
+    }
+    assert_eq!(context.read_before.kept_codes(), before);
+}
+
+/// The functions of one script hold one text.
+#[test]
+fn a_long_script_counts_once_for_all_its_functions() {
+    let mut context = context();
+    let calls = (0..20)
+        .map(|n| format!("var f = function () {{ return {n}; }}; all += f();"))
+        .collect::<Vec<_>>()
+        .concat();
+    // Twice this length has no room.
+    let script = format!("var all = 0; {calls} all /*{}*/", "-".repeat(20 << 10));
+    assert_eq!(run(&mut context, &script), ("190".into(), 0));
+    assert_eq!(context.read_before.kept_codes(), (20, 0));
+    run(&mut context, "function one() { return 'one'; } one()");
+    assert_eq!(context.read_before.kept_codes(), (21, 0));
+    assert_eq!(run(&mut context, &script), ("190".into(), 20));
+}
+
+/// A function that takes the place of another gives back the room of the other and of its script.
+#[test]
+fn the_room_of_a_replaced_function_is_free_again() {
+    let mut context = context();
+    let (padding, inner) = ("-".repeat(8 << 10), "-".repeat(500));
+    run(&mut context, "function one() { return 'one'; } one()");
+    for n in 0..50 {
+        // `n` is a constant every second time, so none can take the code of the one before.
+        let kind = ["let", "const"][n % 2];
+        let script = format!(
+            "{{ {kind} n = {n}; let f = function () {{ return n; /*{inner}*/ }}; f(); }} /*{padding}*/"
+        );
+        assert_eq!(run(&mut context, &script), (n.to_string(), 0));
+        assert_eq!(context.read_before.kept_codes(), (2, 0), "{n}");
+    }
+}
+
 /// A function that failed to compile, or whose options differ, takes nothing.
 #[test]
 fn other_options_of_the_optimizer_are_other_code() {

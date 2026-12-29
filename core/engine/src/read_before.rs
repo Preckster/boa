@@ -24,7 +24,7 @@ use rustc_hash::FxHashMap;
 
 use crate::{
     bytecompiler::{CodeKey, KeptCode},
-    spanned_source_text::SourceText,
+    spanned_source_text::{SourceId, SourceText},
 };
 
 /// Shorter scripts are read again sooner than they are looked up and kept.
@@ -37,6 +37,10 @@ const MAX_SCRIPTS: usize = if cfg!(test) { 4 << 10 } else { 32 << 20 };
 /// How many code units of functions whose code is kept [`ReadBefore::codes`] takes before it is emptied into
 /// [`ReadBefore::older_codes`].
 const MAX_CODES: usize = if cfg!(test) { 4 << 10 } else { 2 << 20 };
+
+/// The same for the sources that these functions are in. One small function keeps the whole text of its
+/// script, so the length of the functions alone is no bound.
+const MAX_SOURCES: usize = if cfg!(test) { 32 << 10 } else { 16 << 20 };
 
 /// The hash of a text, its length and what it was read as.
 pub(crate) type Key = (u64, usize, Goal);
@@ -85,6 +89,52 @@ struct Script {
     table: Rc<FunctionTable>,
 }
 
+/// The finished code of functions by their text, and how much text it holds.
+#[derive(Debug, Default)]
+struct Codes {
+    kept: FxHashMap<CodeKey, KeptCode>,
+    function_units: usize,
+    /// How many of the functions are in each source. A source that is in here is alive, so no other one has
+    /// its address.
+    sources: FxHashMap<SourceId, usize>,
+    /// The length of all sources, each counted once.
+    source_units: usize,
+}
+
+impl Codes {
+    fn has_room_for(&self, key: CodeKey, kept: &KeptCode) -> bool {
+        let (source, units) = kept.source();
+        self.function_units + key.1 <= MAX_CODES
+            && (self.sources.contains_key(&source) || self.source_units + units <= MAX_SOURCES)
+    }
+
+    /// There must be no function with this key.
+    fn insert(&mut self, key: CodeKey, kept: KeptCode) {
+        let (source, units) = kept.source();
+        let functions = self.sources.entry(source).or_default();
+        if *functions == 0 {
+            self.source_units += units;
+        }
+        *functions += 1;
+        self.function_units += key.1;
+        self.kept.insert(key, kept);
+    }
+
+    fn remove(&mut self, key: CodeKey) -> Option<KeptCode> {
+        let kept = self.kept.remove(&key)?;
+        let (source, units) = kept.source();
+        self.function_units -= key.1;
+        if let Some(functions) = self.sources.get_mut(&source) {
+            *functions -= 1;
+            if *functions == 0 {
+                self.sources.remove(&source);
+                self.source_units -= units;
+            }
+        }
+        Some(kept)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ReadBefore {
     hasher: RandomState,
@@ -92,9 +142,8 @@ pub(crate) struct ReadBefore {
     script_units: usize,
     /// The finished code of functions by their text: what was kept or taken lately, and what was before that.
     /// So a page that has left gives its code back when others were read.
-    codes: FxHashMap<CodeKey, KeptCode>,
-    older_codes: FxHashMap<CodeKey, KeptCode>,
-    code_units: usize,
+    codes: Codes,
+    older_codes: Codes,
 }
 
 impl ReadBefore {
@@ -143,27 +192,40 @@ impl ReadBefore {
 
     /// The code of the last function with this key that was compiled.
     pub(crate) fn code(&mut self, key: CodeKey) -> Option<&KeptCode> {
-        if let Some(kept) = self.older_codes.remove(&key) {
+        if let Some(kept) = self.older_codes.remove(key) {
             self.keep_code(key, kept);
         }
-        self.codes.get(&key)
+        self.codes.kept.get(&key)
     }
 
-    /// Keeps the code of a function.
+    /// Keeps the code of a function in place of an earlier one with this key.
     pub(crate) fn keep_code(&mut self, key: CodeKey, kept: KeptCode) {
-        if self.code_units + key.1 > MAX_CODES {
+        if key.1 > MAX_CODES || kept.source().1 > MAX_SOURCES {
+            return;
+        }
+        self.codes.remove(key);
+        if !self.codes.has_room_for(key, &kept) {
             self.older_codes = std::mem::take(&mut self.codes);
-            self.code_units = 0;
         }
-        if key.1 <= MAX_CODES && self.codes.insert(key, kept).is_none() {
-            self.code_units += key.1;
-        }
+        self.codes.insert(key, kept);
     }
 
     /// The codes that are kept: how many lately, and how many before.
     #[cfg(test)]
     pub(crate) fn kept_codes(&self) -> (usize, usize) {
-        (self.codes.len(), self.older_codes.len())
+        (self.codes.kept.len(), self.older_codes.kept.len())
+    }
+
+    /// The length of all sources that the kept codes hold: looked up in the codes, not in what was counted.
+    #[cfg(test)]
+    pub(crate) fn kept_source_units(&self) -> usize {
+        let codes = self
+            .codes
+            .kept
+            .values()
+            .chain(self.older_codes.kept.values());
+        let sources: FxHashMap<_, _> = codes.map(KeptCode::source).collect();
+        sources.values().sum()
     }
 
     /// How many scripts are kept.
