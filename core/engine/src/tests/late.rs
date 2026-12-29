@@ -418,20 +418,15 @@ fn a_script_read_again_does_the_same() {
     for value in &values {
         assert_eq!(value, &values[0]);
     }
-    assert!(
-        context.read_before.kept() >= 2,
-        "{}",
-        context.read_before.kept()
-    );
+    assert!(context.read_before.kept_codes().0 >= 2);
 }
 
 #[test]
-fn bodies_are_kept_from_the_second_reading_on() {
+fn each_realm_has_its_own_code_of_a_script_read_again() {
     let script = "function f() { return 1; } f()";
-    assert_eq!(read_again(script, 1).0.read_before.kept(), 0);
     let before = COMPILED.get();
-    assert_eq!(read_again(script, 3).0.read_before.kept(), 1);
-    assert_eq!(COMPILED.get() - before, 3, "each realm compiles its own");
+    assert_eq!(read_again(script, 3).0.read_before.kept_codes().0, 1);
+    assert_eq!(COMPILED.get() - before, 3);
 }
 
 /// Each reading of a tagged template is a site of its own.
@@ -447,11 +442,9 @@ fn a_function_with_a_tagged_template_is_not_kept() {
         let value = context.eval(Source::from_bytes(&script)).unwrap();
         assert_eq!(value.as_boolean(), Some(false));
     }
-    assert_eq!(context.read_before.kept(), 0);
+    assert_eq!(context.read_before.kept_codes(), (0, 0));
 }
 
-/// A table that is made after a drop can be at the address of a dropped one, so nothing that is
-/// known by that address may stay.
 #[test]
 fn all_that_was_kept_is_dropped_when_a_script_does_not_fit() {
     let mut context = late_context();
@@ -460,16 +453,16 @@ fn all_that_was_kept_is_dropped_when_a_script_does_not_fit() {
         let script = format!("function f() {{ return {n}; }} f()\n//{}", "-".repeat(1024));
         let value = context.eval(Source::from_bytes(&script)).unwrap();
         assert_eq!(value.as_i32(), Some(n));
-        (context.read_before.read_twice(), context.read_before.kept())
+        context.read_before.scripts()
     };
-    assert_eq!(read(0), (0, 0));
-    assert_eq!(read(0), (1, 1));
-    assert_eq!(read(1), (1, 1));
-    assert_eq!(read(2), (1, 1));
-    assert_eq!(read(3), (0, 0));
-    assert_eq!(read(3), (1, 1));
-    // It was dropped, so this is a first reading again.
-    assert_eq!(read(0), (1, 1));
+    assert_eq!(read(0), 1);
+    assert_eq!(read(0), 1);
+    assert_eq!(read(1), 2);
+    assert_eq!(read(2), 3);
+    assert_eq!(read(3), 1);
+    assert_eq!(read(3), 1);
+    // It was dropped, so it is kept anew.
+    assert_eq!(read(0), 2);
 }
 
 /// What is kept holds the source of the script and is found by the text that was read. That needs a
@@ -483,14 +476,8 @@ fn a_script_is_found_by_the_text_that_it_was_read_from() {
     ] {
         let (context, values) = read_again(script, 3);
         assert_eq!(values[0], values[2]);
-        assert_eq!(
-            (
-                context.read_before.scripts(),
-                context.read_before.read_twice()
-            ),
-            (1, 1),
-            "{script:?}"
-        );
+        // Read three times and kept once: it was found again.
+        assert_eq!(context.read_before.scripts(), 1, "{script:?}");
     }
 }
 
@@ -683,10 +670,8 @@ fn a_module_read_again_does_the_same() {
         assert_eq!(run_module(&mut context, &source).0, "\"2\"", "{round}");
         context.enter_realm(outer);
     }
-    assert_eq!(
-        (context.read_before.scripts(), context.read_before.kept()),
-        (1, 2)
-    );
+    assert_eq!(context.read_before.scripts(), 1);
+    assert_eq!(context.read_before.kept_codes().0, 2);
 }
 
 #[test]

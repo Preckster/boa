@@ -187,6 +187,53 @@ impl LateBody {
         self.table.function(self.index)
     }
 
+    /// The scope around the function, once the code around it was analysed.
+    #[must_use]
+    pub const fn scope(&self) -> Option<&Scope> {
+        self.scope.as_ref()
+    }
+
+    /// Whether `other`, a function with the same text, is read as this one is. What the names mean that the
+    /// two take from outside is not looked at.
+    #[must_use]
+    pub fn is_read_like(&self, other: &Self) -> bool {
+        self.function().flags == other.function().flags
+            && self.strict == other.strict
+            && self.allow_yield == other.allow_yield
+            && self.allow_await == other.allow_await
+            && self.module == other.module
+            && self.name.map(Identifier::sym) == other.name.map(Identifier::sym)
+            && self.arrow == other.arrow
+            && self.strict_script == other.strict_script
+            && self.eval_code == other.eval_code
+            && self.with == other.with
+    }
+
+    /// Whether the function is inside a `with` or in the text of an `eval`, where a name can come to mean
+    /// something else while the code runs.
+    #[must_use]
+    pub const fn has_open_names(&self) -> bool {
+        self.eval_code || self.with
+    }
+
+    /// The same function as number `index` of another table, with its `{` at `start` and in `scope`.
+    #[must_use]
+    pub fn moved(
+        &self,
+        table: Rc<FunctionTable>,
+        index: usize,
+        start: Position,
+        scope: Scope,
+    ) -> Self {
+        Self {
+            table,
+            index,
+            start,
+            scope: Some(scope),
+            ..self.clone()
+        }
+    }
+
     /// Analyses the scopes of the function, now that its body is there.
     ///
     /// Gives its scopes and the scope that holds the name of a function expression.

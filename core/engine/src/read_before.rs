@@ -4,29 +4,28 @@
 //! not part of Boa 0.22.0.
 //!
 //! A page with frames of one origin runs the same script in each of them, and each time the script was
-//! checked and each function that it calls was parsed again. Here the table of the check is kept, and
-//! from the second time on also what was parsed of each function, as it came from the parser: the
-//! analysis of the scopes and the compiler work on a copy.
+//! checked again. Here the table of the check is kept.
 //!
 //! The text of a script is not held twice: what is kept shares it with the source of the script that
 //! was read first.
 //!
-//! Nothing of the collector's heap is in here.
+//! The finished code of functions is kept too, by the text of the function alone: see
+//! `bytecompiler/same_text.rs`. It is all that is in here of the collector's heap, and nothing in it holds a
+//! realm or an object of one.
 
 use std::{
     hash::{BuildHasher, RandomState},
     rc::Rc,
 };
 
-use boa_ast::{
-    Span, Spanned, StatementList,
-    function::{FunctionBody, FunctionTable},
-    stack::DeepTree,
-};
+use boa_ast::function::FunctionTable;
 use boa_parser::check::{self, Goal};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 
-use crate::spanned_source_text::SourceText;
+use crate::{
+    bytecompiler::{CodeKey, KeptCode},
+    spanned_source_text::{SourceId, SourceText},
+};
 
 /// Shorter scripts are read again sooner than they are looked up and kept.
 const MIN_SCRIPT: usize = 1024;
@@ -35,8 +34,13 @@ const MIN_SCRIPT: usize = 1024;
 /// Small in the tests of this crate, so that they can get there.
 const MAX_SCRIPTS: usize = if cfg!(test) { 4 << 10 } else { 32 << 20 };
 
-/// How many code units of function bodies are kept parsed.
-const MAX_BODIES: usize = 4 << 20;
+/// How many code units of functions whose code is kept [`ReadBefore::codes`] takes before it is emptied into
+/// [`ReadBefore::older_codes`].
+const MAX_CODES: usize = if cfg!(test) { 4 << 10 } else { 2 << 20 };
+
+/// The same for the sources that these functions are in. One small function keeps the whole text of its
+/// script, so the length of the functions alone is no bound.
+const MAX_SOURCES: usize = if cfg!(test) { 32 << 10 } else { 16 << 20 };
 
 /// The hash of a text, its length and what it was read as.
 pub(crate) type Key = (u64, usize, Goal);
@@ -85,21 +89,61 @@ struct Script {
     table: Rc<FunctionTable>,
 }
 
+/// The finished code of functions by their text, and how much text it holds.
+#[derive(Debug, Default)]
+struct Codes {
+    kept: FxHashMap<CodeKey, KeptCode>,
+    function_units: usize,
+    /// How many of the functions are in each source. A source that is in here is alive, so no other one has
+    /// its address.
+    sources: FxHashMap<SourceId, usize>,
+    /// The length of all sources, each counted once.
+    source_units: usize,
+}
+
+impl Codes {
+    fn has_room_for(&self, key: CodeKey, kept: &KeptCode) -> bool {
+        let (source, units) = kept.source();
+        self.function_units + key.1 <= MAX_CODES
+            && (self.sources.contains_key(&source) || self.source_units + units <= MAX_SOURCES)
+    }
+
+    /// There must be no function with this key.
+    fn insert(&mut self, key: CodeKey, kept: KeptCode) {
+        let (source, units) = kept.source();
+        let functions = self.sources.entry(source).or_default();
+        if *functions == 0 {
+            self.source_units += units;
+        }
+        *functions += 1;
+        self.function_units += key.1;
+        self.kept.insert(key, kept);
+    }
+
+    fn remove(&mut self, key: CodeKey) -> Option<KeptCode> {
+        let kept = self.kept.remove(&key)?;
+        let (source, units) = kept.source();
+        self.function_units -= key.1;
+        if let Some(functions) = self.sources.get_mut(&source) {
+            *functions -= 1;
+            if *functions == 0 {
+                self.sources.remove(&source);
+                self.source_units -= units;
+            }
+        }
+        Some(kept)
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ReadBefore {
     hasher: RandomState,
     scripts: FxHashMap<Key, Script>,
-    /// The tables, by address, of the scripts that were read a second time. `scripts` holds each of
-    /// them, so no other table can be at its address.
-    again: FxHashSet<usize>,
-    /// By the address of the table and the number of the function in it.
-    bodies: FxHashMap<(usize, usize), (DeepTree<StatementList>, Span)>,
     script_units: usize,
-    body_units: usize,
-}
-
-fn address(table: &Rc<FunctionTable>) -> usize {
-    Rc::as_ptr(table) as usize
+    /// The finished code of functions by their text: what was kept or taken lately, and what was before that.
+    /// So a page that has left gives its code back when others were read.
+    codes: Codes,
+    older_codes: Codes,
 }
 
 impl ReadBefore {
@@ -117,7 +161,6 @@ impl ReadBefore {
         let key = (self.hasher.hash_one(units), units.len(), goal);
         if let Some(script) = self.scripts.get(&key) {
             if script.source.units() == units {
-                self.again.insert(address(&script.table));
                 return Some((script.table.clone(), None));
             }
             return check().map(|table| (Rc::new(table), None));
@@ -140,55 +183,54 @@ impl ReadBefore {
         }
         if self.script_units + units.len() > MAX_SCRIPTS {
             self.scripts.clear();
-            self.again.clear();
-            self.bodies.clear();
             self.script_units = 0;
-            self.body_units = 0;
         }
         self.script_units += units.len();
         let source = source.clone();
         self.scripts.insert(key, Script { source, table });
     }
 
-    /// A copy of what the parser made of function `index` of `table`, if it was kept.
-    pub(crate) fn body(&self, table: &Rc<FunctionTable>, index: usize) -> Option<FunctionBody> {
-        let (statements, span) = self.bodies.get(&(address(table), index))?;
-        Some(FunctionBody::new(StatementList::clone(statements), *span))
+    /// The code of the last function with this key that was compiled.
+    pub(crate) fn code(&mut self, key: CodeKey) -> Option<&KeptCode> {
+        if let Some(kept) = self.older_codes.remove(key) {
+            self.keep_code(key, kept);
+        }
+        self.codes.kept.get(&key)
     }
 
-    /// Keeps a copy of `body`, which the parser just made of a text of `units` code units, if its
-    /// script has been read more than once and there is room.
-    pub(crate) fn keep_body(
-        &mut self,
-        table: &Rc<FunctionTable>,
-        index: usize,
-        body: &FunctionBody,
-        units: usize,
-    ) {
-        let table = address(table);
-        if !self.again.contains(&table) || self.body_units + units > MAX_BODIES {
+    /// Keeps the code of a function in place of an earlier one with this key.
+    pub(crate) fn keep_code(&mut self, key: CodeKey, kept: KeptCode) {
+        if key.1 > MAX_CODES || kept.source().1 > MAX_SOURCES {
             return;
         }
-        self.body_units += units;
-        let copy = DeepTree::new(body.statement_list().clone());
-        self.bodies.insert((table, index), (copy, body.span()));
+        self.codes.remove(key);
+        if !self.codes.has_room_for(key, &kept) {
+            self.older_codes = std::mem::take(&mut self.codes);
+        }
+        self.codes.insert(key, kept);
     }
 
-    /// How many function bodies are kept.
+    /// The codes that are kept: how many lately, and how many before.
     #[cfg(test)]
-    pub(crate) fn kept(&self) -> usize {
-        self.bodies.len()
+    pub(crate) fn kept_codes(&self) -> (usize, usize) {
+        (self.codes.kept.len(), self.older_codes.kept.len())
+    }
+
+    /// The length of all sources that the kept codes hold: looked up in the codes, not in what was counted.
+    #[cfg(test)]
+    pub(crate) fn kept_source_units(&self) -> usize {
+        let codes = self
+            .codes
+            .kept
+            .values()
+            .chain(self.older_codes.kept.values());
+        let sources: FxHashMap<_, _> = codes.map(KeptCode::source).collect();
+        sources.values().sum()
     }
 
     /// How many scripts are kept.
     #[cfg(test)]
     pub(crate) fn scripts(&self) -> usize {
         self.scripts.len()
-    }
-
-    /// How many scripts are known to have been read a second time.
-    #[cfg(test)]
-    pub(crate) fn read_twice(&self) -> usize {
-        self.again.len()
     }
 }
