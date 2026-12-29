@@ -119,17 +119,18 @@ pub fn growth() -> bool {
 ///
 /// The growth rule is what the allocator does after a full collection that it started itself: the
 /// threshold becomes three times the bytes that are still allocated, but at most `64 MiB` more
-/// than them, and at least `16 MiB`. So it can also come down. With the rule off, the threshold
-/// stays what it is, whatever a collection frees.
+/// than them, and at least `16 MiB`. So it can also come down. If that collection found next to no
+/// garbage among the old objects (less than an eighth of them), it is at most `128 MiB` more. With
+/// the rule off, the threshold stays what it is, whatever a collection frees.
 ///
 /// **The bound on garbage that follows:** the collector's count of a heap, together with what
 /// was allocated outside it since the last collection and reported
 /// ([`external_memory::allocated`][crate::external_memory::allocated], and the text of
-/// strings), never goes above `16 MiB`, or `64 MiB` more than what the last collection that the
-/// allocator started left alive, whichever is larger, plus what is allocated between two
-/// allocations of the heap. The sizes reported are about those asked from the system. Memory
-/// that is neither counted nor reported is not in the bound (the topic's row in `PRECK.md` says
-/// what that is).
+/// strings), never goes above `16 MiB`, or `64 MiB` (`128 MiB` in the case above) more than what
+/// the last collection that the allocator started left alive, whichever is larger, plus what is
+/// allocated between two allocations of the heap. The sizes reported are about those asked from
+/// the system. Memory that is neither counted nor reported is not in the bound (the topic's row in
+/// `PRECK.md` says what that is).
 ///
 /// With the rule off and more than the threshold still alive, every allocation runs a collection
 /// of the whole heap. A test mode that collects at every allocation wants exactly that; a
@@ -279,10 +280,11 @@ pub unsafe fn shutdown() {
         gc.runtime.new_bytes = 0;
         gc.runtime.outside_old = 0;
         gc.runtime.outside_reported = 0;
-        // The large strings that the heap held are freed.
+        // The strings that the heap held are freed.
         gc.runtime.outside_at_collection = crate::external_memory::outside_total();
         gc.runtime.large_at_collection = crate::external_memory::large_total();
         gc.runtime.young_rests = false;
+        gc.runtime.old_lives = false;
         // When there is something to do again was worked out for the heap that is gone.
         gc.runtime.look_again();
         crate::external_memory::count_after_shutdown(&mut gc);

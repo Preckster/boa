@@ -753,43 +753,10 @@ fn a_text_cut_piece_by_piece_lets_the_long_text_go() {
     assert_eq!(base.refcount(), Some(1));
 }
 
-// Topic `gc-growth` of the Preckster fork of Boa: what `text_allocated` counts.
+// Topics `gc-growth` and `gc-young` of the Preckster fork of Boa: what `text_held` counts.
 #[test]
-fn texts_of_every_length_are_counted() {
-    let counted = |make: &dyn Fn() -> JsString| {
-        let before = crate::text_allocated();
-        let string = make();
-        let after = crate::text_allocated();
-        drop(string);
-        after - before
-    };
-    let built = |len: usize| {
-        let mut builder = Latin1JsStringBuilder::new();
-        builder.extend_from_slice(&vec![b'a'; len]);
-        builder.build().expect("Latin1 text")
-    };
-    let joined = |len: usize| {
-        let half = vec![b'a'; len / 2];
-        JsString::concat(JsStr::latin1(&half), JsStr::latin1(&half))
-    };
-
-    // The text and the header in front of it.
-    for len in [2, 190, 4096] {
-        for bytes in [counted(&|| built(len)), counted(&|| joined(len))] {
-            assert!(bytes > len && bytes < len + 100, "{bytes} for {len}");
-        }
-    }
-
-    // A slice that shares the text counts its own box.
-    let long = built(1000);
-    let bytes = counted(&|| long.slice(1, 900));
-    assert!(bytes > 0 && bytes < 200, "{bytes} for a slice");
-}
-
-// Topic `gc-young` of the Preckster fork of Boa: a large text is taken out when it is freed.
-#[test]
-fn large_texts_are_counted_until_they_are_freed() {
-    let counts = || (crate::text_allocated(), crate::large_text_held());
+fn texts_of_every_length_are_counted_until_they_are_freed() {
+    let held = crate::text_held;
     let built = |len: usize| {
         let mut builder = Latin1JsStringBuilder::new();
         // More room than the text needs: the allocation shrinks when the string is made.
@@ -803,31 +770,34 @@ fn large_texts_are_counted_until_they_are_freed() {
     };
 
     let makers: [&dyn Fn(usize) -> JsString; 2] = [&built, &joined];
-    for len in [20_001, 100_000, 1 << 20] {
+    for len in [8, 190, 4096, 20_001, 1 << 20] {
         for make in makers {
-            let before = counts();
+            let before = held();
             let string = make(len);
-            let made = counts();
-            assert!(made.1 - before.1 > len - 4 && made.1 - before.1 < len + 100);
-            assert_eq!(made.0 - before.0, made.1 - before.1);
+            let made = held();
+            // The text and the header in front of it.
+            assert!(made - before > len - 4 && made - before < len + 100);
 
-            // Another handle, and a slice that shares the text, keep it.
-            let slice = string.slice(1, len / 4);
+            // Another handle, and a slice that shares the text, keep it. The slice counts its own box.
+            let slice = string.slice(1, len / 2);
             drop(string.clone());
             drop(string);
-            assert_eq!(counts().1, made.1);
+            let shared = held() - made;
+            assert!(shared > 0 && shared < 200, "{shared} for a slice of {len}");
+            let part = slice.slice(1, len / 4);
             drop(slice);
-            assert_eq!(counts().1, before.1);
-            // Only the box of the slice is left.
-            assert!(counts().0 - before.0 < 200);
+            assert!(held() >= made);
+            drop(part);
+            assert_eq!(held(), before, "{len}");
         }
     }
 
-    // A small one stays in the first count and never gets into the second.
-    let before = counts();
-    drop(built(4096));
-    assert!(counts().0 - before.0 > 4096);
-    assert_eq!(counts().1, before.1);
+    // A text that is not allocated counts nothing.
+    let before = held();
+    let nothing = JsString::default();
+    assert_eq!(held(), before);
+    drop(nothing);
+    assert_eq!(held(), before);
 }
 
 #[test]

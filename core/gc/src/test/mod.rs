@@ -6,6 +6,7 @@ mod erased;
 mod finalizer;
 mod slices;
 mod std_types;
+mod waits;
 mod weak;
 mod weak_map;
 mod young;

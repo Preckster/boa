@@ -308,7 +308,16 @@ fn the_threshold_follows_from_what_the_last_step_leaves() {
         finish();
         let left = control::bytes_allocated();
         assert!(left > 12 * MIB && left < 14 * MIB, "{left}");
-        assert_eq!(control::threshold(), next_threshold(left));
+        assert_eq!(control::threshold(), next_threshold(left, 1));
+
+        // Now nothing old dies.
+        let more: Vec<_> = (0..60 * 1024).map(|_| Gc::new([0_u8; 1024])).collect();
+        control::set_threshold(usize::MAX);
+        start();
+        finish();
+        let left = control::bytes_allocated();
+        assert_eq!(control::threshold(), left + 128 * MIB);
+        drop(more);
         let runtime = with(|gc| gc.runtime);
         assert!(!runtime.young_rests);
         assert_eq!((runtime.outside_old, runtime.outside_reported), (0, 0));
@@ -460,12 +469,20 @@ fn a_new_threshold_ends_a_cycle_that_is_above_its_bound() {
     });
 }
 
-/// Memory outside the heap, in small blocks: a cycle at 64 `MiB`, one stop at 128.
+/// Memory outside the heap, in small blocks: a cycle at 64 `MiB`, one stop at 128. Twice as late if the
+/// last full collection found next to no old garbage (topic `gc-waits`).
 #[test]
 #[cfg_attr(miri, ignore)]
 fn memory_outside_the_heap_starts_a_cycle_and_ends_it() {
-    run_test(|| {
+    memory_outside(false);
+    memory_outside(true);
+}
+
+fn memory_outside(waits: bool) {
+    run_test(move || {
+        let times = if waits { 2 } else { 1 };
         let _kept = Gc::new(0_u8);
+        with(|gc| gc.runtime.old_lives = waits);
         collect_young();
         control::set_young(8 * MIB);
         start_and_wait();
@@ -475,16 +492,17 @@ fn memory_outside_the_heap_starts_a_cycle_and_ends_it() {
             while is_running() != running {
                 external_memory::allocated(8 << 10);
                 reported += 8 << 10;
-                assert!(reported < 200 * MIB);
+                assert!(reported < 400 * MIB);
             }
             reported / MIB
         };
         let started = report_until(true);
-        assert!((64..=72).contains(&started), "{started}");
+        let (cycle, stop) = (64 * times, 128 * times);
+        assert!((cycle..=cycle + 8).contains(&started), "{started}");
         assert_eq!(control::full_collections(), full);
         let ended = report_until(false);
         // Looked at with each slice, or after 8 `MiB`. There are no slices here.
-        assert!((128..=136).contains(&ended), "{ended}");
+        assert!((stop..=stop + 8).contains(&ended), "{ended}");
         assert_eq!(control::full_collections(), full + 1);
     });
 }
