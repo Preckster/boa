@@ -8,7 +8,7 @@
 //! What an opcode may do here: read and write registers, the stack and the accumulator, and jump. It must not
 //! throw, run code of the script, allocate on the heap of the collector or change the frames.
 
-use super::{Opcode, PutLexicalValue, args::read};
+use super::{Opcode, PutLexicalValue, args::read, get::property::get_cached};
 use crate::{
     Context, JsObject, JsValue,
     builtins::typed_array::{typed_array_get_at_once, typed_array_set_at_once},
@@ -241,6 +241,27 @@ impl Context {
                     let Some(value) = found.and_then(|(env, binding)| env.get(binding)) else {
                         return Some((opcode, pc));
                     };
+                    set!(dst, value);
+                    pc = next;
+                }
+                // A read by name that the inline cache answers and that calls no getter.
+                Opcode::GetPropertyByName => {
+                    let ([dst, object, index], next) = read::<[u32; 3]>(code, pc + 1);
+                    let ic = &self.vm.frame().code_block.ic[index as usize];
+                    let Some(value) = get_cached(self.vm.get_register(object as usize), ic) else {
+                        return Some((opcode, pc));
+                    };
+                    set!(dst, value);
+                    pc = next;
+                }
+                // `this` that the frame holds already.
+                Opcode::This => {
+                    let frame = self.vm.frame();
+                    if !frame.has_this_value_cached() {
+                        return Some((opcode, pc));
+                    }
+                    let value = self.vm.stack.get_this(frame);
+                    let ([dst], next) = read::<[u32; 1]>(code, pc + 1);
                     set!(dst, value);
                     pc = next;
                 }

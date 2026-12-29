@@ -105,11 +105,17 @@ impl Before {
 pub(crate) struct CacheEntry {
     /// A weak reference is kept to the shape to avoid the shape preventing deallocation.
     pub(crate) shape: WeakShape,
+    /// Where `shape` is. A look-up compares this and asks only then whether the shape is still there: to get a
+    /// reference to it from `shape` counts it up and down again, which is a good part of a hit. The address is
+    /// that of `shape` as long as that one is there; a later shape can get it.
+    pub(crate) shape_addr: usize,
     /// The internal methods of the object: see "When an entry is valid".
     #[unsafe_ignore_trace]
     pub(crate) methods: &'static InternalObjectMethods,
     /// The shape of the prototype, for a property of the prototype.
     pub(crate) holder: Option<WeakShape>,
+    /// Where `holder` is, as `shape_addr`. 0 without a holder.
+    pub(crate) holder_addr: usize,
     #[unsafe_ignore_trace]
     pub(crate) slot: Slot,
 }
@@ -191,6 +197,7 @@ impl InlineCache {
         }
 
         let shape = object.shape();
+        let mut holder_addr = 0;
         let holder = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
             let key = PropertyKey::from(self.name.clone());
             if shape.lookup(&key).is_some() {
@@ -200,7 +207,9 @@ impl InlineCache {
                 return;
             };
             shape.set_inherited_cached();
-            Some(WeakShape::from(prototype.borrow().shape()))
+            let prototype = prototype.borrow();
+            holder_addr = prototype.shape().to_addr_usize();
+            Some(WeakShape::from(prototype.shape()))
         } else {
             None
         };
@@ -215,8 +224,10 @@ impl InlineCache {
         if entries
             .try_push(CacheEntry {
                 shape: shape.into(),
+                shape_addr: shape.to_addr_usize(),
                 methods,
                 holder,
+                holder_addr,
                 slot,
             })
             .is_err()
@@ -230,7 +241,9 @@ impl InlineCache {
     /// Returns the cached slot for an object of this shape with these internal methods, and the
     /// prototype if the slot is one of the prototype's storage.
     ///
-    /// Opportunistically cleans up stale weak shape references during lookup.
+    /// An entry of a shape that is gone is taken out if a new shape has got its address.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(crate) fn get(
         &self,
         methods: &'static InternalObjectMethods,
@@ -245,36 +258,41 @@ impl InlineCache {
             return None;
         }
 
-        let mut entries = self.entries.borrow_mut();
-        let mut i = 0;
         let shape_addr = shape.to_addr_usize();
-
-        while i < entries.len() {
-            let Some(upgraded) = entries[i].shape.upgrade() else {
-                // Opportunistically clean up stale weak shapes.
-                entries.swap_remove(i);
-                continue;
-            };
-            if upgraded.to_addr_usize() != shape_addr || !std::ptr::eq(entries[i].methods, methods)
-            {
-                i += 1;
+        let entries = self.entries.borrow();
+        for (i, entry) in entries.iter().enumerate() {
+            if entry.shape_addr != shape_addr || !std::ptr::eq(entry.methods, methods) {
                 continue;
             }
+            // The shape of the entry can be gone and its address be that of `shape` now.
+            if !entry.shape.is_upgradable() {
+                drop(entries);
+                self.remove(i);
+                break;
+            }
 
-            let slot = entries[i].slot;
-            let Some(holder) = &entries[i].holder else {
-                return Some((None, slot));
+            let Some(holder) = &entry.holder else {
+                return Some((None, entry.slot));
             };
             if let Some(prototype) = shape.prototype()
-                && holder.to_addr_usize() == prototype.borrow().shape().to_addr_usize()
+                && entry.holder_addr == prototype.borrow().shape().to_addr_usize()
+                && holder.is_upgradable()
             {
-                return Some((Some(prototype), slot));
+                return Some((Some(prototype), entry.slot));
             }
             // The prototype has changed since.
-            entries.swap_remove(i);
+            drop(entries);
+            self.remove(i);
             break;
         }
 
         None
+    }
+
+    /// Takes out an entry that no longer holds.
+    #[cold]
+    #[inline(never)]
+    fn remove(&self, index: usize) {
+        self.entries.borrow_mut().swap_remove(index);
     }
 }

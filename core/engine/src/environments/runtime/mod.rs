@@ -733,7 +733,8 @@ impl Context {
     /// The environment and the index in it of the binding at `index` in the running code block, if it is a
     /// variable that is where the compiler put it. [`Context::find_runtime_binding`] would not change its
     /// locator. This is nearly every variable, and does without a copy of the locator.
-    #[inline]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(crate) fn unchanged_binding(&self, index: usize) -> Option<(&DeclarativeEnvironment, u32)> {
         let frame = self.vm.frame();
         let locator = &frame.code_block.bindings[index];
