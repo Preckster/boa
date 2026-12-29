@@ -23,6 +23,7 @@ use boa_ast::{
     function::{FunctionBody, FunctionTable},
     stack::DeepTree,
 };
+use boa_parser::check::{self, Goal};
 use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::spanned_source_text::SourceText;
@@ -37,8 +38,44 @@ const MAX_SCRIPTS: usize = if cfg!(test) { 4 << 10 } else { 32 << 20 };
 /// How many code units of function bodies are kept parsed.
 const MAX_BODIES: usize = 4 << 20;
 
-/// The hash of a text, its length and whether the context is strict.
-pub(crate) type Key = (u64, usize, bool);
+/// The hash of a text, its length and what it was read as.
+pub(crate) type Key = (u64, usize, Goal);
+
+/// The functions that can wait of a text which `eval` or `Function` compiles. It is not kept: a page can
+/// make any number of such texts, and most of them are run once.
+pub(crate) fn table_of_a_string(units: &[u16], goal: Goal) -> Option<Rc<FunctionTable>> {
+    if !may_have_a_function(units) {
+        return None;
+    }
+    check::functions(units, goal, 0).map(Rc::new)
+}
+
+/// Whether a `{` follows a `)` or a `=>` somewhere, as that of a function does. Much of what `eval` gets is
+/// data and has none, so the check would be for nothing. Pages give it texts of a million units again and
+/// again, so the search for a `{` goes by blocks, which the compiler turns into vector instructions.
+#[allow(
+    clippy::needless_bitwise_bool,
+    reason = "`||` would end early, and the block would go unit by unit"
+)]
+pub(crate) fn may_have_a_function(units: &[u16]) -> bool {
+    const BLOCK: usize = 32;
+    const OPEN: u16 = b'{' as u16;
+    units.chunks(BLOCK).enumerate().any(|(number, block)| {
+        // No early end: that would keep the compiler from it.
+        let found = block
+            .iter()
+            .fold(false, |found, &unit| found | (unit == OPEN));
+        found
+            && block.iter().enumerate().any(|(index, &unit)| {
+                let before = &units[..number * BLOCK + index];
+                unit == OPEN
+                    && before
+                        .iter()
+                        .rfind(|unit| !matches!(**unit, 0x20 | 0x09 | 0x0A | 0x0D))
+                        .is_some_and(|&unit| unit == u16::from(b')') || unit == u16::from(b'>'))
+            })
+    })
+}
 
 #[derive(Debug)]
 struct Script {
@@ -66,18 +103,18 @@ fn address(table: &Rc<FunctionTable>) -> usize {
 }
 
 impl ReadBefore {
-    /// The table of the functions of the script `units`: the one from the last time, or what `check`
-    /// makes now. With a new table that is to be kept comes the key for [`Self::keep`].
+    /// The table of the functions of `units`, a script or a module: the one from the last time, or what
+    /// the check makes now. With a new table that is to be kept comes the key for [`Self::keep`].
     pub(crate) fn table(
         &mut self,
         units: &[u16],
-        strict: bool,
-        check: impl FnOnce() -> Option<FunctionTable>,
+        goal: Goal,
     ) -> Option<(Rc<FunctionTable>, Option<Key>)> {
+        let check = || check::functions(units, goal, 0);
         if !(MIN_SCRIPT..=MAX_SCRIPTS).contains(&units.len()) {
             return check().map(|table| (Rc::new(table), None));
         }
-        let key = (self.hasher.hash_one(units), units.len(), strict);
+        let key = (self.hasher.hash_one(units), units.len(), goal);
         if let Some(script) = self.scripts.get(&key) {
             if script.source.units() == units {
                 self.again.insert(address(&script.table));

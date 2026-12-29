@@ -541,16 +541,17 @@ impl Context {
         self.optimizer_options = optimizer_options;
     }
 
-    /// Whether [`Script::parse`][crate::Script::parse] leaves the functions of a script until they are
-    /// first called.
+    /// Whether [`Script::parse`][crate::Script::parse], [`Module::parse`][crate::Module::parse], an indirect
+    /// `eval` and `Function` leave the functions of their text until they are first called.
     #[inline]
     #[must_use]
     pub const fn late_functions(&self) -> bool {
         self.late_functions
     }
 
-    /// Sets whether the functions of the scripts that are parsed from now on are only checked, and
-    /// parsed and compiled when they are first called. It is on by default.
+    /// Sets whether the functions of the scripts and modules that are parsed from now on, and those in the
+    /// text of an indirect `eval` or of `Function`, are only checked, and parsed and compiled when they are
+    /// first called. It is on by default.
     ///
     /// What a script does is the same with and without it, and errors of the syntax come before the
     /// script runs in both cases, with two exceptions:

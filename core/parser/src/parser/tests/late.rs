@@ -27,7 +27,8 @@ fn last_function(statements: &[StatementListItem]) -> &FunctionBody {
 /// names `g` takes from outside.
 fn analyze_g(script: &str, names: bool) -> Result<(), &'static str> {
     let units: Vec<u16> = script.encode_utf16().collect();
-    let checked = check::functions(&units, false, 0).expect("the check takes the script");
+    let checked = check::functions(&units, check::Goal::Script { strict: false }, 0)
+        .expect("the check takes the script");
     let mut g = *checked.functions().last().expect("a function");
     let uses: Vec<_> = checked
         .names_from_outside(checked.functions().len() - 1)

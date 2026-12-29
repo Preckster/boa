@@ -45,13 +45,14 @@
 //! count when it compares it with the threshold, and every full collection starts again from zero.
 //! A young collection keeps the part that its survivors are taken to hold, by their share of the
 //! new bytes in the heap, and blocks of `16 KiB` and more whole. After `128 MiB` of reports of
-//! smaller blocks the next collection is a full one.
+//! smaller blocks the next collection is a full one; after `256 MiB` if the last full one found next to
+//! no garbage among the old objects.
 //!
 //! Boa reports this way the data of array buffers, the elements and named properties of
 //! objects, the entries of maps and sets, the bindings of environments and big integers; the
-//! text of strings counts in the same way (with the feature `boa_string`). A string of `16 KiB` and
-//! more says when it is freed, too, and then counts no longer: most of them die without a collection,
-//! when their last handle goes.
+//! text of strings counts in the same way (with the feature `boa_string`). A string says when it is
+//! freed, too, and then counts no longer: most of them die without a collection, when their last
+//! handle goes. So the bytes of strings are exact, and are charged whole like the large blocks.
 //!
 //! This file belongs to the topic `gc-external-memory` of the Preckster fork of Boa (see
 //! `PRECK.md`). It is not part of Boa 0.22.0.
@@ -134,22 +135,22 @@ pub fn allocated(bytes: usize) {
 }
 
 /// The part of [`outside_total`] that was allocated in large blocks. A young collection takes them
-/// to be alive. Large strings are in it until they are freed, so it can fall.
+/// to be alive. Strings of every length are in it, until they are freed, so it can fall.
 pub(crate) fn large_total() -> usize {
     let total = ALLOCATED_LARGE.with(Cell::get);
     #[cfg(feature = "boa_string")]
-    let total = total.wrapping_add(boa_string::large_text_held());
+    let total = total.wrapping_add(boa_string::text_held());
     total
 }
 
 /// All that was ever allocated outside the heap on this thread, as far as the collector is told,
-/// without the large strings that are freed again. It wraps, so only the difference of two readings
-/// means something, and that is below 0 if more large text was freed than anything was allocated.
+/// without the strings that are freed again. It wraps, so only the difference of two readings means
+/// something, and that is below 0 if more text was freed than anything was allocated.
 #[inline]
 pub(crate) fn outside_total() -> usize {
     let total = ALLOCATED.with(Cell::get);
     #[cfg(feature = "boa_string")]
-    let total = total.wrapping_add(boa_string::text_allocated());
+    let total = total.wrapping_add(boa_string::text_held());
     total
 }
 

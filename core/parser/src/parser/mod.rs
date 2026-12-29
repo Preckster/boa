@@ -247,7 +247,8 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         })
     }
 
-    /// Parses the full input as an [ECMAScript `FunctionBody`][spec] into the boa AST representation.
+    /// Parses the full input as an [ECMAScript `FunctionBody`][spec] into the boa AST representation, with
+    /// its source text.
     ///
     /// # Errors
     ///
@@ -259,15 +260,15 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         interner: &mut Interner,
         allow_yield: bool,
         allow_await: bool,
-    ) -> ParseResult<FunctionBody> {
+    ) -> ParseResult<(FunctionBody, boa_ast::SourceText)> {
         let mut parser = FunctionStatementList::new(allow_yield, allow_await, "function body");
         parser.parse_full_input(true);
         let body = parser.parse(&mut self.cursor, interner)?;
         refuse_duplicate_proto(&self.cursor, &body)?;
-        Ok(body)
+        Ok((body, self.cursor.take_source()))
     }
 
-    /// Leaves the functions of this script that can wait until they are called (see [`crate::check`]).
+    /// Leaves the functions of this text that can wait until they are called (see [`crate::check`]).
     pub fn set_functions(&mut self, functions: std::rc::Rc<boa_ast::function::FunctionTable>) {
         self.cursor.set_functions(functions);
     }
@@ -293,6 +294,9 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         interner: &mut Interner,
     ) -> ParseResult<FunctionBody> {
         self.cursor.set_goal(InputElement::RegExp);
+        if late.module {
+            self.cursor.set_module();
+        }
         self.cursor.set_strict(late.strict);
         self.cursor.set_called(late);
         FunctionStatementList::new(late.allow_yield, late.allow_await, "function body")

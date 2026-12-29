@@ -18,6 +18,7 @@ use crate::{
     error::JsNativeError,
     js_string,
     object::JsObject,
+    read_before::table_of_a_string,
     realm::Realm,
     spanned_source_text::SourceText,
     string::StaticJsStrings,
@@ -28,7 +29,7 @@ use boa_ast::{
     scope::Scope,
 };
 use boa_gc::Gc;
-use boa_parser::{Parser, Source};
+use boa_parser::{Parser, Source, check::Goal};
 
 use super::{BuiltInBuilder, IntrinsicObject};
 
@@ -164,6 +165,14 @@ impl Eval {
         parser.set_identifier(context.next_parser_identifier());
         if strict {
             parser.set_strict();
+        }
+        // The functions of an indirect `eval` wait for their first call. Those of a direct one do not: what
+        // a name in them means depends on the variables that other `eval`s add around them until then.
+        if !direct
+            && context.late_functions()
+            && let Some(functions) = table_of_a_string(&x, Goal::Script { strict: false })
+        {
+            parser.set_functions(functions);
         }
         let (mut body, source) = parser.parse_eval(direct, context.interner_mut())?;
 

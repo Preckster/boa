@@ -541,6 +541,7 @@ impl FunctionStatementList {
                     cursor.strict(),
                     self.allow_yield.0,
                     self.allow_await.0,
+                    cursor.module(),
                 );
                 return Ok(AstFunctionBody::new_late(
                     late,

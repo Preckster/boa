@@ -569,12 +569,15 @@ fn statement(r: &mut Rng, depth: usize, strict: bool, out: &mut String) {
     out.push('\n');
 }
 
-fn program_case(r: &mut Rng) -> String {
+/// The end of every program: calls what it collected, and gives all results.
+const RESULTS: &str = "L.join('|');";
+
+fn program_case(r: &mut Rng, strict: bool) -> String {
     let mut s = String::from(
         "var L = [], F = [], C = 0; function G() { if (++C > 150) throw new RangeError('G'); }\n",
     );
-    block(r, 3, false, &mut s);
-    block(r, 3, false, &mut s);
+    block(r, 3, strict, &mut s);
+    block(r, 3, strict, &mut s);
     s.push_str("for (var i = 0; i < F.length && i < 60; i++) { try { L.push(String(F[i]())); } catch (e) { L.push(e.name); } }\nL.join('|');");
     s
 }
@@ -609,15 +612,32 @@ enum Kind {
     Late,
     /// A module with `using` declarations. It is run.
     Module,
+    /// The programs as the text of an indirect `eval` and as the body of a `Function`, each with and
+    /// without late functions: both give the same.
+    LateString,
+    /// The programs in strict code as modules, the same way.
+    LateModule,
 }
+
+const KINDS: [Kind; 6] = [
+    Kind::Expression,
+    Kind::Program,
+    Kind::Late,
+    Kind::Module,
+    Kind::LateString,
+    Kind::LateModule,
+];
 
 impl Kind {
     fn script(self, seed: u64) -> String {
         let r = &mut Rng::new(seed);
         match self {
             Self::Expression => expression_case(r),
-            Self::Program | Self::Late => program_case(r),
+            Self::Program | Self::Late | Self::LateString => program_case(r, false),
             Self::Module => module_case(r),
+            Self::LateModule => program_case(r, true)
+                .cow_replace(RESULTS, "globalThis.results = L.join('|');")
+                .into(),
         }
     }
 
@@ -627,6 +647,8 @@ impl Kind {
             Self::Program => "programs",
             Self::Late => "late",
             Self::Module => "modules",
+            Self::LateString => "late-strings",
+            Self::LateModule => "late-modules",
         }
     }
 }
@@ -639,8 +661,9 @@ fn parse(source: &str) -> String {
     }
 }
 
-fn run_module(source: &str) -> String {
+fn run_module(source: &str, late: bool) -> String {
     let context = &mut Context::default();
+    context.set_late_functions(late);
     context.runtime_limits_mut().set_loop_iteration_limit(5000);
     context.runtime_limits_mut().set_recursion_limit(80);
     let module = match Module::parse(Source::from_bytes(source), None, context) {
@@ -653,7 +676,29 @@ fn run_module(source: &str) -> String {
     }
     match promise.state() {
         PromiseState::Rejected(e) => format!("threw {}", e.display()),
-        state => format!("ran {state:?}"),
+        state => {
+            let results = context.eval(Source::from_bytes("globalThis.results"));
+            format!("ran {state:?} {}", results.expect("no error").display())
+        }
+    }
+}
+
+/// The program in a string that a script compiles, as an `eval` and as a function.
+fn run_string(source: &str, late: bool) -> String {
+    let body = source.cow_replace(RESULTS, "return L.join('|');");
+    let eval = run(&format!("(0, eval)({source:?})"), late, 1);
+    format!(
+        "{eval} and {}",
+        run(&format!("Function({body:?})()"), late, 1)
+    )
+}
+
+/// What both ways give, or a panic if it is not the same.
+fn same(now: String, late: &str) -> String {
+    if now == late {
+        now
+    } else {
+        format!("PANIC not the same with late functions: {late}, without: {now}")
     }
 }
 
@@ -716,15 +761,15 @@ fn outcome(kind: Kind, source: &str) -> String {
         Kind::Late => {
             let (now, late) = (run(source, false, 2), run(source, true, 2));
             let again = run_again(source);
-            if again != now {
-                format!("PANIC not the same when read again: {again}, first: {now}")
-            } else if now == late {
-                late
+            if again == now {
+                same(now, &late)
             } else {
-                format!("PANIC not the same with late functions: {late}, without: {now}")
+                format!("PANIC not the same when read again: {again}, first: {now}")
             }
         }
-        Kind::Module => run_module(source),
+        Kind::Module => run_module(source, true),
+        Kind::LateString => same(run_string(source, false), &run_string(source, true)),
+        Kind::LateModule => same(run_module(source, false), &run_module(source, true)),
     }))
     .unwrap_or_else(|_| format!("PANIC {}", PANIC.take()))
     .cow_replace("\n", "\\n")
@@ -774,7 +819,7 @@ fn panics(kind: Kind, all: &[(u64, String)]) -> (usize, String) {
 
 #[test]
 fn random_scripts_do_not_panic() {
-    for kind in [Kind::Expression, Kind::Program, Kind::Late, Kind::Module] {
+    for kind in KINDS {
         let all = outcomes(kind, 0, 3000, 4);
         let (count, text) = panics(kind, &all);
         assert_eq!(count, 0, "{text}");
@@ -801,7 +846,7 @@ fn random_scripts_long() {
     let out = std::env::var_os("RANDOM_OUT").map(std::path::PathBuf::from);
 
     let mut failed = 0;
-    for kind in [Kind::Expression, Kind::Program, Kind::Late, Kind::Module] {
+    for kind in KINDS {
         if let Ok(seed) = std::env::var("RANDOM_SHOW") {
             let source = kind.script(seed.parse().expect("a number"));
             println!(

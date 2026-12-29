@@ -287,7 +287,7 @@ fn addition_stops_at_the_limit() {
         );
         assert_eq!(
             control::threshold(),
-            SMALL + external_memory::LIMIT + 64 * 1_048_576
+            SMALL + external_memory::LIMIT + 128 * 1_048_576
         );
 
         external_memory::subtract(usize::MAX);
