@@ -742,7 +742,8 @@ impl BuiltInFunctionObject {
 
             // The functions in the body have a text; the function that is made here has none. It is not kept
             // for nothing: a page can make thousands of functions of long texts.
-            let source_text = if only_in_body && FindFunction.visit_function_body(&body).is_break() {
+            let source_text = if only_in_body && FindFunction.visit_function_body(&body).is_break()
+            {
                 SpannedSourceText::new_source_only(SourceText::new(source))
             } else {
                 SpannedSourceText::new_empty()

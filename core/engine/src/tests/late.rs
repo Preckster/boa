@@ -804,8 +804,14 @@ fn the_text_of_a_body_is_not_kept_for_nothing() {
             let script = format!("Function('a', {body:?})");
             let function = context.eval(Source::from_bytes(&script)).expect(body);
             let function = function.as_object().expect(body);
-            let function = function.downcast_ref::<crate::builtins::function::OrdinaryFunction>().expect(body);
-            let text = function.codeblock().source_info().text_spanned().source_text();
+            let function = function
+                .downcast_ref::<crate::builtins::function::OrdinaryFunction>()
+                .expect(body);
+            let text = function
+                .codeblock()
+                .source_info()
+                .text_spanned()
+                .source_text();
             assert_eq!(!text.units().is_empty(), kept, "{body} {late}");
         }
     }
@@ -816,7 +822,10 @@ fn the_text_of_a_body_is_not_kept_for_nothing() {
 fn the_text_of_a_function_in_a_body_is_the_same_early_and_late() {
     for (script, wanted) in [
         ("Function('return () => 1')()", "() => 1"),
-        ("Function('return function f ( ) { }')()", "function f ( ) { }"),
+        (
+            "Function('return function f ( ) { }')()",
+            "function f ( ) { }",
+        ),
         ("Function('return class { }')()", "class { }"),
         ("Function('a = 1', 'return {b ( ) { }}')().b", "b ( ) { }"),
     ] {
