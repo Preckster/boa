@@ -11,6 +11,9 @@ bitflags! {
         const GET = 0b0000_1000;
         const SET = 0b0001_0000;
 
+        /// The attributes of a property that a write has added.
+        const OF_A_NEW_PROPERTY = 0b0000_0111;
+
         const INLINE_CACHE_BITS = 0b1110_0000;
         const PROTOTYPE    = 0b0010_0000;
         const FOUND        = 0b0100_0000;

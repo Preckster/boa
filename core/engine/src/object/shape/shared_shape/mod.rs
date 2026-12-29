@@ -210,6 +210,18 @@ impl SharedShape {
         new_shape
     }
 
+    /// Whether this is `before` with the property `key` added last, as a write adds it.
+    pub(crate) fn is_one_more_than(&self, before: &Self, key: &PropertyKey) -> bool {
+        self.flags().is_insert_transition_type()
+            && self
+                .previous()
+                .is_some_and(|previous| previous.to_addr_usize() == before.to_addr_usize())
+            && {
+                let (added, slot) = self.property();
+                &added == key && slot.attributes == SlotAttributes::OF_A_NEW_PROPERTY
+            }
+    }
+
     /// Create a [`SharedShape`] insert property transition.
     pub(crate) fn insert_property_transition(&self, key: TransitionKey) -> Self {
         // Check if we have already created such a transition, if so use it!

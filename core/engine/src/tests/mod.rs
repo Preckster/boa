@@ -3,6 +3,7 @@
 use boa_macros::js_str;
 use indoc::indoc;
 
+mod added_properties;
 mod arrays_in_registers;
 mod async_generator;
 mod borrowed_keys;
