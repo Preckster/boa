@@ -34,6 +34,7 @@ mod kinds_in_caches;
 mod known_constants;
 #[cfg(feature = "annex-b")]
 mod late;
+mod late_prototype;
 mod loop_close;
 mod made_in_with;
 mod odd_prototypes;

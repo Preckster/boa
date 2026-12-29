@@ -12,6 +12,7 @@ use crate::{
     builtins::{
         array::ARRAY_EXOTIC_INTERNAL_METHODS,
         array_buffer::{ArrayBuffer, BufferObject, SharedArrayBuffer},
+        function::late_prototype::{self, LATE_PROTOTYPE_METHODS},
         object::OrdinaryObject,
     },
     context::intrinsics::Intrinsics,
@@ -24,7 +25,7 @@ use boa_gc::{self, Finalize, Gc, GcRef, GcRefCell, GcRefMut, Trace};
 use core::ptr::fn_addr_eq;
 use std::collections::HashSet;
 use std::{
-    cell::RefCell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     error::Error,
     fmt::{self, Debug, Display},
@@ -78,8 +79,9 @@ impl<T: NativeObject> Clone for JsObject<T> {
 #[allow(missing_debug_implementations)]
 #[derive(Trace, Finalize)]
 pub(crate) struct VTableObject<T: NativeObject + ?Sized> {
+    /// Changed only for a function that gets its `prototype` (`builtins/function/late_prototype.rs`).
     #[unsafe_ignore_trace]
-    vtable: &'static InternalObjectMethods,
+    vtable: Cell<&'static InternalObjectMethods>,
     object: GcRefCell<Object<T>>,
 }
 
@@ -129,7 +131,7 @@ impl JsObject {
     ) -> Self {
         let inner = Gc::new(VTableObject {
             object: GcRefCell::new(object),
-            vtable,
+            vtable: Cell::new(vtable),
         });
 
         JsObject { inner }.upcast()
@@ -220,7 +222,7 @@ impl JsObject {
                 extensible: true,
                 private_elements: ThinVec::new(),
             }),
-            vtable: internal_methods,
+            vtable: Cell::new(internal_methods),
         });
 
         JsObject { inner }.upcast()
@@ -249,7 +251,7 @@ impl JsObject {
                 extensible: true,
                 private_elements: ThinVec::new(),
             }),
-            vtable: internal_methods,
+            vtable: Cell::new(internal_methods),
         });
 
         JsObject { inner }
@@ -974,6 +976,7 @@ impl<T: NativeObject> JsObject<T> {
         K: Into<PropertyKey>,
         P: Into<PropertyDescriptor>,
     {
+        self.complete_properties();
         self.borrow_mut().insert(key, property)
     }
 
@@ -998,10 +1001,7 @@ impl<T: NativeObject> JsObject<T> {
     #[inline]
     #[must_use]
     pub fn is_callable(&self) -> bool {
-        !fn_addr_eq(
-            self.inner.vtable.__call__,
-            ORDINARY_INTERNAL_METHODS.__call__,
-        )
+        !fn_addr_eq(self.vtable().__call__, ORDINARY_INTERNAL_METHODS.__call__)
     }
 
     /// It determines if Object is a function object with a `[[Construct]]` internal method.
@@ -1014,13 +1014,26 @@ impl<T: NativeObject> JsObject<T> {
     #[must_use]
     pub fn is_constructor(&self) -> bool {
         !fn_addr_eq(
-            self.inner.vtable.__construct__,
+            self.vtable().__construct__,
             ORDINARY_INTERNAL_METHODS.__construct__,
         )
     }
 
     pub(crate) fn vtable(&self) -> &'static InternalObjectMethods {
-        self.inner.vtable
+        self.inner.vtable.get()
+    }
+
+    /// Gives the object other internal methods. Its data has to be what they expect.
+    pub(crate) fn set_vtable(&self, vtable: &'static InternalObjectMethods) {
+        self.inner.vtable.set(vtable);
+    }
+
+    /// Makes the `prototype` of a function that does not have it yet. For code that lists the properties of an
+    /// object or adds one without its internal methods, which do this themselves.
+    pub(crate) fn complete_properties(&self) {
+        if std::ptr::eq(self.vtable(), &raw const LATE_PROTOTYPE_METHODS) {
+            late_prototype::make(&self.clone().upcast());
+        }
     }
 
     pub(crate) fn inner(&self) -> &Gc<VTableObject<T>> {
@@ -1073,7 +1086,7 @@ impl<T: NativeObject> JsObject<T> {
                 extensible: true,
                 private_elements: ThinVec::new(),
             }),
-            vtable: internal_methods,
+            vtable: Cell::new(internal_methods),
         });
 
         Self { inner }
@@ -1105,7 +1118,7 @@ impl<T: NativeObject> JsObject<T> {
                 extensible: true,
                 private_elements: ThinVec::new(),
             }),
-            vtable: internal_methods,
+            vtable: Cell::new(internal_methods),
         });
 
         Self { inner }
