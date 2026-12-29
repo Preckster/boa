@@ -66,7 +66,7 @@ impl CheckedFunction {
     }
 }
 
-/// The functions of a script with braces, sorted by where their body starts.
+/// The functions with braces of a script, a module or a function body, sorted by where their body starts.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct FunctionTable {
     functions: Box<[CheckedFunction]>,
@@ -140,6 +140,8 @@ pub struct LateBody {
     pub allow_yield: bool,
     /// Whether `await` is an operator in it.
     pub allow_await: bool,
+    /// Whether it is in a module.
+    pub module: bool,
     /// The rest is what the scope analysis had found when it came to the function.
     pub(crate) scope: Option<Scope>,
     pub(crate) name: Option<Identifier>,
@@ -152,6 +154,7 @@ pub struct LateBody {
 impl LateBody {
     /// Creates the place holder of a body.
     #[must_use]
+    #[allow(clippy::fn_params_excessive_bools)]
     pub const fn new(
         table: Rc<FunctionTable>,
         index: usize,
@@ -159,6 +162,7 @@ impl LateBody {
         strict: bool,
         allow_yield: bool,
         allow_await: bool,
+        module: bool,
     ) -> Self {
         Self {
             table,
@@ -167,6 +171,7 @@ impl LateBody {
             strict,
             allow_yield,
             allow_await,
+            module,
             scope: None,
             name: None,
             arrow: false,

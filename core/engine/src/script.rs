@@ -15,7 +15,7 @@ use rustc_hash::FxHashMap;
 
 use boa_ast::stack::DeepTree;
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
-use boa_parser::{Parser, Source, source::ReadChar};
+use boa_parser::{Parser, Source, check::Goal, source::ReadChar};
 
 use crate::{
     Context, HostDefined, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
@@ -115,10 +115,11 @@ impl Script {
             .map_err(|error| JsNativeError::syntax().with_message(error.to_string()))?;
         let mut parser = Parser::new(Source::from_utf16(&units));
         // Without a table the parser reads every function now.
-        let strict = context.is_strict();
-        let check = || boa_parser::check::functions(&units, strict, 0);
+        let goal = Goal::Script {
+            strict: context.is_strict(),
+        };
         let mut keep = None;
-        if let Some((functions, key)) = context.read_before.table(&units, strict, check) {
+        if let Some((functions, key)) = context.read_before.table(&units, goal) {
             keep = key.map(|key| (key, functions.clone()));
             parser.set_functions(functions);
         }
