@@ -47,6 +47,20 @@ impl LiteralKeys {
         }
     }
 
+    /// The same names for the code of another function, which may be in another realm: without the shape.
+    pub(crate) fn without_shape(&self) -> Self {
+        Self {
+            names: self.names.clone(),
+            known: GcRefCell::new(None),
+            ran: Cell::new(false),
+        }
+    }
+
+    #[cfg(debug_assertions)]
+    pub(crate) fn names(&self) -> &[JsString] {
+        &self.names
+    }
+
     pub(crate) fn len(&self) -> usize {
         self.names.len()
     }

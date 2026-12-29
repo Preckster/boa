@@ -220,6 +220,7 @@ impl Copier<'_> {
                     Constant::BigInt(number) => Constant::BigInt(number.clone()),
                     Constant::Function(code) => Constant::Function(self.code(code, code.name())?),
                     Constant::Scope(scope) => Constant::Scope(self.scopes.scope(scope)?),
+                    Constant::Keys(keys) => Constant::Keys(Box::new(keys.without_shape())),
                 })
             })
             .collect::<Option<_>>()?;
@@ -399,6 +400,7 @@ fn difference(a: &CodeBlock, b: &CodeBlock) -> Option<&'static str> {
             (Constant::String(a), Constant::String(b)) if a == b => {}
             (Constant::BigInt(a), Constant::BigInt(b)) if a == b => {}
             (Constant::Scope(a), Constant::Scope(b)) if a.is_like(b) => {}
+            (Constant::Keys(a), Constant::Keys(b)) if a.names() == b.names() => {}
             (Constant::Function(a), Constant::Function(b)) => {
                 if let Some(what) = stack::with_room(|| difference(a, b)) {
                     return Some(what);

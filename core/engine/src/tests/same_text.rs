@@ -65,6 +65,7 @@ const FUNCTIONS: &[&str] = &[
     "function ({ a } = { a: 3 }, ...rest) { return a + rest.length; }",
     "function (a) { return function (b, c = () => { return a; }) { return c() + b; }(1); }",
     "function (a) { var o = { m(x) { return x + a; }, get g() { return a; }, ['k' + a]: 1, *i() { yield a; } }; return o.m(1) + o.g + [...o.i()] + Object.keys(o); }",
+    "function (a, b) { const o = { a, b: outer, c() { return this.b + a; } }; return Object.entries(o).join() + o.c(); }",
     "function (a) { outer = a; return outer + (typeof missing) + known; }",
     "function (a) { return `${a}-${outer}`; }",
     "function (a) { return a\n  + (() => {\n    return a;\n  })(); }",
