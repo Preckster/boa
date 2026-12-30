@@ -344,7 +344,10 @@ impl IteratorResult {
     #[inline]
     pub fn complete(&self, context: &mut Context) -> JsResult<bool> {
         // 1. Return ToBoolean(? Get(iterResult, "done")).
-        Ok(self.object.get_named(&js_string!("done"), context)?.to_boolean())
+        Ok(self
+            .object
+            .get_named(&js_string!("done"), context)?
+            .to_boolean())
     }
 
     /// `IteratorValue ( iterResult )`

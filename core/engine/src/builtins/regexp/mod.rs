@@ -751,7 +751,10 @@ impl RegExp {
 
         // 6. Let global be ToBoolean(? Get(R, "global")).
         // 7. If global is true, append the code unit 0x0067 (LATIN SMALL LETTER G) to codeUnits.
-        if object.get_named(&js_string!("global"), context)?.to_boolean() {
+        if object
+            .get_named(&js_string!("global"), context)?
+            .to_boolean()
+        {
             code_units.push('g');
         }
 
@@ -775,7 +778,10 @@ impl RegExp {
 
         // 14. Let unicode be ToBoolean(? Get(R, "unicode")).
         // 15. If unicode is true, append the code unit 0x0075 (LATIN SMALL LETTER U) to codeUnits.
-        if object.get_named(&js_string!("unicode"), context)?.to_boolean() {
+        if object
+            .get_named(&js_string!("unicode"), context)?
+            .to_boolean()
+        {
             code_units.push('u');
         }
 
@@ -1554,7 +1560,9 @@ impl RegExp {
         let arg_str = args.get_or_undefined(0).to_string(context)?;
 
         // 4. Let flags be ? ToString(? Get(rx, "flags")).
-        let flags = rx.get_named(&js_string!("flags"), context)?.to_string(context)?;
+        let flags = rx
+            .get_named(&js_string!("flags"), context)?
+            .to_string(context)?;
 
         // 5. If flags does not contain "g", then
         if !flags.contains(b'g') {
@@ -1777,7 +1785,9 @@ impl RegExp {
         };
 
         // 7. Let flags be ? ToString(? Get(rx, "flags")).
-        let flags = rx.get_named(&js_string!("flags"), context)?.to_string(context)?;
+        let flags = rx
+            .get_named(&js_string!("flags"), context)?
+            .to_string(context)?;
 
         // 8. If flags contains "g", let global be true. Otherwise, let global be false.
         let global = flags.contains(b'g');
@@ -2061,7 +2071,9 @@ impl RegExp {
         let constructor = rx.species_constructor(StandardConstructors::regexp, context)?;
 
         // 5. Let flags be ? ToString(? Get(rx, "flags")).
-        let flags = rx.get_named(&js_string!("flags"), context)?.to_string(context)?;
+        let flags = rx
+            .get_named(&js_string!("flags"), context)?
+            .to_string(context)?;
 
         // 6. If flags contains "u" or flags contains "v", let unicodeMatching be true.
         // 7. Else, let unicodeMatching be false.
