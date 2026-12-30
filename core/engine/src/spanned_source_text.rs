@@ -37,9 +37,9 @@ impl SourceText {
 
     /// How many bytes the text takes.
     pub(crate) fn bytes(&self) -> usize {
-        self.source_text
-            .as_ref()
-            .map_or(0, |inner| size_of::<Inner>() + inner.source_text.heap_size())
+        self.source_text.as_ref().map_or(0, |inner| {
+            size_of::<Inner>() + inner.source_text.heap_size()
+        })
     }
 
     /// What tells the source from every other one that is alive.

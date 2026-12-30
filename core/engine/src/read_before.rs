@@ -639,6 +639,14 @@ impl ReadBefore {
         self.scripts.len()
     }
 
+    /// Whether the source `text` is held.
+    #[cfg(test)]
+    pub(crate) fn holds(&self, text: &str) -> bool {
+        self.sources
+            .values()
+            .any(|source| source.text.units().iter().copied().eq(text.encode_utf16()))
+    }
+
     /// How many sources are held.
     #[cfg(test)]
     pub(crate) fn sources(&self) -> usize {

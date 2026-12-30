@@ -7,9 +7,7 @@ use super::{
     FunctionCompiler,
     same_text::{self, CompiledOnce},
 };
-use crate::{
-    Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm, vm::CodeBlock,
-};
+use crate::{Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm, vm::CodeBlock};
 use boa_ast::{
     LinearPosition, LinearSpan,
     function::{FormalParameterList, LateBody},

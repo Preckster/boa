@@ -376,7 +376,12 @@ fn a_text_that_is_read_once_is_only_noted() {
         let copies = |context: &mut Context| run_in_new_realm(context, &script).1;
         let state = |context: &Context| {
             let kept = &context.read_before;
-            (kept.kept_codes(), kept.scripts(), kept.noted_codes(), kept.noted_scripts())
+            (
+                kept.kept_codes(),
+                kept.scripts(),
+                kept.noted_codes(),
+                kept.noted_scripts(),
+            )
         };
         assert_eq!(copies(&mut context), 0);
         assert_eq!(state(&context), (0, 0, 2, 1));
@@ -471,6 +476,76 @@ fn a_circle_that_is_too_large_is_kept_in_part() {
         round(&mut context, "b");
         let copies = round(&mut context, "b");
         assert!(copies + 2 >= kept, "{part}: {copies} of {kept}");
+    }
+}
+
+/// A script that is read again and again stays, also if none of its functions is ever called.
+#[test]
+fn a_script_that_is_used_stays() {
+    let mut context = context();
+    let filler = "-".repeat(4000);
+    let script = |n: usize| format!("function f{n}() {{ return {n}; }} //{filler}");
+    let used = script(1000);
+    for _ in 0..2 {
+        run_in_new_realm(&mut context, &used);
+    }
+    assert!(context.read_before.holds(&used));
+    // Room for a few of them.
+    kept_bytes::set_limit(100 << 10);
+    for n in 0..40 {
+        run_in_new_realm(&mut context, &used);
+        for _ in 0..2 {
+            run_in_new_realm(&mut context, &script(n));
+        }
+        assert!(context.read_before.holds(&script(n)), "{n}");
+        assert!(context.read_before.holds(&used), "{n}");
+    }
+    assert_eq!(context.read_before.kept_codes(), 0);
+    assert!((3..12).contains(&context.read_before.scripts()));
+}
+
+/// However much is read only once, the notes of it do not push out what is kept.
+#[test]
+fn notes_leave_what_is_kept() {
+    const ALL: usize = 1000;
+    let mut context = context();
+    let one = "function one() { return 'one'; } one()";
+    for copies in [0, 1] {
+        assert_eq!(run(&mut context, one), ("one".into(), copies));
+    }
+    // Room for about 250 notes.
+    kept_bytes::set_limit(64 << 10);
+    for n in 0..ALL {
+        run(&mut context, &format!("function f() {{ return {n}; }} f()"));
+        assert_eq!(context.read_before.kept_codes(), 1, "{n}");
+    }
+    assert!(context.read_before.noted_codes() < ALL / 2);
+}
+
+/// A short function of a long script needs room for the whole text. If there is none, it does not push out what
+/// was used since.
+#[test]
+fn a_function_asks_for_the_room_of_its_text() {
+    let script = |name: &str, length: usize| {
+        let padding = "-".repeat(length);
+        format!("var f = function () {{ return '{name}'; }}; f(); /*{padding}*/")
+    };
+    let (one, two) = (script("one", 0), script("two", 8 << 10));
+    let long = script("long", 20 << 10);
+    for page_is_there in [true, false] {
+        let mut context = context();
+        kept_bytes::set_limit(100 << 10);
+        for script in [&one, &one, &two, &two, &long, &one, &two] {
+            run_in_new_realm(&mut context, script);
+        }
+        assert_eq!(context.read_before.kept_codes(), 2);
+        if !page_is_there {
+            boa_gc::force_collect();
+        }
+        run_in_new_realm(&mut context, &long);
+        assert_eq!(context.read_before.kept_codes(), 2, "{page_is_there}");
+        assert!(context.read_before.holds(&one) && context.read_before.holds(&two));
+        assert!(!context.read_before.holds(&long));
     }
 }
 
