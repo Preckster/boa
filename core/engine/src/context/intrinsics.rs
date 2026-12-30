@@ -1174,6 +1174,11 @@ pub struct IntrinsicObjects {
     /// [`Function.prototype[%Symbol.hasInstance%]`](https://tc39.es/ecma262/#sec-function.prototype-%symbol.hasinstance%)
     function_has_instance: JsFunction,
 
+    /// The getters of the flags that this realm's `RegExp.prototype` begins with, in the order of
+    /// `get RegExp.prototype.flags`: `hasIndices`, `global`, `ignoreCase`, `multiline`, `dotAll`,
+    /// `unicode`, `unicodeSets`, `sticky`.
+    regexp_flag_getters: [JsFunction; 8],
+
     /// Cached iterator prototypes.
     iterator_prototypes: IteratorPrototypes,
 
@@ -1249,6 +1254,9 @@ impl IntrinsicObjects {
             array_iterator_next: JsFunction::empty_intrinsic_function(false),
             typed_array_length: JsFunction::empty_intrinsic_function(false),
             function_has_instance: JsFunction::empty_intrinsic_function(false),
+            regexp_flag_getters: std::array::from_fn(|_| {
+                JsFunction::empty_intrinsic_function(false)
+            }),
             iterator_prototypes: IteratorPrototypes::default(),
             generator: JsObject::with_null_proto(),
             async_generator: JsObject::with_null_proto(),
@@ -1304,6 +1312,11 @@ impl IntrinsicObjects {
     /// Gets the `next` method that this realm's array iterators inherit.
     pub(crate) const fn array_iterator_next(&self) -> &JsFunction {
         &self.array_iterator_next
+    }
+
+    /// Gets the getters of the flags that this realm's `RegExp.prototype` begins with.
+    pub(crate) const fn regexp_flag_getters(&self) -> &[JsFunction; 8] {
+        &self.regexp_flag_getters
     }
 
     /// Gets the getter of `length` that this realm's typed arrays inherit.
