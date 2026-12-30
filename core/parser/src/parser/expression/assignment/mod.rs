@@ -132,7 +132,7 @@ impl AssignmentExpression {
                 {
                     return ArrowFunction::new(self.allow_in, self.allow_yield, self.allow_await)
                         .parse(cursor, interner)
-                        .map(Expression::ArrowFunction);
+                        .map(Expression::from);
                 }
             }
             //  AsyncArrowFunction[?In, ?Yield, ?Await]
@@ -160,7 +160,7 @@ impl AssignmentExpression {
                                 self.allow_await,
                             )
                             .parse(cursor, interner)
-                            .map(Expression::ArrowFunction);
+                            .map(Expression::from);
                         }
                         Some(TokenKind::Punctuator(Punctuator::OpenParen)) if !escaped => {
                             // A call or the head of an arrow function: `=>` after `)` tells.

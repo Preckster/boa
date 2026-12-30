@@ -244,7 +244,7 @@ where
                         )));
                     }
 
-                    return Ok(PropertyDefinitionNode::MethodDefinition(
+                    return Ok(PropertyDefinitionNode::method(
                         ObjectMethodDefinition::new(
                             property_name,
                             params,
@@ -272,7 +272,7 @@ where
                     )));
                 }
 
-                return Ok(PropertyDefinitionNode::MethodDefinition(
+                return Ok(PropertyDefinitionNode::method(
                     ObjectMethodDefinition::new(
                         property_name,
                         params,
@@ -308,7 +308,7 @@ where
                 )));
             }
 
-            return Ok(PropertyDefinitionNode::MethodDefinition(
+            return Ok(PropertyDefinitionNode::method(
                 ObjectMethodDefinition::new(
                     property_name,
                     params,
@@ -383,7 +383,7 @@ where
                     )));
                 }
 
-                Ok(PropertyDefinitionNode::MethodDefinition(
+                Ok(PropertyDefinitionNode::method(
                     ObjectMethodDefinition::new(
                         property_name,
                         FormalParameterList::default(),
@@ -444,7 +444,7 @@ where
                     )));
                 }
 
-                Ok(PropertyDefinitionNode::MethodDefinition(
+                Ok(PropertyDefinitionNode::method(
                     ObjectMethodDefinition::new(
                         property_name,
                         params,
@@ -514,7 +514,7 @@ where
                     )));
                 }
 
-                Ok(PropertyDefinitionNode::MethodDefinition(
+                Ok(PropertyDefinitionNode::method(
                     ObjectMethodDefinition::new(
                         property_name,
                         params,
