@@ -435,6 +435,42 @@ fn what_was_dropped_is_taken_from_its_page() {
     drop(page);
 }
 
+/// Pages that read more functions than there is room for, always in the same order, find those that are kept. When
+/// other pages come, theirs take the places.
+#[test]
+fn a_circle_that_is_too_large_is_kept_in_part() {
+    let mut context = context();
+    let filler = "-".repeat(4000);
+    let script = |kind: &str, n: usize| {
+        format!("var f = function () {{ return '{filler}{kind}'.length + {n}; }}; f()")
+    };
+    let round = |context: &mut Context, kind: &str| -> usize {
+        (0..40)
+            .map(|n| {
+                let copies = run_in_new_realm(context, &script(kind, n)).1;
+                // The page leaves.
+                boa_gc::force_collect();
+                copies
+            })
+            .sum()
+    };
+    assert_eq!(round(&mut context, "a"), 0);
+    // Room for about half of them.
+    kept_bytes::set_limit(40 * 12 * (4 << 10) / 4);
+    assert_eq!(round(&mut context, "a"), 0);
+    let kept = context.read_before.kept_codes();
+    assert!((10..30).contains(&kept), "{kept}");
+    for _ in 0..4 {
+        let copies = round(&mut context, "a");
+        assert!(copies + 3 >= kept, "{copies} of {kept}");
+    }
+    let mut copies = 0;
+    for _ in 0..6 {
+        copies = round(&mut context, "b");
+    }
+    assert!(copies + 5 >= kept, "{copies} of {kept}");
+}
+
 /// A script that ran since can have added a name that the code takes from outside. What counts is what the
 /// compiler knew.
 #[test]
@@ -506,6 +542,7 @@ fn long_scripts_with_a_short_function_are_dropped() {
     kept_bytes::set_limit(limit);
     let one = "function one() { return 'one'; } one()";
     run(&mut context, one);
+    let mut stayed = 0;
     for n in 0..50 {
         let script = format!("var f = function () {{ return {n}; }}; f(); /*{padding}*/");
         for copies in [0, 1] {
@@ -516,18 +553,21 @@ fn long_scripts_with_a_short_function_are_dropped() {
         }
         let alive = kept_bytes::get();
         boa_gc::force_collect();
-        assert!(kept_bytes::get() >= alive + 2 * padding.len(), "{n}");
+        // The first one is sure of a place.
+        if n == 0 {
+            assert!(kept_bytes::get() >= alive + 2 * padding.len());
+        }
         context.tidy_read_scripts();
         assert!(kept_bytes::get() <= limit, "{n}");
         assert!(context.read_before.sources() <= 1 + limit / (2 * padding.len()));
         // What is used stays.
         assert_eq!(run(&mut context, one), ("one".into(), 1), "{n}");
-        assert_eq!(
-            run_in_new_realm(&mut context, &script),
-            (n.to_string(), 1),
-            "{n}"
-        );
+        let (result, copies) = run_in_new_realm(&mut context, &script);
+        assert_eq!(result, n.to_string());
+        stayed += copies;
     }
+    // New ones get a place again and again.
+    assert!((10..50).contains(&stayed), "{stayed}");
     // One that is too long by itself is not kept, and takes no room from the others.
     context.tidy_read_scripts();
     let before = context.read_before.kept_codes();

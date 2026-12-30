@@ -74,8 +74,9 @@ impl LateFunction {
         let options = context.optimizer_options();
         let key = same_text::key(self, realm.reader_group());
         if let Some(key) = key
-            && let Some(kept) = context.read_before.code(key)
-            && let Some(code) = kept.copy_for(self, options)
+            && let Some(code) = context
+                .read_before
+                .code(key, |kept| kept.copy_for(self, options))
         {
             #[cfg(test)]
             COPIED.set(COPIED.get() + 1);

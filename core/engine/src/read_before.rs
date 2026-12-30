@@ -20,6 +20,10 @@
 //! Only realms of one [`ReaderGroup`] share any of it. All contexts of the process together keep up to a
 //! number of bytes. A context can drop only what it keeps itself, so it never keeps more than it leaves free:
 //! the next one always finds room. What was not used for the longest time goes first.
+//!
+//! A page that has more functions than there is room for reads them in the same order each time. If each new one
+//! took the place of the oldest, every one would go right before it is needed. So a script or a function takes a
+//! place only from one that was not used while many others were turned away.
 
 use std::{
     cell::Cell,
@@ -194,6 +198,11 @@ impl OwnBytes {
     fn is_too_much(&self) -> bool {
         self.0.get() + kept_bytes::get() > kept_bytes::limit()
     }
+
+    /// Whether it would not be too much with so many bytes more, which count here and for the process.
+    fn has_room_for(&self, bytes: usize) -> bool {
+        self.0.get() + kept_bytes::get() + 2 * bytes <= kept_bytes::limit()
+    }
 }
 
 /// How many bytes all contexts of this process keep of scripts, modules and functions that were read, for when
@@ -263,6 +272,14 @@ enum Used {
     Code(CodeKey),
 }
 
+/// The last use of an entry.
+#[derive(Debug, Clone, Copy)]
+struct LastUse {
+    of: Used,
+    /// [`ReadBefore::turned_away`] at that time.
+    turned_away: u64,
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct ReadBefore {
     /// How much is kept here.
@@ -278,8 +295,10 @@ pub(crate) struct ReadBefore {
     /// A source that is in here is alive, so no other one has its address.
     sources: FxHashMap<SourceId, Source>,
     /// All entries, the one first that was not used for the longest time.
-    uses: BTreeMap<u64, Used>,
+    uses: BTreeMap<u64, LastUse>,
     last_use: u64,
+    /// How often a script or the code of a function was not kept because all places were taken.
+    turned_away: u64,
     /// `kept_bytes::forgotten` when this was last emptied.
     forgotten: u64,
 }
@@ -304,7 +323,11 @@ impl ReadBefore {
             if self.sources[&script.source].text.units() == units {
                 self.last_use += 1;
                 self.uses.remove(&script.used);
-                self.uses.insert(self.last_use, Used::Script(key));
+                let now = LastUse {
+                    of: Used::Script(key),
+                    turned_away: self.turned_away,
+                };
+                self.uses.insert(self.last_use, now);
                 script.used = self.last_use;
                 return Some((script.kept.clone(), None));
             }
@@ -353,6 +376,9 @@ impl ReadBefore {
     }
 
     fn keep_script(&mut self, key: Key, table: Rc<FunctionTable>, source: &SourceText) {
+        if !self.has_a_place() {
+            return;
+        }
         let text = self.source_to_keep(source);
         let Some((source, used)) = self.add(text, &table, 0, Used::Script(key)) else {
             return;
@@ -375,31 +401,59 @@ impl ReadBefore {
             .map_or_else(|| source.to_keep(), |source| source.text.clone())
     }
 
-    /// The code of the last function with this key that was compiled. If it is not kept and still there, it is
-    /// kept from now on.
-    pub(crate) fn code(&mut self, key: CodeKey) -> Option<&KeptCode> {
+    /// Gives `take` the code of the last function with this key that was compiled, if it is kept or still there. In
+    /// the second case it is kept from now on, if it gets a place.
+    pub(crate) fn code<T>(
+        &mut self,
+        key: CodeKey,
+        take: impl FnOnce(&KeptCode) -> Option<T>,
+    ) -> Option<T> {
         self.tidy();
-        if !self.codes.contains_key(&key)
-            && let Some(note) = self.code_notes.get(&key)
-            && let Some(once) = note.value()
-            && let Some(code) = note.key()
-        {
-            let source = self.source_to_keep(&once.source());
-            let kept = KeptCode::new(&code, &once, source);
-            drop(once);
-            self.keep_code(key, kept?);
+        if let Some(entry) = self.codes.get_mut(&key) {
+            self.last_use += 1;
+            self.uses.remove(&entry.used);
+            let now = LastUse {
+                of: Used::Code(key),
+                turned_away: self.turned_away,
+            };
+            self.uses.insert(self.last_use, now);
+            entry.used = self.last_use;
+            return take(&entry.kept);
         }
-        let entry = self.codes.get_mut(&key)?;
-        self.last_use += 1;
-        self.uses.remove(&entry.used);
-        self.uses.insert(self.last_use, Used::Code(key));
-        entry.used = self.last_use;
-        Some(&entry.kept)
+        let note = self.code_notes.get(&key)?;
+        let (once, code) = (note.value()?, note.key()?);
+        let source = self.source_to_keep(&once.source());
+        let kept = KeptCode::new(&code, &once, source);
+        drop(once);
+        let kept = kept?;
+        let taken = take(&kept);
+        if self.has_a_place() {
+            self.keep_code(key, kept);
+        }
+        taken
+    }
+
+    /// Whether one more script or function can be kept: there is room, or the oldest entry was not used while
+    /// twice as many were turned away as there are entries. If not, this one is turned away.
+    fn has_a_place(&mut self) -> bool {
+        let entries = self.uses.len();
+        let Some((_, oldest)) = self.uses.first_key_value() else {
+            return true;
+        };
+        if self.own.has_room_for(self.own.get() / entries)
+            || self.turned_away - oldest.turned_away > 2 * entries as u64
+        {
+            return true;
+        }
+        self.turned_away += 1;
+        false
     }
 
     /// Notes that a function was compiled, or keeps its `code` if one with this key was compiled before.
     pub(crate) fn compiled(&mut self, key: CodeKey, code: &Gc<CodeBlock>, once: CompiledOnce) {
-        if self.code_notes.contains_key(&key) || self.codes.contains_key(&key) {
+        if self.codes.contains_key(&key)
+            || self.code_notes.contains_key(&key) && self.has_a_place()
+        {
             let source = self.source_to_keep(&once.source());
             if let Some(kept) = KeptCode::new(code, &once, source) {
                 self.keep_code(key, kept);
@@ -476,7 +530,11 @@ impl ReadBefore {
         }
         self.own.add(bytes + ENTRY);
         self.last_use += 1;
-        self.uses.insert(self.last_use, used);
+        let now = LastUse {
+            of: used,
+            turned_away: self.turned_away,
+        };
+        self.uses.insert(self.last_use, now);
         Some((id, self.last_use))
     }
 
@@ -519,7 +577,7 @@ impl ReadBefore {
             if let Some((_, oldest)) = self.uses.first_key_value()
                 && 2 * NOTE * self.notes() <= self.own.get()
             {
-                self.remove(*oldest);
+                self.remove(oldest.of);
             } else if self.notes() > 0 {
                 self.drop_notes();
             } else {
@@ -532,7 +590,7 @@ impl ReadBefore {
     pub(crate) fn clear(&mut self) {
         self.drop_notes();
         while let Some((_, oldest)) = self.uses.first_key_value() {
-            self.remove(*oldest);
+            self.remove(oldest.of);
         }
     }
 
