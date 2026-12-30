@@ -35,18 +35,20 @@ pub(crate) fn change_cached(
         if ic.megamorphic.get() {
             return set_text_at_once(object, &ic.name, value, context);
         }
-        let place = {
-            let methods = object.vtable();
-            let object = object.borrow();
-            match ic.get(methods, object.shape()) {
-                Some((None, slot)) if !slot.attributes.is_accessor_descriptor() => {
-                    slot.index as usize
-                }
-                _ => return false,
+        match ic.write::<true>(object) {
+            Some(CachedWrite::Own(place)) => {
+                object.borrow_mut().properties_mut().storage[place] = value.clone();
+                true
             }
-        };
-        object.borrow_mut().properties_mut().storage[place] = value.clone();
-        true
+            Some(CachedWrite::Added(shape)) => {
+                object
+                    .borrow_mut()
+                    .properties_mut()
+                    .add_with_shape(shape, value.clone());
+                true
+            }
+            None => false,
+        }
     }) == Some(true)
 }
 
@@ -62,7 +64,7 @@ fn set_cached(
 ) -> bool {
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
     let value = context.vm.get_register(value.into());
-    let write = |object: &JsObject| match ic.write(object) {
+    let write = |object: &JsObject| match ic.write::<false>(object) {
         Some(CachedWrite::Own(place)) => {
             object.borrow_mut().properties_mut().storage[place] = value.clone();
             true
