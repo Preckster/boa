@@ -1,15 +1,10 @@
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 
 use boa_ast::{LinearPosition, LinearSpan};
 use boa_gc::{Finalize, Trace};
 
 struct Inner {
     source_text: boa_ast::SourceText,
-}
-impl Inner {
-    fn new(source_text: boa_ast::SourceText) -> Self {
-        Self { source_text }
-    }
 }
 
 #[derive(Default, Trace, Finalize, Clone)]
@@ -22,8 +17,34 @@ impl SourceText {
     #[must_use]
     pub(crate) fn new(source_text: boa_ast::SourceText) -> Self {
         Self {
-            source_text: Some(Rc::new(Inner::new(source_text))),
+            source_text: Some(Rc::new(Inner { source_text })),
         }
+    }
+
+    /// `earlier` if it has the text of `source_text`, so that all who read one text hold it once.
+    pub(crate) fn new_or(source_text: boa_ast::SourceText, earlier: Option<Self>) -> Self {
+        let new = Self::new(source_text);
+        match earlier {
+            Some(earlier) if earlier.units() == new.units() => earlier,
+            _ => new,
+        }
+    }
+
+    /// The text for as long as something holds it: a script, module or function of it, or `ReadBefore`.
+    pub(crate) fn downgrade(&self) -> WeakSourceText {
+        WeakSourceText(self.source_text.as_ref().map(Rc::downgrade))
+    }
+
+    /// How many bytes the text takes.
+    pub(crate) fn bytes(&self) -> usize {
+        self.source_text.as_ref().map_or(0, |inner| {
+            size_of::<Inner>() + inner.source_text.heap_size()
+        })
+    }
+
+    /// What tells the source from every other one that is alive.
+    pub(crate) fn id(&self) -> SourceId {
+        SourceId(self.source_text.as_ref().map(Rc::as_ptr))
     }
 
     fn new_empty() -> Self {
@@ -44,6 +65,24 @@ impl SourceText {
 
     fn is_empty(&self) -> bool {
         self.source_text.is_none()
+    }
+}
+
+/// A [`SourceText`] that does not hold the text.
+pub(crate) struct WeakSourceText(Option<Weak<Inner>>);
+
+impl WeakSourceText {
+    pub(crate) fn upgrade(&self) -> Option<SourceText> {
+        let inner = self.0.as_ref()?.upgrade()?;
+        Some(SourceText {
+            source_text: Some(inner),
+        })
+    }
+}
+
+impl std::fmt::Debug for WeakSourceText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WeakSourceText").finish()
     }
 }
 
@@ -99,12 +138,6 @@ impl SpannedSourceText {
         self.source_text.clone()
     }
 
-    /// What tells the source from every other one that is alive, and the length of all of it.
-    pub(crate) fn source_id(&self) -> (SourceId, usize) {
-        let id = self.source_text.source_text.as_ref().map(Rc::as_ptr);
-        (SourceId(id), self.source_text.units().len())
-    }
-
     /// The part of the source that this is, if it is not all of it.
     pub(crate) fn span(&self) -> Option<LinearSpan> {
         self.span
@@ -113,13 +146,7 @@ impl SpannedSourceText {
     /// Whether both are of one source.
     #[cfg(debug_assertions)]
     pub(crate) fn has_source_of(&self, other: &Self) -> bool {
-        match (
-            &self.source_text.source_text,
-            &other.source_text.source_text,
-        ) {
-            (Some(ours), Some(theirs)) => Rc::ptr_eq(ours, theirs),
-            (ours, theirs) => ours.is_none() && theirs.is_none(),
-        }
+        self.source_text.id() == other.source_text.id()
     }
 
     /// Test if the span is empty.

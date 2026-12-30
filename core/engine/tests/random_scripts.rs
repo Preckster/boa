@@ -728,6 +728,7 @@ fn run_again(source: &str) -> String {
     context.runtime_limits_mut().set_recursion_limit(80);
     let mut read = |source: &str| {
         let realm = context.create_realm().expect("a realm");
+        realm.set_reader_group(std::num::NonZeroU64::MIN);
         context.enter_realm(realm);
         match Script::parse(Source::from_bytes(source), None, context) {
             Ok(script) => evaluated(&script, context, 2),

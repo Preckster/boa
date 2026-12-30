@@ -223,7 +223,6 @@ fn finish_does_not_insert_none_position_if_len_is_equal() {
             pc: 0,
             position: Some((1, 1).into()),
         }]
-        .into()
     );
 }
 
@@ -245,7 +244,6 @@ fn finish_inserts_none_position_if_len_is_not_equal() {
                 position: None,
             }
         ]
-        .into()
     );
 }
 
@@ -275,7 +273,6 @@ fn finish_full_consecutive_duplicates() {
                 position: None,
             }
         ]
-        .into()
     );
 }
 
@@ -313,7 +310,6 @@ fn finish_outer_consecutive_duplicates() {
                 position: None,
             }
         ]
-        .into()
     );
 }
 
@@ -351,6 +347,5 @@ fn finish_inner_consecutive_duplicates() {
                 position: None,
             }
         ]
-        .into()
     );
 }

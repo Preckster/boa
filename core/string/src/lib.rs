@@ -294,6 +294,17 @@ impl JsString {
         self.as_str().variant()
     }
 
+    /// About how many bytes the string holds. One that is shared or static is counted too.
+    #[must_use]
+    pub fn heap_size(&self) -> usize {
+        /// The length, the count and the kind of a string.
+        const HEAD: usize = 24;
+        HEAD + match self.variant() {
+            JsStrVariant::Latin1(text) => text.len(),
+            JsStrVariant::Utf16(text) => size_of_val(text),
+        }
+    }
+
     /// Abstract operation `StringIndexOf ( string, searchValue, fromIndex )`
     ///
     /// Note: Instead of returning an isize with `-1` as the "not found" value, we make use of the

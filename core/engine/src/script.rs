@@ -22,6 +22,7 @@ use crate::{
     bytecompiler::{ByteCompiler, global_declaration_instantiation_context},
     environments::EnvironmentStack,
     js_string,
+    read_before::Reading,
     realm::Realm,
     spanned_source_text::SourceText,
     vm::{ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock},
@@ -107,9 +108,11 @@ impl Script {
         context: &mut Context,
     ) -> JsResult<Self> {
         let path = src.path().map(Path::to_path_buf);
+        let realm = realm.unwrap_or_else(|| context.realm().clone());
         if !context.late_functions() {
-            return Self::parse_with(Parser::new(src), path, realm, context);
+            return Self::parse_with(Parser::new(src), path, realm, None, context);
         }
+        let group = realm.reader_group();
         let units = src
             .into_code_units()
             .map_err(|error| JsNativeError::syntax().with_message(error.to_string()))?;
@@ -118,12 +121,16 @@ impl Script {
         let goal = Goal::Script {
             strict: context.is_strict(),
         };
-        let mut keep = None;
-        if let Some((functions, key)) = context.read_before.table(&units, goal) {
-            keep = key.map(|key| (key, functions.clone()));
+        let (mut keep, mut earlier) = (None, None);
+        if let Some((functions, reading)) = context.read_before.table(group, &units, goal) {
+            match reading {
+                Reading::Alone => {}
+                Reading::New(key) => keep = Some((key, functions.clone())),
+                Reading::Again(text) => earlier = Some(text),
+            }
             parser.set_functions(functions);
         }
-        let script = Self::parse_with(parser, path, realm, context)?;
+        let script = Self::parse_with(parser, path, realm, earlier, context)?;
         if let Some((key, functions)) = keep {
             context
                 .read_before
@@ -135,21 +142,21 @@ impl Script {
     fn parse_with<R: ReadChar>(
         mut parser: Parser<'_, R>,
         path: Option<PathBuf>,
-        realm: Option<Realm>,
+        realm: Realm,
+        earlier: Option<SourceText>,
         context: &mut Context,
     ) -> JsResult<Self> {
         parser.set_identifier(context.next_parser_identifier());
         if context.is_strict() {
             parser.set_strict();
         }
-        let realm = realm.unwrap_or_else(|| context.realm().clone());
         let scope = realm.scope().clone();
         let (mut code, source) = parser.parse_script_with_source(&scope, context.interner_mut())?;
         if !context.optimizer_options().is_empty() {
             context.optimize_statement_list(code.statements_mut());
         }
 
-        let source_text = SourceText::new(source);
+        let source_text = SourceText::new_or(source, earlier);
 
         Ok(Self {
             inner: Gc::new(Inner {

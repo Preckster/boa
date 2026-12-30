@@ -5,7 +5,7 @@
 
 use super::{
     FunctionCompiler,
-    same_text::{self, KeptCode},
+    same_text::{self, CompiledOnce},
 };
 use crate::{Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm, vm::CodeBlock};
 use boa_ast::{
@@ -16,6 +16,7 @@ use boa_ast::{
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source};
+use std::rc::Rc;
 
 /// A function that was checked and not parsed. Its [`CodeBlock`] has a name, a length and flags, and no
 /// instructions.
@@ -25,7 +26,7 @@ pub(crate) struct LateFunction {
     #[unsafe_ignore_trace]
     pub(super) compiler: FunctionCompiler,
     #[unsafe_ignore_trace]
-    pub(super) parameters: DeepTree<FormalParameterList>,
+    pub(super) parameters: Rc<DeepTree<FormalParameterList>>,
     #[unsafe_ignore_trace]
     pub(super) body: LateBody,
     #[unsafe_ignore_trace]
@@ -53,7 +54,7 @@ impl LateFunction {
             return Ok(code.clone());
         }
         // The body is parsed, compiled and dropped here, wherever the call is.
-        let compiled = stack::with_tree_room(|| self.compile(context));
+        let compiled = stack::with_tree_room(|| self.compile(realm, context));
         let code = compiled.map_err(|reason| {
             JsNativeError::syntax()
                 .with_message(reason)
@@ -66,12 +67,14 @@ impl LateFunction {
     }
 
     /// The code of a function with the same text, put right for this one, or what the compiler makes.
-    fn compile(&self, context: &mut Context) -> Result<Gc<CodeBlock>, String> {
+    /// What is kept is that of the group of `realm`, whoever calls the function first.
+    fn compile(&self, realm: &Realm, context: &mut Context) -> Result<Gc<CodeBlock>, String> {
         let options = context.optimizer_options();
-        let key = same_text::key(self);
+        let key = same_text::key(self, realm.reader_group());
         if let Some(key) = key
-            && let Some(kept) = context.read_before.code(key)
-            && let Some(code) = kept.copy_for(self, options)
+            && let Some(code) = context
+                .read_before
+                .code(key, |kept| kept.copy_for(self, options))
         {
             #[cfg(test)]
             COPIED.set(COPIED.get() + 1);
@@ -83,11 +86,13 @@ impl LateFunction {
         let (code, is_kept) = self.read(context)?;
         if is_kept && let Some(key) = key {
             let after = self.body.scope().map_or(0, Scope::last_unique_id);
-            if let Some(kept) = KeptCode::new(code.clone(), self, options, (before, after)) {
+            if let Some(once) = CompiledOnce::new(self, options, (before, after)) {
                 // The function itself could take the copy.
                 #[cfg(debug_assertions)]
-                same_text::assert_same(&kept.copy_for(self, options).expect("a copy"), &code);
-                context.read_before.keep_code(key, kept);
+                if let Some(kept) = same_text::KeptCode::new(&code, &once) {
+                    same_text::assert_same(&kept.copy_for(self, options).expect("a copy"), &code);
+                }
+                context.read_before.compiled(key, &code, once);
             }
         }
         Ok(code)
@@ -113,7 +118,7 @@ impl LateFunction {
             .map_err(|error| error.to_string())?;
         // Each reading of a tagged template is a site of its own.
         let is_kept = !parser.has_tagged_templates();
-        let mut parameters = (*self.parameters).clone();
+        let mut parameters = (**self.parameters).clone();
         let (scopes, name_scope) = self
             .body
             .analyze_scope(&mut parameters, &mut body, context.interner())

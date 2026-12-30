@@ -29,6 +29,12 @@ impl SourceText {
         }
     }
 
+    /// How many bytes the text holds outside of this value.
+    #[must_use]
+    pub fn heap_size(&self) -> usize {
+        self.source_text.capacity() * size_of::<u16>()
+    }
+
     /// Get current `LinearPosition`.
     #[must_use]
     pub fn cur_linear_position(&self) -> LinearPosition {
