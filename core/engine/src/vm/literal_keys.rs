@@ -56,7 +56,6 @@ impl LiteralKeys {
         }
     }
 
-    #[cfg(debug_assertions)]
     pub(crate) fn names(&self) -> &[JsString] {
         &self.names
     }

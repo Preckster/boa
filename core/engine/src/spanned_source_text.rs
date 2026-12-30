@@ -1,29 +1,102 @@
-use std::rc::Rc;
+use std::{cell::Cell, rc::Rc};
 
 use boa_ast::{LinearPosition, LinearSpan};
 use boa_gc::{Finalize, Trace};
 
+use crate::read_before::kept_bytes;
+
 struct Inner {
     source_text: boa_ast::SourceText,
+    /// Whether `ReadBefore` holds the text.
+    kept: Cell<bool>,
+    /// Whether the text counts as kept: only once nothing else holds it.
+    counted: Cell<bool>,
 }
 impl Inner {
     fn new(source_text: boa_ast::SourceText) -> Self {
-        Self { source_text }
+        Self {
+            source_text,
+            kept: Cell::new(false),
+            counted: Cell::new(false),
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        size_of::<Self>() + self.source_text.heap_size()
+    }
+}
+
+/// What the scripts, modules and functions of a source share to hold its text. `ReadBefore` has one of its
+/// own, so it is known when only that is left.
+struct Holder {
+    text: Rc<Inner>,
+    /// Whether this is the one of `ReadBefore`.
+    keeps: bool,
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        if !self.keeps && self.text.kept.get() {
+            self.text.counted.set(true);
+            kept_bytes::add(self.text.bytes());
+        }
     }
 }
 
 #[derive(Default, Trace, Finalize, Clone)]
 pub(crate) struct SourceText {
     #[unsafe_ignore_trace]
-    source_text: Option<Rc<Inner>>,
+    source_text: Option<Rc<Holder>>,
 }
 
 impl SourceText {
     #[must_use]
     pub(crate) fn new(source_text: boa_ast::SourceText) -> Self {
         Self {
-            source_text: Some(Rc::new(Inner::new(source_text))),
+            source_text: Some(Rc::new(Holder {
+                text: Rc::new(Inner::new(source_text)),
+                keeps: false,
+            })),
         }
+    }
+
+    /// The same text for `ReadBefore`, which calls this once for each source that it keeps.
+    pub(crate) fn to_keep(&self) -> Self {
+        Self {
+            source_text: self.source_text.as_ref().map(|holder| {
+                Rc::new(Holder {
+                    text: holder.text.clone(),
+                    keeps: true,
+                })
+            }),
+        }
+    }
+
+    /// Says whether `ReadBefore` holds the text. From then on it counts as kept once nothing else holds it.
+    pub(crate) fn set_kept(&self, kept: bool) {
+        let Some(holder) = &self.source_text else {
+            return;
+        };
+        holder.text.kept.set(kept);
+        if !kept && holder.text.counted.replace(false) {
+            kept_bytes::remove(holder.text.bytes());
+        }
+    }
+
+    /// How many bytes the text takes.
+    pub(crate) fn bytes(&self) -> usize {
+        self.source_text
+            .as_ref()
+            .map_or(0, |holder| holder.text.bytes())
+    }
+
+    /// What tells the source from every other one that is alive.
+    pub(crate) fn id(&self) -> SourceId {
+        SourceId(
+            self.source_text
+                .as_ref()
+                .map(|holder| Rc::as_ptr(&holder.text)),
+        )
     }
 
     fn new_empty() -> Self {
@@ -39,7 +112,7 @@ impl SourceText {
 
     #[inline]
     fn inner(&self) -> Option<&boa_ast::SourceText> {
-        self.source_text.as_ref().map(|x| &x.source_text)
+        self.source_text.as_ref().map(|x| &x.text.source_text)
     }
 
     fn is_empty(&self) -> bool {
@@ -99,10 +172,12 @@ impl SpannedSourceText {
         self.source_text.clone()
     }
 
-    /// What tells the source from every other one that is alive, and the length of all of it.
-    pub(crate) fn source_id(&self) -> (SourceId, usize) {
-        let id = self.source_text.source_text.as_ref().map(Rc::as_ptr);
-        (SourceId(id), self.source_text.units().len())
+    /// The same part of `source`, which has the same text.
+    pub(crate) fn in_source(&self, source: SourceText) -> Self {
+        Self {
+            source_text: source,
+            span: self.span,
+        }
     }
 
     /// The part of the source that this is, if it is not all of it.
@@ -113,13 +188,7 @@ impl SpannedSourceText {
     /// Whether both are of one source.
     #[cfg(debug_assertions)]
     pub(crate) fn has_source_of(&self, other: &Self) -> bool {
-        match (
-            &self.source_text.source_text,
-            &other.source_text.source_text,
-        ) {
-            (Some(ours), Some(theirs)) => Rc::ptr_eq(ours, theirs),
-            (ours, theirs) => ours.is_none() && theirs.is_none(),
-        }
+        self.source_text.id() == other.source_text.id()
     }
 
     /// Test if the span is empty.

@@ -7,7 +7,10 @@ use super::{
     FunctionCompiler,
     same_text::{self, KeptCode},
 };
-use crate::{Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm, vm::CodeBlock};
+use crate::{
+    Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm,
+    spanned_source_text::SourceText, vm::CodeBlock,
+};
 use boa_ast::{
     LinearPosition, LinearSpan,
     function::{FormalParameterList, LateBody},
@@ -53,7 +56,7 @@ impl LateFunction {
             return Ok(code.clone());
         }
         // The body is parsed, compiled and dropped here, wherever the call is.
-        let compiled = stack::with_tree_room(|| self.compile(context));
+        let compiled = stack::with_tree_room(|| self.compile(realm, context));
         let code = compiled.map_err(|reason| {
             JsNativeError::syntax()
                 .with_message(reason)
@@ -66,9 +69,10 @@ impl LateFunction {
     }
 
     /// The code of a function with the same text, put right for this one, or what the compiler makes.
-    fn compile(&self, context: &mut Context) -> Result<Gc<CodeBlock>, String> {
+    /// What is kept is that of the group of `realm`, whoever calls the function first.
+    fn compile(&self, realm: &Realm, context: &mut Context) -> Result<Gc<CodeBlock>, String> {
         let options = context.optimizer_options();
-        let key = same_text::key(self);
+        let key = same_text::key(self, realm.reader_group());
         if let Some(key) = key
             && let Some(kept) = context.read_before.code(key)
             && let Some(code) = kept.copy_for(self, options)
@@ -83,7 +87,8 @@ impl LateFunction {
         let (code, is_kept) = self.read(context)?;
         if is_kept && let Some(key) = key {
             let after = self.body.scope().map_or(0, Scope::last_unique_id);
-            if let Some(kept) = KeptCode::new(code.clone(), self, options, (before, after)) {
+            let source = context.read_before.source_to_keep(&self.source());
+            if let Some(kept) = KeptCode::new(&code, self, options, (before, after), source) {
                 // The function itself could take the copy.
                 #[cfg(debug_assertions)]
                 same_text::assert_same(&kept.copy_for(self, options).expect("a copy"), &code);
@@ -91,6 +96,11 @@ impl LateFunction {
             }
         }
         Ok(code)
+    }
+
+    /// The source that the function is in.
+    fn source(&self) -> SourceText {
+        self.compiler.spanned_source_text.source_text()
     }
 
     /// Parses, analyses and compiles the function. Gives also whether a function with the same text can have

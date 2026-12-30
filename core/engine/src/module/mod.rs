@@ -282,6 +282,7 @@ impl Module {
         context: &mut Context,
     ) -> JsResult<Self> {
         let path = src.path().map(Path::to_path_buf);
+        let realm = realm.unwrap_or_else(|| context.realm().clone());
         if !context.late_functions() {
             return Self::parse_with(Parser::new(src), path, realm, context).map(|parsed| parsed.0);
         }
@@ -291,7 +292,10 @@ impl Module {
         let mut parser = Parser::new(Source::from_utf16(&units));
         // Without a table the parser reads every function now.
         let mut keep = None;
-        if let Some((functions, key)) = context.read_before.table(&units, Goal::Module) {
+        if let Some((functions, key)) = context
+            .read_before
+            .table(realm.reader_group(), &units, Goal::Module)
+        {
             keep = key.map(|key| (key, functions.clone()));
             parser.set_functions(functions);
         }
@@ -307,10 +311,9 @@ impl Module {
     fn parse_with<R: ReadChar>(
         mut parser: Parser<'_, R>,
         path: Option<PathBuf>,
-        realm: Option<Realm>,
+        realm: Realm,
         context: &mut Context,
     ) -> JsResult<(Self, SourceText)> {
-        let realm = realm.unwrap_or_else(|| context.realm().clone());
         parser.set_identifier(context.next_parser_identifier());
         let (module, source) =
             parser.parse_module_with_source(realm.scope(), context.interner_mut())?;

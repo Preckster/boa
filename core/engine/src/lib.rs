@@ -111,6 +111,7 @@ mod sys;
 
 mod spanned_source_text;
 use spanned_source_text::SourceText;
+pub use read_before::{forget_read_scripts, kept_script_bytes};
 pub use spanned_source_text::SpannedSourceText;
 
 #[cfg(test)]

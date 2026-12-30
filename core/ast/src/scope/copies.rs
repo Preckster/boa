@@ -3,7 +3,7 @@
 //! This file belongs to the topic `same-text` of the Preckster fork of Boa (see `PRECK.md`). It is not
 //! part of Boa 0.22.0.
 
-use super::{BindingFlags, BindingLocator, Inner, Scope};
+use super::{Binding, BindingFlags, BindingLocator, Inner, Scope, ScopeContext};
 use boa_string::JsString;
 use rustc_hash::FxHashMap;
 use std::{
@@ -77,6 +77,8 @@ pub struct ScopeCopies {
     /// What is added to a unique ID and to the index of a scope, both wrapping.
     ids: u32,
     indices: u32,
+    /// Whether `to` only stands for `from`, and knows none of its names.
+    detached: bool,
     /// By the unique ID of the scope that was copied.
     made: FxHashMap<u32, Scope>,
 }
@@ -96,8 +98,66 @@ impl ScopeCopies {
             after,
             ids,
             indices,
+            detached: false,
             made: FxHashMap::default(),
         }
+    }
+
+    /// For copies that are kept without the scopes around the function. All in them stays as it is, but an
+    /// empty scope stands for `from`: see [`Self::around`]. That one is the `from` of later copies of them.
+    #[must_use]
+    pub fn detached(from: Scope, after: u32, until: u32) -> Self {
+        let inner = &from.inner;
+        let to = Scope {
+            inner: Rc::new(Inner {
+                unique_id: inner.unique_id,
+                outer: None,
+                index: inner.index.clone(),
+                bindings: RefCell::default(),
+                function: inner.function,
+                parameter_var: inner.parameter_var,
+                catch_identifier: inner.catch_identifier,
+                open_to_eval: inner.open_to_eval.clone(),
+                contains_direct_eval: inner.contains_direct_eval.clone(),
+                this_escaped: inner.this_escaped.clone(),
+                before_eval: inner.before_eval.clone(),
+                context: Rc::new(ScopeContext {
+                    unique_id_ctr: Cell::new(until),
+                    ..ScopeContext::default()
+                }),
+            }),
+        };
+        Self {
+            from,
+            to,
+            after,
+            ids: 0,
+            indices: 0,
+            detached: true,
+            made: FxHashMap::default(),
+        }
+    }
+
+    /// The scope around the copies.
+    #[must_use]
+    pub fn around(&self) -> &Scope {
+        &self.to
+    }
+
+    /// About how many bytes the copies hold that were made, with the names in them.
+    #[must_use]
+    pub fn heap_size(&self) -> usize {
+        self.made
+            .values()
+            .map(|scope| {
+                let bindings = scope.inner.bindings.borrow();
+                let names: usize = bindings.list.iter().map(|b| b.name.heap_size()).sum();
+                size_of::<Inner>()
+                    + bindings.list.capacity() * size_of::<Binding>()
+                    + bindings.positions.capacity() * (size_of::<usize>() + 1)
+                    + names
+            })
+            .sum()
     }
 
     /// The copy of `scope`, which is one of the function or the one around it. There is one copy of each.
@@ -145,7 +205,7 @@ impl ScopeCopies {
     /// stands for something else there.
     #[must_use]
     pub fn locator(&self, locator: &BindingLocator) -> Option<BindingLocator> {
-        if locator.is_global() {
+        if self.detached || locator.is_global() {
             return Some(locator.clone());
         }
         if locator.unique_scope_id > self.after {
@@ -180,5 +240,34 @@ mod tests {
 
         assert_ne!(copy.unique_id(), to.unique_id());
         assert_ne!(copy.unique_id(), later.unique_id());
+    }
+
+    /// What is kept of a function holds nothing of the scopes around it, and is copied as the function is.
+    #[test]
+    fn detached_copies_let_the_scopes_around_go() {
+        let name = JsString::from("a");
+        let global = Scope::new_global();
+        let from = Scope::new(global.clone(), true);
+        let after = from.last_unique_id();
+        let inner = Scope::new(from.clone(), true);
+        drop(inner.create_mutable_binding(name.clone(), false));
+        let until = inner.last_unique_id();
+
+        let mut detached = ScopeCopies::detached(from.clone(), after, until);
+        let kept = detached.scope(&inner).expect("a scope of the function");
+        let around = detached.around().clone();
+        assert!(kept.is_like(&inner));
+        assert!(detached.heap_size() > size_of::<Inner>());
+        drop(detached);
+        assert_eq!(Rc::strong_count(&global.inner), 2);
+        // `from` and the scope of the function.
+        assert_eq!(Rc::strong_count(&from.inner), 2);
+
+        let to = Scope::new(Scope::new_global(), true);
+        let copy = ScopeCopies::new(around, to, after, until)
+            .scope(&kept)
+            .expect("a scope that was kept");
+        assert!(copy.is_like(&inner));
+        assert!(copy.has_binding(&name));
     }
 }

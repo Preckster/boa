@@ -11,6 +11,9 @@
 //! functions in it, and the scopes. A copy with these put right is much cheaper than to parse, analyse and
 //! compile the text again.
 //!
+//! What is kept is such a copy itself: nothing that runs shares it, so it holds no cache, no shape, no
+//! function that was compiled later, and none of the scopes around the function.
+//!
 //! In a build with debug assertions every copy is held against what the compiler makes.
 
 use super::{FunctionCompiler, LateFunction};
@@ -18,16 +21,17 @@ use crate::{
     SpannedSourceText,
     environments::GlobalNameCache,
     optimizer::OptimizerOptions,
-    spanned_source_text::SourceId,
+    read_before::ReaderGroup,
+    spanned_source_text::{SourceId, SourceText},
     vm::{
-        CodeBlock, Constant, InlineCache,
+        CodeBlock, Constant, Handler, InlineCache, OperatorBody,
         source_info::{Entry, SourceInfo, SourceMap, SourcePath},
     },
 };
 use boa_ast::{
     LinearPosition, LinearSpan, Position,
-    function::{FunctionTable, LateBody},
-    scope::{NameOutside, ScopeCopies},
+    function::{FormalParameter, FunctionTable, LateBody},
+    scope::{BindingLocator, NameOutside, ScopeCopies},
     stack,
 };
 use boa_gc::{Gc, GcRefCell};
@@ -39,15 +43,16 @@ use std::{
     rc::Rc,
 };
 
-/// The hash of the text of a function and its length. They only find the code: the text decides.
-pub(crate) type Key = (u64, usize);
+/// Who may take the code, the hash of the text of a function and its length. The last two only find the code:
+/// the text decides.
+pub(crate) type Key = (ReaderGroup, u64, usize);
 
 /// The key of a function, if its code can be kept or copied at all.
-pub(super) fn key(function: &LateFunction) -> Option<Key> {
+pub(super) fn key(function: &LateFunction, group: ReaderGroup) -> Option<Key> {
     let text = text(&function.compiler, &function.body)?;
     let mut hasher = FxHasher::default();
     text.hash(&mut hasher);
-    Some((hasher.finish(), text.len()))
+    Some((group, hasher.finish(), text.len()))
 }
 
 /// The whole text of a function, with its parameters.
@@ -74,16 +79,18 @@ pub(crate) struct KeptCode {
     names: Box<[(JsString, Option<NameOutside>)]>,
     /// The scopes of the function have the unique IDs after the first of these, up to the second.
     ids: (u32, u32),
+    bytes: usize,
 }
 
 impl KeptCode {
-    /// `code` is what the compiler made of `function`, whose scopes got the unique IDs `ids`. `None` if no
-    /// other function may take it.
+    /// `code` is what the compiler made of `function`, whose scopes got the unique IDs `ids`. `source` is the
+    /// source of the function as `ReadBefore` holds it. `None` if no other function may take the code.
     pub(super) fn new(
-        code: Gc<CodeBlock>,
+        code: &CodeBlock,
         function: &LateFunction,
         options: OptimizerOptions,
         ids: (u32, u32),
+        source: SourceText,
     ) -> Option<Self> {
         let body = &function.body;
         let scope = body.scope()?;
@@ -97,25 +104,59 @@ impl KeptCode {
         {
             return None;
         }
-        let names = body
+        let names: Box<[_]> = body
             .table
             .names_from_outside(body.index)
             .map(|name| (name.clone(), scope.name_outside(name)))
             .collect();
+        let source = function.compiler.spanned_source_text.in_source(source);
+        // The function that takes the code has a path of its own.
+        let path = SourcePath::None;
+        let mut copier = Copier {
+            scopes: ScopeCopies::detached(scope.clone(), ids.0, ids.1),
+            from: body,
+            to: body,
+            source: &source,
+            path: &path,
+        };
+        let code = copier.code(code, function.compiler.function_name())?;
+        let bytes = size_of::<Self>()
+            + size_of_val(&*names)
+            + names.iter().map(|(name, _)| name.heap_size()).sum::<usize>()
+            + bytes(&code)
+            + copier.scopes.heap_size();
+        let around = copier.scopes.around().clone();
         Some(Self {
             code,
-            compiler: function.compiler.clone(),
-            body: body.clone(),
+            compiler: function
+                .compiler
+                .moved(source.clone(), SourcePath::None)?,
+            body: body.moved(body.table.clone(), body.index, body.start, around),
             options,
             names,
             ids,
+            bytes,
         })
     }
 
-    /// The source that the function is in, and its length. All of it stays as long as the code is kept, with
-    /// the table of its functions and the scopes around this one.
-    pub(crate) fn source(&self) -> (SourceId, usize) {
-        self.compiler.spanned_source_text.source_id()
+    /// The source that the function is in. All of it stays as long as the code is kept.
+    pub(crate) fn source(&self) -> SourceText {
+        self.compiler.spanned_source_text.source_text()
+    }
+
+    /// The same, only to compare.
+    pub(crate) fn source_id(&self) -> SourceId {
+        self.source().id()
+    }
+
+    /// The functions of that source, which stay too.
+    pub(crate) fn table(&self) -> &FunctionTable {
+        &self.body.table
+    }
+
+    /// About how many bytes this holds, without the source and its table.
+    pub(crate) const fn bytes(&self) -> usize {
+        self.bytes
     }
 
     /// The code for `function`, whose key is the same.
@@ -319,6 +360,75 @@ impl Copier<'_> {
             compiled: GcRefCell::new(None),
         })
     }
+}
+
+/// About how many bytes a code block that is kept holds, without its scopes, its source and the table of that.
+/// A name that several code blocks share is counted in each.
+fn bytes(code: &CodeBlock) -> usize {
+    /// What the collector and the counts of the shared parts take.
+    const HEADS: usize = 64;
+    /// A tree of parameters that are more than names takes up to this for each code unit of their text.
+    const TREE: usize = 64;
+
+    let constants: usize = code
+        .constants
+        .iter()
+        .map(|constant| match constant {
+            Constant::String(text) => text.heap_size(),
+            Constant::BigInt(number) => {
+                usize::try_from(number.as_inner().bits() / 8).unwrap_or(usize::MAX / 2) + HEADS
+            },
+            Constant::Function(code) => stack::with_room(|| bytes(code)),
+            // Counted where they were copied.
+            Constant::Scope(_) => 0,
+            Constant::Keys(keys) => {
+                size_of_val(&**keys)
+                    + size_of_val(keys.names())
+                    + keys.names().iter().map(JsString::heap_size).sum::<usize>()
+            }
+        })
+        .sum();
+    let late = code.late.as_ref().map_or(0, |late| {
+        let parameters = late.parameters.as_ref();
+        let head = if late.parameters.is_simple() {
+            0
+        } else {
+            let start = late.compiler.spanned_source_text.span();
+            let start = start.map_or(0, |span| span.start().pos());
+            (late.body.function().open as usize).saturating_sub(start)
+        };
+        size_of::<LateFunction>() + parameters.len() * size_of::<FormalParameter>() + head * TREE
+    });
+    size_of::<CodeBlock>()
+        + HEADS
+        + size_of::<SourceInfo>()
+        + size_of::<SourceMap>()
+        + size_of::<SpannedSourceText>()
+        + code.name().heap_size()
+        + size_of_val(code.source_info.map().entries())
+        + code.bytecode.bytes.len()
+        + code.constants.len() * size_of::<Constant>()
+        + constants
+        + code.bindings.len() * size_of::<BindingLocator>()
+        + code
+            .bindings
+            .iter()
+            .map(|locator| locator.name().heap_size())
+            .sum::<usize>()
+        + code.global_names.len() * size_of::<GlobalNameCache>()
+        + code.handlers.len() * size_of::<Handler>()
+        + code.ic.len() * size_of::<InlineCache>()
+        + code
+            .ic
+            .iter()
+            .map(|cache| cache.name.heap_size())
+            .sum::<usize>()
+        + code.mapped_arguments_binding_indices.len() * size_of::<Option<u32>>()
+        + code
+            .operator_body
+            .as_ref()
+            .map_or(0, |_| size_of::<OperatorBody>())
+        + late
 }
 
 /// Stops if a copy is not what the compiler makes.

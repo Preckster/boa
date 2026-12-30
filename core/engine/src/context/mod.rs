@@ -569,6 +569,21 @@ impl Context {
         self.late_functions = late_functions;
     }
 
+    /// Drops all that is kept of the scripts, modules and functions that were read, for when one of them is
+    /// read again. What runs is not touched.
+    ///
+    /// [`forget_read_scripts`](crate::forget_read_scripts) does it for every context of the process.
+    pub fn forget_read_scripts(&mut self) {
+        self.read_before.clear();
+    }
+
+    /// Drops what [`forget_read_scripts`](crate::forget_read_scripts) asked for, and what is over the bound
+    /// since the last script that used a text has gone. [`Context::run_jobs`] and each script that is read do
+    /// this too; a host calls it after a collection.
+    pub fn tidy_read_scripts(&mut self) {
+        self.read_before.tidy();
+    }
+
     /// Names the script or module that code belongs to when it is made from a string while none is running,
     /// which happens when the host calls `eval` or `Function` itself, as a browser does for
     /// `setTimeout(eval, 0, text)`. `None`, the default, leaves such code without one.
@@ -604,6 +619,7 @@ impl Context {
     /// Runs all the jobs with the provided job executor.
     #[inline]
     pub fn run_jobs(&mut self) -> JsResult<()> {
+        self.read_before.tidy();
         self.job_executor().run_jobs(self)
     }
 

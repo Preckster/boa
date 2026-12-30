@@ -6,7 +6,12 @@
 //!
 //! A realm is represented in this implementation as a Realm struct with the fields specified from the spec.
 
-use std::any::TypeId;
+use std::{
+    any::TypeId,
+    cell::Cell,
+    num::NonZeroU64,
+    sync::atomic::{AtomicU64, Ordering},
+};
 
 use crate::{
     Context, HostDefined, JsNativeError, JsObject, JsResult, JsString,
@@ -18,6 +23,7 @@ use crate::{
     environments::{DeclarativeEnvironment, GlobalNames},
     module::Module,
     object::shape::RootShape,
+    read_before::ReaderGroup,
 };
 use boa_ast::scope::Scope;
 use boa_engine::JsValue;
@@ -77,12 +83,19 @@ struct Inner {
     host_classes: GcRefCell<FxHashMap<TypeId, StandardConstructor>>,
 
     host_defined: GcRefCell<HostDefined>,
+
+    /// Which other realms may take what is kept of the scripts that this one reads.
+    #[unsafe_ignore_trace]
+    reader_group: Cell<ReaderGroup>,
 }
 
 impl Realm {
     /// Create a new [`Realm`].
     #[inline]
     pub fn create(hooks: &dyn HostHooks, root_shape: &RootShape) -> JsResult<Self> {
+        /// No two realms of the process have the same.
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+
         let intrinsics = Intrinsics::uninit(root_shape).ok_or_else(|| {
             JsNativeError::typ().with_message("failed to create the realm intrinsics")
         })?;
@@ -106,6 +119,9 @@ impl Realm {
                 loaded_modules: GcRefCell::default(),
                 host_classes: GcRefCell::default(),
                 host_defined: GcRefCell::default(),
+                reader_group: Cell::new(ReaderGroup::OneRealm(
+                    NEXT.fetch_add(1, Ordering::Relaxed),
+                )),
             }),
         };
 
@@ -166,6 +182,20 @@ impl Realm {
             .borrow()
             .get(&TypeId::of::<C>())
             .cloned()
+    }
+
+    /// Lets this realm share what is kept of scripts, modules and functions that were read with all realms of
+    /// the same context that have the same number. A realm without a number shares it with no other.
+    ///
+    /// A script can find out by time whether a text was read before. So a host gives two realms the same number
+    /// only if each may know what the other one loads. It does so before the realm reads its first script.
+    pub fn set_reader_group(&self, group: NonZeroU64) {
+        self.inner.reader_group.set(ReaderGroup::Numbered(group));
+    }
+
+    /// Whose kept scripts this realm uses.
+    pub(crate) fn reader_group(&self) -> ReaderGroup {
+        self.inner.reader_group.get()
     }
 
     pub(crate) fn environment(&self) -> &Gc<DeclarativeEnvironment> {

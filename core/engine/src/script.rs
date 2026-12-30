@@ -107,9 +107,11 @@ impl Script {
         context: &mut Context,
     ) -> JsResult<Self> {
         let path = src.path().map(Path::to_path_buf);
+        let realm = realm.unwrap_or_else(|| context.realm().clone());
         if !context.late_functions() {
             return Self::parse_with(Parser::new(src), path, realm, context);
         }
+        let group = realm.reader_group();
         let units = src
             .into_code_units()
             .map_err(|error| JsNativeError::syntax().with_message(error.to_string()))?;
@@ -119,7 +121,7 @@ impl Script {
             strict: context.is_strict(),
         };
         let mut keep = None;
-        if let Some((functions, key)) = context.read_before.table(&units, goal) {
+        if let Some((functions, key)) = context.read_before.table(group, &units, goal) {
             keep = key.map(|key| (key, functions.clone()));
             parser.set_functions(functions);
         }
@@ -135,14 +137,13 @@ impl Script {
     fn parse_with<R: ReadChar>(
         mut parser: Parser<'_, R>,
         path: Option<PathBuf>,
-        realm: Option<Realm>,
+        realm: Realm,
         context: &mut Context,
     ) -> JsResult<Self> {
         parser.set_identifier(context.next_parser_identifier());
         if context.is_strict() {
             parser.set_strict();
         }
-        let realm = realm.unwrap_or_else(|| context.realm().clone());
         let scope = realm.scope().clone();
         let (mut code, source) = parser.parse_script_with_source(&scope, context.interner_mut())?;
         if !context.optimizer_options().is_empty() {
