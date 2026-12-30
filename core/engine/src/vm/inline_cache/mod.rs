@@ -378,7 +378,12 @@ impl InlineCache {
 
     /// What a write to `object`, which is the receiver too, does. `None` if the cache does not know it, or if it
     /// calls a setter.
-    pub(crate) fn write(&self, object: &JsObject) -> Option<CachedWrite> {
+    ///
+    /// With `LOOP` no other object changes: if any chain of prototypes changed since the entry was made, this one is
+    /// not looked at again (that can give prototypes new shapes), and the answer is `None`.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn write<const LOOP: bool>(&self, object: &JsObject) -> Option<CachedWrite> {
         if self.megamorphic.get() {
             return None;
         }
@@ -412,6 +417,9 @@ impl InlineCache {
                     if !target.extensible {
                         i += 1;
                         continue;
+                    }
+                    if LOOP && *epoch != chains_epoch() {
+                        return None;
                     }
                     if let Some(next) = next.upgrade()
                         && let Some(shape) = entry.shape.upgrade()

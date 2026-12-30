@@ -8,7 +8,9 @@
 //! What an opcode may do here: read and write registers, the stack and the accumulator, and jump. It must not
 //! throw, run code of the script, allocate on the heap of the collector or change the frames.
 
-use super::{Opcode, PutLexicalValue, args::read, get::property::get_cached};
+use super::{
+    Opcode, PutLexicalValue, args::read, get::property::get_cached, set::property::change_cached,
+};
 use crate::{
     Context, JsObject, JsValue,
     builtins::typed_array::{typed_array_get_at_once, typed_array_set_at_once},
@@ -264,14 +266,36 @@ impl Context {
                     set!(dst, value);
                     pc = next;
                 }
-                // A read by name that the inline cache answers and that calls no getter.
-                Opcode::GetPropertyByName => {
-                    let ([dst, object, index], next) = read::<[u32; 3]>(code, pc + 1);
-                    let ic = &self.vm.frame().code_block.ic[index as usize];
-                    let Some(value) = get_cached(self.vm.get_register(object as usize), ic) else {
+                Opcode::GetFixedName => {
+                    let ([dst, scope, slot, _], next) = read::<[u32; 4]>(code, pc + 1);
+                    let Some(value) = self.fixed_binding(scope, slot) else {
                         return Some((opcode, pc));
                     };
                     set!(dst, value);
+                    pc = next;
+                }
+                // A read by name that a cache answers and that calls no getter.
+                Opcode::GetPropertyByName => {
+                    let ([dst, object, index], next) = read::<[u32; 3]>(code, pc + 1);
+                    let ic = &self.vm.frame().code_block.ic[index as usize];
+                    let object = self.vm.get_register(object as usize);
+                    let Some(value) = get_cached(object, ic, self) else {
+                        return Some((opcode, pc));
+                    };
+                    set!(dst, value);
+                    pc = next;
+                }
+                // A write by name that changes a value which the object has, or adds one as a cache entry says. One
+                // that calls a setter, or whose entry needs the chain of prototypes looked at again, is for the
+                // handler.
+                Opcode::SetPropertyByName => {
+                    let ([value, object, index], next) = read::<[u32; 3]>(code, pc + 1);
+                    let ic = &self.vm.frame().code_block.ic[index as usize];
+                    let value = self.vm.get_register(value as usize);
+                    let object = self.vm.get_register(object as usize);
+                    if !change_cached(object, value, ic, self) {
+                        return Some((opcode, pc));
+                    }
                     pc = next;
                 }
                 // `this` that the frame holds already.
@@ -393,7 +417,7 @@ impl Context {
                 | Opcode::DefVar | Opcode::DefInitVar | Opcode::ThrowMutateImmutable | Opcode::GetNameGlobal
                 | Opcode::GetLocator | Opcode::GetNameAndLocator | Opcode::GetNameOrUndefined
                 | Opcode::SetName | Opcode::SetNameByLocator | Opcode::DeleteName | Opcode::GetMethod
-                | Opcode::GetPropertyByNameWithThis | Opcode::SetPropertyByName
+                | Opcode::GetPropertyByNameWithThis
                 | Opcode::SetPropertyByNameWithThis | Opcode::SetFunctionName
                 | Opcode::DefineOwnPropertyByName | Opcode::DefineClassStaticMethodByName
                 | Opcode::DefineClassMethodByName | Opcode::DefineOwnPropertyByValue
@@ -433,7 +457,7 @@ impl Context {
                 | Opcode::AddDisposableResource | Opcode::CreateSuppressedError | Opcode::IteratorNextKeep
                 | Opcode::IteratorValueKeep | Opcode::SetVarName | Opcode::SwitchTable
                 | Opcode::StoreSmallArray | Opcode::IteratorCallNext | Opcode::ReturnFrom
-                | Opcode::Reserved18 | Opcode::Reserved19 | Opcode::Reserved20 | Opcode::Reserved21
+                | Opcode::Reserved19 | Opcode::Reserved20 | Opcode::Reserved21
                 | Opcode::Reserved22 | Opcode::Reserved23 | Opcode::Reserved24 | Opcode::Reserved25
                 | Opcode::Reserved26 | Opcode::Reserved27 | Opcode::Reserved28 | Opcode::Reserved29
                 | Opcode::Reserved30 | Opcode::Reserved31 | Opcode::Reserved32 | Opcode::Reserved33

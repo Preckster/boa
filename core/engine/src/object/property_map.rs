@@ -1209,6 +1209,27 @@ impl PropertyMap {
         }
     }
 
+    /// A copy of the elements and their number, if they are dense.
+    pub(crate) fn dense_elements(&self) -> Option<(IndexedProperties, usize)> {
+        Some(match &self.indexed_properties {
+            IndexedProperties::DenseI32(elements) => (
+                IndexedProperties::DenseI32(counted(elements.clone())),
+                elements.len(),
+            ),
+            IndexedProperties::DenseF64(elements) => (
+                IndexedProperties::DenseF64(counted(elements.clone())),
+                elements.len(),
+            ),
+            IndexedProperties::DenseElement(elements) => (
+                IndexedProperties::DenseElement(counted(elements.clone())),
+                elements.len(),
+            ),
+            IndexedProperties::SparseProperty(_) | IndexedProperties::SparseElement(_) => {
+                return None;
+            }
+        })
+    }
+
     /// Returns the vec of dense indexed properties if they exist.
     pub(crate) fn dense_indexed_properties_mut(&mut self) -> Option<&mut ThinVec<JsValue>> {
         if let IndexedProperties::DenseElement(properties) = &mut self.indexed_properties {

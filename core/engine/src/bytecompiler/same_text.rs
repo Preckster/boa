@@ -417,7 +417,7 @@ impl Copier<'_> {
             .bindings
             .iter()
             .map(|locator| self.scopes.locator(locator))
-            .collect::<Option<_>>()?;
+            .collect::<Option<Box<[_]>>>()?;
         Some(Gc::new(CodeBlock {
             flags: Cell::new(code.flags),
             length: code.length,
@@ -425,7 +425,7 @@ impl Copier<'_> {
             register_count: code.register_count,
             this_mode: code.this_mode.clone(),
             mapped_arguments_binding_indices: code.mapped_arguments.clone(),
-            bytecode: code.bytecode.clone(),
+            bytecode: code.bytecode.with_fixed_names_at(&bindings),
             constants,
             bindings,
             global_names: vec![GlobalNameCache::default(); code.global_names].into_boxed_slice(),

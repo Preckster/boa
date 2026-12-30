@@ -12,9 +12,46 @@ use crate::{
         },
     },
     property::{PropertyDescriptor, PropertyKey},
-    vm::{inline_cache::CachedWrite, opcode::Operation},
+    vm::{
+        inline_cache::{CachedWrite, InlineCache},
+        opcode::Operation,
+    },
 };
 use boa_macros::js_str;
+
+/// A write by name that the loop of the machine may do, answered by a cache: that of the place in the script, which
+/// changes a value that the object itself has or adds the property to it, or for a place that has seen too many shapes
+/// the table that `o[k] = v` asks ([`KeyedCache`](crate::vm::KeyedCache)), which only changes. `false` for all others:
+/// nothing was done. It makes nothing on the collector's heap and no object but the written one gets another shape: an
+/// add for which the chain of prototypes would have to be looked at again is left to the handler.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn change_cached(
+    object: &JsValue,
+    value: &JsValue,
+    ic: &InlineCache,
+    context: &Context,
+) -> bool {
+    object.with_object(|object| {
+        if ic.megamorphic.get() {
+            return set_text_at_once(object, &ic.name, value, context);
+        }
+        match ic.write::<true>(object) {
+            Some(CachedWrite::Own(place)) => {
+                object.borrow_mut().properties_mut().storage[place] = value.clone();
+                true
+            }
+            Some(CachedWrite::Added(shape)) => {
+                object
+                    .borrow_mut()
+                    .properties_mut()
+                    .add_with_shape(shape, value.clone());
+                true
+            }
+            None => false,
+        }
+    }) == Some(true)
+}
 
 /// A write by name that the inline cache answers and that calls no setter: it changes a property of the object, or
 /// adds one. `false` for all others: nothing was done.
@@ -28,7 +65,7 @@ fn set_cached(
 ) -> bool {
     let ic = &context.vm.frame().code_block().ic[usize::from(index)];
     let value = context.vm.get_register(value.into());
-    let write = |object: &JsObject| match ic.write(object) {
+    let write = |object: &JsObject| match ic.write::<false>(object) {
         Some(CachedWrite::Own(place)) => {
             object.borrow_mut().properties_mut().storage[place] = value.clone();
             true

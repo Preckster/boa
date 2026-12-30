@@ -1,7 +1,7 @@
 use boa_string::StaticJsStrings;
 
 use crate::{
-    Context, JsResult, JsValue,
+    Context, JsObject, JsResult, JsValue,
     builtins::typed_array::typed_array_length_at_once,
     js_string,
     object::internal_methods::{InternalMethodPropertyContext, get_at_once, get_text_at_once},
@@ -88,11 +88,15 @@ fn get_by_name<const LENGTH: bool>(
     Ok(())
 }
 
-/// A read by name that the inline cache answers and that calls no getter. `None` for all others.
+/// A read by name that a cache answers and that calls no getter. `None` for all others: nothing was done.
+///
+/// The cache is that of the place in the script, for an object and for a text, whose properties are those of
+/// `String.prototype`. A place that has seen too many shapes for that asks the table that `o[k]` asks
+/// ([`KeyedCache`](crate::vm::KeyedCache)).
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(crate) fn get_cached(object: &JsValue, ic: &InlineCache) -> Option<JsValue> {
-    object.with_object(|object| {
+pub(crate) fn get_cached(value: &JsValue, ic: &InlineCache, context: &Context) -> Option<JsValue> {
+    let read = |object: &JsObject| {
         let methods = object.vtable();
         let object = object.borrow();
         let (prototype, slot) = ic.get(methods, object.shape())?;
@@ -104,7 +108,20 @@ pub(crate) fn get_cached(object: &JsValue, ic: &InlineCache) -> Option<JsValue> 
             Some(prototype) => prototype.borrow().properties().storage[place].clone(),
             None => object.properties().storage[place].clone(),
         })
-    })?
+    };
+    if let Some(found) = value.with_object(|object| {
+        if ic.megamorphic.get() {
+            get_text_at_once(object, value, &ic.name, context)
+        } else {
+            read(object)
+        }
+    }) {
+        return found;
+    }
+    if value.is_string() {
+        return read(&context.intrinsics().constructors().string().prototype());
+    }
+    None
 }
 
 /// Most reads find a value without running a script: from the object and the key as they are in the registers.

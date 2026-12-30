@@ -251,7 +251,7 @@ impl JsValue {
             JsNativeError::typ().with_message("returned iterator is not an object")
         })?;
         // 3. Let nextMethod be ? Get(iterator, "next").
-        let next_method = iterator_obj.get(js_string!("next"), context)?;
+        let next_method = iterator_obj.get_named(&js_string!("next"), context)?;
         // 4. Let iteratorRecord be the Iterator Record { [[Iterator]]: iterator, [[NextMethod]]: nextMethod, [[Done]]: false }.
         // 5. Return iteratorRecord.
         Ok(IteratorRecord::new(iterator_obj.clone(), next_method))
@@ -344,7 +344,10 @@ impl IteratorResult {
     #[inline]
     pub fn complete(&self, context: &mut Context) -> JsResult<bool> {
         // 1. Return ToBoolean(? Get(iterResult, "done")).
-        Ok(self.object.get(js_string!("done"), context)?.to_boolean())
+        Ok(self
+            .object
+            .get_named(&js_string!("done"), context)?
+            .to_boolean())
     }
 
     /// `IteratorValue ( iterResult )`
@@ -360,7 +363,7 @@ impl IteratorResult {
     #[inline]
     pub fn value(&self, context: &mut Context) -> JsResult<JsValue> {
         // 1. Return ? Get(iterResult, "value").
-        self.object.get(js_string!("value"), context)
+        self.object.get_named(&js_string!("value"), context)
     }
 }
 
@@ -754,7 +757,7 @@ pub(crate) fn get_iterator_direct(
     context: &mut Context,
 ) -> JsResult<IteratorRecord> {
     // 1. Let nextMethod be ? Get(obj, "next").
-    let next_method = obj.get(js_string!("next"), context)?;
+    let next_method = obj.get_named(&js_string!("next"), context)?;
     // 2. Let iteratorRecord be the Iterator Record { [[Iterator]]: obj, [[NextMethod]]: nextMethod, [[Done]]: false }.
     // 3. Return iteratorRecord.
     Ok(IteratorRecord::new(obj.clone(), next_method))

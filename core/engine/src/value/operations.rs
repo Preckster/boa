@@ -6,7 +6,7 @@ use crate::{
         number::{f64_to_int32, f64_to_uint32},
     },
     error::JsNativeError,
-    object::JsObject,
+    object::{JsObject, internal_methods::get_at_once},
     string,
     value::{JsSymbol, Numeric, PreferredType},
 };
@@ -469,6 +469,20 @@ impl JsValue {
                     target.type_of()
                 ))
                 .into());
+        }
+
+        // The usual case first: nothing on the way to the method is a getter or a proxy, and the method is
+        // the one that every function inherits.
+        if let Some(object) = target.as_object()
+            && let Some(handler) = get_at_once(&object, &JsSymbol::has_instance().into())
+            && let Some(handler) = handler.as_object()
+            && JsObject::equals(
+                &handler,
+                context.intrinsics().objects().function_has_instance(),
+            )
+            && !object.is::<BoundFunction>()
+        {
+            return Self::ordinary_has_instance(target, self, context);
         }
 
         // 2. Let instOfHandler be ? GetMethod(target, @@hasInstance).
