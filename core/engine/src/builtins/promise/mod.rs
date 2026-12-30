@@ -1885,7 +1885,7 @@ impl Promise {
         if let Some(x) = x.as_promise_object() {
             let x = x.upcast();
             // a. Let xConstructor be ? Get(x, "constructor").
-            let x_constructor = x.get(CONSTRUCTOR, context)?;
+            let x_constructor = x.get_named(&CONSTRUCTOR, context)?;
             // b. If SameValue(xConstructor, C) is true, return x.
             if x_constructor
                 .as_object()
@@ -1985,7 +1985,7 @@ impl Promise {
             //    a. Let thenFinally be onFinally.
             //    b. Let catchFinally be onFinally.
             // 7. Return ? Invoke(promise, "then", « thenFinally, catchFinally »).
-            let then = promise.get(js_string!("then"), context)?;
+            let then = promise.get_named(&js_string!("then"), context)?;
             return then.call(this, &[on_finally.clone(), on_finally.clone()], context);
         };
 
@@ -1993,7 +1993,7 @@ impl Promise {
             Self::then_catch_finally_closures(c, on_finally, context);
 
         // 7. Return ? Invoke(promise, "then", « thenFinally, catchFinally »).
-        let then = promise.get(js_string!("then"), context)?;
+        let then = promise.get_named(&js_string!("then"), context)?;
         then.call(this, &[then_finally.into(), catch_finally.into()], context)
     }
 
@@ -2508,7 +2508,7 @@ impl Promise {
                     };
 
                     // 9. Let then be Completion(Get(resolution, "then")).
-                    let then_action = match then.get(js_string!("then"), context) {
+                    let then_action = match then.get_named(&js_string!("then"), context) {
                         // 10. If then is an abrupt completion, then
                         Err(e) => {
                             //   a. Perform RejectPromise(promise, then.[[Value]]).
