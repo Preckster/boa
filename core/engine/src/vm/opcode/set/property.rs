@@ -19,10 +19,11 @@ use crate::{
 };
 use boa_macros::js_str;
 
-/// A write by name that changes a value which the object itself has, answered by a cache: that of the place in the
-/// script, or for a place that has seen too many shapes the table that `o[k] = v` asks
-/// ([`KeyedCache`](crate::vm::KeyedCache)). `false` for all others: nothing was done. It makes nothing on the
-/// collector's heap and gives no object another shape, so the loop of the machine may ask.
+/// A write by name that the loop of the machine may do, answered by a cache: that of the place in the script, which
+/// changes a value that the object itself has or adds the property to it, or for a place that has seen too many shapes
+/// the table that `o[k] = v` asks ([`KeyedCache`](crate::vm::KeyedCache)), which only changes. `false` for all others:
+/// nothing was done. It makes nothing on the collector's heap and no object but the written one gets another shape: an
+/// add for which the chain of prototypes would have to be looked at again is left to the handler.
 #[allow(clippy::inline_always)]
 #[inline(always)]
 pub(crate) fn change_cached(

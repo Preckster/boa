@@ -24,6 +24,13 @@ const SCRIPTS: &[&str] = &[
     "function f(s) { return s.twice; } const seen = []; for (let i = 0; i < 6; i++) { seen.push(f('x')); if (i === 1) String.prototype.twice = 1; if (i === 3) delete String.prototype.twice; } seen.join() === ',,1,1,,'",
     "function f(s) { return s.up; } Object.defineProperty(String.prototype, 'up', { get() { 'use strict'; return this + '!'; }, configurable: true }); f('a') === 'a!' && f('b') === 'b!'",
     "function f(s) { return s.a; } const o = { a: 1 }; String.prototype.a = 2; const seen = [f(o), f('x'), f(o), f(new String('y')), f('z')]; delete String.prototype.a; seen.join() === '1,2,1,2,2'",
+    // A cached add after a prototype changed: the chain is looked at again before anything is added.
+    "function f(o, v) { o.a = v; } const p = {}, make = () => Object.create(p); f(make(), 1); f(make(), 2); let n = 0; Object.defineProperty(p, 'a', { set(v) { n += v; }, configurable: true }); const o = make(); f(o, 4); f(make(), 5); n === 9 && !Object.hasOwn(o, 'a')",
+    "function f(o, v) { o.a = v; } const p = {}, make = () => Object.create(p); f(make(), 1); f(make(), 2); Object.defineProperty(p, 'a', { value: 0, configurable: true }); const o = make(); f(o, 4); f(o, 5); o.a === 0 && !Object.hasOwn(o, 'a')",
+    "function f(o, v) { o.a = v; } const top = {}, p = Object.create(top), make = () => Object.create(p); f(make(), 1); f(make(), 2); let n = 0; Object.defineProperty(top, 'a', { set(v) { n += v; }, configurable: true }); const o = make(); f(o, 4); f(make(), 5); n === 9 && !Object.hasOwn(o, 'a')",
+    "function f(o, v) { o.a = v; } const p = {}, make = () => Object.create(p); f(make(), 1); f(make(), 2); let n = 0; Object.setPrototypeOf(p, { set a(v) { n += v; } }); const o = make(); f(o, 4); f(make(), 5); n === 9 && !Object.hasOwn(o, 'a')",
+    // A change that lets the add be: the property is added, also by the next one.
+    "function f(o, v) { o.a = v; } const p = {}, make = () => Object.create(p); f(make(), 1); f(make(), 2); p.other = 0; const o = make(), r = make(); f(o, 4); f(r, 5); o.a === 4 && r.a === 5 && Object.keys(r).join() === 'a'",
     // Many shapes at one place: reads.
     "const seen = []; for (let i = 0; i < 6; i++) { const o = { ['q' + i]: 0, a: i }; seen.push(read(o), read(o)); } seen.join() === '0,0,1,1,2,2,3,3,4,4,5,5'",
     "const o = { a: 1 }, seen = []; for (let i = 0; i < 6; i++) { seen.push(read(o)); if (i === 1) delete o.a; if (i === 3) o.a = 7; } seen.join() === '1,1,,,7,7'",

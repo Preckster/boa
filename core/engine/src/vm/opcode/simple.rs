@@ -277,8 +277,9 @@ impl Context {
                     set!(dst, value);
                     pc = next;
                 }
-                // A write by name that changes a value which the object has. One that adds a property or calls a
-                // setter is for the handler.
+                // A write by name that changes a value which the object has, or adds one as a cache entry says. One
+                // that calls a setter, or whose entry needs the chain of prototypes looked at again, is for the
+                // handler.
                 Opcode::SetPropertyByName => {
                     let ([value, object, index], next) = read::<[u32; 3]>(code, pc + 1);
                     let ic = &self.vm.frame().code_block.ic[index as usize];
