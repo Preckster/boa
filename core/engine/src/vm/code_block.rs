@@ -227,7 +227,7 @@ impl CodeBlock {
             handlers: ThinVec::default(),
             ic: Box::default(),
             source_info: SourceInfo::new(
-                SourceMap::new(Box::default(), SourcePath::None),
+                SourceMap::new(Vec::new(), SourcePath::None),
                 name,
                 SpannedSourceText::new_empty(),
             ),

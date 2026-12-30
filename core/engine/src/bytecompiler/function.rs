@@ -13,6 +13,7 @@ use boa_ast::{
 };
 use boa_gc::{Gc, GcRefCell};
 use boa_interner::Interner;
+use std::rc::Rc;
 
 /// `FunctionCompiler` is used to compile AST functions to bytecode.
 #[derive(Debug, Clone)]
@@ -185,7 +186,7 @@ impl FunctionCompiler {
         let late = body.late().map(|late| {
             Box::new(LateFunction {
                 compiler: self.clone(),
-                parameters: DeepTree::new(parameters.clone()),
+                parameters: Rc::new(DeepTree::new(parameters.clone())),
                 body: late.clone(),
                 variable_scope: variable_environment.clone(),
                 lexical_scope: lexical_environment.clone(),

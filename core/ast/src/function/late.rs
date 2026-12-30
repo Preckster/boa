@@ -91,6 +91,16 @@ impl FunctionTable {
         }
     }
 
+    /// About how many bytes the table holds, with the names in it.
+    #[must_use]
+    pub fn heap_size(&self) -> usize {
+        size_of::<Self>()
+            + size_of_val(&*self.functions)
+            + size_of_val(&*self.uses)
+            + size_of_val(&*self.names)
+            + self.names.iter().map(JsString::heap_size).sum::<usize>()
+    }
+
     /// The function whose body starts with the `{` at this place, if it can wait.
     #[must_use]
     pub fn find(&self, open: LinearPosition) -> Option<usize> {
