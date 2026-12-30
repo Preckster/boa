@@ -307,7 +307,7 @@ impl BuiltInConstructor for RegExp {
                 // b. If flags is undefined, then
                 let f = if flags.is_undefined() {
                     // i. Let F be ? Get(pattern, "flags").
-                    pattern.get_named(&js_string!("flags"), context)?
+                    pattern.get(js_string!("flags"), context)?
                 // c. Else,
                 } else {
                     // i. Let F be flags.
@@ -751,10 +751,7 @@ impl RegExp {
 
         // 6. Let global be ToBoolean(? Get(R, "global")).
         // 7. If global is true, append the code unit 0x0067 (LATIN SMALL LETTER G) to codeUnits.
-        if object
-            .get_named(&js_string!("global"), context)?
-            .to_boolean()
-        {
+        if object.get(js_string!("global"), context)?.to_boolean() {
             code_units.push('g');
         }
 
@@ -778,10 +775,7 @@ impl RegExp {
 
         // 14. Let unicode be ToBoolean(? Get(R, "unicode")).
         // 15. If unicode is true, append the code unit 0x0075 (LATIN SMALL LETTER U) to codeUnits.
-        if object
-            .get_named(&js_string!("unicode"), context)?
-            .to_boolean()
-        {
+        if object.get(js_string!("unicode"), context)?.to_boolean() {
             code_units.push('u');
         }
 
@@ -1561,7 +1555,7 @@ impl RegExp {
 
         // 4. Let flags be ? ToString(? Get(rx, "flags")).
         let flags = rx
-            .get_named(&js_string!("flags"), context)?
+            .get(js_string!("flags"), context)?
             .to_string(context)?;
 
         // 5. If flags does not contain "g", then
@@ -1661,7 +1655,7 @@ impl RegExp {
 
         // 4. Let flags be ? ToString(? Get(R, "flags")).
         let flags = regexp
-            .get_named(&js_string!("flags"), context)?
+            .get(js_string!("flags"), context)?
             .to_string(context)?;
 
         // 5. Let result be the string-concatenation of "/", pattern, "/", and flags.
@@ -1702,7 +1696,7 @@ impl RegExp {
 
         // 5. Let flags be ? ToString(? Get(R, "flags")).
         let flags = regexp
-            .get_named(&js_string!("flags"), context)?
+            .get(js_string!("flags"), context)?
             .to_string(context)?;
 
         // 6. Let matcher be ? Construct(C, « R, flags »).
@@ -1786,7 +1780,7 @@ impl RegExp {
 
         // 7. Let flags be ? ToString(? Get(rx, "flags")).
         let flags = rx
-            .get_named(&js_string!("flags"), context)?
+            .get(js_string!("flags"), context)?
             .to_string(context)?;
 
         // 8. If flags contains "g", let global be true. Otherwise, let global be false.
@@ -2072,7 +2066,7 @@ impl RegExp {
 
         // 5. Let flags be ? ToString(? Get(rx, "flags")).
         let flags = rx
-            .get_named(&js_string!("flags"), context)?
+            .get(js_string!("flags"), context)?
             .to_string(context)?;
 
         // 6. If flags contains "u" or flags contains "v", let unicodeMatching be true.
