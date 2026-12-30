@@ -67,7 +67,12 @@ fn script(kind: &str, number: usize, count: usize) -> String {
 fn what_is_counted_is_what_is_held() {
     const LIMIT: usize = 32 << 20;
     let mut wrong = String::new();
-    for (kind, count) in [("small", 200), ("names", 100), ("nested", 100), ("text", 50)] {
+    for (kind, count) in [
+        ("small", 200),
+        ("names", 100),
+        ("nested", 100),
+        ("text", 50),
+    ] {
         let mut context = Context::default();
         context.set_late_functions(true);
         for number in 0..5 {

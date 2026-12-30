@@ -3,9 +3,9 @@
 //! These tests run with debug assertions, so each copy is also held against what the compiler makes.
 
 use crate::{
-    Context, JsValue, Source, js_string,
+    Context, JsValue, Module, Source,
     bytecompiler::{COMPILED, COPIED},
-    forget_read_scripts,
+    forget_read_scripts, js_string,
     object::JsObject,
     read_before::kept_bytes,
     realm::Realm,
@@ -420,7 +420,8 @@ fn a_long_script_counts_once_for_all_its_functions() {
 #[test]
 fn the_room_of_a_replaced_function_is_free_again() {
     let mut context = context();
-    let (padding, inner) = ("-".repeat(8 << 10), "-".repeat(500));
+    // Too short to be kept as a script, so only the function is.
+    let (padding, inner) = ("-".repeat(300), "-".repeat(500));
     let mut bytes = Vec::new();
     for n in 0..20 {
         // `n` is a constant every second time, so none can take the code of the one before.
@@ -526,13 +527,30 @@ fn only_realms_of_one_group_share() {
         let realm = realm(&mut context, group);
         let outer = context.enter_realm(realm);
         let copied = usize::from(is_there);
-        assert_eq!(run(&mut context, &script), ("f".into(), copied), "{group:?}");
+        assert_eq!(
+            run(&mut context, &script),
+            ("f".into(), copied),
+            "{group:?}"
+        );
         kept += usize::from(!is_there);
         assert_eq!(context.read_before.scripts(), kept, "{group:?}");
         assert_eq!(context.read_before.kept_codes(), kept, "{group:?}");
         // It finds its own.
         assert_eq!(run(&mut context, &script), ("f".into(), 1), "{group:?}");
         context.enter_realm(outer);
+    }
+}
+
+/// The same for modules, by the realm that they are read for and not by the one that reads them.
+#[test]
+fn only_modules_of_one_group_share() {
+    let source = format!("export let a = 1; //{}", "-".repeat(1 << 10));
+    let mut context = context();
+    for (group, kept) in [(Some(1), 1), (Some(1), 1), (Some(2), 2), (None, 3), (None, 4), (Some(2), 4)]
+    {
+        let realm = realm(&mut context, group);
+        Module::parse(Source::from_bytes(&source), Some(realm), &mut context).unwrap();
+        assert_eq!(context.read_before.scripts(), kept, "{group:?}");
     }
 }
 

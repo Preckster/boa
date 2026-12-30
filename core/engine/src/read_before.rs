@@ -86,6 +86,11 @@ pub(crate) enum ReaderGroup {
 ///
 /// In the tests of this crate each thread counts for itself, since they run beside each other.
 pub(crate) mod kept_bytes {
+    pub(crate) use counts::*;
+
+    /// How many bytes all contexts of the process keep together.
+    const LIMIT: usize = 32 << 20;
+
     #[cfg(not(test))]
     mod counts {
         use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -156,11 +161,6 @@ pub(crate) mod kept_bytes {
             MAX.set(bytes);
         }
     }
-
-    /// How many bytes all contexts of the process keep together.
-    const LIMIT: usize = 32 << 20;
-
-    pub(crate) use counts::*;
 }
 
 /// How many bytes all contexts of this process keep of scripts, modules and functions that were read, for when

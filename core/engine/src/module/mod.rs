@@ -292,9 +292,10 @@ impl Module {
         let mut parser = Parser::new(Source::from_utf16(&units));
         // Without a table the parser reads every function now.
         let mut keep = None;
-        if let Some((functions, key)) = context
-            .read_before
-            .table(realm.reader_group(), &units, Goal::Module)
+        if let Some((functions, key)) =
+            context
+                .read_before
+                .table(realm.reader_group(), &units, Goal::Module)
         {
             keep = key.map(|key| (key, functions.clone()));
             parser.set_functions(functions);

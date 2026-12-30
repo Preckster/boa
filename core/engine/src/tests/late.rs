@@ -1,8 +1,12 @@
 //! Functions that are parsed when they are first called (topic `late-parse`, see `PRECK.md`).
 
 use crate::{
-    Context, JsNativeErrorKind, JsValue, Module, Script, Source, builtins::promise::PromiseState,
-    bytecompiler::COMPILED, js_string, read_before::{ReadBefore, ReaderGroup, kept_bytes}, spanned_source_text::SourceText,
+    Context, JsNativeErrorKind, JsValue, Module, Script, Source,
+    builtins::promise::PromiseState,
+    bytecompiler::COMPILED,
+    js_string,
+    read_before::{ReadBefore, ReaderGroup, kept_bytes},
+    spanned_source_text::SourceText,
 };
 use boa_parser::check::Goal;
 use std::num::NonZeroU64;
@@ -451,30 +455,28 @@ fn a_function_with_a_tagged_template_is_not_kept() {
 #[test]
 fn the_oldest_script_is_dropped_when_there_is_no_room() {
     let mut context = late_context();
+    // Reads a script whose page leaves at once, and gives how many are kept then.
     let mut read = |n: i32| {
         let script = format!("function f() {{ return {n}; }}\n//{}", "-".repeat(1024));
         Script::parse(Source::from_bytes(&script), None, &mut context).unwrap();
-        (context.read_before.scripts(), kept_bytes::get())
+        let alive = kept_bytes::get();
+        boa_gc::force_collect();
+        let left = kept_bytes::get();
+        context.tidy_read_scripts();
+        (context.read_before.scripts(), alive, left)
     };
-    let (_, one) = read(0);
-    // The page has gone, so the text counts, which is most of it.
-    boa_gc::force_collect();
-    let with_text = kept_bytes::get();
-    assert!(with_text >= one + 2 * 1024, "{one} {with_text}");
-    // Room for three without their texts, and for one with it.
-    kept_bytes::set_limit(3 * with_text);
+    let (scripts, alive, left) = read(0);
+    assert_eq!(scripts, 1);
+    // The page has left, so the text counts, which is most of it.
+    assert!(left >= alive + 2 * 1024, "{alive} {left}");
+    kept_bytes::set_limit(3 * left + left / 2);
     for n in 1..20 {
-        let scripts = read(n).0;
-        boa_gc::force_collect();
-        // Used again each time, so it is never the oldest, and is not kept anew.
-        assert_eq!(read(0).0, scripts, "{n}");
-        boa_gc::force_collect();
+        let wanted = 3.min(usize::try_from(n).unwrap() + 1);
+        assert_eq!(read(n).0, wanted, "{n}");
+        // Used again each time, so it is never the oldest: it is there and is not kept anew.
+        let (scripts, alive, left) = read(0);
+        assert_eq!((scripts, alive), (wanted, left), "{n}");
     }
-    let (scripts, bytes) = read(0);
-    assert!((2..=3).contains(&scripts), "{scripts}");
-    assert!(bytes <= 3 * with_text);
-    // The last one is there still, the first ones are not.
-    assert_eq!(read(19).0, scripts);
 }
 
 /// What is kept holds the source of the script and is found by the text that was read. That needs a
@@ -498,7 +500,11 @@ fn a_source_that_is_not_the_text_is_not_kept() {
     let mut kept = ReadBefore::default();
     let units: Vec<u16> = format!("//{}", "-".repeat(1024)).encode_utf16().collect();
     let (table, key) = kept
-        .table(ReaderGroup::OneRealm(0), &units, Goal::Script { strict: false })
+        .table(
+            ReaderGroup::OneRealm(0),
+            &units,
+            Goal::Script { strict: false },
+        )
         .unwrap();
     let mut other = boa_ast::SourceText::with_capacity(0);
     other.collect_code_units(&units[1..]);

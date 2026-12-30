@@ -193,6 +193,15 @@ impl Realm {
         self.inner.reader_group.set(ReaderGroup::Numbered(group));
     }
 
+    /// The number that [`Self::set_reader_group`] gave this realm.
+    #[must_use]
+    pub fn reader_group_number(&self) -> Option<NonZeroU64> {
+        match self.reader_group() {
+            ReaderGroup::Numbered(group) => Some(group),
+            ReaderGroup::OneRealm(_) => None,
+        }
+    }
+
     /// Whose kept scripts this realm uses.
     pub(crate) fn reader_group(&self) -> ReaderGroup {
         self.inner.reader_group.get()

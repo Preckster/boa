@@ -22,7 +22,7 @@ use crate::{
     environments::GlobalNameCache,
     optimizer::OptimizerOptions,
     read_before::ReaderGroup,
-    spanned_source_text::{SourceId, SourceText},
+    spanned_source_text::SourceText,
     vm::{
         CodeBlock, Constant, Handler, InlineCache, OperatorBody,
         source_info::{Entry, SourceInfo, SourceMap, SourcePath},
@@ -30,7 +30,7 @@ use crate::{
 };
 use boa_ast::{
     LinearPosition, LinearSpan, Position,
-    function::{FormalParameter, FunctionTable, LateBody},
+    function::{FunctionTable, LateBody},
     scope::{BindingLocator, NameOutside, ScopeCopies},
     stack,
 };
@@ -122,15 +122,16 @@ impl KeptCode {
         let code = copier.code(code, function.compiler.function_name())?;
         let bytes = size_of::<Self>()
             + size_of_val(&*names)
-            + names.iter().map(|(name, _)| name.heap_size()).sum::<usize>()
+            + names
+                .iter()
+                .map(|(name, _)| name.heap_size())
+                .sum::<usize>()
             + bytes(&code)
             + copier.scopes.heap_size();
         let around = copier.scopes.around().clone();
         Some(Self {
             code,
-            compiler: function
-                .compiler
-                .moved(source.clone(), SourcePath::None)?,
+            compiler: function.compiler.moved(source.clone(), SourcePath::None)?,
             body: body.moved(body.table.clone(), body.index, body.start, around),
             options,
             names,
@@ -142,11 +143,6 @@ impl KeptCode {
     /// The source that the function is in. All of it stays as long as the code is kept.
     pub(crate) fn source(&self) -> SourceText {
         self.compiler.spanned_source_text.source_text()
-    }
-
-    /// The same, only to compare.
-    pub(crate) fn source_id(&self) -> SourceId {
-        self.source().id()
     }
 
     /// The functions of that source, which stay too.
@@ -377,7 +373,7 @@ fn bytes(code: &CodeBlock) -> usize {
             Constant::String(text) => text.heap_size(),
             Constant::BigInt(number) => {
                 usize::try_from(number.as_inner().bits() / 8).unwrap_or(usize::MAX / 2) + HEADS
-            },
+            }
             Constant::Function(code) => stack::with_room(|| bytes(code)),
             // Counted where they were copied.
             Constant::Scope(_) => 0,
@@ -397,7 +393,7 @@ fn bytes(code: &CodeBlock) -> usize {
             let start = start.map_or(0, |span| span.start().pos());
             (late.body.function().open as usize).saturating_sub(start)
         };
-        size_of::<LateFunction>() + parameters.len() * size_of::<FormalParameter>() + head * TREE
+        size_of::<LateFunction>() + size_of_val(parameters) + head * TREE
     });
     size_of::<CodeBlock>()
         + HEADS
