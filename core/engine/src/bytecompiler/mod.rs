@@ -82,8 +82,8 @@ use boa_ast::{
     pattern::Pattern,
     property::MethodDefinitionKind,
     scope::{
-        BindingLocator, BindingLocatorError, BindingLocatorScope, FunctionScopes, IdentifierReference,
-        Scope,
+        BindingLocator, BindingLocatorError, BindingLocatorScope, FunctionScopes,
+        IdentifierReference, Scope,
     },
 };
 use boa_gc::Gc;

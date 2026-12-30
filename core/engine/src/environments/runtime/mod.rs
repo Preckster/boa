@@ -753,7 +753,10 @@ impl Context {
     #[inline(always)]
     pub(crate) fn fixed_binding(&self, scope: u32, slot: u32) -> Option<JsValue> {
         let environments = &self.vm.frame().environments;
-        environments.get(scope as usize)?.as_declarative()?.get(slot)
+        environments
+            .get(scope as usize)?
+            .as_declarative()?
+            .get(slot)
     }
 
     /// Like [`Context::find_runtime_binding`], for the binding at `index` in the running code block. A

@@ -255,7 +255,9 @@ impl Copier<'_> {
             .bindings
             .iter()
             .map(|locator| self.scopes.locator(locator))
-            .collect::<Option<_>>()?;
+            .collect::<Option<Box<[_]>>>()?;
+        let mut bytecode = code.bytecode.clone();
+        bytecode.place_fixed_names(&bindings);
         Some(Gc::new(CodeBlock {
             flags: Cell::new(code.flags.get()),
             length: code.length,
@@ -263,7 +265,7 @@ impl Copier<'_> {
             register_count: code.register_count,
             this_mode: code.this_mode.clone(),
             mapped_arguments_binding_indices: code.mapped_arguments_binding_indices.clone(),
-            bytecode: code.bytecode.clone(),
+            bytecode,
             constants,
             bindings,
             global_names: vec![GlobalNameCache::default(); code.global_names.len()]

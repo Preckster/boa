@@ -14,6 +14,7 @@
 //!
 //! [spec]: https://tc39.es/ecma262/#sec-runtime-semantics-evaluation
 use crate::{Context, vm::completion_record::IntoCompletionRecord};
+use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 pub(crate) use args::Argument;
 use args::read;
 use std::ops::ControlFlow;
@@ -189,6 +190,27 @@ impl BytecodeEmitter {
 /// The bytecode representation of a codeblock.
 pub(crate) struct Bytecode {
     pub(crate) bytes: Box<[u8]>,
+}
+
+impl Bytecode {
+    /// Writes into each [`Opcode::GetFixedName`] where `bindings` say that its variable is. For a copy of the
+    /// code of a function, whose scopes can be elsewhere.
+    pub(crate) fn place_fixed_names(&mut self, bindings: &[BindingLocator]) {
+        let mut pc = 0;
+        while pc < self.bytes.len() {
+            let (instruction, next) = self.next_instruction(pc);
+            if let Instruction::GetFixedName { binding_index, .. } = instruction {
+                let locator = &bindings[usize::from(binding_index)];
+                if let BindingLocatorScope::Stack(scope) = locator.scope() {
+                    // The opcode, `dst`, `scope` and `slot`.
+                    self.bytes[pc + 5..pc + 9].copy_from_slice(&scope.to_le_bytes());
+                    self.bytes[pc + 9..pc + 13]
+                        .copy_from_slice(&locator.binding_index().to_le_bytes());
+                }
+            }
+            pc = next;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

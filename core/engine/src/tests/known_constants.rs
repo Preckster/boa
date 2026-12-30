@@ -37,7 +37,10 @@ fn code(source: &str) -> String {
 fn a_known_constant_is_not_looked_up() {
     let known =
         code("(function () { const k = (a => a).length + 40; return x => x ^ (3 ^ k); })()(0)");
-    assert!(!known.contains("GetName ") && !known.contains("GetFixedName "), "{known}");
+    assert!(
+        !known.contains("GetName ") && !known.contains("GetFixedName "),
+        "{known}"
+    );
     assert_eq!(known.matches("BitXor").count(), 1, "{known}");
     // `f()` runs before the second one has its value.
     let unknown =

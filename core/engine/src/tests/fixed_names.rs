@@ -72,6 +72,22 @@ fn eval_and_with_still_hide_a_variable() {
     ]);
 }
 
+/// A function takes the code of one with the same text, and its variables are elsewhere.
+#[test]
+fn a_copy_of_a_function_reads_its_own_variables() {
+    all_true(&[
+        // Another environment of the same depth, another place in it.
+        "var f = (function () { var x = 1; return function () { return x } })();
+            var g = (function () { var a = 0, x = 2; return function () { return x + 0 * (() => a)() } })();
+            f() === 1 && g() === 2 && f() === 1",
+        // Another depth, and a function inside the copied one.
+        "var f = (function () { var x = 1; return function () { return (() => x)() } })();
+            var g = (function () { var a = 0; return (function () { var x = 2;
+                return function () { return (() => x)() + 0 * (() => a)() } })() })();
+            f() === 1 && g() === 2",
+    ]);
+}
+
 #[test]
 fn only_what_nothing_can_hide_has_the_short_read() {
     let fixed = code("(function () { var x = 1; return function () { return x } })()()");
