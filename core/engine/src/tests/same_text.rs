@@ -541,16 +541,27 @@ fn only_realms_of_one_group_share() {
     }
 }
 
-/// The same for modules, by the realm that they are read for and not by the one that reads them.
+/// The same for a script and a module that are read for another realm than the one that reads them.
 #[test]
-fn only_modules_of_one_group_share() {
-    let source = format!("export let a = 1; //{}", "-".repeat(1 << 10));
+fn a_text_is_of_the_group_of_the_realm_that_it_is_read_for() {
+    let source = format!("let a = 1; //{}", "-".repeat(1 << 10));
     let mut context = context();
-    for (group, kept) in [(Some(1), 1), (Some(1), 1), (Some(2), 2), (None, 3), (None, 4), (Some(2), 4)]
-    {
+    // How many are kept after the script, and after the module.
+    for (group, script, module) in [
+        (Some(1), 1, 2),
+        (Some(1), 2, 2),
+        (Some(2), 3, 4),
+        (None, 5, 6),
+        (None, 7, 8),
+        (Some(2), 8, 8),
+    ] {
         let realm = realm(&mut context, group);
-        Module::parse(Source::from_bytes(&source), Some(realm), &mut context).unwrap();
-        assert_eq!(context.read_before.scripts(), kept, "{group:?}");
+        let text = Source::from_bytes(&source);
+        Script::parse(text, Some(realm.clone()), &mut context).unwrap();
+        assert_eq!(context.read_before.scripts(), script, "{group:?}");
+        let text = Source::from_bytes(&source);
+        Module::parse(text, Some(realm), &mut context).unwrap();
+        assert_eq!(context.read_before.scripts(), module, "{group:?}");
     }
 }
 
