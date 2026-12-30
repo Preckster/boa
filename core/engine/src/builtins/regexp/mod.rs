@@ -15,10 +15,13 @@ use crate::{
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
     js_string,
-    object::{CONSTRUCTOR, JsObject, internal_methods::get_prototype_from_constructor},
+    object::{
+        CONSTRUCTOR, JsObject, PropertyRead, internal_methods::get_prototype_from_constructor,
+        shape::slot::Slot,
+    },
     property::Attribute,
     realm::Realm,
-    string::{CodePoint, JsStrVariant, StaticJsStrings, StringBuf},
+    string::{CodePoint, JsStr, JsStrVariant, StaticJsStrings, StringBuf},
     symbol::JsSymbol,
     value::JsValue,
 };
@@ -83,30 +86,63 @@ impl IntrinsicObject for RegExp {
 
         let flag_attributes = Attribute::CONFIGURABLE | Attribute::NON_ENUMERABLE;
 
-        let get_has_indices = BuiltInBuilder::callable(realm, Self::get_has_indices)
-            .name(js_string!("get hasIndices"))
-            .build();
-        let get_global = BuiltInBuilder::callable(realm, Self::get_global)
-            .name(js_string!("get global"))
-            .build();
-        let get_ignore_case = BuiltInBuilder::callable(realm, Self::get_ignore_case)
-            .name(js_string!("get ignoreCase"))
-            .build();
-        let get_multiline = BuiltInBuilder::callable(realm, Self::get_multiline)
-            .name(js_string!("get multiline"))
-            .build();
-        let get_dot_all = BuiltInBuilder::callable(realm, Self::get_dot_all)
-            .name(js_string!("get dotAll"))
-            .build();
-        let get_unicode = BuiltInBuilder::callable(realm, Self::get_unicode)
-            .name(js_string!("get unicode"))
-            .build();
-        let get_unicode_sets = BuiltInBuilder::callable(realm, Self::get_unicode_sets)
-            .name(js_string!("get unicodeSets"))
-            .build();
-        let get_sticky = BuiltInBuilder::callable(realm, Self::get_sticky)
-            .name(js_string!("get sticky"))
-            .build();
+        let flag_getters = realm.intrinsics().objects().regexp_flag_getters();
+        let get_has_indices = BuiltInBuilder::callable_with_object(
+            realm,
+            flag_getters[0].clone().into(),
+            Self::get_has_indices,
+        )
+        .name(js_string!("get hasIndices"))
+        .build();
+        let get_global = BuiltInBuilder::callable_with_object(
+            realm,
+            flag_getters[1].clone().into(),
+            Self::get_global,
+        )
+        .name(js_string!("get global"))
+        .build();
+        let get_ignore_case = BuiltInBuilder::callable_with_object(
+            realm,
+            flag_getters[2].clone().into(),
+            Self::get_ignore_case,
+        )
+        .name(js_string!("get ignoreCase"))
+        .build();
+        let get_multiline = BuiltInBuilder::callable_with_object(
+            realm,
+            flag_getters[3].clone().into(),
+            Self::get_multiline,
+        )
+        .name(js_string!("get multiline"))
+        .build();
+        let get_dot_all = BuiltInBuilder::callable_with_object(
+            realm,
+            flag_getters[4].clone().into(),
+            Self::get_dot_all,
+        )
+        .name(js_string!("get dotAll"))
+        .build();
+        let get_unicode = BuiltInBuilder::callable_with_object(
+            realm,
+            flag_getters[5].clone().into(),
+            Self::get_unicode,
+        )
+        .name(js_string!("get unicode"))
+        .build();
+        let get_unicode_sets = BuiltInBuilder::callable_with_object(
+            realm,
+            flag_getters[6].clone().into(),
+            Self::get_unicode_sets,
+        )
+        .name(js_string!("get unicodeSets"))
+        .build();
+        let get_sticky = BuiltInBuilder::callable_with_object(
+            realm,
+            flag_getters[7].clone().into(),
+            Self::get_sticky,
+        )
+        .name(js_string!("get sticky"))
+        .build();
         let get_flags = BuiltInBuilder::callable(realm, Self::get_flags)
             .name(js_string!("get flags"))
             .build();
@@ -239,7 +275,7 @@ impl BuiltInConstructor for RegExp {
                 && flags.is_undefined()
             {
                 // i. Let patternConstructor be ? Get(pattern, "constructor").
-                let pattern_constructor = pattern.get(CONSTRUCTOR, context)?;
+                let pattern_constructor = pattern.get_named(&CONSTRUCTOR, context)?;
 
                 // ii. If SameValue(newTarget, patternConstructor) is true, return pattern.
                 if JsValue::same_value(&new_target, &pattern_constructor) {
@@ -271,7 +307,7 @@ impl BuiltInConstructor for RegExp {
                 // b. If flags is undefined, then
                 let f = if flags.is_undefined() {
                     // i. Let F be ? Get(pattern, "flags").
-                    pattern.get(js_string!("flags"), context)?
+                    pattern.get_named(&js_string!("flags"), context)?
                 // c. Else,
                 } else {
                     // i. Let F be flags.
@@ -700,6 +736,10 @@ impl RegExp {
                 .into());
         };
 
+        if let Some(flags) = Self::flags_at_once(&object, context) {
+            return Ok(flags.into());
+        }
+
         // 3. Let codeUnits be a new empty List.
         let mut code_units = String::new();
 
@@ -711,7 +751,7 @@ impl RegExp {
 
         // 6. Let global be ToBoolean(? Get(R, "global")).
         // 7. If global is true, append the code unit 0x0067 (LATIN SMALL LETTER G) to codeUnits.
-        if object.get(js_string!("global"), context)?.to_boolean() {
+        if object.get_named(&js_string!("global"), context)?.to_boolean() {
             code_units.push('g');
         }
 
@@ -735,7 +775,7 @@ impl RegExp {
 
         // 14. Let unicode be ToBoolean(? Get(R, "unicode")).
         // 15. If unicode is true, append the code unit 0x0075 (LATIN SMALL LETTER U) to codeUnits.
-        if object.get(js_string!("unicode"), context)?.to_boolean() {
+        if object.get_named(&js_string!("unicode"), context)?.to_boolean() {
             code_units.push('u');
         }
 
@@ -754,6 +794,57 @@ impl RegExp {
         // 20. Return the String value whose code units are the elements of the List codeUnits.
         //     If codeUnits has no elements, the empty String is returned.
         Ok(JsString::from(code_units).into())
+    }
+
+    /// What the steps of `get RegExp.prototype.flags` give for a regular expression whose flags are all
+    /// read with the getters that this realm began with: no script can see them run, so the flags are
+    /// taken from the expression itself. `None` if it is another case; nothing was done.
+    fn flags_at_once(object: &JsObject, context: &Context) -> Option<JsString> {
+        let intrinsics = context.intrinsics();
+        let flags = object.downcast_ref::<RegExp>()?.flags;
+        // With this shape the object has no property but `lastIndex`, and its prototype is this
+        // realm's `RegExp.prototype`.
+        let template = intrinsics.templates().regexp().shape();
+        if object.borrow().shape().to_addr_usize() != template.to_addr_usize() {
+            return None;
+        }
+
+        let prototype = intrinsics.constructors().regexp().prototype();
+        let prototype = prototype.borrow();
+        let getters = intrinsics.objects().regexp_flag_getters();
+        let mut code_units = [0; 8];
+        let mut length = 0;
+        for ((name, flag, code_unit), getter) in [
+            (js_string!("hasIndices"), RegExpFlags::HAS_INDICES, b'd'),
+            (js_string!("global"), RegExpFlags::GLOBAL, b'g'),
+            (js_string!("ignoreCase"), RegExpFlags::IGNORE_CASE, b'i'),
+            (js_string!("multiline"), RegExpFlags::MULTILINE, b'm'),
+            (js_string!("dotAll"), RegExpFlags::DOT_ALL, b's'),
+            (js_string!("unicode"), RegExpFlags::UNICODE, b'u'),
+            (js_string!("unicodeSets"), RegExpFlags::UNICODE_SETS, b'v'),
+            (js_string!("sticky"), RegExpFlags::STICKY, b'y'),
+        ]
+        .into_iter()
+        .zip(getters)
+        {
+            let read = prototype
+                .properties()
+                .read_with_slot(&name.into(), &mut Slot::new());
+            let Some(PropertyRead::Getter(found)) = read else {
+                return None;
+            };
+            if !found
+                .as_object()
+                .is_some_and(|found| JsObject::equals(&found, getter))
+            {
+                return None;
+            }
+            if flags.contains(flag) {
+                code_units[length] = code_unit;
+                length += 1;
+            }
+        }
+        Some(JsString::from(JsStr::latin1(&code_units[..length])))
     }
 
     /// `get RegExp.prototype.source`
@@ -1108,7 +1199,7 @@ impl RegExp {
         context.check_interrupt()?;
 
         // 3. Let exec be ? Get(R, "exec").
-        let exec = this.get(js_string!("exec"), context)?;
+        let exec = this.get_named(&js_string!("exec"), context)?;
 
         // 4. If IsCallable(exec) is true, then
         if let Some(exec) = exec.as_callable() {
@@ -1156,7 +1247,7 @@ impl RegExp {
 
         // 2. Let lastIndex be ℝ(? ToLength(? Get(R, "lastIndex"))).
         let mut last_index = this
-            .get(js_string!("lastIndex"), context)?
+            .get_named(&js_string!("lastIndex"), context)?
             .to_length(context)?;
 
         // 3. Let flags be R.[[OriginalFlags]].
@@ -1463,7 +1554,7 @@ impl RegExp {
         let arg_str = args.get_or_undefined(0).to_string(context)?;
 
         // 4. Let flags be ? ToString(? Get(rx, "flags")).
-        let flags = rx.get(js_string!("flags"), context)?.to_string(context)?;
+        let flags = rx.get_named(&js_string!("flags"), context)?.to_string(context)?;
 
         // 5. If flags does not contain "g", then
         if !flags.contains(b'g') {
@@ -1504,7 +1595,7 @@ impl RegExp {
                 if match_str.is_empty() {
                     // a. Let thisIndex be ℝ(? ToLength(? Get(rx, "lastIndex"))).
                     let this_index = rx
-                        .get(js_string!("lastIndex"), context)?
+                        .get_named(&js_string!("lastIndex"), context)?
                         .to_length(context)?;
 
                     // b. Let nextIndex be AdvanceStringIndex(S, thisIndex, fullUnicode).
@@ -1562,7 +1653,7 @@ impl RegExp {
 
         // 4. Let flags be ? ToString(? Get(R, "flags")).
         let flags = regexp
-            .get(js_string!("flags"), context)?
+            .get_named(&js_string!("flags"), context)?
             .to_string(context)?;
 
         // 5. Let result be the string-concatenation of "/", pattern, "/", and flags.
@@ -1603,7 +1694,7 @@ impl RegExp {
 
         // 5. Let flags be ? ToString(? Get(R, "flags")).
         let flags = regexp
-            .get(js_string!("flags"), context)?
+            .get_named(&js_string!("flags"), context)?
             .to_string(context)?;
 
         // 6. Let matcher be ? Construct(C, « R, flags »).
@@ -1611,7 +1702,7 @@ impl RegExp {
 
         // 7. Let lastIndex be ? ToLength(? Get(R, "lastIndex")).
         let last_index = regexp
-            .get(js_string!("lastIndex"), context)?
+            .get_named(&js_string!("lastIndex"), context)?
             .to_length(context)?;
 
         // 8. Perform ? Set(matcher, "lastIndex", lastIndex, true).
@@ -1686,7 +1777,7 @@ impl RegExp {
         };
 
         // 7. Let flags be ? ToString(? Get(rx, "flags")).
-        let flags = rx.get(js_string!("flags"), context)?.to_string(context)?;
+        let flags = rx.get_named(&js_string!("flags"), context)?.to_string(context)?;
 
         // 8. If flags contains "g", let global be true. Otherwise, let global be false.
         let global = flags.contains(b'g');
@@ -1740,7 +1831,7 @@ impl RegExp {
             if match_str.is_empty() {
                 // a. Let thisIndex be ℝ(? ToLength(? Get(rx, "lastIndex"))).
                 let this_index = rx
-                    .get(js_string!("lastIndex"), context)?
+                    .get_named(&js_string!("lastIndex"), context)?
                     .to_length(context)?;
 
                 // b. Let nextIndex be AdvanceStringIndex(S, thisIndex, fullUnicode).
@@ -1913,7 +2004,7 @@ impl RegExp {
         let arg_str = args.get_or_undefined(0).to_string(context)?;
 
         // 4. Let previousLastIndex be ? Get(rx, "lastIndex").
-        let previous_last_index = rx.get(js_string!("lastIndex"), context)?;
+        let previous_last_index = rx.get_named(&js_string!("lastIndex"), context)?;
 
         // 5. If SameValue(previousLastIndex, +0𝔽) is false, then
         if !JsValue::same_value(&previous_last_index, &JsValue::new(0)) {
@@ -1925,7 +2016,7 @@ impl RegExp {
         let result = Self::abstract_exec(&rx, arg_str, context)?;
 
         // 7. Let currentLastIndex be ? Get(rx, "lastIndex").
-        let current_last_index = rx.get(js_string!("lastIndex"), context)?;
+        let current_last_index = rx.get_named(&js_string!("lastIndex"), context)?;
 
         // 8. If SameValue(currentLastIndex, previousLastIndex) is false, then
         if !JsValue::same_value(&current_last_index, &previous_last_index) {
@@ -1970,7 +2061,7 @@ impl RegExp {
         let constructor = rx.species_constructor(StandardConstructors::regexp, context)?;
 
         // 5. Let flags be ? ToString(? Get(rx, "flags")).
-        let flags = rx.get(js_string!("flags"), context)?.to_string(context)?;
+        let flags = rx.get_named(&js_string!("flags"), context)?.to_string(context)?;
 
         // 6. If flags contains "u" or flags contains "v", let unicodeMatching be true.
         // 7. Else, let unicodeMatching be false.
@@ -2048,7 +2139,7 @@ impl RegExp {
             if let Some(result) = result {
                 // i. Let e be ℝ(? ToLength(? Get(splitter, "lastIndex"))).
                 let mut e = splitter
-                    .get(js_string!("lastIndex"), context)?
+                    .get_named(&js_string!("lastIndex"), context)?
                     .to_length(context)?;
 
                 // ii. Set e to min(e, size).

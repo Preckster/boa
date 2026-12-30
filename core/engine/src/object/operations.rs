@@ -1,8 +1,10 @@
-use super::internal_methods::{InternalMethodPropertyContext, PrototypeWalk, create_at_once};
+use super::internal_methods::{
+    InternalMethodPropertyContext, PrototypeWalk, create_at_once, get_at_once, get_text_at_once,
+};
 use crate::js_error;
 use crate::value::JsVariant;
 use crate::{
-    Context, JsExpect, JsResult, JsSymbol, JsValue,
+    Context, JsExpect, JsResult, JsString, JsSymbol, JsValue,
     builtins::{
         Array, Proxy,
         function::{BoundFunction, ClassFieldDefinition, OrdinaryFunction, set_function_name},
@@ -84,6 +86,18 @@ impl JsObject {
             self.clone().into(),
             &mut InternalMethodPropertyContext::new(context),
         )
+    }
+
+    /// [`Self::get`] for a name that is known when the engine is built. Where the property stands is remembered, as
+    /// for `o[k]` (`KeyedCache`), so that the name is not hashed each time.
+    #[inline]
+    pub(crate) fn get_named(&self, name: &JsString, context: &mut Context) -> JsResult<JsValue> {
+        let receiver = self.clone().into();
+        match get_text_at_once(self, &receiver, name, context) {
+            Some(value) => Ok(value),
+            // A getter or a proxy, say: nothing was done.
+            None => self.get(name.clone(), context),
+        }
     }
 
     /// set property of object or throw if bool flag is passed.
@@ -755,7 +769,7 @@ impl JsObject {
         // 1. Assert: Type(O) is Object.
 
         // 2. Let C be ? Get(O, "constructor").
-        let c = self.get(CONSTRUCTOR, context)?;
+        let c = self.get_named(&CONSTRUCTOR, context)?;
 
         // 3. If C is undefined, return defaultConstructor.
         if c.is_undefined() {
@@ -1607,7 +1621,10 @@ impl JsValue {
         };
 
         // 4. Let P be ? Get(C, "prototype").
-        let prototype = function.get(PROTOTYPE, context)?;
+        let prototype = match get_at_once(&function, &PROTOTYPE.into()) {
+            Some(prototype) => prototype,
+            None => function.get(PROTOTYPE, context)?,
+        };
 
         // 5. If Type(P) is not Object, throw a TypeError exception.
         let prototype = prototype.as_object().ok_or_else(|| {
