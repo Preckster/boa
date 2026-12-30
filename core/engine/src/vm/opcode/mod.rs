@@ -14,9 +14,9 @@
 //!
 //! [spec]: https://tc39.es/ecma262/#sec-runtime-semantics-evaluation
 use crate::{Context, vm::completion_record::IntoCompletionRecord};
-use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 pub(crate) use args::Argument;
 use args::read;
+use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 use std::ops::ControlFlow;
 use thin_vec::ThinVec;
 
