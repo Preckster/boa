@@ -12,9 +12,43 @@ use crate::{
         },
     },
     property::{PropertyDescriptor, PropertyKey},
-    vm::{inline_cache::CachedWrite, opcode::Operation},
+    vm::{
+        inline_cache::{CachedWrite, InlineCache},
+        opcode::Operation,
+    },
 };
 use boa_macros::js_str;
+
+/// A write by name that changes a value which the object itself has, answered by a cache: that of the place in the
+/// script, or for a place that has seen too many shapes the table that `o[k] = v` asks
+/// ([`KeyedCache`](crate::vm::KeyedCache)). `false` for all others: nothing was done. It makes nothing on the
+/// collector's heap and gives no object another shape, so the loop of the machine may ask.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn change_cached(
+    object: &JsValue,
+    value: &JsValue,
+    ic: &InlineCache,
+    context: &Context,
+) -> bool {
+    object.with_object(|object| {
+        if ic.megamorphic.get() {
+            return set_text_at_once(object, &ic.name, value, context);
+        }
+        let place = {
+            let methods = object.vtable();
+            let object = object.borrow();
+            match ic.get(methods, object.shape()) {
+                Some((None, slot)) if !slot.attributes.is_accessor_descriptor() => {
+                    slot.index as usize
+                }
+                _ => return false,
+            }
+        };
+        object.borrow_mut().properties_mut().storage[place] = value.clone();
+        true
+    }) == Some(true)
+}
 
 /// A write by name that the inline cache answers and that calls no setter: it changes a property of the object, or
 /// adds one. `false` for all others: nothing was done.

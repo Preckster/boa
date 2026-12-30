@@ -34,6 +34,7 @@ mod job;
 mod kept_from_new_properties;
 mod keyed_cache;
 mod kinds_in_caches;
+mod named_in_the_loop;
 mod known_constants;
 #[cfg(feature = "annex-b")]
 mod late;
