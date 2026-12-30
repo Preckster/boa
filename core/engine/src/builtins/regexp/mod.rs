@@ -1554,9 +1554,7 @@ impl RegExp {
         let arg_str = args.get_or_undefined(0).to_string(context)?;
 
         // 4. Let flags be ? ToString(? Get(rx, "flags")).
-        let flags = rx
-            .get(js_string!("flags"), context)?
-            .to_string(context)?;
+        let flags = rx.get(js_string!("flags"), context)?.to_string(context)?;
 
         // 5. If flags does not contain "g", then
         if !flags.contains(b'g') {
@@ -1779,9 +1777,7 @@ impl RegExp {
         };
 
         // 7. Let flags be ? ToString(? Get(rx, "flags")).
-        let flags = rx
-            .get(js_string!("flags"), context)?
-            .to_string(context)?;
+        let flags = rx.get(js_string!("flags"), context)?.to_string(context)?;
 
         // 8. If flags contains "g", let global be true. Otherwise, let global be false.
         let global = flags.contains(b'g');
@@ -2065,9 +2061,7 @@ impl RegExp {
         let constructor = rx.species_constructor(StandardConstructors::regexp, context)?;
 
         // 5. Let flags be ? ToString(? Get(rx, "flags")).
-        let flags = rx
-            .get(js_string!("flags"), context)?
-            .to_string(context)?;
+        let flags = rx.get(js_string!("flags"), context)?.to_string(context)?;
 
         // 6. If flags contains "u" or flags contains "v", let unicodeMatching be true.
         // 7. Else, let unicodeMatching be false.
