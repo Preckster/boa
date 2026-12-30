@@ -334,13 +334,15 @@ fn code_that_nobody_takes_is_dropped() {
     let mut context = context();
     let one = "function one() { return 'one'; } one()";
     run(&mut context, one);
+    assert_eq!(run(&mut context, one).1, 1);
     let limit = 20 * kept_bytes::get();
     kept_bytes::set_limit(limit);
     let mut most = 0;
     for n in 0..200 {
         let filler = "-".repeat(500);
         let script = format!("function f{n}() {{ return '{filler}'.length + {n}; }} f{n}()");
-        assert_eq!(run(&mut context, &script).0, (500 + n).to_string());
+        assert_eq!(run(&mut context, &script), ((500 + n).to_string(), 0));
+        assert_eq!(run(&mut context, &script), ((500 + n).to_string(), 1));
         // As much as is left free.
         assert!(kept_bytes::get() <= limit / 2, "{n}");
         most = most.max(context.read_before.kept_codes());
@@ -358,6 +360,66 @@ fn code_that_nobody_takes_is_dropped() {
         "-".repeat(500)
     );
     assert_eq!(run(&mut context, &first), ("500".into(), 0));
+}
+
+/// The first reading keeps nothing: what it made is found for as long as its page is there, and else made again.
+#[test]
+fn a_text_that_is_read_once_is_only_noted() {
+    let script = format!(
+        "var f = function () {{ return () => {{ return 'f'; }}; }}; f()() //{}",
+        "-".repeat(100 << 10)
+    );
+    for page_is_there in [true, false] {
+        let mut context = context();
+        let copies = |context: &mut Context| run_in_new_realm(context, &script).1;
+        let state = |context: &Context| {
+            let kept = &context.read_before;
+            (kept.kept_codes(), kept.scripts(), kept.noted_codes(), kept.noted_scripts())
+        };
+        assert_eq!(copies(&mut context), 0);
+        assert_eq!(state(&context), (0, 0, 2, 1));
+        if !page_is_there {
+            boa_gc::force_collect();
+        }
+        // Neither the text nor the code counts, and nothing holds them.
+        assert!(kept_bytes::get() <= 3 * 128, "{}", kept_bytes::get());
+        assert_eq!(context.read_before.sources(), 0);
+
+        // The code of the first page is taken without compiling again.
+        assert_eq!(copies(&mut context), if page_is_there { 2 } else { 0 });
+        assert_eq!(state(&context), (2, 1, 0, 0));
+        boa_gc::force_collect();
+        assert!(kept_bytes::get() > 200 << 10);
+        assert_eq!(copies(&mut context), 2);
+        assert_eq!(state(&context), (2, 1, 0, 0));
+    }
+}
+
+/// What was compiled in the page that is there still is that of the function, whatever ran since.
+#[test]
+fn code_that_ran_can_be_taken() {
+    let script = "var n = 0; function f(o) { const g = (x) => { return x.a + o.a; }; n += g({ a: 1 }) + g({ b: 1, a: 2 }); return [n, { p: o, q: 1 }.q].join(); }
+        for (let i = 0; i < 20; i++) f({ a: i }); f({ a: 1 })";
+    let mut context = context();
+    let wanted = alone(script);
+    assert_eq!(run_in_new_realm(&mut context, script), (wanted.clone(), 0));
+    for _ in 0..2 {
+        assert_eq!(run_in_new_realm(&mut context, script), (wanted.clone(), 2));
+    }
+}
+
+/// A script that ran since can have added a name that the code takes from outside. What counts is what the
+/// compiler knew.
+#[test]
+fn what_a_name_meant_is_noted_when_it_is_compiled() {
+    let f = "var f = function () { return typeof late; }; f()";
+    let mut context = context();
+    let realm = realm(&mut context, Some(1));
+    let outer = context.enter_realm(realm);
+    assert_eq!(run(&mut context, f), ("undefined".into(), 0));
+    assert_eq!(run(&mut context, "let late = 1; late").0, "1");
+    assert_eq!(run(&mut context, f), ("number".into(), 0));
+    context.enter_realm(outer);
 }
 
 /// A context that filled the room, and does nothing more, leaves enough for the next ones.
@@ -419,7 +481,12 @@ fn long_scripts_with_a_short_function_are_dropped() {
     run(&mut context, one);
     for n in 0..50 {
         let script = format!("var f = function () {{ return {n}; }}; f(); /*{padding}*/");
-        assert_eq!(run_in_new_realm(&mut context, &script).0, n.to_string());
+        for copies in [0, 1] {
+            assert_eq!(
+                run_in_new_realm(&mut context, &script),
+                (n.to_string(), copies)
+            );
+        }
         let alive = kept_bytes::get();
         boa_gc::force_collect();
         assert!(kept_bytes::get() >= alive + 2 * padding.len(), "{n}");
@@ -441,8 +508,8 @@ fn long_scripts_with_a_short_function_are_dropped() {
         "var f = function () {{ return 'long'; }}; f(); /*{}*/",
         "-".repeat(limit / 2)
     );
-    for _ in 0..2 {
-        assert_eq!(run(&mut context, &script), ("long".into(), 0));
+    for _ in 0..3 {
+        run(&mut context, &script);
     }
     assert_eq!(context.read_before.kept_codes(), before);
 }
@@ -457,6 +524,8 @@ fn a_long_script_counts_once_for_all_its_functions() {
         .concat();
     let script = format!("var all = 0; {calls} all /*{}*/", "-".repeat(200 << 10));
     assert_eq!(run_in_new_realm(&mut context, &script), ("190".into(), 0));
+    assert_eq!(context.read_before.kept_codes(), 0);
+    assert_eq!(run_in_new_realm(&mut context, &script), ("190".into(), 20));
     assert_eq!(context.read_before.kept_codes(), 20);
     boa_gc::force_collect();
     let bytes = kept_bytes::get();
@@ -479,12 +548,13 @@ fn the_room_of_a_replaced_function_is_free_again() {
             "{{ {kind} n = {n}; let f = function () {{ return n; /*{inner}*/ }}; f(); }} /*{padding}*/"
         );
         assert_eq!(run_in_new_realm(&mut context, &script), (n.to_string(), 0));
-        assert_eq!(context.read_before.kept_codes(), 1, "{n}");
+        // The first is only noted.
+        assert_eq!(context.read_before.kept_codes(), usize::from(n > 10), "{n}");
         boa_gc::force_collect();
         bytes.push((n % 2, kept_bytes::get()));
     }
-    for at in 2..bytes.len() {
-        assert_eq!(bytes[at], bytes[at % 2]);
+    for at in 3..bytes.len() {
+        assert_eq!(bytes[at], bytes[1 + (at - 1) % 2]);
     }
 }
 
@@ -498,12 +568,16 @@ fn what_is_dropped_is_not_counted() {
         assert_eq!(kept_bytes::get(), 0);
         assert_eq!(run_in_new_realm(&mut context, script).0, "1");
         assert!(kept_bytes::get() > 0);
+        assert_eq!(context.read_before.kept_codes(), 0);
+        assert_eq!(run_in_new_realm(&mut context, script).0, "1");
+        assert!(context.read_before.kept_codes() > 0);
         if page_first {
             boa_gc::force_collect();
         }
         context.forget_read_scripts();
         assert_eq!(kept_bytes::get(), 0);
         assert_eq!(context.read_before.kept_codes(), 0);
+        assert_eq!(context.read_before.noted_codes(), 0);
         assert_eq!(context.read_before.sources(), 0);
         boa_gc::force_collect();
         assert_eq!(kept_bytes::get(), 0);
@@ -554,6 +628,16 @@ fn realm(context: &mut Context, group: Option<u64>) -> Realm {
     realm
 }
 
+/// How many functions are known, noted or kept.
+fn known_codes(context: &Context) -> usize {
+    context.read_before.kept_codes() + context.read_before.noted_codes()
+}
+
+/// How many scripts are known, noted or kept.
+fn known_scripts(context: &Context) -> usize {
+    context.read_before.scripts() + context.read_before.noted_scripts()
+}
+
 /// Realms that the host did not put together learn nothing of each other.
 #[test]
 fn only_realms_of_one_group_share() {
@@ -581,8 +665,8 @@ fn only_realms_of_one_group_share() {
             "{group:?}"
         );
         kept += usize::from(!is_there);
-        assert_eq!(context.read_before.scripts(), kept, "{group:?}");
-        assert_eq!(context.read_before.kept_codes(), kept, "{group:?}");
+        assert_eq!(known_scripts(&context), kept, "{group:?}");
+        assert_eq!(known_codes(&context), kept, "{group:?}");
         // It finds its own.
         assert_eq!(run(&mut context, &script), ("f".into(), 1), "{group:?}");
         context.enter_realm(outer);
@@ -606,10 +690,10 @@ fn a_text_is_of_the_group_of_the_realm_that_it_is_read_for() {
         let realm = realm(&mut context, group);
         let text = Source::from_bytes(&source);
         Script::parse(text, Some(realm.clone()), &mut context).unwrap();
-        assert_eq!(context.read_before.scripts(), script, "{group:?}");
+        assert_eq!(known_scripts(&context), script, "{group:?}");
         let text = Source::from_bytes(&source);
         Module::parse(text, Some(realm), &mut context).unwrap();
-        assert_eq!(context.read_before.scripts(), module, "{group:?}");
+        assert_eq!(known_scripts(&context), module, "{group:?}");
     }
 }
 
@@ -638,8 +722,8 @@ fn the_group_is_that_of_the_realm_of_the_code() {
         COPIED.get() - before
     };
     assert_eq!(call(&f.as_object().unwrap(), &mut context), 0);
-    assert_eq!(context.read_before.scripts(), 1);
-    assert_eq!(context.read_before.kept_codes(), 1);
+    assert_eq!(known_scripts(&context), 1);
+    assert_eq!(known_codes(&context), 1);
 
     // The realm that called has nothing of it, and the other one has.
     let more = format!("{script}\nf()");

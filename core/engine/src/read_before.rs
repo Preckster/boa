@@ -13,6 +13,10 @@
 //! `bytecompiler/same_text.rs`. It is all that is in here of the collector's heap, and nothing in it holds a
 //! realm or an object of one.
 //!
+//! Most of what a page reads is never read again. So the first reading only leaves a note, which holds nothing:
+//! it finds the table and the code for as long as the page is there that they were made for. The second reading
+//! keeps them, and has to make them again only if that page has left.
+//!
 //! Only realms of one [`ReaderGroup`] share any of it. All contexts of the process together keep up to a
 //! number of bytes. A context can drop only what it keeps itself, so it never keeps more than it leaves free:
 //! the next one always finds room. What was not used for the longest time goes first.
@@ -22,16 +26,18 @@ use std::{
     collections::BTreeMap,
     hash::{BuildHasher, RandomState},
     num::NonZeroU64,
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use boa_ast::function::FunctionTable;
+use boa_gc::{Ephemeron, Gc};
 use boa_parser::check::{self, Goal};
 use rustc_hash::FxHashMap;
 
 use crate::{
-    bytecompiler::{CodeKey, KeptCode},
-    spanned_source_text::{SourceId, SourceText},
+    bytecompiler::{CodeKey, CompiledOnce, KeptCode},
+    spanned_source_text::{SourceId, SourceText, WeakSourceText},
+    vm::CodeBlock,
 };
 
 /// Shorter scripts are read again sooner than they are looked up and kept.
@@ -206,6 +212,27 @@ pub(crate) type Key = (ReaderGroup, u64, usize, Goal);
 /// What an entry takes in the tables here, about.
 const ENTRY: usize = 256;
 
+/// What a note takes once the page has left, about.
+const NOTE: usize = 128;
+
+/// Of more texts it is not noted that they were read once: then all notes go.
+const MAX_NOTES: usize = 1 << 16;
+
+/// A script that was just checked and is to be given to [`ReadBefore::keep`].
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct ToKeep {
+    key: Key,
+    /// Whether it was read before.
+    again: bool,
+}
+
+/// Where the text and the table of a script are that was read once.
+#[derive(Debug)]
+struct ScriptNote {
+    text: WeakSourceText,
+    table: Weak<FunctionTable>,
+}
+
 #[derive(Debug)]
 struct Entry<T> {
     kept: T,
@@ -240,6 +267,9 @@ pub(crate) struct ReadBefore {
     scripts: FxHashMap<Key, Entry<Rc<FunctionTable>>>,
     /// The finished code of functions by their text.
     codes: FxHashMap<CodeKey, Entry<Box<KeptCode>>>,
+    /// What was read once. It is not in the two tables above.
+    script_notes: FxHashMap<Key, ScriptNote>,
+    code_notes: FxHashMap<CodeKey, Ephemeron<CodeBlock, Box<CompiledOnce>>>,
     /// A source that is in here is alive, so no other one has its address.
     sources: FxHashMap<SourceId, Source>,
     /// All entries, the one first that was not used for the longest time.
@@ -251,13 +281,13 @@ pub(crate) struct ReadBefore {
 
 impl ReadBefore {
     /// The table of the functions of `units`, a script or a module: the one from the last time, or what
-    /// the check makes now. With a new table that is to be kept comes the key for [`Self::keep`].
+    /// the check makes now. With a new table comes what [`Self::keep`] needs.
     pub(crate) fn table(
         &mut self,
         group: ReaderGroup,
         units: &[u16],
         goal: Goal,
-    ) -> Option<(Rc<FunctionTable>, Option<Key>)> {
+    ) -> Option<(Rc<FunctionTable>, Option<ToKeep>)> {
         self.tidy();
         let check = || check::functions(units, goal, 0);
         if units.len() < MIN_SCRIPT {
@@ -275,15 +305,29 @@ impl ReadBefore {
             }
             return check().map(|table| (Rc::new(table), None));
         }
-        Some((Rc::new(check()?), Some(key)))
+        let note = self.script_notes.remove(&key);
+        if let Some(note) = &note {
+            self.own.remove(NOTE);
+            if let Some(text) = note.text.upgrade()
+                && let Some(table) = note.table.upgrade()
+            {
+                if text.units() != units {
+                    return check().map(|table| (Rc::new(table), None));
+                }
+                self.keep_script(key, table.clone(), &text);
+                return Some((table, None));
+            }
+        }
+        let again = note.is_some();
+        Some((Rc::new(check()?), Some(ToKeep { key, again })))
     }
 
-    /// Keeps the script `units`, which was just parsed: `source` is what the parser collected of it,
-    /// `key` and `table` are from [`Self::table`]. The collector takes a text as it stands. If it ever
-    /// did not, the script is not kept: what is looked for is the text that was checked.
+    /// Keeps the script `units`, which was just parsed, or notes that it was read: `source` is what the parser
+    /// collected of it, `to_keep` and `table` are from [`Self::table`]. The collector takes a text as it stands. If
+    /// it ever did not, the script is not kept: what is looked for is the text that was checked.
     pub(crate) fn keep(
         &mut self,
-        key: Key,
+        to_keep: ToKeep,
         table: Rc<FunctionTable>,
         units: &[u16],
         source: &SourceText,
@@ -291,6 +335,22 @@ impl ReadBefore {
         if source.units() != units {
             return;
         }
+        let ToKeep { key, again } = to_keep;
+        if again {
+            self.keep_script(key, table, source);
+            return;
+        }
+        self.make_room_for_a_note();
+        let note = ScriptNote {
+            text: source.downgrade(),
+            table: Rc::downgrade(&table),
+        };
+        if self.script_notes.insert(key, note).is_none() {
+            self.own.add(NOTE);
+        }
+    }
+
+    fn keep_script(&mut self, key: Key, table: Rc<FunctionTable>, source: &SourceText) {
         let text = self.source_to_keep(source);
         let Some((source, used)) = self.add(text, &table, 0, Used::Script(key)) else {
             return;
@@ -307,15 +367,27 @@ impl ReadBefore {
     }
 
     /// `source` as it is held here, for [`KeptCode`].
-    pub(crate) fn source_to_keep(&self, source: &SourceText) -> SourceText {
+    fn source_to_keep(&self, source: &SourceText) -> SourceText {
         self.sources
             .get(&source.id())
             .map_or_else(|| source.to_keep(), |source| source.text.clone())
     }
 
-    /// The code of the last function with this key that was compiled.
+    /// The code of the last function with this key that was compiled. If that was the first one, its code is
+    /// kept from now on, if it is still there.
     pub(crate) fn code(&mut self, key: CodeKey) -> Option<&KeptCode> {
         self.tidy();
+        // A note without its code stays: with it the function is kept when it is compiled again.
+        if let Some(note) = self.code_notes.get(&key)
+            && let Some(once) = note.value()
+            && let Some(code) = note.key()
+        {
+            let source = self.source_to_keep(&once.source());
+            let kept = KeptCode::new(&code, &once, source);
+            drop(once);
+            self.drop_code_note(key);
+            self.keep_code(key, kept?);
+        }
         let entry = self.codes.get_mut(&key)?;
         self.last_use += 1;
         self.uses.remove(&entry.used);
@@ -324,8 +396,45 @@ impl ReadBefore {
         Some(&entry.kept)
     }
 
+    /// Notes that a function was compiled, or keeps its `code` if one with this key was compiled before.
+    pub(crate) fn compiled(&mut self, key: CodeKey, code: &Gc<CodeBlock>, once: CompiledOnce) {
+        if self.drop_code_note(key) || self.codes.contains_key(&key) {
+            let source = self.source_to_keep(&once.source());
+            if let Some(kept) = KeptCode::new(code, &once, source) {
+                self.keep_code(key, kept);
+            }
+            return;
+        }
+        self.make_room_for_a_note();
+        self.code_notes
+            .insert(key, Ephemeron::new(code, Box::new(once)));
+        self.own.add(NOTE);
+    }
+
+    /// Whether there was one.
+    fn drop_code_note(&mut self, key: CodeKey) -> bool {
+        let is_noted = self.code_notes.remove(&key).is_some();
+        if is_noted {
+            self.own.remove(NOTE);
+        }
+        is_noted
+    }
+
+    fn make_room_for_a_note(&mut self) {
+        if self.script_notes.len() + self.code_notes.len() >= MAX_NOTES {
+            self.drop_notes();
+        }
+    }
+
+    fn drop_notes(&mut self) {
+        let notes = self.script_notes.len() + self.code_notes.len();
+        self.script_notes.clear();
+        self.code_notes.clear();
+        self.own.remove(notes * NOTE);
+    }
+
     /// Keeps the code of a function in place of an earlier one with this key.
-    pub(crate) fn keep_code(&mut self, key: CodeKey, kept: KeptCode) {
+    fn keep_code(&mut self, key: CodeKey, kept: KeptCode) {
         self.remove(Used::Code(key));
         let bytes = kept.bytes();
         let Some((source, used)) = self.add(kept.source(), kept.table(), bytes, Used::Code(key))
@@ -409,15 +518,19 @@ impl ReadBefore {
             self.forgotten = forgotten;
             self.clear();
         }
-        while self.own.is_too_much()
-            && let Some((_, oldest)) = self.uses.first_key_value()
-        {
-            self.remove(*oldest);
+        while self.own.is_too_much() {
+            if let Some((_, oldest)) = self.uses.first_key_value() {
+                self.remove(*oldest);
+            } else {
+                self.drop_notes();
+                break;
+            }
         }
     }
 
     /// Drops all.
     pub(crate) fn clear(&mut self) {
+        self.drop_notes();
         while let Some((_, oldest)) = self.uses.first_key_value() {
             self.remove(*oldest);
         }
@@ -427,6 +540,18 @@ impl ReadBefore {
     #[cfg(test)]
     pub(crate) fn kept_codes(&self) -> usize {
         self.codes.len()
+    }
+
+    /// How many functions are noted, with or without their code.
+    #[cfg(test)]
+    pub(crate) fn noted_codes(&self) -> usize {
+        self.code_notes.len()
+    }
+
+    /// How many scripts are noted.
+    #[cfg(test)]
+    pub(crate) fn noted_scripts(&self) -> usize {
+        self.script_notes.len()
     }
 
     /// How many scripts are kept.

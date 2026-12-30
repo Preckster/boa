@@ -100,7 +100,7 @@ pub(crate) use late::LateFunction;
 #[cfg(all(test, feature = "annex-b"))]
 pub(crate) use late::{COMPILED, COPIED};
 pub(crate) use register::*;
-pub(crate) use same_text::{KeptCode, Key as CodeKey};
+pub(crate) use same_text::{CompiledOnce, KeptCode, Key as CodeKey};
 
 pub(crate) trait ToJsString {
     fn to_js_string(&self, interner: &Interner) -> JsString;

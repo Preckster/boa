@@ -1,6 +1,6 @@
 use std::{
     cell::{Cell, RefCell},
-    rc::Rc,
+    rc::{Rc, Weak},
 };
 
 use boa_ast::{LinearPosition, LinearSpan};
@@ -65,6 +65,11 @@ impl SourceText {
         }
     }
 
+    /// The text for as long as a script, module or function of it is there.
+    pub(crate) fn downgrade(&self) -> WeakSourceText {
+        WeakSourceText(self.source_text.as_ref().map(Rc::downgrade))
+    }
+
     /// The same text for `ReadBefore`, which calls this once for each source that it keeps.
     pub(crate) fn to_keep(&self) -> Self {
         Self {
@@ -125,6 +130,24 @@ impl SourceText {
 
     fn is_empty(&self) -> bool {
         self.source_text.is_none()
+    }
+}
+
+/// A [`SourceText`] that does not hold the text.
+pub(crate) struct WeakSourceText(Option<Weak<Holder>>);
+
+impl WeakSourceText {
+    pub(crate) fn upgrade(&self) -> Option<SourceText> {
+        let holder = self.0.as_ref()?.upgrade()?;
+        Some(SourceText {
+            source_text: Some(holder),
+        })
+    }
+}
+
+impl std::fmt::Debug for WeakSourceText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WeakSourceText").finish()
     }
 }
 

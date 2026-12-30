@@ -8,6 +8,7 @@ use boa_engine::{Context, Source, forget_read_scripts, kept_script_bytes};
 use std::{
     alloc::{GlobalAlloc, Layout, System},
     fmt::Write as _,
+    num::NonZeroU64,
     sync::atomic::{AtomicUsize, Ordering},
 };
 
@@ -62,6 +63,17 @@ fn script(kind: &str, number: usize, count: usize) -> String {
     script
 }
 
+/// Reads a script so many times in a page, which then leaves.
+fn read(context: &mut Context, script: &str, times: usize) {
+    let realm = context.create_realm().unwrap();
+    realm.set_reader_group(NonZeroU64::MIN);
+    let outer = context.enter_realm(realm);
+    for _ in 0..times {
+        context.eval(Source::from_bytes(script)).unwrap();
+    }
+    context.enter_realm(outer);
+}
+
 /// One test, since the counts are those of the whole process.
 #[test]
 fn what_is_counted_is_what_is_held() {
@@ -76,12 +88,16 @@ fn what_is_counted_is_what_is_held() {
         let mut context = Context::default();
         context.set_late_functions(true);
         for number in 0..5 {
-            let realm = context.create_realm().unwrap();
-            let outer = context.enter_realm(realm);
-            context
-                .eval(Source::from_bytes(&script(kind, number, count)))
-                .unwrap();
-            context.enter_realm(outer);
+            read(&mut context, &script(kind, number, count), 1);
+        }
+        // What was read once leaves notes, and nothing else when its pages are gone.
+        for _ in 0..3 {
+            boa_gc::force_collect();
+        }
+        let notes = kept_script_bytes();
+        assert!(notes <= 5 * (2 * count + 1) * 128, "{kind}: {notes}");
+        for number in 0..5 {
+            read(&mut context, &script(kind, number, count), 2);
         }
         context.run_jobs().unwrap();
         // The realms are gone, and all that was not kept.
@@ -109,12 +125,7 @@ fn what_is_counted_is_what_is_held() {
     context.set_late_functions(true);
     let mut most = 0;
     for number in 0..150 {
-        let realm = context.create_realm().unwrap();
-        let outer = context.enter_realm(realm);
-        context
-            .eval(Source::from_bytes(&script("text", number, 50)))
-            .unwrap();
-        context.enter_realm(outer);
+        read(&mut context, &script("text", number, 50), 2);
         boa_gc::force_collect();
         context.tidy_read_scripts();
         assert!(kept_script_bytes() <= LIMIT / 2, "{number}");
@@ -129,9 +140,7 @@ fn what_is_counted_is_what_is_held() {
         other.set_late_functions(true);
         let mut before = here;
         for number in 0..20 {
-            other
-                .eval(Source::from_bytes(&script("names", number, 10)))
-                .unwrap();
+            read(&mut other, &script("names", number, 10), 2);
             other.tidy_read_scripts();
             assert!(kept_script_bytes() > before, "{number}");
             before = kept_script_bytes();

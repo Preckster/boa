@@ -5,11 +5,10 @@
 
 use super::{
     FunctionCompiler,
-    same_text::{self, KeptCode},
+    same_text::{self, CompiledOnce},
 };
 use crate::{
-    Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm,
-    spanned_source_text::SourceText, vm::CodeBlock,
+    Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm, vm::CodeBlock,
 };
 use boa_ast::{
     LinearPosition, LinearSpan,
@@ -88,20 +87,16 @@ impl LateFunction {
         let (code, is_kept) = self.read(context)?;
         if is_kept && let Some(key) = key {
             let after = self.body.scope().map_or(0, Scope::last_unique_id);
-            let source = context.read_before.source_to_keep(&self.source());
-            if let Some(kept) = KeptCode::new(&code, self, options, (before, after), source) {
+            if let Some(once) = CompiledOnce::new(self, options, (before, after)) {
                 // The function itself could take the copy.
                 #[cfg(debug_assertions)]
-                same_text::assert_same(&kept.copy_for(self, options).expect("a copy"), &code);
-                context.read_before.keep_code(key, kept);
+                if let Some(kept) = same_text::KeptCode::new(&code, &once, once.source()) {
+                    same_text::assert_same(&kept.copy_for(self, options).expect("a copy"), &code);
+                }
+                context.read_before.compiled(key, &code, once);
             }
         }
         Ok(code)
-    }
-
-    /// The source that the function is in.
-    fn source(&self) -> SourceText {
-        self.compiler.spanned_source_text.source_text()
     }
 
     /// Parses, analyses and compiles the function. Gives also whether a function with the same text can have

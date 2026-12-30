@@ -12,9 +12,12 @@
 //! compile the text again.
 //!
 //! What is kept is a [`Block`] and not a code block that runs, so it holds no cache, no shape, no function that
-//! was compiled later, and none of the scopes around the function. It is made when the function is compiled for
-//! the first time, which most functions of a page are only once. So it has to cost little: what never changes
-//! belongs to it and to the running code together, and nothing in it is for the collector to look at.
+//! was compiled later, and none of the scopes around the function. What never changes belongs to it and to the
+//! running code together, and nothing in it is for the collector to look at.
+//!
+//! Most functions are compiled once and never again, so the first time makes no block. It leaves a
+//! [`CompiledOnce`] with the running code, which goes when that goes. The second time makes the block from the
+//! running code, or compiles again if the page has left.
 //!
 //! In a build with debug assertions every copy is held against what the compiler makes.
 
@@ -38,7 +41,7 @@ use boa_ast::{
     scope::{BindingLocator, NameOutside, Scope, ScopeCopies},
     stack,
 };
-use boa_gc::{Gc, GcRefCell};
+use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_string::JsString;
 use rustc_hash::FxHasher;
 use std::{
@@ -120,10 +123,11 @@ impl Drop for Block {
     }
 }
 
-/// The code of a function, and all that has to be the same for a function that takes a copy.
-#[derive(Debug)]
-pub(crate) struct KeptCode {
-    code: Block,
+/// All that has to be the same for a function that takes the code of another, but the code.
+#[derive(Debug, Trace, Finalize)]
+// SAFETY: Nothing in it is traced.
+#[boa_gc(unsafe_empty_trace)]
+pub(crate) struct CompiledOnce {
     /// The function that was compiled.
     compiler: FunctionCompiler,
     body: LateBody,
@@ -132,18 +136,15 @@ pub(crate) struct KeptCode {
     names: Box<[(JsString, Option<NameOutside>)]>,
     /// The scopes of the function have the unique IDs after the first of these, up to the second.
     ids: (u32, u32),
-    bytes: usize,
 }
 
-impl KeptCode {
-    /// `code` is what the compiler made of `function`, whose scopes got the unique IDs `ids`. `source` is the
-    /// source of the function as `ReadBefore` holds it. `None` if no other function may take the code.
+impl CompiledOnce {
+    /// Of `function`, which was just compiled and whose scopes got the unique IDs `ids`. `None` if no other
+    /// function may take its code.
     pub(super) fn new(
-        code: &CodeBlock,
         function: &LateFunction,
         options: OptimizerOptions,
         ids: (u32, u32),
-        source: SourceText,
     ) -> Option<Self> {
         let body = &function.body;
         let scope = body.scope()?;
@@ -157,16 +158,45 @@ impl KeptCode {
         {
             return None;
         }
-        let names: Box<[_]> = body
+        let names = body
             .table
             .names_from_outside(body.index)
             .map(|name| (name.clone(), scope.name_outside(name)))
             .collect();
-        let source = function.compiler.spanned_source_text.in_source(source);
+        Some(Self {
+            compiler: function.compiler.clone(),
+            body: body.clone(),
+            options,
+            names,
+            ids,
+        })
+    }
+
+    /// The source that the function is in.
+    pub(crate) fn source(&self) -> SourceText {
+        self.compiler.spanned_source_text.source_text()
+    }
+}
+
+/// The code of a function, for others with the same text.
+#[derive(Debug)]
+pub(crate) struct KeptCode {
+    code: Block,
+    /// Its scope only stands for the one around the function.
+    of: CompiledOnce,
+    bytes: usize,
+}
+
+impl KeptCode {
+    /// `code` is what the compiler made of the function `of`. It can have run since. `source` is the source of the
+    /// function as `ReadBefore` holds it. `None` if something in it cannot be copied.
+    pub(crate) fn new(code: &CodeBlock, of: &CompiledOnce, source: SourceText) -> Option<Self> {
+        let body = &of.body;
+        let source = of.compiler.spanned_source_text.in_source(source);
         // The function that takes the code has a path of its own.
         let path = SourcePath::None;
         let mut copier = Copier {
-            scopes: ScopeCopies::detached(scope.clone(), ids.0, ids.1),
+            scopes: ScopeCopies::detached(body.scope()?.clone(), of.ids.0, of.ids.1),
             from: body,
             to: body,
             source: &source,
@@ -174,8 +204,8 @@ impl KeptCode {
         };
         let code = copier.keep(code)?;
         let bytes = size_of::<Self>()
-            + size_of_val(&*names)
-            + names
+            + size_of_val(&*of.names)
+            + of.names
                 .iter()
                 .map(|(name, _)| name.heap_size())
                 .sum::<usize>()
@@ -183,25 +213,24 @@ impl KeptCode {
             + AROUND
             + copier.scopes.heap_size();
         let around = copier.scopes.around().clone();
-        Some(Self {
-            code,
-            compiler: function.compiler.moved(source.clone(), SourcePath::None)?,
+        let of = CompiledOnce {
+            compiler: of.compiler.moved(source.clone(), SourcePath::None)?,
             body: body.moved(body.table.clone(), body.index, body.start, around),
-            options,
-            names,
-            ids,
-            bytes,
-        })
+            options: of.options,
+            names: of.names.clone(),
+            ids: of.ids,
+        };
+        Some(Self { code, of, bytes })
     }
 
     /// The source that the function is in. All of it stays as long as the code is kept.
     pub(crate) fn source(&self) -> SourceText {
-        self.compiler.spanned_source_text.source_text()
+        self.of.source()
     }
 
     /// The functions of that source, which stay too.
     pub(crate) fn table(&self) -> &FunctionTable {
-        &self.body.table
+        &self.of.body.table
     }
 
     /// About how many bytes this holds, without the source and its table.
@@ -215,14 +244,15 @@ impl KeptCode {
         function: &LateFunction,
         options: OptimizerOptions,
     ) -> Option<Gc<CodeBlock>> {
-        let (from, to) = (&self.body, &function.body);
+        let of = &self.of;
+        let (from, to) = (&of.body, &function.body);
         let (scope_from, scope_to) = (from.scope()?, to.scope()?);
-        if self.options != options
+        if of.options != options
             || !from.is_read_like(to)
-            || !self.compiler.is_like(&function.compiler)
-            || text(&self.compiler, from)? != text(&function.compiler, to)?
+            || !of.compiler.is_like(&function.compiler)
+            || text(&of.compiler, from)? != text(&function.compiler, to)?
             || scope_to.is_below_direct_eval()
-            || self
+            || of
                 .names
                 .iter()
                 .any(|(name, known)| scope_to.name_outside(name) != *known)
@@ -230,7 +260,7 @@ impl KeptCode {
             return None;
         }
         let mut copier = Copier {
-            scopes: ScopeCopies::new(scope_from.clone(), scope_to.clone(), self.ids.0, self.ids.1),
+            scopes: ScopeCopies::new(scope_from.clone(), scope_to.clone(), of.ids.0, of.ids.1),
             from,
             to,
             source: &function.compiler.spanned_source_text,

@@ -465,13 +465,17 @@ fn the_oldest_script_is_dropped_when_there_is_no_room() {
         context.tidy_read_scripts();
         (context.read_before.scripts(), alive, left)
     };
+    // The first reading is only noted.
+    assert_eq!(read(0).0, 0);
     let (scripts, alive, left) = read(0);
     assert_eq!(scripts, 1);
     // The page has left, so the text counts, which is most of it.
     assert!(left >= alive + 2 * 1024, "{alive} {left}");
-    kept_bytes::set_limit(3 * left + left / 2);
+    // A context keeps as much as it leaves free.
+    kept_bytes::set_limit(2 * (3 * left + left / 2));
     for n in 1..20 {
         let wanted = 3.min(usize::try_from(n).unwrap() + 1);
+        read(n);
         assert_eq!(read(n).0, wanted, "{n}");
         // Used again each time, so it is never the oldest: it is there and is not kept anew.
         let (scripts, alive, left) = read(0);
@@ -509,7 +513,7 @@ fn a_source_that_is_not_the_text_is_not_kept() {
     let mut other = boa_ast::SourceText::with_capacity(0);
     other.collect_code_units(&units[1..]);
     kept.keep(key.unwrap(), table, &units, &SourceText::new(other));
-    assert_eq!(kept.scripts(), 0);
+    assert_eq!((kept.scripts(), kept.noted_scripts()), (0, 0));
 }
 
 /// The check of a sloppy text takes it for right. A strict context must not take its word.
