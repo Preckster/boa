@@ -189,6 +189,62 @@ impl<R: ReadChar> Cursor<R> {
         units
     }
 
+    /// How many code units were read to be peeked at. `None` if one of them is a pair.
+    #[inline]
+    fn peeked_units(&self) -> Option<usize> {
+        let mut count = 0;
+        for unit in self.peeked.iter().map_while(|&peeked| peeked) {
+            if unit > 0xFFFF {
+                return None;
+            }
+            count += 1;
+        }
+        Some(count)
+    }
+
+    /// The code units that come next, without taking them. Empty if the input cannot show them.
+    #[inline]
+    pub(super) fn ahead(&self) -> &[u16] {
+        self.peeked_units()
+            .map_or(&[], |peeked| self.iter.units_ahead(peeked))
+    }
+
+    /// Takes the first `count` units of [`Self::ahead`]. There is no line terminator and no half of a
+    /// surrogate pair among them.
+    #[inline]
+    pub(super) fn pass(&mut self, count: usize) {
+        if count == 0 {
+            return;
+        }
+        let peeked = self.peeked_units().expect("`ahead` showed units");
+        self.source_collector
+            .collect_code_units(&self.iter.units_ahead(peeked)[..count]);
+        let columns = u32::try_from(count).expect("a script is shorter than 4 GiB");
+        self.pos = Position::new(self.pos.line_number(), self.pos.column_number() + columns);
+        self.forget(count, peeked);
+    }
+
+    /// Takes the line feed that [`Self::ahead`] shows first.
+    #[inline]
+    pub(super) fn pass_line_feed(&mut self) {
+        let peeked = self.peeked_units().expect("`ahead` showed units");
+        self.source_collector.collect_code_point(0xA);
+        self.next_line();
+        self.forget(1, peeked);
+    }
+
+    /// Goes on after `count` units, of which the first `peeked` were read already.
+    #[inline]
+    fn forget(&mut self, count: usize, peeked: usize) {
+        if count >= peeked {
+            self.peeked = [None; 4];
+            self.iter.advance(count - peeked);
+        } else {
+            self.peeked.rotate_left(count);
+            self.peeked[4 - count..].fill(None);
+        }
+    }
+
     /// Peeks the next n bytes, the maximum number of peeked bytes is 4 (n <= 4).
     pub(super) fn peek_n(&mut self, n: u8) -> Result<&[Option<u32>; 4], Error> {
         let peeked = self.peeked.iter().filter(|c| c.is_some()).count();

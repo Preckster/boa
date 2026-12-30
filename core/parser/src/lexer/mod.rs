@@ -19,6 +19,7 @@ pub mod token;
 
 mod comment;
 mod cursor;
+mod fast;
 pub(crate) mod identifier;
 mod number;
 mod operator;
@@ -205,6 +206,20 @@ impl<R> Lexer<R> {
             return Ok(());
         }
 
+        // Where the input shows its units, the spaces are passed at once and nothing has to be peeked.
+        let ahead = self.cursor.ahead();
+        if !ahead.is_empty() {
+            let spaces = ahead
+                .iter()
+                .position(|&unit| !is_whitespace(u32::from(unit)))
+                .unwrap_or(ahead.len());
+            self.cursor.pass(spaces);
+            let ahead = self.cursor.ahead();
+            if !ahead.is_empty() && !ahead.starts_with(&[0x2D, 0x2D, 0x3E]) {
+                return Ok(());
+            }
+        }
+
         while self.cursor.peek_char()?.is_some_and(is_whitespace) {
             let _next = self.cursor.next_char();
         }
@@ -232,6 +247,10 @@ impl<R> Lexer<R> {
     where
         R: ReadChar,
     {
+        if let Some(token) = self.next_simple(interner) {
+            return Ok(Some(token));
+        }
+
         let mut start = self.cursor.pos_group();
         let Some(mut next_ch) = self.cursor.next_char()? else {
             return Ok(None);

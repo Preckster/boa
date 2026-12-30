@@ -74,12 +74,31 @@ impl<R> Tokenizer<R> for Identifier {
         let contains_escaped_chars =
             Self::take_identifier_name(cursor, start_pos, self.init, &mut identifier_name)?;
 
+        let token_kind = Self::token_kind(&identifier_name, contains_escaped_chars, interner);
+        cursor.return_name_buffer(identifier_name);
+
+        Ok(Token::new_by_position_group(
+            token_kind,
+            start_pos,
+            cursor.pos_group(),
+        ))
+    }
+}
+
+impl Identifier {
+    /// The token that the name `identifier_name` makes.
+    #[inline]
+    pub(super) fn token_kind(
+        identifier_name: &str,
+        contains_escaped_chars: bool,
+        interner: &mut Interner,
+    ) -> TokenKind {
         // `using` is a name almost everywhere. Only the parser knows where it starts a declaration.
         let keyword = identifier_name
             .parse::<Keyword>()
             .ok()
             .filter(|&keyword| keyword != Keyword::Using);
-        let token_kind = match keyword {
+        match keyword {
             Some(keyword) => TokenKind::Keyword((keyword, contains_escaped_chars)),
             None if identifier_name == "true" => {
                 TokenKind::BooleanLiteral((true, ContainsEscapeSequence(contains_escaped_chars)))
@@ -91,17 +110,10 @@ impl<R> Tokenizer<R> for Identifier {
                 TokenKind::NullLiteral(ContainsEscapeSequence(contains_escaped_chars))
             }
             None => TokenKind::IdentifierName((
-                interner.get_or_intern(identifier_name.as_str()),
+                interner.get_or_intern(identifier_name),
                 ContainsEscapeSequence(contains_escaped_chars),
             )),
-        };
-        cursor.return_name_buffer(identifier_name);
-
-        Ok(Token::new_by_position_group(
-            token_kind,
-            start_pos,
-            cursor.pos_group(),
-        ))
+        }
     }
 }
 

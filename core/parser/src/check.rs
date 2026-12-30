@@ -419,7 +419,7 @@ fn is_letter(c: char, first: bool) -> bool {
     }
 }
 
-fn is_part(byte: u8) -> bool {
+pub(crate) fn is_part(byte: u8) -> bool {
     const PART: [bool; 256] = {
         let mut part = [false; 256];
         let mut byte = 0;

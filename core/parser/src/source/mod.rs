@@ -185,6 +185,15 @@ pub trait ReadChar {
         &[]
     }
 
+    /// The UTF-16 code units from `behind` units before the next one to the end, without taking them. Empty
+    /// if this input cannot show them.
+    fn units_ahead(&self, _behind: usize) -> &[u16] {
+        &[]
+    }
+
+    /// Takes `count` code units that [`Self::units_ahead`] showed.
+    fn advance(&mut self, _count: usize) {}
+
     /// Appends all that is left, as UTF-16 code units.
     ///
     /// # Errors

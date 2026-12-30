@@ -79,6 +79,16 @@ impl ReadChar for UTF16Input<'_> {
         &rest[..count]
     }
 
+    #[inline]
+    fn units_ahead(&self, behind: usize) -> &[u16] {
+        &self.input[self.index - behind..]
+    }
+
+    #[inline]
+    fn advance(&mut self, count: usize) {
+        self.index += count;
+    }
+
     fn read_rest(&mut self, units: &mut Vec<u16>) -> io::Result<()> {
         units.extend_from_slice(&self.input[self.index..]);
         self.index = self.input.len();
