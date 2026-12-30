@@ -244,11 +244,60 @@ mod tests {
         }
 
         let pieces = [
-            "a", "Z_9$", "_", "$", "if", "typeof", "null", "true", "false", "using", "{", "}", "(",
-            ")", "[", "]", ";", ",", ":", ".", "...", "..", "/", "//c", "/*c*/", "/*\n*/", "'s'",
-            "`t`", "1", ".5", "#p", "#", "@", "\\u0061", "a\\u0062", "a\\", "\u{e9}", "a\u{e9}",
-            "a\u{a0}", "\u{feff}", "\u{2028}", "\u{1F600}", " ", "\t", "\u{b}", "\u{c}", "\n",
-            "\r", "\r\n", "-->", "<!--", "?.5", "=>", ">>>=",
+            "a",
+            "Z_9$",
+            "_",
+            "$",
+            "if",
+            "typeof",
+            "null",
+            "true",
+            "false",
+            "using",
+            "{",
+            "}",
+            "(",
+            ")",
+            "[",
+            "]",
+            ";",
+            ",",
+            ":",
+            ".",
+            "...",
+            "..",
+            "/",
+            "//c",
+            "/*c*/",
+            "/*\n*/",
+            "'s'",
+            "`t`",
+            "1",
+            ".5",
+            "#p",
+            "#",
+            "@",
+            "\\u0061",
+            "a\\u0062",
+            "a\\",
+            "\u{e9}",
+            "a\u{e9}",
+            "a\u{a0}",
+            "\u{feff}",
+            "\u{2028}",
+            "\u{1F600}",
+            " ",
+            "\t",
+            "\u{b}",
+            "\u{c}",
+            "\n",
+            "\r",
+            "\r\n",
+            "-->",
+            "<!--",
+            "?.5",
+            "=>",
+            ">>>=",
         ];
         for first in pieces {
             for second in pieces {
@@ -259,6 +308,13 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn what_was_peeked_and_passed_is_forgotten() {
+        // To see that `<!-<` is no comment, the lexer peeks behind its first `<`. `!` and `-` are then passed
+        // while more than them is peeked, and the comment behind them has to be seen.
+        both_read_the_same("<!-<!--c", false);
     }
 
     #[test]
