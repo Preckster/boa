@@ -1,7 +1,7 @@
 use boa_string::StaticJsStrings;
 
 use crate::{
-    Context, JsResult, JsValue,
+    Context, JsObject, JsResult, JsValue,
     builtins::typed_array::typed_array_length_at_once,
     js_string,
     object::internal_methods::{InternalMethodPropertyContext, get_at_once, get_text_at_once},
