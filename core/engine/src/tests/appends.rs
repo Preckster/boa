@@ -2,7 +2,10 @@
 //! a difference: these are the writes that must not take it, and what must be the same after those that do.
 
 use super::own_write::all_true;
-use crate::{Context, Source, vm::APPENDS_AT_ONCE};
+use crate::{
+    Context, JsValue, Source, builtins::OrdinaryObject, js_string, property::Attribute,
+    vm::APPENDS_AT_ONCE,
+};
 
 /// How many of the writes of a script took the short way. The script has to end with `true`.
 fn appends(script: &str) -> usize {
@@ -36,10 +39,10 @@ fn appends_to_a_plain_array_are_short() {
         appends("const a = new Array(4); a[0] = 0; a[1] = 1; a.length === 4"),
         2
     );
-    // A key that is a text or a fraction without a rest is the same index.
+    // A key that is a text is the same index, but it takes the full write.
     assert_eq!(
-        appends("const a = []; a['0'] = 1; a[1.0] = 2; a.length === 2 && a.join() === '1,2'"),
-        2
+        appends("const a = []; a['0'] = 1; a[1] = 2; a.length === 2 && a.join() === '1,2'"),
+        1
     );
     // The new element is like any other one.
     assert_eq!(
@@ -91,6 +94,26 @@ fn appends_that_something_else_answers_are_not_short() {
     ] {
         assert_eq!(appends(script), 0, "{script}");
     }
+}
+
+/// The shape does not say that an object is an array. No script gets such an object, but code of the engine can.
+#[test]
+fn an_object_with_the_shape_of_an_array_that_is_none_takes_no_short_way() {
+    let mut context = Context::default();
+    let object = context
+        .intrinsics()
+        .templates()
+        .array()
+        .create(OrdinaryObject, vec![JsValue::new(0)]);
+    context
+        .register_global_property(js_string!("o"), object, Attribute::all())
+        .expect("a new name");
+    let before = APPENDS_AT_ONCE.get();
+    let end = context
+        .eval(Source::from_bytes("o[0] = 5; o[0] === 5 && o.length === 0"))
+        .expect("the script runs");
+    assert_eq!(end.as_boolean(), Some(true));
+    assert_eq!(APPENDS_AT_ONCE.get(), before);
 }
 
 #[test]

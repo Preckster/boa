@@ -944,13 +944,16 @@ impl PropertyMap {
         false
     }
 
+    /// Whether `index` is the one right after the dense elements. Not if the elements are not dense.
+    pub(crate) fn appends_at(&self, index: u32) -> bool {
+        self.indexed_properties.dense_len() == Some(index as usize)
+    }
+
     /// Adds the element `index` after the dense elements of an array whose first property is its `length`, and makes
-    /// the `length` longer if it has to be. `false` if `index` is another one; nothing was done then. The caller knows
-    /// that a new element may be added.
+    /// the `length` longer if it has to be. `false` if it could not; nothing was done then. The caller knows that
+    /// [`Self::appends_at`] holds and that a new element may be added.
     pub(crate) fn append_element(&mut self, index: u32, value: &JsValue) -> bool {
-        if self.indexed_properties.dense_len() != Some(index as usize) {
-            return false;
-        }
+        debug_assert!(self.appends_at(index));
         let Some(length) = self.storage[0].as_number() else {
             return false;
         };

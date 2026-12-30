@@ -945,6 +945,10 @@ pub(crate) fn append_at_once(
     };
     let mut next = {
         let object = obj.borrow();
+        // The cheapest question first: most writes that come here are not appends.
+        if !object.properties.appends_at(index.get()) {
+            return false;
+        }
         // With this shape `length` is the first property and writable, and the prototype is this realm's own.
         let template = context.intrinsics().templates().array().shape();
         if object.shape().to_addr_usize() != template.to_addr_usize() {

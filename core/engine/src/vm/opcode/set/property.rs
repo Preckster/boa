@@ -225,7 +225,15 @@ impl SetPropertyByValue {
                 let key = context.vm.get_register(key.into());
                 let value = context.vm.get_register(value.into());
                 key.with_text(|key| set_text_at_once(object, key, value, context))
-                    .or_else(|| key.with_property_key(|key| set_at_once(object, key, value)))
+                    .or_else(|| {
+                        key.with_property_key(|key| {
+                            set_at_once(object, key, value)
+                                // Or the element comes right after the last one of an array.
+                                || (object.is_array()
+                                    && object.borrow().extensible
+                                    && append_at_once(object, key, value, context))
+                        })
+                    })
                     == Some(true)
             });
         if done == Some(true) {
@@ -260,23 +268,17 @@ impl SetPropertyByValue {
                     == Some(true)
                 && let PropertyKey::Index(index) = &key
             {
-                {
-                    let mut object_borrowed = object.borrow_mut();
+                let mut object_borrowed = object.borrow_mut();
 
-                    // Cannot modify if not extensible.
-                    if !object_borrowed.extensible {
-                        break 'fast_path;
-                    }
-
-                    if object_borrowed
-                        .properties_mut()
-                        .set_dense_property(index.get(), &value)
-                    {
-                        return Ok(());
-                    }
+                // Cannot modify if not extensible.
+                if !object_borrowed.extensible {
+                    break 'fast_path;
                 }
 
-                if append_at_once(&object, &key, &value, context) {
+                if object_borrowed
+                    .properties_mut()
+                    .set_dense_property(index.get(), &value)
+                {
                     return Ok(());
                 }
             }
