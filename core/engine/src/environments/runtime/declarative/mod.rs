@@ -137,7 +137,7 @@ impl DeclarativeEnvironment {
     /// Like [`DeclarativeEnvironment::get`], but only what is simply a value in the list.
     #[inline]
     pub(crate) fn listed(&self, index: u32) -> Option<JsValue> {
-        self.bindings.get(index)
+        self.bindings.get_there(index)
     }
 
     /// [`DeclarativeEnvironment::get`] for what is not simply a value in the list.

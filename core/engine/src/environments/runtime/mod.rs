@@ -772,13 +772,16 @@ impl Context {
         let Some(steps) = closed.len().checked_sub(index + 1) else {
             return environments.open.get(index - closed.len());
         };
-        let mut node = closed.tip.as_deref()?;
-        for _ in 0..steps {
-            node = node.parent.as_deref()?;
-        }
-        match &node.env {
-            Environment::Declarative(env) => Some(env),
-            Environment::Object(_) => None,
+        // SAFETY: Only for the measurement: the compiler gives only places that are there.
+        unsafe {
+            let mut node = closed.tip.as_deref().unwrap_unchecked();
+            for _ in 0..steps {
+                node = node.parent.as_deref().unwrap_unchecked();
+            }
+            match &node.env {
+                Environment::Declarative(env) => Some(env),
+                Environment::Object(_) => std::hint::unreachable_unchecked(),
+            }
         }
     }
 

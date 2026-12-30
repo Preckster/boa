@@ -72,6 +72,16 @@ impl BindingList {
         unsafe { &*self.values.get() }.get(index as usize)?.clone()
     }
 
+    #[inline]
+    pub(crate) fn get_there(&self, index: u32) -> Option<JsValue> {
+        // SAFETY: Only for the measurement. A module has an empty list.
+        let values = unsafe { &*self.values.get() };
+        if values.is_empty() {
+            return None;
+        }
+        unsafe { values.get_unchecked(index as usize) }.clone()
+    }
+
     /// Whether a variable is there and initialized.
     #[inline]
     pub(crate) fn is_initialized(&self, index: u32) -> bool {
