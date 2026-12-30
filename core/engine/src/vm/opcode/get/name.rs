@@ -54,6 +54,34 @@ impl Operation for GetName {
     const COST: u8 = 4;
 }
 
+/// `GetFixedName` implements the Opcode Operation for `Opcode::GetFixedName`
+///
+/// Operation:
+///  - Store the value of the binding at its place in dst.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct GetFixedName;
+
+impl GetFixedName {
+    #[inline(always)]
+    pub(crate) fn operation(
+        (value, scope, slot, index): (RegisterOperand, u32, u32, IndexOperand),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        if let Some(result) = context.fixed_binding(scope, slot) {
+            context.vm.set_register(value.into(), result);
+            return Ok(());
+        }
+        // Not initialized.
+        GetName::operation((value, index), context)
+    }
+}
+
+impl Operation for GetFixedName {
+    const NAME: &'static str = "GetFixedName";
+    const INSTRUCTION: &'static str = "INST - GetFixedName";
+    const COST: u8 = 4;
+}
+
 /// `GetNameGlobal` implements the Opcode Operation for `Opcode::GetNameGlobal`
 ///
 /// Operation:
