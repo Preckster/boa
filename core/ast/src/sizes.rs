@@ -8,6 +8,6 @@ use std::mem::size_of;
 
 #[test]
 fn nodes_stay_small() {
-    assert!(size_of::<Expression>() <= 64);
-    assert!(size_of::<PropertyDefinition>() <= 136);
+    assert!(size_of::<Expression>() <= 56);
+    assert!(size_of::<PropertyDefinition>() <= 112);
 }
