@@ -4,6 +4,7 @@
 //! its type larger than the limit here belongs in a `Box`.
 
 use crate::expression::{Expression, literal::PropertyDefinition};
+use crate::function::FormalParameter;
 use crate::statement::Statement;
 use std::mem::size_of;
 
@@ -12,4 +13,5 @@ fn nodes_stay_small() {
     assert!(size_of::<Expression>() <= 56);
     assert!(size_of::<PropertyDefinition>() <= 112);
     assert!(size_of::<Statement>() <= 80);
+    assert!(size_of::<FormalParameter>() <= 16);
 }
