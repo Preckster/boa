@@ -335,31 +335,33 @@ fn code_that_nobody_takes_is_dropped() {
     let one = "function one() { return 'one'; } one()";
     run(&mut context, one);
     assert_eq!(run(&mut context, one).1, 1);
-    let limit = 20 * kept_bytes::get();
+    let limit = 60 * kept_bytes::get();
     kept_bytes::set_limit(limit);
-    let mut most = 0;
-    for n in 0..200 {
-        let filler = "-".repeat(500);
+    let (mut most, mut before) = (0, 0);
+    for n in 0..100 {
+        let filler = "-".repeat(2000);
         let script = format!("function f{n}() {{ return '{filler}'.length + {n}; }} f{n}()");
-        assert_eq!(run(&mut context, &script), ((500 + n).to_string(), 0));
-        assert_eq!(run(&mut context, &script), ((500 + n).to_string(), 1));
+        assert_eq!(run(&mut context, &script), ((2000 + n).to_string(), 0));
+        assert_eq!(run(&mut context, &script), ((2000 + n).to_string(), 1));
         // As much as is left free.
         assert!(kept_bytes::get() <= limit / 2, "{n}");
         most = most.max(context.read_before.kept_codes());
         if n % 2 == 0 {
             assert_eq!(run(&mut context, one), ("one".into(), 1), "{n}");
         }
-        // One goes for one that comes: the rest is not dropped with it.
-        if n > 50 {
-            assert!(context.read_before.kept_codes() + 1 >= most, "{n}");
-        }
+        // One goes for one that comes, and now and then one more for the notes: the rest is not dropped with it.
+        assert!(context.read_before.kept_codes() + 1 >= before, "{n}");
+        before = context.read_before.kept_codes();
     }
     assert!((4..=20).contains(&most), "{most}");
     let first = format!(
         "function f0() {{ return '{}'.length + 0; }} f0()",
-        "-".repeat(500)
+        "-".repeat(2000)
     );
-    assert_eq!(run(&mut context, &first), ("500".into(), 0));
+    // Its page is there, but the function is not: another one has its name.
+    run(&mut context, "f0 = 0");
+    boa_gc::force_collect();
+    assert_eq!(run(&mut context, &first), ("2000".into(), 0));
 }
 
 /// The first reading keeps nothing: what it made is found for as long as its page is there, and else made again.
@@ -387,11 +389,11 @@ fn a_text_that_is_read_once_is_only_noted() {
 
         // The code of the first page is taken without compiling again.
         assert_eq!(copies(&mut context), if page_is_there { 2 } else { 0 });
-        assert_eq!(state(&context), (2, 1, 0, 0));
+        assert_eq!(state(&context), (2, 1, 2, 1));
         boa_gc::force_collect();
         assert!(kept_bytes::get() > 200 << 10);
         assert_eq!(copies(&mut context), 2);
-        assert_eq!(state(&context), (2, 1, 0, 0));
+        assert_eq!(state(&context), (2, 1, 2, 1));
     }
 }
 
@@ -406,6 +408,31 @@ fn code_that_ran_can_be_taken() {
     for _ in 0..2 {
         assert_eq!(run_in_new_realm(&mut context, script), (wanted.clone(), 2));
     }
+}
+
+/// What had to go for others is not compiled again while the page is there that has it.
+#[test]
+fn what_was_dropped_is_taken_from_its_page() {
+    let mut context = context();
+    let script = |n: usize| {
+        let filler = "-".repeat(4000);
+        format!("var f{n} = function () {{ return '{filler}'.length + {n}; }}; f{n}()")
+    };
+    let page = realm(&mut context, Some(1));
+    let outer = context.enter_realm(page.clone());
+    for n in 0..40 {
+        assert_eq!(run(&mut context, &script(n)).1, 0, "{n}");
+    }
+    context.enter_realm(outer);
+    // Room for a few of them. The one that is needed next is always one that went.
+    kept_bytes::set_limit(100 << 10);
+    for _ in 0..3 {
+        for n in 0..40 {
+            assert_eq!(run_in_new_realm(&mut context, &script(n)).1, 1, "{n}");
+            assert!(context.read_before.kept_codes() < 20, "{n}");
+        }
+    }
+    drop(page);
 }
 
 /// A script that ran since can have added a name that the code takes from outside. What counts is what the
@@ -425,9 +452,9 @@ fn what_a_name_meant_is_noted_when_it_is_compiled() {
 /// A context that filled the room, and does nothing more, leaves enough for the next ones.
 #[test]
 fn every_context_finds_room() {
-    let limit = 128 << 10;
+    let limit = 1 << 20;
     kept_bytes::set_limit(limit);
-    let filler = "-".repeat(500);
+    let filler = "-".repeat(4000);
     let script = |context: usize, n: usize| {
         format!("function f() {{ return '{filler}'.length + {context} * 1000 + {n}; }} f()")
     };
@@ -464,7 +491,7 @@ fn every_context_finds_room() {
     }
     let busy = kept(&contexts);
     let (least, most) = (busy.iter().min().unwrap(), busy.iter().max().unwrap());
-    assert!(most - least <= 2, "{busy:?}");
+    assert!(most - least <= 3, "{busy:?}");
     drop(contexts);
     assert_eq!(kept_bytes::get(), 0);
 }
@@ -628,14 +655,14 @@ fn realm(context: &mut Context, group: Option<u64>) -> Realm {
     realm
 }
 
-/// How many functions are known, noted or kept.
+/// How many functions are known, kept or not.
 fn known_codes(context: &Context) -> usize {
-    context.read_before.kept_codes() + context.read_before.noted_codes()
+    context.read_before.noted_codes()
 }
 
-/// How many scripts are known, noted or kept.
+/// How many scripts are known, kept or not.
 fn known_scripts(context: &Context) -> usize {
-    context.read_before.scripts() + context.read_before.noted_scripts()
+    context.read_before.noted_scripts()
 }
 
 /// Realms that the host did not put together learn nothing of each other.

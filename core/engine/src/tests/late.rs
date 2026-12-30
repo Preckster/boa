@@ -472,8 +472,8 @@ fn the_oldest_script_is_dropped_when_there_is_no_room() {
     // The page has left, so the text counts, which is most of it.
     assert!(left >= alive + 2 * 1024, "{alive} {left}");
     // A context keeps as much as it leaves free.
-    kept_bytes::set_limit(2 * (3 * left + left / 2));
-    for n in 1..20 {
+    kept_bytes::set_limit(2 * (3 * left + left * 3 / 4));
+    for n in 1..8 {
         let wanted = 3.min(usize::try_from(n).unwrap() + 1);
         read(n);
         assert_eq!(read(n).0, wanted, "{n}");

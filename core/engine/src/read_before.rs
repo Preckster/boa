@@ -185,6 +185,10 @@ impl OwnBytes {
         kept_bytes::remove(bytes);
     }
 
+    fn get(&self) -> usize {
+        self.0.get()
+    }
+
     /// Whether the context keeps more than is free. If one context is alone, it gets half of all there is; of
     /// several that all read much, each gets as much as is left over for the next.
     fn is_too_much(&self) -> bool {
@@ -267,7 +271,8 @@ pub(crate) struct ReadBefore {
     scripts: FxHashMap<Key, Entry<Rc<FunctionTable>>>,
     /// The finished code of functions by their text.
     codes: FxHashMap<CodeKey, Entry<Box<KeptCode>>>,
-    /// What was read once. It is not in the two tables above.
+    /// What was read, by the last page that had to do it by itself. If something of the two tables above had to
+    /// go, it can be kept again from here while that page is there.
     script_notes: FxHashMap<Key, ScriptNote>,
     code_notes: FxHashMap<CodeKey, Ephemeron<CodeBlock, Box<CompiledOnce>>>,
     /// A source that is in here is alive, so no other one has its address.
@@ -305,18 +310,16 @@ impl ReadBefore {
             }
             return check().map(|table| (Rc::new(table), None));
         }
-        let note = self.script_notes.remove(&key);
-        if let Some(note) = &note {
-            self.own.remove(NOTE);
-            if let Some(text) = note.text.upgrade()
-                && let Some(table) = note.table.upgrade()
-            {
-                if text.units() != units {
-                    return check().map(|table| (Rc::new(table), None));
-                }
-                self.keep_script(key, table.clone(), &text);
-                return Some((table, None));
+        let note = self.script_notes.get(&key);
+        if let Some(note) = note
+            && let Some(text) = note.text.upgrade()
+            && let Some(table) = note.table.upgrade()
+        {
+            if text.units() != units {
+                return check().map(|table| (Rc::new(table), None));
             }
+            self.keep_script(key, table.clone(), &text);
+            return Some((table, None));
         }
         let again = note.is_some();
         Some((Rc::new(check()?), Some(ToKeep { key, again })))
@@ -336,10 +339,6 @@ impl ReadBefore {
             return;
         }
         let ToKeep { key, again } = to_keep;
-        if again {
-            self.keep_script(key, table, source);
-            return;
-        }
         self.make_room_for_a_note();
         let note = ScriptNote {
             text: source.downgrade(),
@@ -347,6 +346,9 @@ impl ReadBefore {
         };
         if self.script_notes.insert(key, note).is_none() {
             self.own.add(NOTE);
+        }
+        if again {
+            self.keep_script(key, table, source);
         }
     }
 
@@ -373,19 +375,18 @@ impl ReadBefore {
             .map_or_else(|| source.to_keep(), |source| source.text.clone())
     }
 
-    /// The code of the last function with this key that was compiled. If that was the first one, its code is
-    /// kept from now on, if it is still there.
+    /// The code of the last function with this key that was compiled. If it is not kept and still there, it is
+    /// kept from now on.
     pub(crate) fn code(&mut self, key: CodeKey) -> Option<&KeptCode> {
         self.tidy();
-        // A note without its code stays: with it the function is kept when it is compiled again.
-        if let Some(note) = self.code_notes.get(&key)
+        if !self.codes.contains_key(&key)
+            && let Some(note) = self.code_notes.get(&key)
             && let Some(once) = note.value()
             && let Some(code) = note.key()
         {
             let source = self.source_to_keep(&once.source());
             let kept = KeptCode::new(&code, &once, source);
             drop(once);
-            self.drop_code_note(key);
             self.keep_code(key, kept?);
         }
         let entry = self.codes.get_mut(&key)?;
@@ -398,36 +399,31 @@ impl ReadBefore {
 
     /// Notes that a function was compiled, or keeps its `code` if one with this key was compiled before.
     pub(crate) fn compiled(&mut self, key: CodeKey, code: &Gc<CodeBlock>, once: CompiledOnce) {
-        if self.drop_code_note(key) || self.codes.contains_key(&key) {
+        if self.code_notes.contains_key(&key) || self.codes.contains_key(&key) {
             let source = self.source_to_keep(&once.source());
             if let Some(kept) = KeptCode::new(code, &once, source) {
                 self.keep_code(key, kept);
             }
-            return;
         }
         self.make_room_for_a_note();
-        self.code_notes
-            .insert(key, Ephemeron::new(code, Box::new(once)));
-        self.own.add(NOTE);
-    }
-
-    /// Whether there was one.
-    fn drop_code_note(&mut self, key: CodeKey) -> bool {
-        let is_noted = self.code_notes.remove(&key).is_some();
-        if is_noted {
-            self.own.remove(NOTE);
+        let note = Ephemeron::new(code, Box::new(once));
+        if self.code_notes.insert(key, note).is_none() {
+            self.own.add(NOTE);
         }
-        is_noted
     }
 
     fn make_room_for_a_note(&mut self) {
-        if self.script_notes.len() + self.code_notes.len() >= MAX_NOTES {
+        if self.notes() >= MAX_NOTES {
             self.drop_notes();
         }
     }
 
+    fn notes(&self) -> usize {
+        self.script_notes.len() + self.code_notes.len()
+    }
+
     fn drop_notes(&mut self) {
-        let notes = self.script_notes.len() + self.code_notes.len();
+        let notes = self.notes();
         self.script_notes.clear();
         self.code_notes.clear();
         self.own.remove(notes * NOTE);
@@ -519,10 +515,14 @@ impl ReadBefore {
             self.clear();
         }
         while self.own.is_too_much() {
-            if let Some((_, oldest)) = self.uses.first_key_value() {
+            // The notes get no more than half of the room.
+            if let Some((_, oldest)) = self.uses.first_key_value()
+                && 2 * NOTE * self.notes() <= self.own.get()
+            {
                 self.remove(*oldest);
-            } else {
+            } else if self.notes() > 0 {
                 self.drop_notes();
+            } else {
                 break;
             }
         }
