@@ -16,6 +16,7 @@
 use crate::{Context, vm::completion_record::IntoCompletionRecord};
 pub(crate) use args::Argument;
 use args::read;
+use boa_ast::scope::{BindingLocator, BindingLocatorScope};
 use std::{ops::ControlFlow, rc::Rc};
 use thin_vec::ThinVec;
 
@@ -190,6 +191,42 @@ impl BytecodeEmitter {
 pub(crate) struct Bytecode {
     /// Shared with what `ReadBefore` keeps of the code, and with the copies of that.
     pub(crate) bytes: Rc<[u8]>,
+}
+
+impl Bytecode {
+    /// These instructions with each [`Opcode::GetFixedName`] where `bindings` say that its variable is. For a
+    /// copy of the code of a function, whose scopes can be elsewhere. If none is, the bytes stay shared.
+    pub(crate) fn with_fixed_names_at(&self, bindings: &[BindingLocator]) -> Self {
+        let mut own: Option<Vec<u8>> = None;
+        let mut pc = 0;
+        while pc < self.bytes.len() {
+            let (instruction, next) = self.next_instruction(pc);
+            if let Instruction::GetFixedName {
+                scope,
+                slot,
+                binding_index,
+                ..
+            } = instruction
+            {
+                let locator = &bindings[usize::from(binding_index)];
+                if let BindingLocatorScope::Stack(to) = locator.scope()
+                    && (to, locator.binding_index()) != (scope, slot)
+                {
+                    let bytes = own.get_or_insert_with(|| self.bytes.to_vec());
+                    // The opcode, `dst`, `scope` and `slot`.
+                    bytes[pc + 5..pc + 9].copy_from_slice(&to.to_le_bytes());
+                    bytes[pc + 9..pc + 13].copy_from_slice(&locator.binding_index().to_le_bytes());
+                }
+            }
+            pc = next;
+        }
+        own.map_or_else(
+            || self.clone(),
+            |bytes| Self {
+                bytes: bytes.into(),
+            },
+        )
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -2316,8 +2353,16 @@ generate_opcodes! {
     ///
     /// `rhs` is the bits of an `i32`.
     UnsignedShiftRightInt { dst: RegisterOperand, lhs: RegisterOperand, rhs: u32 },
-    /// Reserved [`Opcode`].
-    Reserved18 => Reserved,
+    /// [`Opcode::GetName`] for a variable that nothing can hide: the code is in no `with` and in no function
+    /// with a direct `eval`, nor inside one. So it is read where the compiler put it.
+    ///
+    /// - Operands:
+    ///   - scope: `u32`, the index of its environment
+    ///   - slot: `u32`, its place in the environment
+    ///   - binding_index: `IndexOperand`, for the error if it has no value yet
+    /// - Registers:
+    ///   - Output: dst
+    GetFixedName { dst: RegisterOperand, scope: u32, slot: u32, binding_index: IndexOperand },
     /// Reserved [`Opcode`].
     Reserved19 => Reserved,
     /// Reserved [`Opcode`].

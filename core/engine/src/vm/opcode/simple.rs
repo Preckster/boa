@@ -266,6 +266,14 @@ impl Context {
                     set!(dst, value);
                     pc = next;
                 }
+                Opcode::GetFixedName => {
+                    let ([dst, scope, slot, _], next) = read::<[u32; 4]>(code, pc + 1);
+                    let Some(value) = self.fixed_binding(scope, slot) else {
+                        return Some((opcode, pc));
+                    };
+                    set!(dst, value);
+                    pc = next;
+                }
                 // A read by name that a cache answers and that calls no getter.
                 Opcode::GetPropertyByName => {
                     let ([dst, object, index], next) = read::<[u32; 3]>(code, pc + 1);
@@ -449,7 +457,7 @@ impl Context {
                 | Opcode::AddDisposableResource | Opcode::CreateSuppressedError | Opcode::IteratorNextKeep
                 | Opcode::IteratorValueKeep | Opcode::SetVarName | Opcode::SwitchTable
                 | Opcode::StoreSmallArray | Opcode::IteratorCallNext | Opcode::ReturnFrom
-                | Opcode::Reserved18 | Opcode::Reserved19 | Opcode::Reserved20 | Opcode::Reserved21
+                | Opcode::Reserved19 | Opcode::Reserved20 | Opcode::Reserved21
                 | Opcode::Reserved22 | Opcode::Reserved23 | Opcode::Reserved24 | Opcode::Reserved25
                 | Opcode::Reserved26 | Opcode::Reserved27 | Opcode::Reserved28 | Opcode::Reserved29
                 | Opcode::Reserved30 | Opcode::Reserved31 | Opcode::Reserved32 | Opcode::Reserved33

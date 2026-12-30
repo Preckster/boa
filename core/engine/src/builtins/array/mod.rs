@@ -35,6 +35,7 @@ use crate::{
 use std::cmp::{Ordering, min};
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
+use crate::object::internal_methods::get_at_once;
 
 mod array_iterator;
 mod merge_sort;
@@ -497,7 +498,7 @@ impl Array {
             return Self::array_create(length, None, context);
         }
         // 3. Let C be ? Get(originalArray, "constructor").
-        let c = original_array.get(CONSTRUCTOR, context)?;
+        let c = original_array.get_named(&CONSTRUCTOR, context)?;
 
         // 4. If IsConstructor(C) is true, then
         if let Some(c) = c.as_constructor() {
@@ -639,6 +640,12 @@ impl Array {
 
         // 5. If usingIterator is not undefined, then
 
+        if mapping.is_none()
+            && let Some(array) = Self::from_dense_at_once(this, items, &using_iterator, context)?
+        {
+            return Ok(array.into());
+        }
+
         // a. If IsConstructor(C) is true, then
         //     i. Let A be ? Construct(C).
         // b. Else,
@@ -706,6 +713,61 @@ impl Array {
 
         // 2. Return ? IteratorClose(iteratorRecord, error).
         iterator_record.close(error, context)
+    }
+
+    /// `Array.from(items)` for `%Array%` and an array with all its elements in one list, iterated in the way
+    /// that this realm began with: no script can see the steps, so the elements are copied at once.
+    /// `None` if it is another case; nothing was done.
+    fn from_dense_at_once(
+        this: &JsValue,
+        items: &JsValue,
+        using_iterator: &JsObject,
+        context: &mut Context,
+    ) -> JsResult<Option<JsObject>> {
+        let intrinsics = context.intrinsics();
+        if this.as_constructor().is_some_and(|constructor| {
+            !JsObject::equals(
+                &constructor,
+                &intrinsics.constructors().array().constructor(),
+            )
+        }) || !JsObject::equals(
+            using_iterator,
+            &intrinsics.objects().array_prototype_values(),
+        ) {
+            return Ok(None);
+        }
+        let iterator_prototype = intrinsics.objects().iterator_prototypes().array();
+        let next_is_unchanged = get_at_once(&iterator_prototype, &js_string!("next").into())
+            .and_then(|next| next.as_object())
+            .is_some_and(|next| {
+                JsObject::equals(&next, intrinsics.objects().array_iterator_next())
+            });
+        let Some(object) = items.as_object() else {
+            return Ok(None);
+        };
+        if !next_is_unchanged || !object.is_array() {
+            return Ok(None);
+        }
+
+        // A hole at the end is in `length` and not in the list; the prototypes are asked for it.
+        let Some(length) = get_at_once(&object, &StaticJsStrings::LENGTH.into()) else {
+            return Ok(None);
+        };
+        let Some((elements, count)) = object.borrow().properties().dense_elements() else {
+            return Ok(None);
+        };
+        if length.as_number() != Some(count as f64) {
+            return Ok(None);
+        }
+        context.check_interrupt()?;
+
+        Ok(Some(
+            context
+                .intrinsics()
+                .templates()
+                .array()
+                .create_with_indexed_properties(Array, vec![length], elements),
+        ))
     }
 
     /// Whether `object` is an array with nothing but elements and a `length` that can be written and is `length`
