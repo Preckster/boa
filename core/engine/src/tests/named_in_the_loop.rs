@@ -14,7 +14,7 @@ const SCRIPTS: &[&str] = &[
     "function f(o, v) { o.a = v; } const o = { a: 1 }; f(o, 2); f(o, 3); o.a === 3",
     "let n = 0; function f(o, v) { o.a = v; } const o = { a: 1 }; f(o, 2); f(o, 3); Object.defineProperty(o, 'a', { set(v) { n += v; } }); f(o, 4); f(o, 5); n === 9",
     "function f(o, v) { o.a = v; } const o = { a: 1 }; f(o, 2); f(o, 3); Object.freeze(o); f(o, 4); o.a === 3",
-    "'use strict'; function f(o, v) { o.a = v; } const o = { a: 1 }; f(o, 2); f(o, 3); Object.freeze(o); let e = false; try { f(o, 4); } catch (x) { e = x instanceof TypeError; } e && o.a === 3",
+    "function f(o, v) { 'use strict'; o.a = v; } const o = { a: 1 }; f(o, 2); f(o, 3); Object.freeze(o); let e = false; try { f(o, 4); } catch (x) { e = x instanceof TypeError; } e && o.a === 3",
     "let n = 0; const p = { set a(v) { n += v; } }; function f(o, v) { o.a = v; } const o = Object.create(p); f(o, 1); f(o, 2); f(o, 3); n === 6 && !Object.hasOwn(o, 'a')",
     "function f(o, v) { o.a = v; } const p = { a: 0 }, o = Object.create(p), q = Object.create(p); f(o, 1); f(o, 2); f(q, 3); p.a === 0 && o.a === 2 && q.a === 3",
     "function f(a, n) { a.length = n; } const a = [1, 2, 3]; f(a, 2); f(a, 1); a.join() === '1'",

@@ -34,13 +34,13 @@ mod job;
 mod kept_from_new_properties;
 mod keyed_cache;
 mod kinds_in_caches;
-mod named_in_the_loop;
 mod known_constants;
 #[cfg(feature = "annex-b")]
 mod late;
 mod late_prototype;
 mod loop_close;
 mod made_in_with;
+mod named_in_the_loop;
 mod odd_prototypes;
 mod open_environments;
 mod operator_calls;
