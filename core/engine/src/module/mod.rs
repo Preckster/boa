@@ -47,6 +47,7 @@ pub use synthetic::{SyntheticModule, SyntheticModuleInitializer};
 
 use crate::bytecompiler::ToJsString;
 use crate::object::TypedJsFunction;
+use crate::read_before::Reading;
 use crate::spanned_source_text::SourceText;
 use crate::{
     Context, HostDefined, JsError, JsNativeError, JsResult, JsString, JsValue, NativeFunction,
@@ -284,23 +285,28 @@ impl Module {
         let path = src.path().map(Path::to_path_buf);
         let realm = realm.unwrap_or_else(|| context.realm().clone());
         if !context.late_functions() {
-            return Self::parse_with(Parser::new(src), path, realm, context).map(|parsed| parsed.0);
+            return Self::parse_with(Parser::new(src), path, realm, None, context)
+                .map(|parsed| parsed.0);
         }
         let units = src
             .into_code_units()
             .map_err(|error| JsNativeError::syntax().with_message(error.to_string()))?;
         let mut parser = Parser::new(Source::from_utf16(&units));
         // Without a table the parser reads every function now.
-        let mut keep = None;
-        if let Some((functions, key)) =
+        let (mut keep, mut earlier) = (None, None);
+        if let Some((functions, reading)) =
             context
                 .read_before
                 .table(realm.reader_group(), &units, Goal::Module)
         {
-            keep = key.map(|key| (key, functions.clone()));
+            match reading {
+                Reading::Alone => {}
+                Reading::New(key) => keep = Some((key, functions.clone())),
+                Reading::Again(text) => earlier = Some(text),
+            }
             parser.set_functions(functions);
         }
-        let (module, source_text) = Self::parse_with(parser, path, realm, context)?;
+        let (module, source_text) = Self::parse_with(parser, path, realm, earlier, context)?;
         if let Some((key, functions)) = keep {
             context
                 .read_before
@@ -313,13 +319,14 @@ impl Module {
         mut parser: Parser<'_, R>,
         path: Option<PathBuf>,
         realm: Realm,
+        earlier: Option<SourceText>,
         context: &mut Context,
     ) -> JsResult<(Self, SourceText)> {
         parser.set_identifier(context.next_parser_identifier());
         let (module, source) =
             parser.parse_module_with_source(realm.scope(), context.interner_mut())?;
 
-        let source_text = SourceText::new(source);
+        let source_text = SourceText::new_or(source, earlier);
         let src = SourceTextModule::new(
             module,
             context.interner(),

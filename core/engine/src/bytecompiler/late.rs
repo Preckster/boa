@@ -91,7 +91,7 @@ impl LateFunction {
             if let Some(once) = CompiledOnce::new(self, options, (before, after)) {
                 // The function itself could take the copy.
                 #[cfg(debug_assertions)]
-                if let Some(kept) = same_text::KeptCode::new(&code, &once, once.source()) {
+                if let Some(kept) = same_text::KeptCode::new(&code, &once) {
                     same_text::assert_same(&kept.copy_for(self, options).expect("a copy"), &code);
                 }
                 context.read_before.compiled(key, &code, once);

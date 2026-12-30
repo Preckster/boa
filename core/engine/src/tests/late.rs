@@ -5,7 +5,7 @@ use crate::{
     builtins::promise::PromiseState,
     bytecompiler::COMPILED,
     js_string,
-    read_before::{ReadBefore, ReaderGroup, kept_bytes},
+    read_before::{ReadBefore, ReaderGroup, Reading, kept_bytes},
     spanned_source_text::SourceText,
 };
 use boa_parser::check::Goal;
@@ -459,27 +459,24 @@ fn the_oldest_script_is_dropped_when_there_is_no_room() {
     let mut read = |n: i32| {
         let script = format!("function f() {{ return {n}; }}\n//{}", "-".repeat(1024));
         Script::parse(Source::from_bytes(&script), None, &mut context).unwrap();
-        let alive = kept_bytes::get();
         boa_gc::force_collect();
-        let left = kept_bytes::get();
-        context.tidy_read_scripts();
-        (context.read_before.scripts(), alive, left)
+        (context.read_before.scripts(), kept_bytes::get())
     };
     // The first reading is only noted.
     assert_eq!(read(0).0, 0);
-    let (scripts, alive, left) = read(0);
+    let (scripts, bytes) = read(0);
     assert_eq!(scripts, 1);
-    // The page has left, so the text counts, which is most of it.
-    assert!(left >= alive + 2 * 1024, "{alive} {left}");
+    // The text counts, which is most of it.
+    assert!(bytes >= 2 * 1024, "{bytes}");
     // A context keeps as much as it leaves free.
-    kept_bytes::set_limit(2 * (3 * left + left * 3 / 4));
+    kept_bytes::set_limit(2 * (3 * bytes + bytes * 3 / 4));
     for n in 1..8 {
         let wanted = 3.min(usize::try_from(n).unwrap() + 1);
         read(n);
-        assert_eq!(read(n).0, wanted, "{n}");
+        let (scripts, bytes) = read(n);
+        assert_eq!(scripts, wanted, "{n}");
         // Used again each time, so it is never the oldest: it is there and is not kept anew.
-        let (scripts, alive, left) = read(0);
-        assert_eq!((scripts, alive), (wanted, left), "{n}");
+        assert_eq!(read(0), (wanted, bytes), "{n}");
     }
 }
 
@@ -503,7 +500,7 @@ fn a_script_is_found_by_the_text_that_it_was_read_from() {
 fn a_source_that_is_not_the_text_is_not_kept() {
     let mut kept = ReadBefore::default();
     let units: Vec<u16> = format!("//{}", "-".repeat(1024)).encode_utf16().collect();
-    let (table, key) = kept
+    let (table, reading) = kept
         .table(
             ReaderGroup::OneRealm(0),
             &units,
@@ -512,7 +509,10 @@ fn a_source_that_is_not_the_text_is_not_kept() {
         .unwrap();
     let mut other = boa_ast::SourceText::with_capacity(0);
     other.collect_code_units(&units[1..]);
-    kept.keep(key.unwrap(), table, &units, &SourceText::new(other));
+    let Reading::New(key) = reading else {
+        panic!("{reading:?}");
+    };
+    kept.keep(key, table, &units, &SourceText::new(other));
     assert_eq!((kept.scripts(), kept.noted_scripts()), (0, 0));
 }
 
