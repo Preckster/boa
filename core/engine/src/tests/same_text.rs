@@ -382,10 +382,16 @@ fn every_context_finds_room() {
     }
     // The first two have not run since. When they do, they make room for the others.
     let kept = |contexts: &[Context]| -> Vec<usize> {
-        contexts.iter().map(|context| context.read_before.kept_codes()).collect()
+        contexts
+            .iter()
+            .map(|context| context.read_before.kept_codes())
+            .collect()
     };
     let idle = kept(&contexts);
-    assert!(idle[0] > idle[1] && idle[1] > idle[2] && idle[2] > 1, "{idle:?}");
+    assert!(
+        idle[0] > idle[1] && idle[1] > idle[2] && idle[2] > 1,
+        "{idle:?}"
+    );
     for n in 0..200 {
         for (number, context) in contexts.iter_mut().enumerate() {
             let script = script(number, 1000 + n);
