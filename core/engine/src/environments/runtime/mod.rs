@@ -748,15 +748,38 @@ impl Context {
     }
 
     /// The value of a variable that nothing can hide ([`crate::vm::Opcode::GetFixedName`]), or `None` if it is
-    /// not initialized.
+    /// not simply a value in the list of its environment: [`Context::other_fixed_binding`] then.
     #[allow(clippy::inline_always)]
     #[inline(always)]
     pub(crate) fn fixed_binding(&self, scope: u32, slot: u32) -> Option<JsValue> {
+        self.fixed_environment(scope)?.listed(slot)
+    }
+
+    /// [`Context::fixed_binding`] for a variable of a module, which is not in the list.
+    #[cold]
+    #[inline(never)]
+    pub(crate) fn other_fixed_binding(&self, scope: u32, slot: u32) -> Option<JsValue> {
+        self.fixed_environment(scope)?.get(slot)
+    }
+
+    /// The environment at `scope`, as [`EnvironmentStack::get`] finds it, with fewer steps.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn fixed_environment(&self, scope: u32) -> Option<&DeclarativeEnvironment> {
         let environments = &self.vm.frame().environments;
-        environments
-            .get(scope as usize)?
-            .as_declarative()?
-            .get(slot)
+        let index = scope as usize;
+        let closed = &environments.closed;
+        let Some(steps) = closed.len().checked_sub(index + 1) else {
+            return environments.open.get(index - closed.len());
+        };
+        let mut node = closed.tip.as_deref()?;
+        for _ in 0..steps {
+            node = node.parent.as_deref()?;
+        }
+        match &node.env {
+            Environment::Declarative(env) => Some(env),
+            Environment::Object(_) => None,
+        }
     }
 
     /// Like [`Context::find_runtime_binding`], for the binding at `index` in the running code block. A

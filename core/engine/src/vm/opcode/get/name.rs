@@ -67,7 +67,8 @@ impl GetFixedName {
         (value, scope, slot, index): (RegisterOperand, u32, u32, IndexOperand),
         context: &mut Context,
     ) -> JsResult<()> {
-        if let Some(result) = context.fixed_binding(scope, slot) {
+        let found = context.fixed_binding(scope, slot);
+        if let Some(result) = found.or_else(|| context.other_fixed_binding(scope, slot)) {
             context.vm.set_register(value.into(), result);
             return Ok(());
         }

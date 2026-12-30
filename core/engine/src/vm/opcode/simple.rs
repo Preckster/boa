@@ -266,10 +266,14 @@ impl Context {
                 }
                 Opcode::GetFixedName => {
                     let ([dst, scope, slot, _], next) = read::<[u32; 4]>(code, pc + 1);
-                    let Some(value) = self.fixed_binding(scope, slot) else {
+                    // Each way stores for itself: one place for both tests the value a second time.
+                    if let Some(value) = self.fixed_binding(scope, slot) {
+                        set!(dst, value);
+                    } else if let Some(value) = self.other_fixed_binding(scope, slot) {
+                        set!(dst, value);
+                    } else {
                         return Some((opcode, pc));
-                    };
-                    set!(dst, value);
+                    }
                     pc = next;
                 }
                 // A read by name that the inline cache answers and that calls no getter.
