@@ -185,7 +185,7 @@ impl FunctionCompiler {
         let late = body.late().map(|late| {
             Box::new(LateFunction {
                 compiler: self.clone(),
-                parameters: DeepTree::new(parameters.clone()),
+                parameters: Rc::new(DeepTree::new(parameters.clone())),
                 body: late.clone(),
                 variable_scope: variable_environment.clone(),
                 lexical_scope: lexical_environment.clone(),

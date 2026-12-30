@@ -64,17 +64,27 @@ struct Inner {
 /// Bytecode to source code mapping.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct SourceMap {
-    entries: Box<[Entry]>,
+    /// Shared as the instructions are. `None` if there are none, as in a function that waits for its first call.
+    entries: Option<Rc<[Entry]>>,
     path: SourcePath,
 }
 
 impl SourceMap {
-    pub(crate) fn new(entries: Box<[Entry]>, path: SourcePath) -> Self {
+    pub(crate) fn new(entries: Vec<Entry>, path: SourcePath) -> Self {
+        let entries = (!entries.is_empty()).then(|| entries.into());
+        Self::of_shared(entries, path)
+    }
+
+    pub(crate) const fn of_shared(entries: Option<Rc<[Entry]>>, path: SourcePath) -> Self {
         Self { entries, path }
     }
 
+    pub(crate) fn shared_entries(&self) -> Option<Rc<[Entry]>> {
+        self.entries.clone()
+    }
+
     pub(crate) fn entries(&self) -> &[Entry] {
-        &self.entries
+        self.entries.as_deref().unwrap_or_default()
     }
 
     pub(crate) fn find(&self, pc: u32) -> Option<Position> {

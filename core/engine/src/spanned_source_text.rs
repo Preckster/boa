@@ -1,14 +1,17 @@
-use std::{cell::Cell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+};
 
 use boa_ast::{LinearPosition, LinearSpan};
 use boa_gc::{Finalize, Trace};
 
-use crate::read_before::kept_bytes;
+use crate::read_before::OwnBytes;
 
 struct Inner {
     source_text: boa_ast::SourceText,
-    /// Whether `ReadBefore` holds the text.
-    kept: Cell<bool>,
+    /// The count of the `ReadBefore` that holds the text.
+    kept: RefCell<Option<OwnBytes>>,
     /// Whether the text counts as kept: only once nothing else holds it.
     counted: Cell<bool>,
 }
@@ -16,7 +19,7 @@ impl Inner {
     fn new(source_text: boa_ast::SourceText) -> Self {
         Self {
             source_text,
-            kept: Cell::new(false),
+            kept: RefCell::new(None),
             counted: Cell::new(false),
         }
     }
@@ -36,9 +39,11 @@ struct Holder {
 
 impl Drop for Holder {
     fn drop(&mut self) {
-        if !self.keeps && self.text.kept.get() {
+        if !self.keeps
+            && let Some(own) = &*self.text.kept.borrow()
+        {
             self.text.counted.set(true);
-            kept_bytes::add(self.text.bytes());
+            own.add(self.text.bytes());
         }
     }
 }
@@ -72,14 +77,17 @@ impl SourceText {
         }
     }
 
-    /// Says whether `ReadBefore` holds the text. From then on it counts as kept once nothing else holds it.
-    pub(crate) fn set_kept(&self, kept: bool) {
+    /// Says that a `ReadBefore`, whose count is `own`, holds the text, or that none does any more. It counts as
+    /// kept once nothing else holds it.
+    pub(crate) fn set_kept(&self, own: Option<&OwnBytes>) {
         let Some(holder) = &self.source_text else {
             return;
         };
-        holder.text.kept.set(kept);
-        if !kept && holder.text.counted.replace(false) {
-            kept_bytes::remove(holder.text.bytes());
+        let before = holder.text.kept.replace(own.cloned());
+        if let Some(before) = before
+            && holder.text.counted.replace(false)
+        {
+            before.remove(holder.text.bytes());
         }
     }
 

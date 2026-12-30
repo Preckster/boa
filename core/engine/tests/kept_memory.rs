@@ -117,10 +117,29 @@ fn what_is_counted_is_what_is_held() {
         context.enter_realm(outer);
         boa_gc::force_collect();
         context.tidy_read_scripts();
-        assert!(kept_script_bytes() <= LIMIT, "{number}");
+        assert!(kept_script_bytes() <= LIMIT / 2, "{number}");
         most = most.max(kept_script_bytes());
     }
-    assert!(most > LIMIT / 2, "{most}: the bound was not reached");
+    assert!(most > LIMIT / 4, "{most}: the bound was not reached");
+
+    // The context of another thread finds room beside it, though this one does nothing meanwhile.
+    let here = kept_script_bytes();
+    std::thread::spawn(move || {
+        let mut other = Context::default();
+        other.set_late_functions(true);
+        let mut before = here;
+        for number in 0..20 {
+            other
+                .eval(Source::from_bytes(&script("names", number, 10)))
+                .unwrap();
+            other.tidy_read_scripts();
+            assert!(kept_script_bytes() > before, "{number}");
+            before = kept_script_bytes();
+        }
+    })
+    .join()
+    .unwrap();
+    assert_eq!(kept_script_bytes(), here);
 
     // Another thread can ask for it, and contexts of other threads count too.
     std::thread::spawn(forget_read_scripts).join().unwrap();

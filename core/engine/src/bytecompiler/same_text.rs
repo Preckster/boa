@@ -11,27 +11,31 @@
 //! functions in it, and the scopes. A copy with these put right is much cheaper than to parse, analyse and
 //! compile the text again.
 //!
-//! What is kept is such a copy itself: nothing that runs shares it, so it holds no cache, no shape, no
-//! function that was compiled later, and none of the scopes around the function.
+//! What is kept is a [`Block`] and not a code block that runs, so it holds no cache, no shape, no function that
+//! was compiled later, and none of the scopes around the function. It is made when the function is compiled for
+//! the first time, which most functions of a page are only once. So it has to cost little: what never changes
+//! belongs to it and to the running code together, and nothing in it is for the collector to look at.
 //!
 //! In a build with debug assertions every copy is held against what the compiler makes.
 
 use super::{FunctionCompiler, LateFunction};
 use crate::{
-    SpannedSourceText,
+    JsBigInt, SpannedSourceText,
+    builtins::function::ThisMode,
     environments::GlobalNameCache,
     optimizer::OptimizerOptions,
     read_before::ReaderGroup,
     spanned_source_text::SourceText,
     vm::{
-        CodeBlock, Constant, Handler, InlineCache, OperatorBody,
+        CodeBlock, CodeBlockFlags, Constant, Handler, InlineCache, LiteralKeys, OperatorBody,
+        opcode::Bytecode,
         source_info::{Entry, SourceInfo, SourceMap, SourcePath},
     },
 };
 use boa_ast::{
     LinearPosition, LinearSpan, Position,
-    function::{FunctionTable, LateBody},
-    scope::{BindingLocator, NameOutside, ScopeCopies},
+    function::{FormalParameterList, FunctionTable, LateBody},
+    scope::{BindingLocator, NameOutside, Scope, ScopeCopies},
     stack,
 };
 use boa_gc::{Gc, GcRefCell};
@@ -42,6 +46,7 @@ use std::{
     hash::{Hash, Hasher},
     rc::Rc,
 };
+use thin_vec::ThinVec;
 
 /// Who may take the code, the hash of the text of a function and its length. The last two only find the code:
 /// the text decides.
@@ -67,10 +72,58 @@ fn text<'a>(compiler: &'a FunctionCompiler, body: &LateBody) -> Option<&'a [u16]
         .flatten()
 }
 
+/// About what the scope takes that stands for the one around a kept function.
+const AROUND: usize = 256;
+
+/// What is kept of a [`CodeBlock`]: all that follows from the text, and nothing that belongs to a realm.
+#[derive(Debug)]
+struct Block {
+    flags: CodeBlockFlags,
+    length: u32,
+    parameter_length: u32,
+    register_count: u32,
+    this_mode: ThisMode,
+    mapped_arguments: ThinVec<Option<u32>>,
+    bytecode: Bytecode,
+    constants: Box<[KeptConstant]>,
+    bindings: Box<[BindingLocator]>,
+    /// How many of the names in `bindings` have a cache.
+    global_names: usize,
+    handlers: ThinVec<Handler>,
+    /// The name of each inline cache.
+    caches: Box<[JsString]>,
+    places: Option<Rc<[Entry]>>,
+    name: JsString,
+    span: Option<LinearSpan>,
+    /// Its text is that of the kept source, and `compiled` is empty.
+    late: Option<Box<LateFunction>>,
+    operator_body: Option<Box<OperatorBody>>,
+}
+
+/// What is kept of a [`Constant`].
+#[derive(Debug)]
+enum KeptConstant {
+    String(JsString),
+    Function(Box<Block>),
+    BigInt(JsBigInt),
+    Scope(Scope),
+    Keys(Rc<[JsString]>),
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        // A function in a function comes back here.
+        if !self.constants.is_empty() {
+            let constants = std::mem::take(&mut self.constants);
+            stack::with_room(|| drop(constants));
+        }
+    }
+}
+
 /// The code of a function, and all that has to be the same for a function that takes a copy.
 #[derive(Debug)]
 pub(crate) struct KeptCode {
-    code: Gc<CodeBlock>,
+    code: Block,
     /// The function that was compiled.
     compiler: FunctionCompiler,
     body: LateBody,
@@ -119,14 +172,15 @@ impl KeptCode {
             source: &source,
             path: &path,
         };
-        let code = copier.code(code, function.compiler.function_name())?;
+        let code = copier.keep(code)?;
         let bytes = size_of::<Self>()
             + size_of_val(&*names)
             + names
                 .iter()
                 .map(|(name, _)| name.heap_size())
                 .sum::<usize>()
-            + bytes(&code)
+            + code.bytes()
+            + AROUND
             + copier.scopes.heap_size();
         let around = copier.scopes.around().clone();
         Some(Self {
@@ -239,8 +293,8 @@ impl Copier<'_> {
         (column > 0).then(|| Position::new(line, column))
     }
 
-    fn text(&self, text: &SpannedSourceText) -> SpannedSourceText {
-        match text.span() {
+    fn text(&self, span: Option<LinearSpan>) -> SpannedSourceText {
+        match span {
             Some(span) => self.source.with_span(LinearSpan::new(
                 self.linear(span.start()),
                 self.linear(span.end()),
@@ -249,22 +303,30 @@ impl Copier<'_> {
         }
     }
 
-    fn code(&mut self, code: &CodeBlock, name: &JsString) -> Option<Gc<CodeBlock>> {
+    /// What is to be kept of `code`, which the compiler has just made.
+    fn keep(&mut self, code: &CodeBlock) -> Option<Block> {
         // A function in a function comes back here.
-        stack::with_room(|| self.code_unchecked(code, name))
+        stack::with_room(|| self.keep_unchecked(code))
     }
 
-    fn code_unchecked(&mut self, code: &CodeBlock, name: &JsString) -> Option<Gc<CodeBlock>> {
+    fn keep_unchecked(&mut self, code: &CodeBlock) -> Option<Block> {
+        debug_assert!(
+            code.global_lexs.is_empty()
+                && code.global_fns.is_empty()
+                && code.global_vars.is_empty()
+                && code.global_block_fns.is_empty(),
+            "only a script declares names of the global object"
+        );
         let constants = code
             .constants
             .iter()
             .map(|constant| {
                 Some(match constant {
-                    Constant::String(text) => Constant::String(text.clone()),
-                    Constant::BigInt(number) => Constant::BigInt(number.clone()),
-                    Constant::Function(code) => Constant::Function(self.code(code, code.name())?),
-                    Constant::Scope(scope) => Constant::Scope(self.scopes.scope(scope)?),
-                    Constant::Keys(keys) => Constant::Keys(Box::new(keys.without_shape())),
+                    Constant::String(text) => KeptConstant::String(text.clone()),
+                    Constant::BigInt(number) => KeptConstant::BigInt(number.clone()),
+                    Constant::Function(code) => KeptConstant::Function(Box::new(self.keep(code)?)),
+                    Constant::Scope(scope) => KeptConstant::Scope(self.scopes.scope(scope)?),
+                    Constant::Keys(keys) => KeptConstant::Keys(keys.shared_names()),
                 })
             })
             .collect::<Option<_>>()?;
@@ -272,11 +334,96 @@ impl Copier<'_> {
             Some(late) => Some(Box::new(self.late(late)?)),
             None => None,
         };
-        let entries = code
-            .source_info
-            .map()
-            .entries()
+        Some(Block {
+            flags: code.flags.get(),
+            length: code.length,
+            parameter_length: code.parameter_length,
+            register_count: code.register_count,
+            this_mode: code.this_mode.clone(),
+            mapped_arguments: code.mapped_arguments_binding_indices.clone(),
+            bytecode: code.bytecode.clone(),
+            constants,
+            bindings: code.bindings.clone(),
+            global_names: code.global_names.len(),
+            handlers: code.handlers.clone(),
+            caches: code.ic.iter().map(|cache| cache.name.clone()).collect(),
+            places: code.source_info.map().shared_entries(),
+            name: code.name().clone(),
+            span: code.source_info.text_spanned().span(),
+            late,
+            operator_body: code.operator_body.clone(),
+        })
+    }
+
+    /// The code block for a function, with caches of its own.
+    fn code(&mut self, code: &Block, name: &JsString) -> Option<Gc<CodeBlock>> {
+        // A function in a function comes back here.
+        stack::with_room(|| self.code_unchecked(code, name))
+    }
+
+    fn code_unchecked(&mut self, code: &Block, name: &JsString) -> Option<Gc<CodeBlock>> {
+        let constants = code
+            .constants
             .iter()
+            .map(|constant| {
+                Some(match constant {
+                    KeptConstant::String(text) => Constant::String(text.clone()),
+                    KeptConstant::BigInt(number) => Constant::BigInt(number.clone()),
+                    KeptConstant::Function(code) => {
+                        Constant::Function(self.code(code, &code.name)?)
+                    }
+                    KeptConstant::Scope(scope) => Constant::Scope(self.scopes.scope(scope)?),
+                    KeptConstant::Keys(names) => {
+                        Constant::Keys(Box::new(LiteralKeys::new(names.clone())))
+                    }
+                })
+            })
+            .collect::<Option<_>>()?;
+        let late = match &code.late {
+            Some(late) => Some(Box::new(self.late(late)?)),
+            None => None,
+        };
+        let bindings = code
+            .bindings
+            .iter()
+            .map(|locator| self.scopes.locator(locator))
+            .collect::<Option<_>>()?;
+        Some(Gc::new(CodeBlock {
+            flags: Cell::new(code.flags),
+            length: code.length,
+            parameter_length: code.parameter_length,
+            register_count: code.register_count,
+            this_mode: code.this_mode.clone(),
+            mapped_arguments_binding_indices: code.mapped_arguments.clone(),
+            bytecode: code.bytecode.clone(),
+            constants,
+            bindings,
+            global_names: vec![GlobalNameCache::default(); code.global_names].into_boxed_slice(),
+            handlers: code.handlers.clone(),
+            ic: code.caches.iter().cloned().map(InlineCache::new).collect(),
+            source_info: SourceInfo::new(self.places(code)?, name.clone(), self.text(code.span)),
+            global_lexs: Box::default(),
+            global_fns: Box::default(),
+            global_vars: Box::default(),
+            global_block_fns: Box::default(),
+            debug_id: CodeBlock::get_next_codeblock_id(),
+            late,
+            operator_body: code.operator_body.clone(),
+            #[cfg(feature = "trace")]
+            traced: Cell::new(false),
+        }))
+    }
+
+    /// Where the instructions are in the source.
+    fn places(&self, code: &Block) -> Option<SourceMap> {
+        let path = self.path.clone();
+        if self.is_same_place() {
+            return Some(SourceMap::of_shared(code.places.clone(), path));
+        }
+        let entries = code
+            .places
+            .iter()
+            .flat_map(|entries| entries.iter())
             .map(|entry| {
                 let position = match entry.position() {
                     Some(position) => Some(self.position(position)?),
@@ -288,44 +435,7 @@ impl Copier<'_> {
                 })
             })
             .collect::<Option<_>>()?;
-        let bindings = code
-            .bindings
-            .iter()
-            .map(|locator| self.scopes.locator(locator))
-            .collect::<Option<_>>()?;
-        Some(Gc::new(CodeBlock {
-            flags: Cell::new(code.flags.get()),
-            length: code.length,
-            parameter_length: code.parameter_length,
-            register_count: code.register_count,
-            this_mode: code.this_mode.clone(),
-            mapped_arguments_binding_indices: code.mapped_arguments_binding_indices.clone(),
-            bytecode: code.bytecode.clone(),
-            constants,
-            bindings,
-            global_names: vec![GlobalNameCache::default(); code.global_names.len()]
-                .into_boxed_slice(),
-            handlers: code.handlers.clone(),
-            ic: code
-                .ic
-                .iter()
-                .map(|cache| InlineCache::new(cache.name.clone()))
-                .collect(),
-            source_info: SourceInfo::new(
-                SourceMap::new(entries, self.path.clone()),
-                name.clone(),
-                self.text(code.source_info.text_spanned()),
-            ),
-            global_lexs: code.global_lexs.clone(),
-            global_fns: code.global_fns.clone(),
-            global_vars: code.global_vars.clone(),
-            global_block_fns: code.global_block_fns.clone(),
-            debug_id: CodeBlock::get_next_codeblock_id(),
-            late,
-            operator_body: code.operator_body.clone(),
-            #[cfg(feature = "trace")]
-            traced: Cell::new(false),
-        }))
+        Some(SourceMap::new(entries, path))
     }
 
     /// A function in the function that was not called when it was compiled.
@@ -345,7 +455,7 @@ impl Copier<'_> {
         }
         let start = self.position(late.body.start)?;
         let scope = self.scopes.scope(late.body.scope()?)?;
-        let text = self.text(&late.compiler.spanned_source_text);
+        let text = self.text(late.compiler.spanned_source_text.span());
         Some(LateFunction {
             compiler: late.compiler.moved(text, self.path.clone())?,
             parameters: late.parameters.clone(),
@@ -358,73 +468,69 @@ impl Copier<'_> {
     }
 }
 
-/// About how many bytes a code block that is kept holds, without its scopes, its source and the table of that.
-/// A name that several code blocks share is counted in each.
-fn bytes(code: &CodeBlock) -> usize {
-    /// What the collector and the counts of the shared parts take.
-    const HEADS: usize = 64;
-    /// A tree of parameters that are more than names takes up to this for each code unit of their text.
-    const TREE: usize = 64;
+impl Block {
+    /// About how many bytes this holds, without its scopes, its source and the table of that. A name that several
+    /// blocks share is counted in each, and what the running code has a part in is counted whole: that code can go
+    /// at any time.
+    fn bytes(&self) -> usize {
+        /// What the counts and the lengths of the parts take.
+        const HEADS: usize = 128;
+        /// A tree of parameters that are more than names takes up to this for each code unit of their text.
+        const TREE: usize = 64;
 
-    let constants: usize = code
-        .constants
-        .iter()
-        .map(|constant| match constant {
-            Constant::String(text) => text.heap_size(),
-            Constant::BigInt(number) => {
-                usize::try_from(number.as_inner().bits() / 8).unwrap_or(usize::MAX / 2) + HEADS
-            }
-            Constant::Function(code) => stack::with_room(|| bytes(code)),
-            // Counted where they were copied.
-            Constant::Scope(_) => 0,
-            Constant::Keys(keys) => {
-                size_of_val(&**keys)
-                    + size_of_val(keys.names())
-                    + keys.names().iter().map(JsString::heap_size).sum::<usize>()
-            }
-        })
-        .sum();
-    let late = code.late.as_ref().map_or(0, |late| {
-        let parameters = late.parameters.as_ref();
-        let head = if late.parameters.is_simple() {
-            0
-        } else {
-            let start = late.compiler.spanned_source_text.span();
-            let start = start.map_or(0, |span| span.start().pos());
-            (late.body.function().open as usize).saturating_sub(start)
+        let names = |names: &[JsString]| -> usize {
+            size_of_val(names) + names.iter().map(JsString::heap_size).sum::<usize>()
         };
-        size_of::<LateFunction>() + size_of_val(parameters) + head * TREE
-    });
-    size_of::<CodeBlock>()
-        + HEADS
-        + size_of::<SourceInfo>()
-        + size_of::<SourceMap>()
-        + size_of::<SpannedSourceText>()
-        + code.name().heap_size()
-        + size_of_val(code.source_info.map().entries())
-        + code.bytecode.bytes.len()
-        + code.constants.len() * size_of::<Constant>()
-        + constants
-        + code.bindings.len() * size_of::<BindingLocator>()
-        + code
-            .bindings
+        let constants: usize = self
+            .constants
             .iter()
-            .map(|locator| locator.name().heap_size())
-            .sum::<usize>()
-        + code.global_names.len() * size_of::<GlobalNameCache>()
-        + code.handlers.len() * size_of::<Handler>()
-        + code.ic.len() * size_of::<InlineCache>()
-        + code
-            .ic
-            .iter()
-            .map(|cache| cache.name.heap_size())
-            .sum::<usize>()
-        + code.mapped_arguments_binding_indices.len() * size_of::<Option<u32>>()
-        + code
-            .operator_body
-            .as_ref()
-            .map_or(0, |_| size_of::<OperatorBody>())
-        + late
+            .map(|constant| match constant {
+                KeptConstant::String(text) => text.heap_size(),
+                KeptConstant::BigInt(number) => {
+                    usize::try_from(number.as_inner().bits() / 8).unwrap_or(usize::MAX / 2) + HEADS
+                }
+                KeptConstant::Function(code) => stack::with_room(|| code.bytes()),
+                // Counted where they were copied.
+                KeptConstant::Scope(_) => 0,
+                KeptConstant::Keys(keys) => names(keys),
+            })
+            .sum();
+        let late = self.late.as_ref().map_or(0, |late| {
+            let parameters: &FormalParameterList = &late.parameters;
+            let head = if parameters.is_simple() {
+                0
+            } else {
+                let start = late.compiler.spanned_source_text.span();
+                let start = start.map_or(0, |span| span.start().pos());
+                (late.body.function().open as usize).saturating_sub(start)
+            };
+            size_of::<LateFunction>()
+                + size_of_val(parameters)
+                + size_of_val(parameters.as_ref())
+                + head * TREE
+        });
+        size_of::<Self>()
+            + HEADS
+            + self.name.heap_size()
+            + self.places.as_deref().map_or(0, size_of_val)
+            + self.bytecode.bytes.len()
+            + size_of_val(&*self.constants)
+            + constants
+            + size_of_val(&*self.bindings)
+            + self
+                .bindings
+                .iter()
+                .map(|locator| locator.name().heap_size())
+                .sum::<usize>()
+            + size_of_val(&*self.handlers)
+            + names(&self.caches)
+            + size_of_val(&*self.mapped_arguments)
+            + self
+                .operator_body
+                .as_ref()
+                .map_or(0, |_| size_of::<OperatorBody>())
+            + late
+    }
 }
 
 /// Stops if a copy is not what the compiler makes.

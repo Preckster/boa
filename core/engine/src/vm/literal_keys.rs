@@ -5,7 +5,7 @@
 //! place when it is known. Nothing of the script can see the object before the literal is complete, also if a value
 //! throws, waits or yields: only a register holds it.
 
-use std::{cell::Cell, fmt};
+use std::{cell::Cell, fmt, rc::Rc};
 
 use boa_gc::GcRefCell;
 use boa_macros::{Finalize, Trace};
@@ -24,7 +24,8 @@ use crate::{
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) struct LiteralKeys {
     /// All different, and none an index: the property at a place of this list has the same place in the storage.
-    names: Box<[JsString]>,
+    #[unsafe_ignore_trace]
+    names: Rc<[JsString]>,
 
     /// The shape without the properties, and the one with them. Weak, as in an inline cache: the shapes hold the
     /// prototype, and with it a realm.
@@ -39,21 +40,17 @@ impl LiteralKeys {
     /// A literal with more names than this adds the rest one by one.
     pub(crate) const MAX: usize = 128;
 
-    pub(crate) fn new(names: Vec<JsString>) -> Self {
+    pub(crate) fn new(names: impl Into<Rc<[JsString]>>) -> Self {
         Self {
-            names: names.into_boxed_slice(),
+            names: names.into(),
             known: GcRefCell::new(None),
             ran: Cell::new(false),
         }
     }
 
-    /// The same names for the code of another function, which may be in another realm: without the shape.
-    pub(crate) fn without_shape(&self) -> Self {
-        Self {
-            names: self.names.clone(),
-            known: GcRefCell::new(None),
-            ran: Cell::new(false),
-        }
+    /// The names for the code of another function, which may be in another realm and has a shape of its own.
+    pub(crate) fn shared_names(&self) -> Rc<[JsString]> {
+        self.names.clone()
     }
 
     pub(crate) fn names(&self) -> &[JsString] {
@@ -75,7 +72,7 @@ impl LiteralKeys {
         }
 
         let mut shape = start.clone();
-        for name in &self.names {
+        for name in self.names.iter() {
             shape = shape.insert_property_transition(TransitionKey {
                 property_key: name.clone().into(),
                 attributes: SlotAttributes::OF_A_NEW_PROPERTY,

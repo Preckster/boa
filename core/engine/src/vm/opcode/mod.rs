@@ -16,7 +16,7 @@
 use crate::{Context, vm::completion_record::IntoCompletionRecord};
 pub(crate) use args::Argument;
 use args::read;
-use std::ops::ControlFlow;
+use std::{ops::ControlFlow, rc::Rc};
 use thin_vec::ThinVec;
 
 mod args;
@@ -150,7 +150,7 @@ impl BytecodeEmitter {
     /// Convert the [`BytecodeEmitter`] into a [`Bytecode`] instance.
     pub(crate) fn into_bytecode(self) -> Bytecode {
         Bytecode {
-            bytes: self.bytes.into_boxed_slice(),
+            bytes: self.bytes.into(),
         }
     }
 
@@ -188,7 +188,8 @@ impl BytecodeEmitter {
 #[derive(Clone, Debug, Default)]
 /// The bytecode representation of a codeblock.
 pub(crate) struct Bytecode {
-    pub(crate) bytes: Box<[u8]>,
+    /// Shared with what `ReadBefore` keeps of the code, and with the copies of that.
+    pub(crate) bytes: Rc<[u8]>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

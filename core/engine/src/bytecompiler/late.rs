@@ -19,6 +19,7 @@ use boa_ast::{
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source};
+use std::rc::Rc;
 
 /// A function that was checked and not parsed. Its [`CodeBlock`] has a name, a length and flags, and no
 /// instructions.
@@ -28,7 +29,7 @@ pub(crate) struct LateFunction {
     #[unsafe_ignore_trace]
     pub(super) compiler: FunctionCompiler,
     #[unsafe_ignore_trace]
-    pub(super) parameters: DeepTree<FormalParameterList>,
+    pub(super) parameters: Rc<DeepTree<FormalParameterList>>,
     #[unsafe_ignore_trace]
     pub(super) body: LateBody,
     #[unsafe_ignore_trace]
@@ -123,7 +124,7 @@ impl LateFunction {
             .map_err(|error| error.to_string())?;
         // Each reading of a tagged template is a site of its own.
         let is_kept = !parser.has_tagged_templates();
-        let mut parameters = (*self.parameters).clone();
+        let mut parameters = (**self.parameters).clone();
         let (scopes, name_scope) = self
             .body
             .analyze_scope(&mut parameters, &mut body, context.interner())

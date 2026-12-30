@@ -14,10 +14,11 @@
 //! realm or an object of one.
 //!
 //! Only realms of one [`ReaderGroup`] share any of it. All contexts of the process together keep up to a
-//! number of bytes; over that, what was not used for the longest time goes first. A context drops only what it
-//! keeps itself.
+//! number of bytes. A context can drop only what it keeps itself, so it never keeps more than it leaves free:
+//! the next one always finds room. What was not used for the longest time goes first.
 
 use std::{
+    cell::Cell,
     collections::BTreeMap,
     hash::{BuildHasher, RandomState},
     num::NonZeroU64,
@@ -163,6 +164,28 @@ pub(crate) mod kept_bytes {
     }
 }
 
+/// How many bytes one context keeps. They count for the process too.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct OwnBytes(Rc<Cell<usize>>);
+
+impl OwnBytes {
+    pub(crate) fn add(&self, bytes: usize) {
+        self.0.set(self.0.get() + bytes);
+        kept_bytes::add(bytes);
+    }
+
+    pub(crate) fn remove(&self, bytes: usize) {
+        self.0.set(self.0.get() - bytes);
+        kept_bytes::remove(bytes);
+    }
+
+    /// Whether the context keeps more than is free. If one context is alone, it gets half of all there is; of
+    /// several that all read much, each gets as much as is left over for the next.
+    fn is_too_much(&self) -> bool {
+        self.0.get() + kept_bytes::get() > kept_bytes::limit()
+    }
+}
+
 /// How many bytes all contexts of this process keep of scripts, modules and functions that were read, for when
 /// one of them is read again. A source text counts only if no script that is alive holds it anyway.
 #[must_use]
@@ -211,10 +234,12 @@ enum Used {
 
 #[derive(Debug, Default)]
 pub(crate) struct ReadBefore {
+    /// How much is kept here.
+    own: OwnBytes,
     hasher: RandomState,
     scripts: FxHashMap<Key, Entry<Rc<FunctionTable>>>,
     /// The finished code of functions by their text.
-    codes: FxHashMap<CodeKey, Entry<KeptCode>>,
+    codes: FxHashMap<CodeKey, Entry<Box<KeptCode>>>,
     /// A source that is in here is alive, so no other one has its address.
     sources: FxHashMap<SourceId, Source>,
     /// All entries, the one first that was not used for the longest time.
@@ -308,7 +333,7 @@ impl ReadBefore {
             return;
         };
         let entry = Entry {
-            kept,
+            kept: Box::new(kept),
             used,
             bytes,
             source,
@@ -332,11 +357,11 @@ impl ReadBefore {
         } else {
             let of_table = table.heap_size();
             // The text will count too, when the page that read it has left.
-            if text.bytes() + of_table + bytes + ENTRY > kept_bytes::limit() {
+            if text.bytes() + of_table + bytes + ENTRY > kept_bytes::limit() / 2 {
                 return None;
             }
-            text.set_kept(true);
-            kept_bytes::add(of_table);
+            text.set_kept(Some(&self.own));
+            self.own.add(of_table);
             let source = Source {
                 text,
                 entries: 1,
@@ -344,7 +369,7 @@ impl ReadBefore {
             };
             self.sources.insert(id, source);
         }
-        kept_bytes::add(bytes + ENTRY);
+        self.own.add(bytes + ENTRY);
         self.last_use += 1;
         self.uses.insert(self.last_use, used);
         Some((id, self.last_use))
@@ -365,26 +390,26 @@ impl ReadBefore {
             return;
         };
         self.uses.remove(&used);
-        kept_bytes::remove(bytes + ENTRY);
+        self.own.remove(bytes + ENTRY);
         if let Some(source) = self.sources.get_mut(&id) {
             source.entries -= 1;
             if source.entries == 0 {
-                source.text.set_kept(false);
-                kept_bytes::remove(source.bytes);
+                source.text.set_kept(None);
+                self.own.remove(source.bytes);
                 self.sources.remove(&id);
             }
         }
     }
 
     /// Drops all if the host asked for that, and else the entries that were not used for the longest time until
-    /// the process keeps no more than it may.
+    /// no more is kept here than is free.
     pub(crate) fn tidy(&mut self) {
         let forgotten = kept_bytes::forgotten();
         if self.forgotten != forgotten {
             self.forgotten = forgotten;
             self.clear();
         }
-        while kept_bytes::get() > kept_bytes::limit()
+        while self.own.is_too_much()
             && let Some((_, oldest)) = self.uses.first_key_value()
         {
             self.remove(*oldest);

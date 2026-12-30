@@ -341,7 +341,8 @@ fn code_that_nobody_takes_is_dropped() {
         let filler = "-".repeat(500);
         let script = format!("function f{n}() {{ return '{filler}'.length + {n}; }} f{n}()");
         assert_eq!(run(&mut context, &script).0, (500 + n).to_string());
-        assert!(kept_bytes::get() <= limit, "{n}");
+        // As much as is left free.
+        assert!(kept_bytes::get() <= limit / 2, "{n}");
         most = most.max(context.read_before.kept_codes());
         if n % 2 == 0 {
             assert_eq!(run(&mut context, one), ("one".into(), 1), "{n}");
@@ -357,6 +358,47 @@ fn code_that_nobody_takes_is_dropped() {
         "-".repeat(500)
     );
     assert_eq!(run(&mut context, &first), ("500".into(), 0));
+}
+
+/// A context that filled the room, and does nothing more, leaves enough for the next ones.
+#[test]
+fn every_context_finds_room() {
+    let limit = 128 << 10;
+    kept_bytes::set_limit(limit);
+    let filler = "-".repeat(500);
+    let script = |context: usize, n: usize| {
+        format!("function f() {{ return '{filler}'.length + {context} * 1000 + {n}; }} f()")
+    };
+    let mut contexts: Vec<Context> = Vec::new();
+    for number in 0..3 {
+        let mut context = context();
+        for n in 0..200 {
+            let script = script(number, n);
+            assert_eq!(run(&mut context, &script).1, 0, "{number} {n}");
+            assert_eq!(run(&mut context, &script).1, 1, "{number} {n}");
+        }
+        assert!(kept_bytes::get() <= limit, "{number}");
+        contexts.push(context);
+    }
+    // The first two have not run since. When they do, they make room for the others.
+    let kept = |contexts: &[Context]| -> Vec<usize> {
+        contexts.iter().map(|context| context.read_before.kept_codes()).collect()
+    };
+    let idle = kept(&contexts);
+    assert!(idle[0] > idle[1] && idle[1] > idle[2] && idle[2] > 1, "{idle:?}");
+    for n in 0..200 {
+        for (number, context) in contexts.iter_mut().enumerate() {
+            let script = script(number, 1000 + n);
+            assert_eq!(run(context, &script).1, 0, "{number} {n}");
+            assert_eq!(run(context, &script).1, 1, "{number} {n}");
+        }
+        assert!(kept_bytes::get() <= limit, "{n}");
+    }
+    let busy = kept(&contexts);
+    let (least, most) = (busy.iter().min().unwrap(), busy.iter().max().unwrap());
+    assert!(most - least <= 2, "{busy:?}");
+    drop(contexts);
+    assert_eq!(kept_bytes::get(), 0);
 }
 
 /// A kept function holds the whole text of its script, however short it is itself. The text counts from when
