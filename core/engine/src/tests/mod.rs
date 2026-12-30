@@ -52,6 +52,8 @@ mod promise;
 mod prototype_caches;
 mod random_programs;
 mod realm_collected;
+#[cfg(feature = "annex-b")]
+mod same_text;
 mod shadowed_const;
 mod shape_attributes;
 mod simple_opcodes;

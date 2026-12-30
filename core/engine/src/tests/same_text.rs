@@ -1,0 +1,421 @@
+//! The code of a function that is taken for another function with the same text: `same-text`.
+//!
+//! These tests run with debug assertions, so each copy is also held against what the compiler makes.
+
+use crate::{
+    Context, JsValue, Source,
+    bytecompiler::{COMPILED, COPIED},
+};
+use cow_utils::CowUtils;
+use indoc::indoc;
+
+fn context() -> Context {
+    let mut context = Context::default();
+    context.set_late_functions(true);
+    context
+}
+
+/// Runs a script as a text, and gives the text and how many functions took the code of another.
+fn run(context: &mut Context, script: &str) -> (String, usize) {
+    let before = COPIED.get();
+    let value = context
+        .eval(Source::from_bytes(script))
+        .and_then(|value| value.to_string(context))
+        .map_or_else(
+            |error| error.to_string(),
+            |value| value.to_std_string_escaped(),
+        );
+    (value, COPIED.get() - before)
+}
+
+/// The same in a realm of its own.
+fn run_in_new_realm(context: &mut Context, script: &str) -> (String, usize) {
+    let realm = context.create_realm().unwrap();
+    let outer = context.enter_realm(realm);
+    let result = run(context, script);
+    context.enter_realm(outer);
+    result
+}
+
+/// What a script gives without anything kept and without late functions.
+fn alone(script: &str) -> String {
+    let mut context = Context::default();
+    context.set_late_functions(false);
+    run(&mut context, script).0
+}
+
+/// Each function, `F`, is called in several scripts, whose places and names differ.
+const FUNCTIONS: &[&str] = &[
+    "function (a, b) { return [a, b, arguments.length].join(); }",
+    "function (a) { let x = a; return () => { return x += 1; }; }",
+    "function (a) { for (let i = 0; i < 3; i++) { if (i === a) return (() => { return i + a; })(); } return -1; }",
+    "function (a) { try { throw a; } catch (e) { return ((x) => { return x + e; })(1); } finally { a = 0; } }",
+    "function named(a) { return a > 0 ? named(a - 1) + 1 : typeof named; }",
+    "function (a) { function inner(b) { return b ? inner(b - 1) : a; } return inner(2); }",
+    "function (a) { class C { #p = a; static s = 4; get p() { return this.#p; } static { this.t = () => { return C.s; }; } } return [new C().p, C.t()].join(); }",
+    "function (a) { return ((x) => { return () => { return x + a; }; })(5)(); }",
+    "function (a) { switch (a) { case 1: let q = 7; return (() => { return q; })(); default: return 'd'; } }",
+    "function (a) { const [p, { q }] = [a, { q: 2 }]; return ((...r) => { return r.concat(p, q).join(); })(9); }",
+    "function (a) { 'use strict'; return this === undefined; }",
+    "function (a) { return this === globalThis; }",
+    "(a) => { return typeof this + a; }",
+    "function (a) { return /x+/g.exec('axx')[0] + 12345678901234567890n + a; }",
+    "function (a) { arguments[0] = 8; return a; }",
+    "function (a, b = a + 1) { return a + b; }",
+    "function ({ a } = { a: 3 }, ...rest) { return a + rest.length; }",
+    "function (a) { return function (b, c = () => { return a; }) { return c() + b; }(1); }",
+    "function (a) { var o = { m(x) { return x + a; }, get g() { return a; }, ['k' + a]: 1, *i() { yield a; } }; return o.m(1) + o.g + [...o.i()] + Object.keys(o); }",
+    "function (a, b) { const o = { a, b: outer, c() { return this.b + a; } }; return Object.entries(o).join() + o.c(); }",
+    "function (a) { outer = a; return outer + (typeof missing) + known; }",
+    "function (a) { return `${a}-${outer}`; }",
+    "function (a) { return a\n  + (() => {\n    return a;\n  })(); }",
+    "function (a,\n  b) { return (() => { return a; })() + b; }",
+    "function (a) { return new Error('e').message + (() => { return a.b.c; }); }",
+    "function (a) { with ({ a: 4, b: 1 }) { return ((c) => { return a + b + c; })(1); } }",
+    "function (a) { label: { if (a) break label; return 0; } return ((b) => { return b * a; })(3); }",
+];
+
+/// The code around `F`: how deep it is, what it is after, and what the names mean that it uses.
+const PLACES: &[&str] = &[
+    "var outer = 1, known = 2; var f = F; var r = f(1, 2); typeof r === 'function' ? r() + r() : r",
+    "\n\n   var outer = 1, known = 2;\n var f = F; var r = f(1, 2); typeof r === 'function' ? r() + r() : r",
+    "let outer = 1; const known = 2; const f = F; var r = f(1, 2); typeof r === 'function' ? r() + r() : r",
+    "var r = (function () { let outer = 1; const known = 3; const f = F; const r = f(1, 2); return typeof r === 'function' ? r() + r() : r; })(); r",
+    "var r = (function () { let pad = 0; var up = () => { return pad; }; let outer = 'o', known = 'k'; { let more = 1; var see = () => { return more; }; const f = F; const r = f(1, 2); return typeof r === 'function' ? r() + r() : r; } })(); r",
+    "'use strict'; let outer = 1, known = 2; let f = F; var r = f(1, 2); typeof r === 'function' ? r() + r() : r",
+    "'use strict'; var r = (function () { let outer = 1, known = 2; const f = F; const r = f(1, 2); return typeof r === 'function' ? r() + r() : r; })(); r",
+    "'use strict'; var r = (function () { let outer = 1, known = 2; eval('var known = 9'); const f = F; const r = f(1, 2); return typeof r === 'function' ? r() + r() : r; })(); r",
+    "var outer = 1, known = 2; with ({ known: 5 }) { var f = F; } var r = f(1, 2); typeof r === 'function' ? r() + r() : r",
+    "var r = (function () { var outer = 1, known = 2; eval('var known = 9'); var f = F; var r = f(1, 2); return typeof r === 'function' ? r() + r() : r; })(); r",
+    "var outer = 1, known = 2; var f = [0, F][1]; var g = F; var r = [f(1, 2), g(1, 2)]; r.map((r) => { return typeof r === 'function' ? r() + r() : r; }).join('|')",
+];
+
+#[test]
+fn a_function_does_the_same_wherever_its_code_is_from() {
+    let mut all_copies = 0;
+    for function in FUNCTIONS {
+        // One context for all places, so each can take what one before it made, in both directions.
+        for backwards in [false, true] {
+            let mut context = context();
+            for round in 0..3 {
+                for index in 0..PLACES.len() {
+                    let index = if backwards {
+                        PLACES.len() - 1 - index
+                    } else {
+                        index
+                    };
+                    let script = PLACES[index].cow_replace("F", function);
+                    let (value, copies) = run_in_new_realm(&mut context, &script);
+                    assert_eq!(value, alone(&script), "round {round}: {script}");
+                    all_copies += copies;
+                }
+            }
+        }
+    }
+    assert!(all_copies > 1000, "{all_copies}");
+}
+
+/// The first two are read twice, the third time its code is that of the first.
+#[test]
+fn the_code_is_taken_from_the_first_call_on() {
+    let mut context = context();
+    let script = "function f(a) { return a + 1; } f(1) + f(2)";
+    assert_eq!(run_in_new_realm(&mut context, script), ("5".into(), 0));
+    assert_eq!(run_in_new_realm(&mut context, script), ("5".into(), 1));
+    let before = COMPILED.get();
+    assert_eq!(
+        run_in_new_realm(&mut context, &format!("let other = 1; {script}")),
+        ("5".into(), 1)
+    );
+    // Each realm has a code block of its own: the caches in it belong to one realm.
+    assert_eq!(COMPILED.get() - before, 1);
+    assert_eq!(
+        run(&mut context, "function f(a) { return a + 2; } f(1)"),
+        ("3".into(), 0)
+    );
+}
+
+/// What a name means that is taken from outside decides whether the code can be taken.
+#[test]
+fn a_name_that_means_something_else_is_compiled_again() {
+    let f = "var f = function () { return n; };";
+    for (first, second, copies) in [
+        // A name of the global object, and a `let` of a script. Then a `let`, where the place differs.
+        (
+            format!("var n = 1; {f} f()"),
+            format!("let n = 2; {f} f()"),
+            0,
+        ),
+        (
+            format!("let n = 1; {f} f()"),
+            format!("let a, b, n = 2; {f} f()"),
+            1,
+        ),
+        // A variable of a function, and one at another depth and place.
+        (
+            format!("(function () {{ let n = 1; {f} return f(); }})()"),
+            format!(
+                "(function () {{ let a = 1, n = 2; {{ let b; var g = () => {{ return a + b; }}; {f} return f(); }} }})()"
+            ),
+            1,
+        ),
+        (
+            format!("(function () {{ let n = 1; {f} return f(); }})()"),
+            format!("(function () {{ const n = 2; {f} return f(); }})()"),
+            0,
+        ),
+        // The value of a `const` is in the code.
+        (
+            format!("(function () {{ const n = 1; {f} return f(); }})()"),
+            format!("(function () {{ const n = 2; {f} return f(); }})()"),
+            0,
+        ),
+    ] {
+        let mut context = context();
+        assert_eq!(run_in_new_realm(&mut context, &first).0, "1", "{first}");
+        assert_eq!(
+            run_in_new_realm(&mut context, &second),
+            ("2".into(), copies),
+            "{first} | {second}"
+        );
+    }
+}
+
+#[test]
+fn a_text_that_is_read_in_another_way_is_compiled_again() {
+    let f = "function () { return typeof this; }";
+    let mut context = context();
+    assert_eq!(
+        run(&mut context, &format!("({f})(); var f = {f}; f()")).0,
+        "object"
+    );
+    assert_eq!(
+        run(&mut context, &format!("'use strict'; var f = {f}; f()")),
+        ("undefined".into(), 0)
+    );
+    // `yield` is a name in the first and an operator in none: the arrow function is not in a generator.
+    let g = "(x) => { return typeof await; }";
+    assert_eq!(
+        run(&mut context, &format!("var g = {g}; g()")).0,
+        "undefined"
+    );
+}
+
+/// The places in errors, the text of functions and their names are those of the function that runs.
+#[test]
+fn places_texts_and_names_are_those_of_the_new_place() {
+    let body = indoc! {"
+        function (a) {
+            const inner = function (b) {
+                return b.c.d; };
+            return [inner, () => { null.x; }][a];
+        }"};
+    let show = "
+        function at(f) { try { f({}); } catch (e) { return e.stack; } }
+        [at(v(0)), at(v(1)), v.name, v(0).name, v.toString(), v(0).toString(), v(1).toString()].join('\\n')";
+    let first = format!("var v = {body};{show}");
+    for second in [
+        format!("var v = {body};{show}"),
+        format!("\n\n      var v = {body};{show}"),
+        format!("var o = {{ other: {body} }}, v = o.other;{show}"),
+        // The functions have other numbers.
+        format!("var x = function () {{}}, y = () => {{}}; var v = {body};{show}"),
+        format!("/* {} */ var v = [{body}][0];{show}", "-".repeat(3000)),
+    ] {
+        let mut context = context();
+        run_in_new_realm(&mut context, &first);
+        let (value, copies) = run_in_new_realm(&mut context, &second);
+        assert_eq!(value, alone(&second), "{second}");
+        // `at`, `v` and the two functions in it.
+        assert_eq!(copies, 4, "{second}");
+    }
+}
+
+/// How far a place in a line before the `{` has moved cannot be told.
+#[test]
+fn a_place_in_a_line_before_the_body_is_not_moved() {
+    // Only a long script that is read again is known to be the same place.
+    let script = format!(
+        "var f = function (a = null.x,
+        b = 1) {{ return a; }};
+        try {{ f(); }} catch (e) {{ e.stack; }} //{}",
+        "-".repeat(1024)
+    );
+    let mut context = context();
+    run_in_new_realm(&mut context, &script);
+    assert_eq!(run_in_new_realm(&mut context, &script), (alone(&script), 1));
+    let moved = format!("   {script}");
+    assert_eq!(run_in_new_realm(&mut context, &moved), (alone(&moved), 0));
+}
+
+/// A function in the parameters of a function that waits stays as it is, so only the same place can take it.
+#[test]
+fn a_tree_in_the_parameters_is_not_moved() {
+    let script =
+        "var f = function (a) { return function (b = () => { return a.x.y; }) { return b(); }; };
+        try { f({})(); } catch (e) { e.stack; }";
+    let mut context = context();
+    let long = format!("{script}\n//{}", "-".repeat(1024));
+    run_in_new_realm(&mut context, &long);
+    let (value, copies) = run_in_new_realm(&mut context, &long);
+    assert_eq!((value, copies), (alone(&long), 3));
+    let moved = format!("\n   {script}");
+    let (value, _) = run_in_new_realm(&mut context, &moved);
+    assert_eq!(value, alone(&moved));
+}
+
+/// The same twice in one script, at two places.
+#[test]
+fn a_tree_in_the_parameters_stays_at_its_place_in_one_script() {
+    let f = "function (a) { return function (b = () => { return a.x.y; }) { return b(); }; }";
+    let script = format!(
+        "function at(f) {{ try {{ f({{}})(); }} catch (e) {{ return e.stack; }} }}
+        var f = {f};
+          var g = {f}; at(f) + at(g)"
+    );
+    assert_eq!(run(&mut context(), &script).0, alone(&script));
+}
+
+/// The code of a write depends on what is written.
+#[test]
+fn a_write_to_a_constant_is_other_code_than_one_to_a_variable() {
+    let f = "var f = function () { try { n = 'b'; } catch (e) { return e.name; } return n; };";
+    let variable = format!("(function () {{ let n = 'a'; {f} return f(); }})()");
+    let constant = format!("(function () {{ const n = 'a'; {f} return f(); }})()");
+    let mut context = context();
+    for _ in 0..2 {
+        assert_eq!(run_in_new_realm(&mut context, &variable), ("b".into(), 0));
+        assert_eq!(
+            run_in_new_realm(&mut context, &constant),
+            ("TypeError".into(), 0)
+        );
+    }
+}
+
+/// Each place of a tagged template is a site of its own.
+#[test]
+fn a_tagged_template_is_not_shared() {
+    for script in [
+        "function () { return ((s) => { return s; })`a`; }",
+        "function (s = ((s) => { return s; })`a`) { return s; }",
+    ] {
+        let mut context = context();
+        let script = format!(
+            "var f = {script}, g = {script}; var same = f() === f() && f() !== g() && f() !== globalThis.last;
+            globalThis.last = f(); same"
+        );
+        for _ in 0..3 {
+            assert_eq!(run(&mut context, &script).0, "true", "{script}");
+        }
+    }
+}
+
+/// The caches of a function are those of its own realm.
+#[test]
+fn objects_of_another_realm_are_not_seen() {
+    let mut context = context();
+    let script = "function f(o) { return o.valueOf === Object.prototype.valueOf && [].map === Array.prototype.map; }
+        var all = true; for (let i = 0; i < 20; i++) all = all && f({ i }); all";
+    for _ in 0..3 {
+        assert_eq!(run_in_new_realm(&mut context, script).0, "true");
+    }
+}
+
+/// What is kept has an end, and what is used stays.
+#[test]
+fn code_that_nobody_takes_is_dropped() {
+    let mut context = context();
+    let one = "function one() { return 'one'; } one()";
+    run(&mut context, one);
+    for n in 0..100 {
+        let filler = "-".repeat(500);
+        let script = format!("function f{n}() {{ return '{filler}'.length + {n}; }} f{n}()");
+        assert_eq!(run(&mut context, &script).0, (500 + n).to_string());
+        let (new, old) = context.read_before.kept_codes();
+        assert!(new <= 9 && old <= 9, "{new} {old}");
+        if n % 5 == 0 {
+            assert_eq!(run(&mut context, one), ("one".into(), 1), "{n}");
+        }
+    }
+    let first = format!(
+        "function f0() {{ return '{}'.length + 0; }} f0()",
+        "-".repeat(500)
+    );
+    assert_eq!(run(&mut context, &first), ("500".into(), 0));
+}
+
+/// A kept function holds the whole text of its script, however short it is itself.
+#[test]
+fn long_scripts_with_a_short_function_are_dropped() {
+    let mut context = context();
+    let padding = "-".repeat(8 << 10);
+    let one = "function one() { return 'one'; } one()";
+    run(&mut context, one);
+    for n in 0..50 {
+        let script = format!("var f = function () {{ return {n}; }}; f(); /*{padding}*/");
+        assert_eq!(run(&mut context, &script).0, n.to_string());
+        let units = context.read_before.kept_source_units();
+        assert!(units <= 2 * (32 << 10), "{n}: {units}");
+        // What is used stays.
+        assert_eq!(run(&mut context, one), ("one".into(), 1), "{n}");
+        assert_eq!(run(&mut context, &script), (n.to_string(), 1));
+    }
+    // One that is too long by itself is not kept, and takes no room from the others.
+    let before = context.read_before.kept_codes();
+    let script = format!(
+        "var f = function () {{ return 'long'; }}; f(); /*{}*/",
+        "-".repeat(32 << 10)
+    );
+    for _ in 0..2 {
+        assert_eq!(run(&mut context, &script), ("long".into(), 0));
+    }
+    assert_eq!(context.read_before.kept_codes(), before);
+}
+
+/// The functions of one script hold one text.
+#[test]
+fn a_long_script_counts_once_for_all_its_functions() {
+    let mut context = context();
+    let calls = (0..20)
+        .map(|n| format!("var f = function () {{ return {n}; }}; all += f();"))
+        .collect::<Vec<_>>()
+        .concat();
+    // Twice this length has no room.
+    let script = format!("var all = 0; {calls} all /*{}*/", "-".repeat(20 << 10));
+    assert_eq!(run(&mut context, &script), ("190".into(), 0));
+    assert_eq!(context.read_before.kept_codes(), (20, 0));
+    run(&mut context, "function one() { return 'one'; } one()");
+    assert_eq!(context.read_before.kept_codes(), (21, 0));
+    assert_eq!(run(&mut context, &script), ("190".into(), 20));
+}
+
+/// A function that takes the place of another gives back the room of the other and of its script.
+#[test]
+fn the_room_of_a_replaced_function_is_free_again() {
+    let mut context = context();
+    let (padding, inner) = ("-".repeat(8 << 10), "-".repeat(500));
+    run(&mut context, "function one() { return 'one'; } one()");
+    for n in 0..50 {
+        // `n` is a constant every second time, so none can take the code of the one before.
+        let kind = ["let", "const"][n % 2];
+        let script = format!(
+            "{{ {kind} n = {n}; let f = function () {{ return n; /*{inner}*/ }}; f(); }} /*{padding}*/"
+        );
+        assert_eq!(run(&mut context, &script), (n.to_string(), 0));
+        assert_eq!(context.read_before.kept_codes(), (2, 0), "{n}");
+    }
+}
+
+/// A function that failed to compile, or whose options differ, takes nothing.
+#[test]
+fn other_options_of_the_optimizer_are_other_code() {
+    use crate::optimizer::OptimizerOptions;
+    let mut context = context();
+    let script = "function f() { return 1 + 2; } f()";
+    run(&mut context, script);
+    context.set_optimizer_options(OptimizerOptions::empty());
+    assert_eq!(run(&mut context, script), ("3".into(), 0));
+    assert_eq!(run(&mut context, script), ("3".into(), 1));
+    let value: JsValue = context.eval(Source::from_bytes(script)).unwrap();
+    assert_eq!(value.as_i32(), Some(3));
+}

@@ -379,7 +379,70 @@ impl Context {
                     pc = next;
                 }
 
-                _ => return Some((opcode, pc)),
+                // Every other opcode is named and there is no `_` arm: with one, the compiler's jump table ends
+                // at the last opcode above, and each step first checks that the byte is within it.
+                #[rustfmt::skip]
+                Opcode::Pop | Opcode::StoreFloat | Opcode::StoreDouble | Opcode::StoreNan
+                | Opcode::StorePositiveInfinity | Opcode::StoreNegativeInfinity | Opcode::StoreLiteral
+                | Opcode::StoreRegexp | Opcode::StoreEmptyObject | Opcode::StoreObjectWithKeys
+                | Opcode::StoreClassPrototype | Opcode::SetClassPrototype | Opcode::SetHomeObject
+                | Opcode::GetHomeObject | Opcode::SetPrototype | Opcode::GetPrototype | Opcode::StoreNewArray
+                | Opcode::PushValueToArray | Opcode::PushElisionToArray | Opcode::PushIteratorToArray
+                | Opcode::Div | Opcode::Mod | Opcode::Pow | Opcode::In | Opcode::InPrivate
+                | Opcode::InstanceOf | Opcode::Coalesce | Opcode::TypeOf | Opcode::Pos | Opcode::Neg
+                | Opcode::DefVar | Opcode::DefInitVar | Opcode::ThrowMutateImmutable | Opcode::GetNameGlobal
+                | Opcode::GetLocator | Opcode::GetNameAndLocator | Opcode::GetNameOrUndefined
+                | Opcode::SetName | Opcode::SetNameByLocator | Opcode::DeleteName | Opcode::GetMethod
+                | Opcode::GetPropertyByNameWithThis | Opcode::SetPropertyByName
+                | Opcode::SetPropertyByNameWithThis | Opcode::SetFunctionName
+                | Opcode::DefineOwnPropertyByName | Opcode::DefineClassStaticMethodByName
+                | Opcode::DefineClassMethodByName | Opcode::DefineOwnPropertyByValue
+                | Opcode::DefineClassStaticMethodByValue | Opcode::DefineClassMethodByValue
+                | Opcode::SetPropertyGetterByName | Opcode::DefineClassStaticGetterByName
+                | Opcode::DefineClassGetterByName | Opcode::SetPropertyGetterByValue
+                | Opcode::DefineClassStaticGetterByValue | Opcode::DefineClassGetterByValue
+                | Opcode::SetPropertySetterByName | Opcode::DefineClassStaticSetterByName
+                | Opcode::DefineClassSetterByName | Opcode::SetPropertySetterByValue
+                | Opcode::DefineClassStaticSetterByValue | Opcode::DefineClassSetterByValue
+                | Opcode::SetPrivateField | Opcode::DefinePrivateField | Opcode::SetPrivateMethod
+                | Opcode::SetPrivateSetter | Opcode::SetPrivateGetter | Opcode::GetPrivateField
+                | Opcode::PushClassField | Opcode::PushClassFieldPrivate | Opcode::PushClassPrivateGetter
+                | Opcode::PushClassPrivateSetter | Opcode::PushClassPrivateMethod
+                | Opcode::DeletePropertyByName | Opcode::DeletePropertyByValue | Opcode::DeleteSuperThrow
+                | Opcode::CopyDataProperties | Opcode::ToPropertyKey | Opcode::JumpIfNotGreaterThan
+                | Opcode::JumpIfNotGreaterThanOrEqual | Opcode::JumpIfNotEqual | Opcode::JumpTable
+                | Opcode::Throw | Opcode::ReThrow | Opcode::Exception | Opcode::MaybeException
+                | Opcode::ThrowNewTypeError | Opcode::ThrowNewReferenceError | Opcode::GetFunctionObject
+                | Opcode::ThisForObjectEnvironmentName | Opcode::SuperCall | Opcode::SuperCallSpread
+                | Opcode::SuperCallDerived | Opcode::BindThisValue | Opcode::ImportCall | Opcode::GetFunction
+                | Opcode::CallEval | Opcode::CallEvalSpread | Opcode::Call | Opcode::CallSpread | Opcode::New
+                | Opcode::NewSpread | Opcode::Return | Opcode::AsyncGeneratorClose | Opcode::Generator
+                | Opcode::AsyncGenerator | Opcode::SetRegisterFromAccumulator | Opcode::PushScope
+                | Opcode::PushObjectEnvironment | Opcode::PopEnvironment | Opcode::IncrementLoopIteration
+                | Opcode::CreateForInIterator | Opcode::GetIterator | Opcode::GetAsyncIterator
+                | Opcode::IteratorPop | Opcode::IteratorPush | Opcode::IteratorNext
+                | Opcode::IteratorUpdateResult | Opcode::IteratorDone | Opcode::IteratorFinishAsyncNext
+                | Opcode::IteratorValue | Opcode::IteratorResult | Opcode::IteratorToArray
+                | Opcode::IteratorStackEmpty | Opcode::CreateIteratorResult | Opcode::IteratorReturn
+                | Opcode::ConcatToString | Opcode::ValueNotNullOrUndefined | Opcode::RestParameterInit
+                | Opcode::GeneratorYield | Opcode::AsyncGeneratorYield | Opcode::CreatePromiseCapability
+                | Opcode::Await | Opcode::NewTarget | Opcode::ImportMeta | Opcode::IsObject
+                | Opcode::TemplateLookup | Opcode::TemplateCreate | Opcode::PushPrivateEnvironment
+                | Opcode::PopPrivateEnvironment | Opcode::CreateMappedArgumentsObject
+                | Opcode::CreateUnmappedArgumentsObject | Opcode::SetNameUnlessImmutable | Opcode::PopLocator
+                | Opcode::AddDisposableResource | Opcode::CreateSuppressedError | Opcode::IteratorNextKeep
+                | Opcode::IteratorValueKeep | Opcode::SetVarName | Opcode::SwitchTable
+                | Opcode::StoreSmallArray | Opcode::IteratorCallNext | Opcode::ReturnFrom
+                | Opcode::Reserved18 | Opcode::Reserved19 | Opcode::Reserved20 | Opcode::Reserved21
+                | Opcode::Reserved22 | Opcode::Reserved23 | Opcode::Reserved24 | Opcode::Reserved25
+                | Opcode::Reserved26 | Opcode::Reserved27 | Opcode::Reserved28 | Opcode::Reserved29
+                | Opcode::Reserved30 | Opcode::Reserved31 | Opcode::Reserved32 | Opcode::Reserved33
+                | Opcode::Reserved34 | Opcode::Reserved35 | Opcode::Reserved36 | Opcode::Reserved37
+                | Opcode::Reserved38 | Opcode::Reserved39 | Opcode::Reserved40 | Opcode::Reserved41
+                | Opcode::Reserved42 | Opcode::Reserved43 | Opcode::Reserved44 | Opcode::Reserved45
+                | Opcode::Reserved46 | Opcode::Reserved47 | Opcode::Reserved48 | Opcode::Reserved49
+                | Opcode::Reserved50 | Opcode::Reserved51 | Opcode::Reserved52 | Opcode::Reserved53
+                | Opcode::Reserved54 | Opcode::Reserved55 | Opcode::Reserved56 | Opcode::DefEvalVar => return Some((opcode, pc)),
             }
         }
     }
