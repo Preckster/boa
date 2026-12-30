@@ -125,6 +125,8 @@ fn what_an_append_leaves_is_what_the_full_write_leaves() {
         "const p = []; const o = Object.create(p); const before = o[0]; p[0] = 5; before === undefined && o[0] === 5",
         // An array of another realm's shape, and a subclass.
         "class L extends Array {} const a = new L(); a[0] = 1; a[1] = 2; a.length === 2 && a instanceof L",
+        // A list that shrinks while it is read.
+        "const a = [0, 1, 2, 3, 4, 5]; const seen = []; for (let i = 0; i < a.length; i++) { seen.push(a[i]); a.length -= 2; a[a.length] = 9; } seen.join() === '0,1,2' && a.join() === '0,1,9' && a.length === 3",
         // A list that grows while it is read.
         "const a = [0]; for (let i = 0; i < a.length && i < 5; i++) a[a.length] = a[i] + 1; a.join() === '0,1,2,3,4,5'",
     ]);
