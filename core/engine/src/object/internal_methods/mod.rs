@@ -926,6 +926,69 @@ pub(crate) fn set_at_once(obj: &JsObject, key: &PropertyKey, value: &JsValue) ->
     true
 }
 
+/// The usual case of `array[index] = value` for an element that comes right after the dense elements: nothing on the
+/// way up the prototypes has that index, so `OrdinarySet` ends in a new data property of the array and a longer
+/// `length`. The caller knows that `obj` is an extensible array and the receiver too. `false` if it is another case;
+/// nothing was done.
+pub(crate) fn append_at_once(
+    obj: &JsObject,
+    key: &PropertyKey,
+    value: &JsValue,
+    context: &Context,
+) -> bool {
+    #[cfg(test)]
+    if crate::vm::SWITCHED_OFF.get() {
+        return false;
+    }
+    let PropertyKey::Index(index) = key else {
+        return false;
+    };
+    let mut next = {
+        let object = obj.borrow();
+        // The cheapest question first: most writes that come here are not appends.
+        if !object.properties.appends_at(index.get()) {
+            return false;
+        }
+        // With this shape `length` is the first property and writable, and the prototype is this realm's own.
+        let template = context.intrinsics().templates().array().shape();
+        if object.shape().to_addr_usize() != template.to_addr_usize() {
+            return false;
+        }
+        object.prototype()
+    };
+    // `Array.prototype` and `Object.prototype`, unless a script has put more in between. A longer way takes the
+    // full write.
+    for _ in 0..4 {
+        let Some(prototype) = next else {
+            let appended = obj
+                .borrow_mut()
+                .properties
+                .append_element(index.get(), value);
+            #[cfg(test)]
+            if appended {
+                crate::vm::APPENDS_AT_ONCE.set(crate::vm::APPENDS_AT_ONCE.get() + 1);
+            }
+            return appended;
+        };
+        // A proxy, a typed array and their like answer a write in their own way.
+        let methods = prototype.vtable();
+        if methods.__set__ as usize != ordinary_set as *const () as usize
+            || methods.__get_own_property__ as usize
+                != ordinary_get_own_property as *const () as usize
+            || methods.__get_prototype_of__ as usize
+                != ordinary_get_prototype_of as *const () as usize
+        {
+            return false;
+        }
+        let object = prototype.borrow();
+        if object.properties.contains_key(key) {
+            return false;
+        }
+        next = object.prototype();
+    }
+    false
+}
+
 /// [`set_at_once`] for a key that is a text: where the property stands is remembered ([`KeyedCache`]).
 #[inline]
 pub(crate) fn set_text_at_once(

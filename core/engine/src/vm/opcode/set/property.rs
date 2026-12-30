@@ -7,7 +7,9 @@ use crate::{
     builtins::function::set_function_name,
     object::{
         JsObject,
-        internal_methods::{InternalMethodPropertyContext, set_at_once, set_text_at_once},
+        internal_methods::{
+            InternalMethodPropertyContext, append_at_once, set_at_once, set_text_at_once,
+        },
     },
     property::{PropertyDescriptor, PropertyKey},
     vm::{inline_cache::CachedWrite, opcode::Operation},
@@ -223,7 +225,15 @@ impl SetPropertyByValue {
                 let key = context.vm.get_register(key.into());
                 let value = context.vm.get_register(value.into());
                 key.with_text(|key| set_text_at_once(object, key, value, context))
-                    .or_else(|| key.with_property_key(|key| set_at_once(object, key, value)))
+                    .or_else(|| {
+                        key.with_property_key(|key| {
+                            set_at_once(object, key, value)
+                                // Or the element comes right after the last one of an array.
+                                || (object.is_array()
+                                    && object.borrow().extensible
+                                    && append_at_once(object, key, value, context))
+                        })
+                    })
                     == Some(true)
             });
         if done == Some(true) {
