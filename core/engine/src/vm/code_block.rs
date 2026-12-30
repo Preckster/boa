@@ -593,6 +593,14 @@ impl CodeBlock {
             } => {
                 format!("src:{src}, binding_index:{binding_index}, throws:{throws}")
             }
+            Instruction::GetFixedName {
+                dst,
+                scope,
+                slot,
+                binding_index,
+            } => {
+                format!("dst:{dst}, scope:{scope}, slot:{slot}, binding_index:{binding_index}")
+            }
             Instruction::GetName { dst, binding_index }
             | Instruction::GetNameAndLocator { dst, binding_index }
             | Instruction::GetNameOrUndefined { dst, binding_index }
@@ -988,8 +996,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved18
-            | Instruction::Reserved19
+            Instruction::Reserved19
             | Instruction::Reserved20
             | Instruction::Reserved21
             | Instruction::Reserved22

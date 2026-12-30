@@ -81,7 +81,10 @@ use boa_ast::{
     operations::returns_value,
     pattern::Pattern,
     property::MethodDefinitionKind,
-    scope::{BindingLocator, BindingLocatorError, FunctionScopes, IdentifierReference, Scope},
+    scope::{
+        BindingLocator, BindingLocatorError, BindingLocatorScope, FunctionScopes, IdentifierReference,
+        Scope,
+    },
 };
 use boa_gc::Gc;
 use boa_interner::{Interner, Sym};
@@ -1011,6 +1014,21 @@ impl<'ctx> ByteCompiler<'ctx> {
         self.register_allocator.dealloc(src);
     }
 
+    /// Reads a variable of an environment.
+    fn emit_get_scope_binding(&mut self, index: u32, value: &Register) {
+        let locator = &self.bindings[index as usize];
+        if let BindingLocatorScope::Stack(scope) = locator.scope()
+            && !self.in_with
+            && !self.lexical_scope.is_below_direct_eval()
+        {
+            let slot = locator.binding_index();
+            self.bytecode
+                .emit_get_fixed_name(value.variable(), scope, slot, index.into());
+        } else {
+            self.bytecode.emit_get_name(value.variable(), index.into());
+        }
+    }
+
     pub(crate) fn emit_binding_access(
         &mut self,
         opcode: BindingAccessOpcode,
@@ -1080,9 +1098,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 BindingAccessOpcode::SetVarName => self
                     .bytecode
                     .emit_set_var_name(value.variable(), (*index).into()),
-                BindingAccessOpcode::GetName => self
-                    .bytecode
-                    .emit_get_name(value.variable(), (*index).into()),
+                BindingAccessOpcode::GetName => self.emit_get_scope_binding(*index, value),
                 BindingAccessOpcode::GetNameAndLocator => self
                     .bytecode
                     .emit_get_name_and_locator(value.variable(), (*index).into()),

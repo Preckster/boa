@@ -2315,8 +2315,16 @@ generate_opcodes! {
     ///
     /// `rhs` is the bits of an `i32`.
     UnsignedShiftRightInt { dst: RegisterOperand, lhs: RegisterOperand, rhs: u32 },
-    /// Reserved [`Opcode`].
-    Reserved18 => Reserved,
+    /// [`Opcode::GetName`] for a variable that nothing can hide: the code is in no `with` and in no function
+    /// with a direct `eval`, nor inside one. So it is read where the compiler put it.
+    ///
+    /// - Operands:
+    ///   - scope: `u32`, the index of its environment
+    ///   - slot: `u32`, its place in the environment
+    ///   - binding_index: `IndexOperand`, for the error if it has no value yet
+    /// - Registers:
+    ///   - Output: dst
+    GetFixedName { dst: RegisterOperand, scope: u32, slot: u32, binding_index: IndexOperand },
     /// Reserved [`Opcode`].
     Reserved19 => Reserved,
     /// Reserved [`Opcode`].

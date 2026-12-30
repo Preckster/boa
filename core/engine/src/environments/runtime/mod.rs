@@ -747,6 +747,15 @@ impl Context {
         Some((env, locator.binding_index()))
     }
 
+    /// The value of a variable that nothing can hide ([`crate::vm::Opcode::GetFixedName`]), or `None` if it is
+    /// not initialized.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn fixed_binding(&self, scope: u32, slot: u32) -> Option<JsValue> {
+        let environments = &self.vm.frame().environments;
+        environments.get(scope as usize)?.as_declarative()?.get(slot)
+    }
+
     /// Like [`Context::find_runtime_binding`], for the binding at `index` in the running code block. A
     /// name that no scope had when the code was compiled is also looked up among the `let`, `const`
     /// and `class` names that scripts have declared since.
