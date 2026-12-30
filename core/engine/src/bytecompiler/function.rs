@@ -13,6 +13,7 @@ use boa_ast::{
 };
 use boa_gc::{Gc, GcRefCell};
 use boa_interner::Interner;
+use std::rc::Rc;
 
 /// `FunctionCompiler` is used to compile AST functions to bytecode.
 #[derive(Debug, Clone)]
