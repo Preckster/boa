@@ -188,11 +188,11 @@ pub(crate) struct KeptCode {
 }
 
 impl KeptCode {
-    /// `code` is what the compiler made of the function `of`. It can have run since. `source` is the source of the
-    /// function as `ReadBefore` holds it. `None` if something in it cannot be copied.
-    pub(crate) fn new(code: &CodeBlock, of: &CompiledOnce, source: SourceText) -> Option<Self> {
+    /// `code` is what the compiler made of the function `of`. It can have run since. `None` if something in it
+    /// cannot be copied.
+    pub(crate) fn new(code: &CodeBlock, of: &CompiledOnce) -> Option<Self> {
         let body = &of.body;
-        let source = of.compiler.spanned_source_text.in_source(source);
+        let source = of.compiler.spanned_source_text.clone();
         // The function that takes the code has a path of its own.
         let path = SourcePath::None;
         let mut copier = Copier {

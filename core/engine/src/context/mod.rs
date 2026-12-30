@@ -578,8 +578,7 @@ impl Context {
     }
 
     /// Drops what [`forget_read_scripts`](crate::forget_read_scripts) asked for, and what is over the bound
-    /// since the last script that used a text has gone. [`Context::run_jobs`] and each script that is read do
-    /// this too; a host calls it after a collection.
+    /// since other contexts keep more. [`Context::run_jobs`] and each script that is read do this too.
     pub fn tidy_read_scripts(&mut self) {
         self.read_before.tidy();
     }

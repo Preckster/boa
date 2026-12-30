@@ -1,115 +1,50 @@
-use std::{
-    cell::{Cell, RefCell},
-    rc::{Rc, Weak},
-};
+use std::rc::{Rc, Weak};
 
 use boa_ast::{LinearPosition, LinearSpan};
 use boa_gc::{Finalize, Trace};
 
-use crate::read_before::OwnBytes;
-
 struct Inner {
     source_text: boa_ast::SourceText,
-    /// The count of the `ReadBefore` that holds the text.
-    kept: RefCell<Option<OwnBytes>>,
-    /// Whether the text counts as kept: only once nothing else holds it.
-    counted: Cell<bool>,
-}
-impl Inner {
-    fn new(source_text: boa_ast::SourceText) -> Self {
-        Self {
-            source_text,
-            kept: RefCell::new(None),
-            counted: Cell::new(false),
-        }
-    }
-
-    fn bytes(&self) -> usize {
-        size_of::<Self>() + self.source_text.heap_size()
-    }
-}
-
-/// What the scripts, modules and functions of a source share to hold its text. `ReadBefore` has one of its
-/// own, so it is known when only that is left.
-struct Holder {
-    text: Rc<Inner>,
-    /// Whether this is the one of `ReadBefore`.
-    keeps: bool,
-}
-
-impl Drop for Holder {
-    fn drop(&mut self) {
-        if !self.keeps
-            && let Some(own) = &*self.text.kept.borrow()
-        {
-            self.text.counted.set(true);
-            own.add(self.text.bytes());
-        }
-    }
 }
 
 #[derive(Default, Trace, Finalize, Clone)]
 pub(crate) struct SourceText {
     #[unsafe_ignore_trace]
-    source_text: Option<Rc<Holder>>,
+    source_text: Option<Rc<Inner>>,
 }
 
 impl SourceText {
     #[must_use]
     pub(crate) fn new(source_text: boa_ast::SourceText) -> Self {
         Self {
-            source_text: Some(Rc::new(Holder {
-                text: Rc::new(Inner::new(source_text)),
-                keeps: false,
-            })),
+            source_text: Some(Rc::new(Inner { source_text })),
         }
     }
 
-    /// The text for as long as a script, module or function of it is there.
+    /// `earlier` if it has the text of `source_text`, so that all who read one text hold it once.
+    pub(crate) fn new_or(source_text: boa_ast::SourceText, earlier: Option<Self>) -> Self {
+        let new = Self::new(source_text);
+        match earlier {
+            Some(earlier) if earlier.units() == new.units() => earlier,
+            _ => new,
+        }
+    }
+
+    /// The text for as long as something holds it: a script, module or function of it, or `ReadBefore`.
     pub(crate) fn downgrade(&self) -> WeakSourceText {
         WeakSourceText(self.source_text.as_ref().map(Rc::downgrade))
-    }
-
-    /// The same text for `ReadBefore`, which calls this once for each source that it keeps.
-    pub(crate) fn to_keep(&self) -> Self {
-        Self {
-            source_text: self.source_text.as_ref().map(|holder| {
-                Rc::new(Holder {
-                    text: holder.text.clone(),
-                    keeps: true,
-                })
-            }),
-        }
-    }
-
-    /// Says that a `ReadBefore`, whose count is `own`, holds the text, or that none does any more. It counts as
-    /// kept once nothing else holds it.
-    pub(crate) fn set_kept(&self, own: Option<&OwnBytes>) {
-        let Some(holder) = &self.source_text else {
-            return;
-        };
-        let before = holder.text.kept.replace(own.cloned());
-        if let Some(before) = before
-            && holder.text.counted.replace(false)
-        {
-            before.remove(holder.text.bytes());
-        }
     }
 
     /// How many bytes the text takes.
     pub(crate) fn bytes(&self) -> usize {
         self.source_text
             .as_ref()
-            .map_or(0, |holder| holder.text.bytes())
+            .map_or(0, |inner| size_of::<Inner>() + inner.source_text.heap_size())
     }
 
     /// What tells the source from every other one that is alive.
     pub(crate) fn id(&self) -> SourceId {
-        SourceId(
-            self.source_text
-                .as_ref()
-                .map(|holder| Rc::as_ptr(&holder.text)),
-        )
+        SourceId(self.source_text.as_ref().map(Rc::as_ptr))
     }
 
     fn new_empty() -> Self {
@@ -125,7 +60,7 @@ impl SourceText {
 
     #[inline]
     fn inner(&self) -> Option<&boa_ast::SourceText> {
-        self.source_text.as_ref().map(|x| &x.text.source_text)
+        self.source_text.as_ref().map(|x| &x.source_text)
     }
 
     fn is_empty(&self) -> bool {
@@ -134,13 +69,13 @@ impl SourceText {
 }
 
 /// A [`SourceText`] that does not hold the text.
-pub(crate) struct WeakSourceText(Option<Weak<Holder>>);
+pub(crate) struct WeakSourceText(Option<Weak<Inner>>);
 
 impl WeakSourceText {
     pub(crate) fn upgrade(&self) -> Option<SourceText> {
-        let holder = self.0.as_ref()?.upgrade()?;
+        let inner = self.0.as_ref()?.upgrade()?;
         Some(SourceText {
-            source_text: Some(holder),
+            source_text: Some(inner),
         })
     }
 }
@@ -201,14 +136,6 @@ impl SpannedSourceText {
     #[must_use]
     pub(crate) fn source_text(&self) -> SourceText {
         self.source_text.clone()
-    }
-
-    /// The same part of `source`, which has the same text.
-    pub(crate) fn in_source(&self, source: SourceText) -> Self {
-        Self {
-            source_text: source,
-            span: self.span,
-        }
     }
 
     /// The part of the source that this is, if it is not all of it.
