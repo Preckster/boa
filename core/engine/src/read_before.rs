@@ -27,7 +27,7 @@ use std::{
 
 use boa_ast::function::FunctionTable;
 use boa_parser::check::{self, Goal};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 use crate::{
     bytecompiler::{CodeKey, KeptCode},
@@ -206,6 +206,10 @@ pub(crate) type Key = (ReaderGroup, u64, usize, Goal);
 /// What an entry takes in the tables here, about.
 const ENTRY: usize = 256;
 
+/// What a note takes, and how many there can be.
+const NOTE: usize = 64;
+const MAX_NOTES: usize = 1 << 16;
+
 #[derive(Debug)]
 struct Entry<T> {
     kept: T,
@@ -240,6 +244,9 @@ pub(crate) struct ReadBefore {
     scripts: FxHashMap<Key, Entry<Rc<FunctionTable>>>,
     /// The finished code of functions by their text.
     codes: FxHashMap<CodeKey, Entry<Box<KeptCode>>>,
+    /// What was read once. Most of a page is never read again, so only the second reading keeps it.
+    noted_scripts: FxHashSet<Key>,
+    noted_codes: FxHashSet<CodeKey>,
     /// A source that is in here is alive, so no other one has its address.
     sources: FxHashMap<SourceId, Source>,
     /// All entries, the one first that was not used for the longest time.
@@ -288,7 +295,7 @@ impl ReadBefore {
         units: &[u16],
         source: &SourceText,
     ) {
-        if source.units() != units {
+        if source.units() != units || !self.is_second_script(key) {
             return;
         }
         let text = self.source_to_keep(source);
@@ -304,6 +311,45 @@ impl ReadBefore {
         let earlier = self.scripts.insert(key, entry);
         debug_assert!(earlier.is_none(), "a script that is kept is not kept again");
         self.tidy();
+    }
+
+    fn is_second_script(&mut self, key: Key) -> bool {
+        if self.noted_scripts.remove(&key) {
+            self.own.remove(NOTE);
+            return true;
+        }
+        self.make_room_for_a_note();
+        self.noted_scripts.insert(key);
+        self.own.add(NOTE);
+        false
+    }
+
+    /// Whether the code of a function with this key is to be kept: it was compiled before. If not, that is noted.
+    pub(crate) fn is_second_code(&mut self, key: CodeKey) -> bool {
+        if self.codes.contains_key(&key) {
+            return true;
+        }
+        if self.noted_codes.remove(&key) {
+            self.own.remove(NOTE);
+            return true;
+        }
+        self.make_room_for_a_note();
+        self.noted_codes.insert(key);
+        self.own.add(NOTE);
+        false
+    }
+
+    fn make_room_for_a_note(&mut self) {
+        if self.noted_codes.len() + self.noted_scripts.len() >= MAX_NOTES {
+            self.drop_notes();
+        }
+    }
+
+    fn drop_notes(&mut self) {
+        self.own
+            .remove(NOTE * (self.noted_codes.len() + self.noted_scripts.len()));
+        self.noted_codes.clear();
+        self.noted_scripts.clear();
     }
 
     /// `source` as it is held here, for [`KeptCode`].
@@ -418,6 +464,7 @@ impl ReadBefore {
 
     /// Drops all.
     pub(crate) fn clear(&mut self) {
+        self.drop_notes();
         while let Some((_, oldest)) = self.uses.first_key_value() {
             self.remove(*oldest);
         }

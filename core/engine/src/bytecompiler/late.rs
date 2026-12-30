@@ -86,7 +86,10 @@ impl LateFunction {
         }
         let before = self.body.scope().map_or(0, Scope::last_unique_id);
         let (code, is_kept) = self.read(context)?;
-        if is_kept && let Some(key) = key {
+        if is_kept
+            && let Some(key) = key
+            && context.read_before.is_second_code(key)
+        {
             let after = self.body.scope().map_or(0, Scope::last_unique_id);
             let source = context.read_before.source_to_keep(&self.source());
             if let Some(kept) = KeptCode::new(&code, self, options, (before, after), source) {
