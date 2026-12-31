@@ -69,13 +69,24 @@ impl Context {
         }
 
         let lexical_this = code.this_mode == ThisMode::Lexical;
-        let mut flags = CallFrameFlags::LENT;
+        let mut flags = if cfg!(bare_counted) {
+            CallFrameFlags::empty()
+        } else {
+            CallFrameFlags::LENT
+        };
         // SAFETY: `this` is on the stack.
         if !lexical_this {
             if code_flags.contains(CodeBlockFlags::STRICT) || unsafe { (*this).is_object() } {
                 flags |= CallFrameFlags::THIS_VALUE_CACHED;
             } else if code_flags.has_function_scope() {
                 // The scope keeps `this`, so it is made an object now.
+                if unsafe { !(*this).is_null_or_undefined() } {
+                    return false;
+                }
+                unsafe { *this = function.realm.global_this().clone().into() };
+                flags |= CallFrameFlags::THIS_VALUE_CACHED;
+            } else if cfg!(bare_this) {
+                // For comparison: `this` is made an object at each call, as before.
                 if unsafe { !(*this).is_null_or_undefined() } {
                     return false;
                 }
@@ -109,7 +120,11 @@ impl Context {
         unsafe {
             let frame = vm.frames.as_mut_ptr().add(depth);
             (*frame.sub(1)).pc = next as u32;
-            (&raw mut (*frame).code_block).write(std::ptr::read(&raw const function.code));
+            (&raw mut (*frame).code_block).write(if cfg!(bare_counted) {
+                function.code.clone()
+            } else {
+                std::ptr::read(&raw const function.code)
+            });
             // One `GetArgument` is an opcode and two operands of four bytes.
             (&raw mut (*frame).pc).write(9 * moved as u32);
             (&raw mut (*frame).fp).write(first_argument as u32 - CallFrame::FUNCTION_PROLOGUE);
@@ -119,11 +134,17 @@ impl Context {
             (&raw mut (*frame).iterators).write(thin_vec::ThinVec::new());
             (&raw mut (*frame).binding_stack).write(thin_vec::ThinVec::new());
             (&raw mut (*frame).loop_iteration_count).write(0);
-            (&raw mut (*frame).active_runnable).write(std::ptr::read::<Option<ActiveRunnable>>(
-                &raw const function.script_or_module,
-            ));
-            EnvironmentStack::lend(&function.environments, &raw mut (*frame).environments);
-            (&raw mut (*frame).realm).write(std::ptr::read(&raw const function.realm));
+            if cfg!(bare_counted) {
+                (&raw mut (*frame).active_runnable).write(function.script_or_module.clone());
+                (&raw mut (*frame).environments).write(function.environments.clone().into());
+                (&raw mut (*frame).realm).write(function.realm.clone());
+            } else {
+                (&raw mut (*frame).active_runnable).write(std::ptr::read::<Option<ActiveRunnable>>(
+                    &raw const function.script_or_module,
+                ));
+                EnvironmentStack::lend(&function.environments, &raw mut (*frame).environments);
+                (&raw mut (*frame).realm).write(std::ptr::read(&raw const function.realm));
+            }
             (&raw mut (*frame).own_realm).write(None);
             (&raw mut (*frame).flags).write(flags);
             vm.frames.set_len(depth + 1);
@@ -197,6 +218,9 @@ impl Context {
         const ASKED: CallFrameFlags = CallFrameFlags::LENT
             .union(CallFrameFlags::CONSTRUCT)
             .union(CallFrameFlags::EXIT_EARLY);
+        if cfg!(bare_counted) {
+            return self.counted_return(from);
+        }
         let vm = &mut self.vm;
         let depth = vm.frames.len();
         // SAFETY: There is always a frame, and a lent one has a caller.
@@ -222,6 +246,30 @@ impl Context {
         unsafe { vm.frames.set_len(depth - 1) };
         vm.stack.stack.truncate(fp);
 
+        self.give(result);
+        true
+    }
+
+    /// For comparison: [`Self::bare_return`] from a frame whose pointers are counted, which is dropped as before.
+    #[inline(always)]
+    fn counted_return(&mut self, from: Option<usize>) -> bool {
+        let vm = &mut self.vm;
+        let frame = vm.frame();
+        if vm.frames.len() < 3
+            || frame
+                .flags
+                .intersects(CallFrameFlags::CONSTRUCT | CallFrameFlags::EXIT_EARLY)
+        {
+            return false;
+        }
+        let fp = frame.fp as usize;
+        let result = match from {
+            // SAFETY: A register of the frame.
+            Some(place) => unsafe { std::mem::take(vm.stack.stack.get_unchecked_mut(place)) },
+            None => std::mem::take(&mut vm.return_value),
+        };
+        vm.stack.stack.truncate(fp);
+        vm.drop_frame();
         self.give(result);
         true
     }
