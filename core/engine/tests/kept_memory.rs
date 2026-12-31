@@ -60,9 +60,10 @@ fn script(kind: &str, number: usize, count: usize) -> String {
                 // Only the scope has these names. It stays for the function that nobody calls. The interner of the
                 // context keeps names of up to 128 units for ever, so shorter ones would not be freed here.
                 let long = "_".repeat(120);
-                let locals: String = (0..12)
-                    .map(|local| format!("let {name}{long}{local} = first;\n"))
-                    .collect();
+                let mut locals = String::new();
+                for local in 0..12 {
+                    writeln!(locals, "let {name}{long}{local} = first;").unwrap();
+                }
                 format!("function {name}(first) {{ {locals} return () => {{ return first; }}; }}")
             }
             "nested" => format!(

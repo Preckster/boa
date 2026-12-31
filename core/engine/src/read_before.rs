@@ -817,13 +817,13 @@ impl ReadBefore {
     }
 
     /// Whether there is room for `held` and the text beside all that is kept, when no page holds any of the texts.
-    fn has_room_later(&self, text: &SourceText, table: &FunctionTable, held: &Held) -> bool {
+    fn has_room_later(&self, text: &SourceText, table: &FunctionTable, bytes: usize) -> bool {
         let text = if self.sources.contains_key(&text.id()) {
             0
         } else {
             text.bytes() + table.heap_size()
         };
-        let own = self.own.get() + self.held_by_pages + text + self.names.added_by(held) + ENTRY;
+        let own = self.own.get() + self.held_by_pages + text + bytes + ENTRY;
         let others = kept_bytes::get().saturating_sub(self.own.get());
         2 * own + others <= kept_bytes::limit()
     }
@@ -836,13 +836,21 @@ impl ReadBefore {
         held: &Held,
         first: u64,
     ) -> bool {
-        while !self.has_room_later(text, table, held) {
+        // Meanwhile `held` counts as one that has its names: what goes gives back only the others.
+        let names = self.names.hold(held);
+        let has_room = loop {
+            if self.has_room_later(text, table, held.bytes() + names) {
+                break true;
+            }
             match self.uses.first_key_value() {
                 Some((&(false, oldest), &which)) if oldest < first => self.remove(which),
-                _ => return false,
+                _ => break false,
             }
-        }
-        true
+        };
+        // With it go the names that only it has now.
+        let left = self.names.let_go(held);
+        self.own.remove(left - names);
+        has_room
     }
 
     /// Whether something without a place can stay: there is room, or the oldest of its kind was last used `before`.
