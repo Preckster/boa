@@ -496,6 +496,23 @@ fn common_js_string_builder() {
     );
 }
 
+// Topic `string-edges`: Miri stops at the arithmetic on the pointer of a builder without memory.
+#[test]
+fn a_builder_takes_an_empty_slice() {
+    let mut latin1 = Latin1JsStringBuilder::new();
+    latin1.extend_from_slice(&[]);
+    assert!(latin1.is_empty());
+    latin1.extend_from_slice(b"ab");
+    latin1.extend_from_slice(&[]);
+    assert_eq!(latin1.len(), 2);
+
+    let mut utf16 = Utf16JsStringBuilder::new();
+    utf16.extend_from_slice(&[]);
+    assert!(utf16.is_empty());
+    utf16 += &Utf16JsStringBuilder::new();
+    assert!(utf16.is_empty());
+}
+
 #[test]
 fn code_points_optimization() {
     // Test Latin1 optimization with extended Latin1 characters
