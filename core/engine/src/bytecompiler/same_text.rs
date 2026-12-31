@@ -30,10 +30,10 @@ use crate::{
     read_before::{Held, ReaderGroup},
     spanned_source_text::SourceText,
     vm::{
-        CodeBlock, CodeBlockFlags, Constant, GlobalFunctionBinding, GlobalLexicalBinding, Handler,
-        InlineCache, LiteralKeys, OperatorBody,
+        CodeBlock, CodeBlockFlags, Constant, Globals, Handler, InlineCache, LiteralKeys,
+        OperatorBody,
         opcode::Bytecode,
-        source_info::{Entry, SourceInfo, SourceMap, SourcePath},
+        source_info::{Entries, Entry, SourceInfo, SourceMap, SourcePath},
     },
 };
 use boa_ast::{
@@ -113,7 +113,7 @@ pub(super) struct Block {
     handlers: ThinVec<Handler>,
     /// The name of each inline cache.
     caches: Box<[JsString]>,
-    places: Option<Rc<[Entry]>>,
+    places: Option<Rc<[u8]>>,
     name: JsString,
     span: Option<LinearSpan>,
     /// Its text is that of the kept source, and `compiled` is empty.
@@ -121,15 +121,6 @@ pub(super) struct Block {
     operator_body: Option<Box<OperatorBody>>,
     /// Only the top level of a script has any.
     globals: Option<Box<Globals>>,
-}
-
-/// What a script declares in the global scope and on the global object, as in the [`CodeBlock`].
-#[derive(Debug)]
-struct Globals {
-    lexs: Box<[GlobalLexicalBinding]>,
-    fns: Box<[GlobalFunctionBinding]>,
-    vars: Box<[u32]>,
-    block_fns: Box<[u32]>,
 }
 
 /// What is kept of a [`Constant`].
@@ -413,22 +404,10 @@ impl Copier<'_> {
     }
 
     fn keep_unchecked(&mut self, code: &CodeBlock) -> Option<Block> {
-        let declares_nothing = code.global_lexs.is_empty()
-            && code.global_fns.is_empty()
-            && code.global_vars.is_empty()
-            && code.global_block_fns.is_empty();
         debug_assert!(
-            declares_nothing || matches!(self.place, Place::Whole(_)),
+            code.globals.is_none() || matches!(self.place, Place::Whole(_)),
             "only a script declares names of the global object"
         );
-        let globals = (!declares_nothing).then(|| {
-            Box::new(Globals {
-                lexs: code.global_lexs.clone(),
-                fns: code.global_fns.clone(),
-                vars: code.global_vars.clone(),
-                block_fns: code.global_block_fns.clone(),
-            })
-        });
         let constants = code
             .constants
             .iter()
@@ -464,7 +443,7 @@ impl Copier<'_> {
             span: code.source_info.text_spanned().span(),
             late,
             operator_body: code.operator_body.clone(),
-            globals,
+            globals: code.globals.clone(),
         })
     }
 
@@ -496,7 +475,6 @@ impl Copier<'_> {
             Some(late) => Some(Box::new(self.late(late)?)),
             None => None,
         };
-        let globals = code.globals.as_deref();
         let bindings = code
             .bindings
             .iter()
@@ -516,10 +494,7 @@ impl Copier<'_> {
             handlers: code.handlers.clone(),
             ic: code.caches.iter().cloned().map(InlineCache::new).collect(),
             source_info: SourceInfo::new(self.places(code)?, name.clone(), self.text(code.span)),
-            global_lexs: globals.map(|all| all.lexs.clone()).unwrap_or_default(),
-            global_fns: globals.map(|all| all.fns.clone()).unwrap_or_default(),
-            global_vars: globals.map(|all| all.vars.clone()).unwrap_or_default(),
-            global_block_fns: globals.map(|all| all.block_fns.clone()).unwrap_or_default(),
+            globals: code.globals.clone(),
             debug_id: CodeBlock::get_next_codeblock_id(),
             late,
             operator_body: code.operator_body.clone(),
@@ -534,10 +509,7 @@ impl Copier<'_> {
         if self.is_same_place() {
             return Some(SourceMap::of_shared(code.places.clone(), path));
         }
-        let entries = code
-            .places
-            .iter()
-            .flat_map(|entries| entries.iter())
+        let entries = Entries::new(code.places.as_deref())
             .map(|entry| {
                 let position = match entry.position() {
                     Some(position) => Some(self.position(position)?),
@@ -548,7 +520,7 @@ impl Copier<'_> {
                     position,
                 })
             })
-            .collect::<Option<_>>()?;
+            .collect::<Option<Vec<_>>>()?;
         Some(SourceMap::new(entries, path))
     }
 
@@ -700,26 +672,26 @@ fn difference(a: &CodeBlock, b: &CodeBlock) -> Option<&'static str> {
             code.parameter_length,
             code.register_count,
             code.global_names.len(),
-            code.global_vars.len(),
+            code.global_vars().len(),
             code.flags.get().bits(),
         )
     };
     let globals = |code: &CodeBlock| {
         let lexs: Vec<_> = code
-            .global_lexs
+            .global_lexs()
             .iter()
             .map(|lex| (lex.name_index, lex.mutable))
             .collect();
         let fns: Vec<_> = code
-            .global_fns
+            .global_fns()
             .iter()
             .map(|function| (function.name_index, function.function_index))
             .collect();
         (
             lexs,
             fns,
-            code.global_vars.clone(),
-            code.global_block_fns.clone(),
+            code.global_vars().to_vec(),
+            code.global_block_fns().to_vec(),
         )
     };
     let (text_a, text_b) = (a.source_info.text_spanned(), b.source_info.text_spanned());
@@ -743,7 +715,7 @@ fn difference(a: &CodeBlock, b: &CodeBlock) -> Option<&'static str> {
         ),
         (
             "places",
-            a.source_info.map().entries() != b.source_info.map().entries(),
+            a.source_info.map().shared_entries() != b.source_info.map().shared_entries(),
         ),
         ("path", a.path() != b.path()),
         ("name", a.name() != b.name()),

@@ -338,7 +338,7 @@ impl Script {
         compiler.compile_statement_list(source.statements(), true, false);
 
         let codeblock = compiler.finish();
-        for name in &codeblock.global_lexs {
+        for name in codeblock.global_lexs() {
             let name = codeblock.constant_string(name.name_index as usize);
             scope.set_compiled_now(&name, false);
         }
