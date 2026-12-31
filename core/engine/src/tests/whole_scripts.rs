@@ -939,7 +939,8 @@ fn room_that_is_taken_back_is_not_taken_from_others() {
 }
 
 /// The same if the context kept more than its room, so that a part counted among what all share, and a page still
-/// holds some of the texts. That part stays, but for the rest of the last entry that goes.
+/// holds some of the texts. The other one does not come to need more meanwhile, so that part stays, but for the rest
+/// of the last entry that goes.
 #[test]
 fn what_counted_beside_the_room_does_not_grow_when_it_is_taken_back() {
     let (limit, more) = (400 << 10, 600 << 10);
@@ -1085,6 +1086,42 @@ fn what_others_need_moves_into_the_room() {
     assert_eq!(kept_bytes::shared(), part + new);
     drop(context_in_front);
     assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+}
+
+/// The room can be taken back before this context has seen that another one came to need more. What counts among
+/// what all share then only gets less, and nothing comes back from the room meanwhile.
+#[test]
+fn nothing_comes_back_from_the_room_while_it_is_taken_back() {
+    let (limit, more) = (400 << 10, 600 << 10);
+    let page = |name: &str, count: usize| -> Vec<_> {
+        (0..count)
+            .map(|n| script_of(&format!("{name}{n}"), 10))
+            .collect()
+    };
+    let (front, back) = (page("front", 40), page("back", 6));
+    for less in [0, 200 << 10] {
+        kept_bytes::set_limit(limit);
+        let mut context_in_front = context(true);
+        context_in_front.set_more_for_read_scripts(more);
+        come_and_leave(&mut context_in_front, &front);
+        let bytes = kept_bytes::get();
+        let mut other = context(true);
+        come_and_leave(&mut other, &back);
+        let others = kept_bytes::get() - bytes;
+        let before = kept_bytes::shared();
+        assert!(before > others + (limit - others) / 2, "it is not seen yet");
+
+        let times = kept_bytes::times_more_shared();
+        context_in_front.set_more_for_read_scripts(less);
+        assert_eq!(kept_bytes::times_more_shared(), times, "{less}");
+        let after = kept_bytes::shared();
+        assert!(after <= others + (limit - others) / 2, "{less}: {after}");
+        assert!(context_in_front.read_before.wholes() > 0);
+        other.tidy_read_scripts();
+        assert_eq!(other.read_before.wholes(), back.len());
+        drop((context_in_front, other));
+        assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+    }
 }
 
 /// The host can say the same again, or give more: nothing goes for that.

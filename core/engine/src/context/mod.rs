@@ -596,9 +596,9 @@ impl Context {
     /// filled it goes at once, and what was not used for the longest time goes first. A context that keeps no more
     /// than it could without the room loses nothing.
     ///
-    /// None of it moves to what all share, so other contexts never have less room because of this call. At most they
-    /// have more by the rest of the last entry that went. The texts that a page holds count when it has left, as in
-    /// any context.
+    /// None of it moves to what all share, so other contexts never have less room because of this call. They can have
+    /// more: by the rest of the last entry that went, or, if they came to need more since this context last looked, by
+    /// what it keeps over its bound of today. The texts that a page holds count when it has left, as in any context.
     ///
     /// A browser gives it to the tab in front, and takes it back when the tab goes to the back, is not used or
     /// memory is short.

@@ -179,6 +179,7 @@ pub(crate) mod kept_bytes {
             static FORGOTTEN: Cell<u64> = const { Cell::new(0) };
             static MAX: Cell<usize> = const { Cell::new(super::LIMIT) };
             static MOST_SHARED: Cell<usize> = const { Cell::new(0) };
+            static TIMES_MORE_SHARED: Cell<usize> = const { Cell::new(0) };
         }
 
         pub(crate) fn add(bytes: usize) {
@@ -196,6 +197,12 @@ pub(crate) mod kept_bytes {
         pub(crate) fn add_shared(bytes: usize) {
             SHARED.set(SHARED.get() + bytes);
             MOST_SHARED.set(MOST_SHARED.get().max(SHARED.get()));
+            TIMES_MORE_SHARED.set(TIMES_MORE_SHARED.get() + 1);
+        }
+
+        /// How often [`shared`] went up.
+        pub(crate) fn times_more_shared() -> usize {
+            TIMES_MORE_SHARED.get()
         }
 
         pub(crate) fn remove_shared(bytes: usize) {
@@ -788,8 +795,8 @@ impl ReadBefore {
     /// also for pages that have left since it last looked.
     pub(crate) fn set_more(&mut self, bytes: usize) {
         if bytes < self.own.more.get() {
-            let most = bytes + self.own.shared();
-            self.drop_oldest_while(|kept| kept.own.get() > most);
+            // What counts there can get less meanwhile, if the others came to need more. It must not come back.
+            self.drop_oldest_while(|kept| kept.own.get() > bytes + kept.own.shared());
         }
         self.own.set_more(bytes);
         self.give_up_places();
