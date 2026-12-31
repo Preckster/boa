@@ -1,7 +1,7 @@
 use std::path::Path;
 
 use crate::{
-    Context, JsError, Source,
+    Context, JsError, JsValue, Source,
     builtins::{function::OrdinaryFunction, promise::PromiseState},
     module::Module,
     vm::{shadow_stack::ShadowEntry, source_info::SourcePath},
@@ -60,9 +60,7 @@ fn assert_bytecode_frame(
                 &SourcePath::Path(expected_path.into()),
                 "path mismatch"
             );
-            let pos = map
-                .find(*pc)
-                .expect("should have a source position");
+            let pos = map.find(*pc).expect("should have a source position");
             assert_eq!(pos.line_number(), expected_line, "line number mismatch");
             assert_eq!(pos.column_number(), expected_col, "column number mismatch");
         }
@@ -290,9 +288,9 @@ fn calls_of(code: &str, limit: usize) -> Vec<(String, Option<u32>)> {
         .map(|entry| {
             let line = match entry {
                 ShadowEntry::Native { .. } => None,
-                ShadowEntry::Bytecode { pc, map, .. } => map
-                    .find(*pc)
-                    .map(boa_ast::Position::line_number),
+                ShadowEntry::Bytecode { pc, map, .. } => {
+                    map.find(*pc).map(boa_ast::Position::line_number)
+                }
             };
             let shown = entry.display(true).to_string();
             let name = shown.split(" (").next().unwrap_or_default();

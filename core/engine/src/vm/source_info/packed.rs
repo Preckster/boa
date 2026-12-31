@@ -87,7 +87,10 @@ pub(super) fn pack(entries: impl Iterator<Item = Entry>) -> Option<Box<[u8]>> {
             offsets.extend_from_slice(&offset.to_le_bytes());
             before = Before::default();
         }
-        debug_assert!(entry.pc >= before.pc, "the entries are in the order of the pc");
+        debug_assert!(
+            entry.pc >= before.pc,
+            "the entries are in the order of the pc"
+        );
         let pc = u64::from(entry.pc.wrapping_sub(before.pc)) << 1;
         before.pc = entry.pc;
 

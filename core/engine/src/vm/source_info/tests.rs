@@ -179,28 +179,35 @@ fn find_with_single_entry() {
 
 /// Numbers of all sizes, from a fixed seed.
 fn random_entries(seed: &mut u64, count: usize) -> Vec<Entry> {
-    let mut next = move |limit: u64| {
+    fn next(seed: &mut u64, limit: u64) -> u64 {
         *seed ^= *seed << 13;
         *seed ^= *seed >> 7;
         *seed ^= *seed << 17;
         *seed % limit
-    };
-    let size = |choice: u64| [2, 100, 20_000, 5_000_000, u64::from(u32::MAX) - 1][choice as usize];
-    let mut pc = next(3) as u32;
+    }
+    // A number below one of five limits, small and large.
+    fn any(seed: &mut u64, limits: u64) -> u64 {
+        let choice = next(seed, limits) as usize;
+        next(
+            seed,
+            [2, 100, 20_000, 5_000_000, u64::from(u32::MAX) - 1][choice],
+        )
+    }
+    let mut pc = next(seed, 3) as u32;
     let (mut line, mut column) = (1, 1);
     (0..count)
         .map(|_| {
-            if next(3) == 0 {
-                line = 1 + next(size(next(5))) as u32;
+            if next(seed, 3) == 0 {
+                line = 1 + any(seed, 5) as u32;
             }
-            if next(2) == 0 {
-                column = 1 + next(size(next(5))) as u32;
+            if next(seed, 2) == 0 {
+                column = 1 + any(seed, 5) as u32;
             }
             let entry = Entry {
                 pc,
-                position: (next(5) != 0).then(|| (line, column).into()),
+                position: (next(seed, 5) != 0).then(|| (line, column).into()),
             };
-            pc = pc.saturating_add(1 + next(size(next(3))) as u32);
+            pc = pc.saturating_add(1 + any(seed, 3) as u32);
             entry
         })
         .collect()
@@ -222,7 +229,11 @@ fn a_packed_table_has_the_positions_of_its_entries() {
             after.checked_sub(1).and_then(|last| entries[last].position)
         };
         for entry in &entries {
-            for pc in [entry.pc.saturating_sub(1), entry.pc, entry.pc.saturating_add(1)] {
+            for pc in [
+                entry.pc.saturating_sub(1),
+                entry.pc,
+                entry.pc.saturating_add(1),
+            ] {
                 assert_eq!(map.find(pc), expected(pc), "pc {pc} of {count} entries");
             }
         }
