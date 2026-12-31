@@ -212,7 +212,7 @@ pub(crate) struct CacheEntry {
 
 /// The inline cache of one place in the code that reads or writes a property by name.
 ///
-/// Every function has one for each such place from the moment it is compiled or copied for another realm, and most
+/// Every function has one for each such place from the moment it is compiled or copied for another realm, and many
 /// places never run. So until the first entry comes this is the name and one word.
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) struct InlineCache {
