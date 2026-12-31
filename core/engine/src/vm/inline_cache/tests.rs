@@ -8,10 +8,16 @@ use crate::{
     object::{
         ObjectInitializer,
         internal_methods::InternalMethodPropertyContext,
-        shape::{WeakShape, slot::SlotAttributes},
+        shape::{
+            WeakShape,
+            slot::{Slot, SlotAttributes},
+        },
     },
     property::{Attribute, PropertyDescriptor, PropertyKey},
-    vm::{CodeBlock, inline_cache::Holder},
+    vm::{
+        CodeBlock,
+        inline_cache::{CacheEntry, Entries, Holder},
+    },
 };
 
 #[test]
@@ -331,7 +337,7 @@ fn set_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
     let (function, code) = get_codeblock(&function).unwrap();
 
     assert_eq!(code.ic.len(), 1);
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
+    assert_eq!(code.ic[0].entries().len(), 0);
 
     let o = ObjectInitializer::new(context)
         .property(js_string!("test"), 0, Attribute::all())
@@ -340,9 +346,9 @@ fn set_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
 
     function.call(&JsValue::undefined(), &[o.clone().into()], context)?;
 
-    assert_eq!(code.ic[0].entries.borrow().len(), 1);
+    assert_eq!(code.ic[0].entries().len(), 1);
     assert_eq!(
-        code.ic[0].entries.borrow()[0]
+        code.ic[0].entries()[0]
             .shape
             .upgrade()
             .unwrap()
@@ -370,7 +376,7 @@ fn a_setter_through_super_is_cached() -> JsResult<()> {
 
     // The second call finds the setter of the first, and adds no entry of its own.
     assert_eq!(code.ic.len(), 1);
-    assert_eq!(code.ic[0].entries.borrow().len(), 1);
+    assert_eq!(code.ic[0].entries().len(), 1);
 
     Ok(())
 }
@@ -382,7 +388,7 @@ fn get_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
     let (function, code) = get_codeblock(&function).unwrap();
 
     assert_eq!(code.ic.len(), 1);
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
+    assert_eq!(code.ic[0].entries().len(), 0);
 
     let o = ObjectInitializer::new(context)
         .property(js_string!("test"), 0, Attribute::all())
@@ -391,9 +397,9 @@ fn get_property_by_name_set_inline_cache_on_property_load() -> JsResult<()> {
 
     function.call(&JsValue::undefined(), &[o.clone().into()], context)?;
 
-    assert_eq!(code.ic[0].entries.borrow().len(), 1);
+    assert_eq!(code.ic[0].entries().len(), 1);
     assert_eq!(
-        code.ic[0].entries.borrow()[0]
+        code.ic[0].entries()[0]
             .shape
             .upgrade()
             .unwrap()
@@ -411,8 +417,8 @@ fn test_polymorphic_inline_cache() -> JsResult<()> {
     let (function, code) = get_codeblock(&function).unwrap();
 
     assert_eq!(code.ic.len(), 1);
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
-    assert!(!code.ic[0].megamorphic.get());
+    assert_eq!(code.ic[0].entries().len(), 0);
+    assert!(!code.ic[0].is_megamorphic());
 
     let shapes = vec![
         ObjectInitializer::new(context)
@@ -436,8 +442,8 @@ fn test_polymorphic_inline_cache() -> JsResult<()> {
         function.call(&JsValue::undefined(), &[o.clone().into()], context)?;
     }
 
-    assert_eq!(code.ic[0].entries.borrow().len(), 4);
-    assert!(!code.ic[0].megamorphic.get());
+    assert_eq!(code.ic[0].entries().len(), 4);
+    assert!(!code.ic[0].is_megamorphic());
 
     Ok(())
 }
@@ -474,8 +480,8 @@ fn test_megamorphic_inline_cache() -> JsResult<()> {
         function.call(&JsValue::undefined(), &[o.clone().into()], context)?;
     }
 
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
-    assert!(code.ic[0].megamorphic.get());
+    assert_eq!(code.ic[0].entries().len(), 0);
+    assert!(code.ic[0].is_megamorphic());
 
     // Regression check: repeated miss should remain empty
     let o6 = ObjectInitializer::new(context)
@@ -483,8 +489,8 @@ fn test_megamorphic_inline_cache() -> JsResult<()> {
         .property(js_string!("test"), 1, Attribute::all())
         .build();
     function.call(&JsValue::undefined(), &[o6.clone().into()], context)?;
-    assert_eq!(code.ic[0].entries.borrow().len(), 0);
-    assert!(code.ic[0].megamorphic.get());
+    assert_eq!(code.ic[0].entries().len(), 0);
+    assert!(code.ic[0].is_megamorphic());
 
     Ok(())
 }
@@ -517,12 +523,13 @@ fn an_entry_of_a_shape_that_is_gone_is_not_one_for_the_shape_at_its_address() ->
 
         let gone = a_shape_that_is_gone(context);
         {
-            let mut entries = code.ic[0].entries.borrow_mut();
-            assert_eq!(matches!(entries[0].holder, Holder::Prototype(_)), holder);
+            let mut entries = code.ic[0].entries_mut();
+            let entry = entries.at_mut(0).expect("the call made an entry");
+            assert_eq!(matches!(entry.holder, Holder::Prototype(_)), holder);
             if holder {
-                entries[0].holder = Holder::Prototype(gone);
+                entry.holder = Holder::Prototype(gone);
             } else {
-                entries[0].shape = gone;
+                entry.shape = gone;
             }
         }
         let object = o.as_object().expect("an object");
@@ -532,7 +539,7 @@ fn an_entry_of_a_shape_that_is_gone_is_not_one_for_the_shape_at_its_address() ->
                 .get(object.vtable(), object_borrowed.shape())
                 .is_none()
         );
-        assert_eq!(code.ic[0].entries.borrow().len(), 0);
+        assert_eq!(code.ic[0].entries().len(), 0);
     }
     Ok(())
 }
@@ -569,4 +576,103 @@ fn this_before_super_throws_each_time() -> JsResult<()> {
     ))?;
     assert_eq!(value, js_string!("2,true").into());
     Ok(())
+}
+
+/// What a place in the code takes: nothing before it has seen an object, room for one entry then, and for more only
+/// when it sees another kind of object. A place that has seen too many kinds gives the room for more back.
+#[test]
+fn room_is_made_when_it_is_needed() {
+    let context = &mut Context::default();
+    let mut run = |source: &str| {
+        context
+            .eval(Source::from_bytes(source))
+            .expect("it does not throw")
+    };
+    let function = run("var f = function (o, run) { if (run) { o.test; o.test = 1; } }; f");
+    run("f(1)");
+    // The room of the read and of the write: whether there is any, and whether there is some for more than one.
+    let room = || -> Vec<_> {
+        let (_, code) = get_codeblock(&function).expect("a function");
+        code.ic
+            .iter()
+            .map(|ic| {
+                let seen = ic.seen.get()?;
+                Some(seen.entries.borrow().has_room_for_more())
+            })
+            .collect()
+    };
+    assert_eq!(room(), [None, None]);
+    run("for (let i = 0; i < 3; i++) f({ test: 1 }, true)");
+    assert_eq!(room(), [Some(false), Some(false)]);
+    run("f({ a: 1, test: 1 }, true)");
+    assert_eq!(room(), [Some(true), Some(true)]);
+    run("for (const name of 'bcd') f({ [name]: 1, test: 1 }, true)");
+    assert_eq!(room(), [Some(false), Some(false)]);
+    let (_, code) = get_codeblock(&function).expect("a function");
+    assert!(code.ic.iter().all(super::InlineCache::is_megamorphic));
+}
+
+/// A write that no entry can be made for makes no room either.
+#[test]
+fn a_write_that_is_not_cached_makes_no_room() {
+    let context = &mut Context::default();
+    let function = context
+        .eval(Source::from_bytes(
+            "var f = function (o) { o.test = 1; };
+             for (let i = 0; i < 3; i++) f({ __proto__: new Proxy({}, {}) });
+             f",
+        ))
+        .expect("it does not throw");
+    let (_, code) = get_codeblock(&function).expect("a function");
+    assert!(code.ic[0].seen.get().is_none());
+}
+
+/// The entries stay in the order that a plain list of four gives them.
+#[test]
+fn entries_are_kept_as_in_a_list() {
+    let object = JsObject::with_null_proto();
+    let shape = object.borrow().shape().clone();
+    let entry = |index: u32| CacheEntry {
+        shape: WeakShape::from(&shape),
+        shape_addr: shape.to_addr_usize(),
+        methods: object.vtable(),
+        holder: Holder::Object,
+        holder_addr: 0,
+        slot: Slot {
+            index,
+            attributes: SlotAttributes::empty(),
+        },
+    };
+    let mut entries = Entries::default();
+    let mut list = arrayvec::ArrayVec::<u32, 4>::new();
+    let mut random = 0x2545_F491_4F6C_DD1D_u64;
+    let mut full = 0;
+    for number in 0..5_000 {
+        // xorshift
+        random ^= random << 13;
+        random ^= random >> 7;
+        random ^= random << 17;
+        let pick = (random >> 8) as usize;
+        match random % 8 {
+            0 => {
+                let left = pick as u32 % 4;
+                entries.retain(|entry| entry.slot.index % 4 != left);
+                list.retain(|index| *index % 4 != left);
+            }
+            1 | 2 if !list.is_empty() => {
+                entries.swap_remove(pick % list.len());
+                list.swap_remove(pick % list.len());
+            }
+            _ => assert_eq!(entries.push(entry(number)), list.try_push(number).is_ok()),
+        }
+        let indices: Vec<_> = entries.iter().map(|entry| entry.slot.index).collect();
+        assert_eq!(indices, list[..]);
+        assert_eq!(entries.is_full(), list.is_full());
+        for i in 0..5 {
+            assert_eq!(entries.at(i).map(|e| e.slot.index), list.get(i).copied());
+            assert_eq!(entries.at_mut(i).map(|e| e.slot.index), list.get(i).copied());
+        }
+        full += usize::from(list.is_full());
+    }
+    assert!(full > 100, "{full}");
 }

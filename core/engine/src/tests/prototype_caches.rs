@@ -245,8 +245,8 @@ fn replaced_shapes_do_not_fill_a_cache() {
                 .code
                 .clone();
             for ic in &code.ic {
-                assert!(!ic.megamorphic.get(), "{ic}");
-                assert_eq!(ic.entries.borrow().len(), 1, "{ic}");
+                assert!(!ic.is_megamorphic(), "{ic}");
+                assert_eq!(ic.entries().len(), 1, "{ic}");
             }
         }),
     ]);
