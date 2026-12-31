@@ -255,6 +255,7 @@ impl OwnBytes {
         self.arriving.set(self.arriving.get() + bytes);
     }
 
+    /// Lets the others see them, as far as they do not fill the room. Moves into it what the others need now.
     fn have_arrived(&self) {
         self.share(self.shared.get() + self.arriving.take());
     }
@@ -1389,7 +1390,6 @@ impl ReadBefore {
             self.scripts.len() + self.codes.len(),
             "each entry has a use of its own, or it would never go"
         );
-        self.own.settle();
         self.drop_oldest_while(|kept| kept.own.is_too_much());
         self.own.have_arrived();
     }
@@ -1478,5 +1478,31 @@ impl ReadBefore {
 impl Drop for ReadBefore {
     fn drop(&mut self) {
         self.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OwnBytes, kept_bytes};
+
+    /// A context that has more than is free, since another one came, counts for all of it until it drops something.
+    /// Else some of it would count for nobody once the other one has gone.
+    #[test]
+    fn what_the_room_does_not_hold_always_counts() {
+        kept_bytes::set_limit(400);
+        let (one, other) = (OwnBytes::default(), OwnBytes::default());
+        for (more, shared) in [(0, 200), (50, 150)] {
+            one.set_more(more);
+            one.add(200);
+            other.add(180);
+            assert!(one.is_too_much());
+            one.settle();
+            assert_eq!(kept_bytes::shared(), shared + 180, "{more}");
+            other.remove(180);
+            one.settle();
+            assert_eq!(kept_bytes::shared(), shared, "{more}");
+            one.remove(200);
+            assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+        }
     }
 }
