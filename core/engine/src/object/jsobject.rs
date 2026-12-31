@@ -436,7 +436,7 @@ impl JsObject {
     #[must_use]
     #[track_caller]
     pub fn is_ordinary(&self) -> bool {
-        self.is::<OrdinaryObject>()
+        self.is::<OrdinaryObject>() || self.is::<super::late::Late>()
     }
 
     /// Checks if it's an `Array` object.
@@ -1029,10 +1029,13 @@ impl<T: NativeObject> JsObject<T> {
     }
 
     /// Makes the `prototype` of a function that does not have it yet. For code that lists the properties of an
-    /// object or adds one without its internal methods, which do this themselves.
+    /// object or adds one without its internal methods, which do this themselves. The same for the properties that
+    /// a host deferred ([`late`](super::late)).
     pub(crate) fn complete_properties(&self) {
         if std::ptr::eq(self.vtable(), &raw const LATE_PROTOTYPE_METHODS) {
             late_prototype::make(&self.clone().upcast());
+        } else if std::ptr::eq(self.vtable(), &raw const super::late::LATE_METHODS) {
+            super::late::make(&self.clone().upcast());
         }
     }
 

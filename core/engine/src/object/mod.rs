@@ -30,6 +30,7 @@ use std::{
 mod tests;
 
 pub mod host;
+pub mod late;
 pub(crate) mod internal_methods;
 
 pub mod builtins;
