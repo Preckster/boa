@@ -343,12 +343,13 @@ impl InlineCache {
         entries.retain(|entry| entry.shape.upgrade().is_some_and(|s| !s.is_retired()));
 
         // A write that adds a property gives its place to one that does not: a full cache is given up for good.
-        if entries.is_full()
-            && let Some(place) = entries
+        if entries.is_full() {
+            let place = entries
                 .iter()
-                .position(|entry| matches!(entry.holder, Holder::Added { .. }))
-        {
-            entries.swap_remove(place);
+                .position(|entry| matches!(entry.holder, Holder::Added { .. }));
+            if let Some(place) = place {
+                entries.swap_remove(place);
+            }
         }
 
         // Add a new entry if there's space.
