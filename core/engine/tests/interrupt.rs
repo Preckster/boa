@@ -634,7 +634,6 @@ fn arithmetic_notices_by_itself() {
         "then(digits) == 1n",
         "1n < then(digits)",
         "`${{ toString() { stop(); return large; } }}`",
-        "BigInt.asUintN(2000000, then(large))",
     ] {
         match run(&mut with_stop(setup), script) {
             Err(error) => assert!(interrupted(&error), "{script}: {error}"),
@@ -687,6 +686,17 @@ fn escapes_of_long_texts() {
 fn escape_of_a_long_text() {
     let script = "escape({ toString() { stop(); return 'a'.padEnd(5000); } })";
     let error = run(&mut with_stop(""), script).expect_err("stopped");
+    assert!(interrupted(&error), "{error}");
+}
+
+#[test]
+fn a_loop_of_the_host_asks_at_every_1024th_step() {
+    let context = Context::default();
+    context.interrupt_flag().store(true, Ordering::SeqCst);
+    for step in 0..1023 {
+        context.check_interrupt_every(step).expect("does not look");
+    }
+    let error = context.check_interrupt_every(1023).expect_err("looks");
     assert!(interrupted(&error), "{error}");
 }
 

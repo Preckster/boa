@@ -69,6 +69,12 @@ pub(crate) fn concat(strings: &[JsStr<'_>]) -> JsResult<JsString> {
     Ok(JsString::concat_array(strings))
 }
 
+/// [`concat`] of a string and what follows it, for `+`: see [`JsString::append`].
+pub(crate) fn add(head: &JsString, tail: JsStr<'_>) -> JsResult<JsString> {
+    check_len(head.len().saturating_add(tail.len()))?;
+    Ok(head.append(tail))
+}
+
 /// A string that is put together piece by piece, never longer than
 /// [`JsString::MAX_LEN`]: what would make it longer throws before memory is
 /// taken for it. It stays Latin-1 as long as all code units fit.

@@ -29,8 +29,9 @@ use crate::display::{JsStrDisplayEscaped, JsStrDisplayLossy, JsStringDebugInfo};
 use crate::iter::CodePointsIter;
 use crate::r#type::{Latin1, Utf16};
 pub use crate::vtable::StaticString;
+use crate::vtable::appended::MIN_APPENDED_LEN;
 use crate::vtable::slice::is_shared;
-use crate::vtable::{SequenceString, SliceString};
+use crate::vtable::{AppendedString, SequenceString, SliceString};
 #[doc(inline)]
 pub use crate::{
     builder::{CommonJsStringBuilder, Latin1JsStringBuilder, Utf16JsStringBuilder},
@@ -142,6 +143,9 @@ pub(crate) enum JsStringKind {
 
     /// A static string that is valid for `'static` lifetime.
     Static = 3,
+
+    /// A long string made by appending. See [`AppendedString`].
+    Appended = 4,
 }
 
 /// A Latin1 or UTF-16–encoded, reference counted, immutable string.
@@ -753,6 +757,29 @@ impl JsString {
     #[must_use]
     pub fn concat(x: JsStr<'_>, y: JsStr<'_>) -> Self {
         Self::concat_array(&[x, y])
+    }
+
+    /// The concatenation of this string and `tail`, for `+`.
+    ///
+    /// A long result keeps room behind its characters once it is appended to
+    /// again, so that appending to the newest result, piece by piece, copies
+    /// each character a bounded number of times. No string changes by it.
+    ///
+    /// Like [`Self::concat_array`], it does not look at [`Self::MAX_LEN`].
+    // Inlined so that a short result costs what a plain concatenation costs.
+    #[inline]
+    #[must_use]
+    pub fn append(&self, tail: JsStr<'_>) -> Self {
+        let Some(len) = self.len().checked_add(tail.len()) else {
+            alloc_overflow()
+        };
+        if len < MIN_APPENDED_LEN {
+            Self::concat_array(&[self.as_str(), tail])
+        } else if tail.is_empty() {
+            self.clone()
+        } else {
+            AppendedString::append(self, tail, len)
+        }
     }
 
     /// Creates a new [`JsString`] from the concatenation of every element of
