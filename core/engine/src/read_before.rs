@@ -874,7 +874,7 @@ impl ReadBefore {
         {
             return None;
         }
-        if !self.make_room(&text, &table, &Held::default(), leaving) {
+        if !self.can_have_room(&text, &table, &Held::default(), leaving) {
             return None;
         }
         let whole = self.whole_of_a_page(&key, &text, &table)?;
@@ -898,7 +898,7 @@ impl ReadBefore {
         let (text, table) = (once.source(), once.table().clone());
         drop(once);
         if !self.sources.contains_key(&text.id())
-            && !self.make_room(&text, &table, &Held::default(), leaving)
+            && !self.can_have_room(&text, &table, &Held::default(), leaving)
         {
             return None;
         }
@@ -940,6 +940,18 @@ impl ReadBefore {
         held.map_or(0, |held| held.bytes() + ENTRY)
     }
 
+    /// Whether there is room for `held` and the text if all goes that gives way to the page.
+    fn can_have_room(
+        &self,
+        text: &SourceText,
+        table: &FunctionTable,
+        held: &Held,
+        leaving: &Leaving,
+    ) -> bool {
+        let needed = self.text_needed(text, table) + self.names.placed_by(held) + ENTRY;
+        !self.places_are_too_much(leaving.stays + needed)
+    }
+
     /// Makes that room, if it helps that entries go which have no place and were last used before the page came.
     /// If all of them were not enough, none goes.
     fn make_room(
@@ -949,8 +961,7 @@ impl ReadBefore {
         held: &Held,
         leaving: &Leaving,
     ) -> bool {
-        let needed = self.text_needed(text, table) + self.names.placed_by(held) + ENTRY;
-        if self.places_are_too_much(leaving.stays + needed) {
+        if !self.can_have_room(text, table, held, leaving) {
             return false;
         }
         // Meanwhile `held` counts as one that has its names: what goes gives back only the others.

@@ -905,3 +905,29 @@ fn what_a_page_needs_first_is_kept_when_it_leaves() {
         assert!(taken.iter().all(|taken| !taken));
     }
 }
+
+/// The text of a script has room if what the pages before left goes, but not with its code. Then nothing goes.
+#[test]
+fn nothing_goes_for_a_text_whose_code_has_no_room() {
+    let limit = 400 << 10;
+    let small: Vec<_> = (0..5).map(|n| script_of(&format!("small{n}"), 8)).collect();
+    let script = long(&format!(
+        "[{}]; /*{}*/",
+        "0.5,".repeat(12_000),
+        "-".repeat(120 << 10)
+    ));
+    assert!(script.len() + 1024 < limit / 2);
+    let mut context = context(true);
+    kept_bytes::set_limit(limit);
+    come_and_leave(&mut context, &small);
+    assert_eq!(context.read_before.wholes(), small.len());
+    let before = kept_bytes::get();
+    assert!(before + script.len() > limit / 2);
+    come_and_leave(&mut context, std::slice::from_ref(&script));
+    let left = small
+        .iter()
+        .filter(|script| context.read_before.holds(script))
+        .count();
+    assert!(!context.read_before.holds(&script));
+    assert_eq!(left, small.len());
+}
