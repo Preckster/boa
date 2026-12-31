@@ -1202,7 +1202,7 @@ impl RegExp {
         let arg_str = args.get_or_undefined(0).to_string(context)?;
 
         // 4. Return ? RegExpBuiltinExec(R, S).
-        (Self::abstract_builtin_exec(obj, &arg_str, context)?)
+        (Self::abstract_builtin_exec(&obj, &arg_str, context)?)
             .map_or_else(|| Ok(JsValue::null()), |v| Ok(v.into()))
     }
 
@@ -1258,7 +1258,7 @@ impl RegExp {
         };
 
         // 6. Return ? RegExpBuiltinExec(R, S).
-        Self::abstract_builtin_exec(this, &input, context)
+        Self::abstract_builtin_exec(&this, &input, context)
     }
 
     /// The steps of `RegExpBuiltinExec` up to the array of the match: the search and what it does to
@@ -1416,11 +1416,11 @@ impl RegExp {
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-regexpbuiltinexec
     pub(crate) fn abstract_builtin_exec(
-        this: JsObject<RegExp>,
+        this: &JsObject<RegExp>,
         input: &JsString,
         context: &mut Context,
     ) -> JsResult<Option<JsObject>> {
-        let Some((rx, match_value, last_index)) = Self::find_match(&this, input, context)? else {
+        let Some((rx, match_value, last_index)) = Self::find_match(this, input, context)? else {
             return Ok(None);
         };
         let e = match_value.end();
