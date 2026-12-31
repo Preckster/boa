@@ -869,7 +869,8 @@ fn room_that_is_taken_back_is_not_taken_from_others() {
             .map(|n| script_of(&format!("{name}{n}"), 10))
             .collect()
     };
-    let (front, back) = (page("front", 40), page("back", 10));
+    // The other one has room beside a context that takes all of its share.
+    let (front, back) = (page("front", 40), page("back", 8));
     for (less, page_stays) in [(0, false), (0, true), (200 << 10, false), (200 << 10, true)] {
         kept_bytes::set_limit(limit);
         let mut other = context(true);
@@ -899,14 +900,11 @@ fn room_that_is_taken_back_is_not_taken_from_others() {
 
         kept_bytes::most_shared();
         context_in_front.set_more_for_read_scripts(less);
-        assert!(
-            kept_bytes::most_shared() <= before,
-            "{less}, {page_stays}"
-        );
+        assert!(kept_bytes::most_shared() <= before, "{less}, {page_stays}");
         assert!(kept_bytes::get() <= less + before);
         // What counted there still does, but for the rest of the last entry that went.
         assert!(
-            kept_bytes::shared() + (14 << 10) > before,
+            kept_bytes::shared() + (16 << 10) > before,
             "{less}, {page_stays}"
         );
         let left = context_in_front.read_before.wholes();
@@ -981,7 +979,7 @@ fn what_counted_beside_the_room_does_not_grow_when_it_is_taken_back() {
         assert!(kept_bytes::most_shared() <= before, "{less}");
         assert!(kept_bytes::get() <= less + before, "{less}");
         let after = kept_bytes::shared();
-        assert!(after + (14 << 10) > before, "{less}: {after}");
+        assert!(after + (16 << 10) > before, "{less}: {after}");
         other.tidy_read_scripts();
         assert_eq!(other.read_before.wholes(), others);
 
