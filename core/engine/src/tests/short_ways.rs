@@ -26,7 +26,9 @@ fn test_of_an_unchanged_expression() {
 #[test]
 fn test_cannot_write_a_fixed_last_index() {
     run_test_actions([
-        TestAction::run("const r = /a/g; Object.defineProperty(r, 'lastIndex', { writable: false });"),
+        TestAction::run(
+            "const r = /a/g; Object.defineProperty(r, 'lastIndex', { writable: false });",
+        ),
         TestAction::assert_native_error(
             "r.test('a')",
             JsNativeErrorKind::Type,
@@ -70,7 +72,10 @@ fn slice_of_an_unchanged_array() {
     run_test_actions([
         TestAction::assert_eq("[1, 2, 3, 4].slice(1).join()", js_string!("2,3,4")),
         TestAction::assert_eq("[1.5, 2, 3].slice(-2).join()", js_string!("2,3")),
-        TestAction::assert_eq("['a', {}, 3].slice(0, 2).join()", js_string!("a,[object Object]")),
+        TestAction::assert_eq(
+            "['a', {}, 3].slice(0, 2).join()",
+            js_string!("a,[object Object]"),
+        ),
         TestAction::assert_eq("[1, 2].slice(2, 1).length", 0),
         TestAction::run("const a = [1, 2]; const b = a.slice(); b.push(3); b[0] = 9;"),
         TestAction::assert("a.join() === '1,2' && b.join() === '9,2,3'"),
@@ -91,7 +96,9 @@ fn slice_asks_the_prototypes_for_what_is_not_there() {
 #[test]
 fn slice_of_an_array_that_its_argument_shortens() {
     run_test_actions([
-        TestAction::run("const a = [1, 2, 3]; const b = a.slice({ valueOf() { a.length = 1; return 0; } });"),
+        TestAction::run(
+            "const a = [1, 2, 3]; const b = a.slice({ valueOf() { a.length = 1; return 0; } });",
+        ),
         TestAction::assert("b.length === 3 && b[0] === 1 && !(1 in b)"),
     ]);
 }
@@ -149,7 +156,9 @@ fn keys_of_an_ordinary_object() {
              Object.defineProperty(o, 'a', { enumerable: false });",
         ),
         TestAction::assert_eq("Object.keys(o).join()", js_string!("2,10,b,g")),
-        TestAction::run("const many = {}; for (let i = 0; i < 2000; i++) many['k' + i] = i; delete many.k0;"),
+        TestAction::run(
+            "const many = {}; for (let i = 0; i < 2000; i++) many['k' + i] = i; delete many.k0;",
+        ),
         TestAction::assert("Object.keys(many).length === 1999 && Object.keys(many)[0] === 'k1'"),
         TestAction::assert_eq("Object.keys([7, 8]).join()", js_string!("0,1")),
         // An element with a descriptor of its own, and a text, which lists in its own way.

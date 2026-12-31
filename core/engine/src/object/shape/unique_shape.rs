@@ -5,8 +5,8 @@ use std::{
 
 use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
 
-use crate::value::JsValue;
 use crate::property::PropertyKey;
+use crate::value::JsValue;
 
 use super::{
     ChangeTransition, ChangeTransitionAction, JsPrototype, Shape, Slot,

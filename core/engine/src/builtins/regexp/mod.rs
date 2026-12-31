@@ -1292,7 +1292,6 @@ impl RegExp {
         // 5. If flags contains "y", let sticky be true; else let sticky be false.
         let sticky = flags.contains(b'y');
 
-
         // 7. If global is false and sticky is false, set lastIndex to 0.
         if !global && !sticky {
             last_index = 0;

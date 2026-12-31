@@ -805,7 +805,8 @@ impl JsObject {
     /// properties in the ordinary way. No script runs then. `None` if it is another case.
     fn enumerable_keys_at_once(&self) -> Option<Vec<JsValue>> {
         let methods = self.vtable();
-        if methods.__own_property_keys__ as usize != ordinary_own_property_keys as *const () as usize
+        if methods.__own_property_keys__ as usize
+            != ordinary_own_property_keys as *const () as usize
             || methods.__get_own_property__ as usize
                 != ordinary_get_own_property as *const () as usize
         {
