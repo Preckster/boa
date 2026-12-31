@@ -179,7 +179,7 @@ fn each_kind_has_an_entry() {
                 .expect("name is an ordinary function")
                 .code
                 .clone();
-            let entries = code.ic[0].entries.borrow();
+            let entries = code.ic[0].entries();
             assert_eq!(entries.len(), 2);
             assert_eq!(
                 entries[0].shape.to_addr_usize(),
