@@ -175,7 +175,9 @@ impl<'context> Optimizer<'context> {
         }
         let action = match node {
             Statement::If(if_stmt) => DeadCodeElimination::try_eliminate_if(if_stmt),
-            Statement::WhileLoop(while_loop) => DeadCodeElimination::try_eliminate_while(while_loop),
+            Statement::WhileLoop(while_loop) => {
+                DeadCodeElimination::try_eliminate_while(while_loop)
+            }
             Statement::ForLoop(for_loop) => DeadCodeElimination::try_eliminate_for(for_loop),
             _ => return,
         };

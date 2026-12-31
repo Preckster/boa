@@ -18,11 +18,11 @@ use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source, check::Goal, source::ReadChar};
 
 use crate::{
-    optimizer::Optimizer,
     Context, HostDefined, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
     bytecompiler::{ByteCompiler, global_declaration_instantiation_context},
     environments::EnvironmentStack,
     js_string,
+    optimizer::Optimizer,
     read_before::Reading,
     realm::Realm,
     spanned_source_text::SourceText,

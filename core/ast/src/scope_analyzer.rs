@@ -74,6 +74,8 @@ fn escape_name_scope(name_scope: Option<&Scope>, contains_direct_eval: bool) {
     }
 }
 
+// They say what is around the point that the walk is at.
+#[allow(clippy::struct_excessive_bools)]
 struct BindingCollectorVisitor<'interner> {
     /// Whether the code at this point is strict: the script, a function around it or a class.
     strict: bool,
@@ -136,7 +138,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             &mut None,
             strict,
             false,
-                node.contains_direct_eval,
+            node.contains_direct_eval,
         )
     }
 
@@ -153,7 +155,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             &mut None,
             strict,
             false,
-                node.contains_direct_eval,
+            node.contains_direct_eval,
         )
     }
 
@@ -170,7 +172,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             &mut None,
             strict,
             false,
-                node.contains_direct_eval,
+            node.contains_direct_eval,
         )
     }
 
@@ -187,7 +189,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             &mut None,
             strict,
             false,
-                node.contains_direct_eval,
+            node.contains_direct_eval,
         )
     }
 
@@ -292,7 +294,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             &mut None,
             strict,
             true,
-                node.contains_direct_eval,
+            node.contains_direct_eval,
         )
     }
 
@@ -309,7 +311,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             &mut None,
             strict,
             true,
-                node.contains_direct_eval,
+            node.contains_direct_eval,
         )
     }
 
@@ -394,7 +396,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
                     &mut None,
                     strict,
                     false,
-                node.contains_direct_eval,
+                    node.contains_direct_eval,
                 )
             }
             ClassElement::FieldDefinition(field) | ClassElement::StaticFieldDefinition(field) => {
@@ -430,7 +432,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
                     &mut None,
                     strict,
                     false,
-                contains_direct_eval,
+                    contains_direct_eval,
                 )
             }
         }
@@ -455,7 +457,7 @@ impl<'ast> VisitorMut<'ast> for BindingCollectorVisitor<'_> {
             &mut None,
             strict,
             false,
-                node.contains_direct_eval,
+            node.contains_direct_eval,
         )
     }
 

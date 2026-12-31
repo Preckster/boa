@@ -7,8 +7,8 @@ use crate::{
     expression::Identifier,
     scope::Scope,
     scope_analyzer::{
-        EvalDeclarationBindings, Rewrite, collect_bindings,
-        eval_declaration_instantiation_scope, optimize_scope_indices,
+        EvalDeclarationBindings, Rewrite, collect_bindings, eval_declaration_instantiation_scope,
+        optimize_scope_indices,
     },
     visitor::{VisitWith, Visitor, VisitorMut},
 };
