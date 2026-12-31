@@ -53,7 +53,10 @@ fn context() -> (Context, JsObject) {
 }
 
 fn made(object: &JsObject) -> bool {
-    object.borrow().properties().contains_key(&js_string!("first").into())
+    object
+        .borrow()
+        .properties()
+        .contains_key(&js_string!("first").into())
 }
 
 /// Runs `script` with `o` as each of the two objects, on an object of its own, and compares.
