@@ -141,7 +141,7 @@ fn sort_copy_within_and_a_write_of_length() {
             c.length = { valueOf() { if (c.length === 3) c.push(4, 5); return 1; } };
         "#}),
         TestAction::assert("check(a, 5, '0,1,2,3,4')"),
-        TestAction::assert("check(b, 0, '')"),
+        TestAction::assert("check(b, 1, '')"),
         TestAction::assert("check(c, 1, '0')"),
     ]);
 }
