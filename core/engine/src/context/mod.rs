@@ -577,6 +577,19 @@ impl Context {
         self.read_before.clear();
     }
 
+    /// Whether scripts, modules and functions that were read once can be kept while there is room, when the host
+    /// calls [`Context::keep_code_of`]. By default only what is read again is kept. What was read once goes first
+    /// when room is needed.
+    pub const fn set_keep_what_is_read_once(&mut self, keep: bool) {
+        self.read_before.set_keeps_once(keep);
+    }
+
+    /// Keeps the code of the realms that share with `realm`, while there is room: call it before the last of these
+    /// realms goes. Does nothing unless [`Context::set_keep_what_is_read_once`] was set.
+    pub fn keep_code_of(&mut self, realm: &Realm) {
+        self.read_before.keep_code_of(realm.reader_group());
+    }
+
     /// Drops what [`forget_read_scripts`](crate::forget_read_scripts) asked for, and what is over the bound
     /// since other contexts keep more. [`Context::run_jobs`] and each script that is read do this too.
     pub fn tidy_read_scripts(&mut self) {

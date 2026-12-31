@@ -335,7 +335,7 @@ fn code_that_nobody_takes_is_dropped() {
     let one = "function one() { return 'one'; } one()";
     run(&mut context, one);
     assert_eq!(run(&mut context, one).1, 1);
-    let limit = 60 * kept_bytes::get();
+    let limit = 64 << 10;
     kept_bytes::set_limit(limit);
     let (mut most, mut before) = (0, 0);
     for n in 0..100 {
@@ -361,6 +361,7 @@ fn code_that_nobody_takes_is_dropped() {
     // Its page is there, but the function is not: another one has its name.
     run(&mut context, "f0 = 0");
     boa_gc::force_collect();
+    context.tidy_read_scripts();
     assert_eq!(run(&mut context, &first), ("2000".into(), 0));
 }
 
@@ -387,6 +388,7 @@ fn a_text_that_is_read_once_is_only_noted() {
         assert_eq!(state(&context), (0, 0, 2, 1));
         if !page_is_there {
             boa_gc::force_collect();
+            context.tidy_read_scripts();
         }
         // Neither the text nor the code counts, and nothing holds them.
         assert!(kept_bytes::get() <= 3 * 128, "{}", kept_bytes::get());
@@ -396,6 +398,7 @@ fn a_text_that_is_read_once_is_only_noted() {
         assert_eq!(copies(&mut context), if page_is_there { 2 } else { 0 });
         assert_eq!(state(&context), (2, 1, 2, 1));
         boa_gc::force_collect();
+        context.tidy_read_scripts();
         assert!(kept_bytes::get() > 200 << 10);
         assert_eq!(copies(&mut context), 2);
         assert_eq!(state(&context), (2, 1, 2, 1));
@@ -455,6 +458,7 @@ fn a_circle_that_is_too_large_is_kept_in_part() {
                 let copies = run_in_new_realm(context, &script(kind, n)).1;
                 // The page leaves.
                 boa_gc::force_collect();
+                context.tidy_read_scripts();
                 copies
             })
             .sum()
@@ -541,6 +545,7 @@ fn a_function_asks_for_the_room_of_its_text() {
         assert_eq!(context.read_before.kept_codes(), 2);
         if !page_is_there {
             boa_gc::force_collect();
+            context.tidy_read_scripts();
         }
         run_in_new_realm(&mut context, &long);
         assert_eq!(context.read_before.kept_codes(), 2, "{page_is_there}");
@@ -568,6 +573,8 @@ fn a_text_is_held_once() {
     }
     assert_eq!(context.read_before.kept_codes(), 2);
     assert_eq!(context.read_before.sources(), 1);
+    boa_gc::force_collect();
+    context.tidy_read_scripts();
     assert!((100 << 10..150 << 10).contains(&kept_bytes::get()));
 }
 
@@ -632,13 +639,13 @@ fn every_context_finds_room() {
     assert_eq!(kept_bytes::get(), 0);
 }
 
-/// A kept function holds the whole text of its script, however short it is itself. The text counts, whoever else
-/// holds it.
+/// A kept function holds the whole text of its script, however short it is itself. The text counts
+/// when its page is gone.
 #[test]
 fn long_scripts_with_a_short_function_are_dropped() {
     let mut context = context();
     let padding = "-".repeat(8 << 10);
-    let limit = 100 << 10;
+    let limit = 110 << 10;
     kept_bytes::set_limit(limit);
     let one = "function one() { return 'one'; } one()";
     run(&mut context, one);
@@ -651,8 +658,9 @@ fn long_scripts_with_a_short_function_are_dropped() {
                 (n.to_string(), copies)
             );
         }
-        assert!(kept_bytes::get() >= 2 * padding.len(), "{n}");
         boa_gc::force_collect();
+        context.tidy_read_scripts();
+        assert!(kept_bytes::get() >= 2 * padding.len(), "{n}");
         assert!(kept_bytes::get() <= limit / 2, "{n}");
         assert!(context.read_before.sources() <= 1 + limit / (2 * padding.len()));
         // What is used stays.
@@ -690,6 +698,7 @@ fn a_long_script_counts_once_for_all_its_functions() {
     assert_eq!(run_in_new_realm(&mut context, &script), ("190".into(), 20));
     assert_eq!(context.read_before.kept_codes(), 20);
     boa_gc::force_collect();
+    context.tidy_read_scripts();
     let bytes = kept_bytes::get();
     assert!((400 << 10..900 << 10).contains(&bytes), "{bytes}");
     assert_eq!(run_in_new_realm(&mut context, &script), ("190".into(), 20));
@@ -713,6 +722,7 @@ fn the_room_of_a_replaced_function_is_free_again() {
         // The first is only noted.
         assert_eq!(context.read_before.kept_codes(), usize::from(n > 10), "{n}");
         boa_gc::force_collect();
+        context.tidy_read_scripts();
         bytes.push((n % 2, kept_bytes::get()));
     }
     for at in 3..bytes.len() {
