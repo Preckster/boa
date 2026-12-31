@@ -11,6 +11,9 @@ pub struct OrderedSet {
     inner: IndexSet<MapKey>,
     lock: u32,
     empty_count: usize,
+    /// The places that `clear` emptied while something walked the set. They come before the
+    /// first entry of `inner`, so that a walk goes on behind them.
+    cleared: usize,
 }
 
 unsafe impl Trace for OrderedSet {
@@ -32,10 +35,20 @@ impl Debug for OrderedSet {
 // Written out so that the collector is told about the elements of a copy (topic `gc-growth`).
 impl Clone for OrderedSet {
     fn clone(&self) -> Self {
+        // Nothing walks the copy, so it needs neither the lock nor the empty elements.
         let copy = Self {
-            inner: self.inner.clone(),
-            lock: self.lock,
-            empty_count: self.empty_count,
+            inner: if self.empty_count == 0 {
+                self.inner.clone()
+            } else {
+                self.inner
+                    .iter()
+                    .filter(|key| matches!(key, MapKey::Key(_)))
+                    .cloned()
+                    .collect()
+            },
+            lock: 0,
+            empty_count: 0,
+            cleared: 0,
         };
         copy.report_capacity(0);
         copy
@@ -66,6 +79,7 @@ impl OrderedSet {
             inner: IndexSet::with_capacity(capacity),
             lock: 0,
             empty_count: 0,
+            cleared: 0,
         };
         set.report_capacity(0);
         set
@@ -76,7 +90,14 @@ impl OrderedSet {
     /// Computes in **O(1)** time.
     #[must_use]
     pub fn full_len(&self) -> usize {
-        self.inner.len()
+        self.cleared + self.inner.len()
+    }
+
+    /// The first place that can hold an element. A walk that begins now begins here: what was
+    /// before it has been cleared while another walk was under way.
+    #[must_use]
+    pub(crate) fn first_index(&self) -> usize {
+        self.cleared
     }
 
     /// Return the number of elements in the set.
@@ -92,7 +113,7 @@ impl OrderedSet {
     /// Computes in **O(1)** time.
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        self.inner.len() == 0
+        self.len() == 0
     }
 
     /// Insert a value pair in the set.
@@ -129,8 +150,14 @@ impl OrderedSet {
     }
 
     /// Removes all elements in the set, while preserving its capacity.
+    ///
+    /// While something walks the set, the places of the elements stay taken, so that the walk
+    /// meets what is added afterwards.
     #[inline]
     pub fn clear(&mut self) {
+        if self.lock != 0 {
+            self.cleared += self.inner.len();
+        }
         self.inner.clear();
         self.inner.shrink_to_fit();
         self.empty_count = 0;
@@ -151,7 +178,7 @@ impl OrderedSet {
     /// Computes in O(1) time.
     #[must_use]
     pub fn get_index(&self, index: usize) -> Option<&JsValue> {
-        if let MapKey::Key(value) = self.inner.get_index(index)? {
+        if let MapKey::Key(value) = self.inner.get_index(index.checked_sub(self.cleared)?)? {
             Some(value)
         } else {
             None
@@ -182,6 +209,7 @@ impl OrderedSet {
         if self.lock == 0 {
             self.inner.retain(|k| matches!(k, MapKey::Key(_)));
             self.empty_count = 0;
+            self.cleared = 0;
         }
     }
 }
