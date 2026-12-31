@@ -700,9 +700,9 @@ fn script_of(name: &str, kib: usize) -> String {
 fn nothing_goes_for_what_can_never_fit() {
     let limit = 400 << 10;
     let small: Vec<_> = (0..5).map(|n| script_of(&format!("small{n}"), 8)).collect();
-    // The text has room, but not with its names.
-    let names: Vec<_> = (0..2400)
-        .map(|n| format!("a_name_that_only_this_page_has_{n}"))
+    // The text and the code have room, but not with the names.
+    let names: Vec<_> = (0..800)
+        .map(|n| format!("a_name_that_only_this_page_has_{n:090}"))
         .collect();
     let with_names = long(&format!("[({{}}).{}]", names.join(", ({}).")));
     assert!(with_names.len() < limit / 2);
@@ -746,7 +746,7 @@ fn what_has_room_is_kept_when_its_page_leaves() {
     let limit = 400 << 10;
     kept_bytes::set_limit(limit);
     // Much code and little text: counted twice it would be too much, counted once it has room.
-    let script = (1..)
+    let script = (1..100)
         .map(|n| long(&format!("[{}]", "0.5,".repeat(n * 500))))
         .find(|script| {
             let mut context = context(true);
@@ -757,7 +757,10 @@ fn what_has_room_is_kept_when_its_page_leaves() {
     let mut context = context(true);
     come_and_leave(&mut context, std::slice::from_ref(&script));
     let alone = kept_bytes::get();
-    assert!(alone < limit / 2 && 2 * alone - script.len() > limit / 2, "{alone}");
+    assert!(
+        alone < limit / 2 && 2 * alone - script.len() > limit / 2,
+        "{alone}"
+    );
     context.forget_read_scripts();
 
     // It has room only if some of these go.
