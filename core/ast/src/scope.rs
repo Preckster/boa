@@ -16,7 +16,7 @@ use std::{
 mod copies;
 mod outside;
 
-pub use copies::{NameOutside, ScopeCopies};
+pub use copies::{NameOutside, ScopeCopies, ScopeIds};
 
 bitflags! {
     #[derive(Debug, Clone, Copy, PartialEq, Eq)]

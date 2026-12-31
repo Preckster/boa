@@ -297,12 +297,12 @@ impl Script {
             context,
         )?;
 
-        let known = parsed.map(|parsed| {
+        let before = parsed.map(|parsed| {
             let lexs = lexically_declared_names(source)
                 .into_iter()
                 .map(|name| name.to_js_string(context.interner()));
             let functions = decided.iter().map(|(name, _)| name.clone());
-            (parsed, parsed.known(scope, lexs.chain(functions)))
+            (parsed, parsed.before_compile(scope, lexs.chain(functions)))
         });
 
         let spanned_source_text = SpannedSourceText::new_source_only(self.get_source());
@@ -335,9 +335,9 @@ impl Script {
             scope.set_compiled_now(&name, false);
         }
         let codeblock = Gc::new(codeblock);
-        if let Some((parsed, known)) = known {
+        if let Some((parsed, before)) = before {
             let options = context.optimizer_options();
-            let once = parsed.once(scope, options, known, decided, None);
+            let once = parsed.once(scope, options, before, decided, None);
             context.read_before.compiled_whole(
                 &parsed.wanted,
                 &self.inner.source_text,

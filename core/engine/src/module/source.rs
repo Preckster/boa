@@ -2115,16 +2115,17 @@ impl SourceTextModule {
         } else {
             let module = module.js_expect("it was parsed if no code was taken")?;
             let global = realm.scope();
-            let known = parsed.map(|parsed| (parsed, parsed.known(global, std::iter::empty())));
+            let before =
+                parsed.map(|parsed| (parsed, parsed.before_compile(global, std::iter::empty())));
             let (codeblock, functions) = self.compile(module, source_text, context)?;
-            if let Some((parsed, known)) = known {
+            if let Some((parsed, before)) = before {
                 let options = context.optimizer_options();
                 let whole = WholeModule {
                     entries: self.code.entries.clone(),
                     scope: module.scope().clone(),
                     functions: functions.clone().into(),
                 };
-                let once = parsed.once(global, options, known, Vec::new(), Some(whole));
+                let once = parsed.once(global, options, before, Vec::new(), Some(whole));
                 context
                     .read_before
                     .compiled_whole(&parsed.wanted, source_text, &codeblock, once);

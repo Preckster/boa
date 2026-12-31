@@ -355,6 +355,82 @@ fn a_module_does_the_same_when_it_takes_its_code() {
     }
 }
 
+/// An arrow function in an arrow function marks the scope of the outer one when it is compiled, and that is after the
+/// outer one was. The copy of the outer one is right all the same.
+#[test]
+fn arrows_in_arrows_with_this_are_taken() {
+    use crate::bytecompiler::COPIED;
+    let nest = "const nest = () => { return () => { return typeof this; }; };";
+    let script = long(&format!("{nest} nest()()"));
+    let module = long(&format!("{nest} globalThis.out = nest()();"));
+    // The first page is there, or it is gone.
+    for leaves in [false, true] {
+        // The functions have one text in both. So each has a context of its own, or neither finds its own again.
+        for is_module in [false, true] {
+            let loader = Rc::new(MapModuleLoader::default());
+            let mut context = Context::builder()
+                .module_loader(loader.clone())
+                .build()
+                .unwrap();
+            context.set_late_functions(true);
+            context.set_keep_what_is_read_once(true);
+            for round in 0..4 {
+                let copied = COPIED.get();
+                let (value, taken) = if is_module {
+                    run_module(&mut context, &loader, &module)
+                } else {
+                    visit(&mut context, &script)
+                };
+                assert_eq!(value, if is_module { "undefined" } else { "object" });
+                assert_eq!(taken, round > 0, "{round}");
+                assert_eq!(COPIED.get() - copied, if round > 0 { 2 } else { 0 });
+                if leaves {
+                    boa_gc::force_collect();
+                }
+            }
+        }
+    }
+}
+
+/// A module is compiled when it is linked. The scopes of all that was read since its parse are not its own, or each
+/// page would use up more unique IDs than the one before.
+#[test]
+fn a_copy_takes_no_more_ids_than_its_text_needs() {
+    // The compiler makes scopes of its own for a class.
+    let text = long(
+        "class K { #p = 1; static s = 2; get p() { return this.#p; } } { let a = 1; var f = () => { return a; }; }
+        globalThis.out = new K().p + K.s + f();",
+    );
+    let between =
+        "for (let i = 0; i < 1; i++) { let j = i; (() => { let k = j; { let l = k; } })(); }";
+    let ids = |others: usize| {
+        let mut context = context(true);
+        let mut used = Vec::new();
+        for page in 0..4 {
+            let realm = new_realm(&mut context);
+            let outer = context.enter_realm(realm.clone());
+            let module = Module::parse(Source::from_bytes(&text), None, &mut context).unwrap();
+            if page == 0 {
+                for _ in 0..others {
+                    context.eval(Source::from_bytes(between)).unwrap();
+                }
+            }
+            let (before, taken) = (realm.scope().last_unique_id(), TAKEN.get());
+            drop(module.load_link_evaluate(&mut context));
+            context.run_jobs().unwrap();
+            used.push(realm.scope().last_unique_id() - before);
+            assert_eq!(TAKEN.get() > taken, page > 0);
+            context.enter_realm(outer);
+            assert_eq!(run(&mut context, &realm, "out").0, "4");
+            context.keep_code_of(&realm);
+        }
+        used
+    };
+    let alone = ids(0);
+    assert_eq!(alone[1], alone[3]);
+    assert_eq!(ids(50), alone);
+}
+
 /// What the global scope has when a module is linked decides, as for a script.
 #[test]
 fn a_module_that_would_be_compiled_otherwise_is() {

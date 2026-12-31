@@ -11,7 +11,7 @@ use crate::{Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm
 use boa_ast::{
     LinearPosition, LinearSpan,
     function::{FormalParameterList, LateBody},
-    scope::Scope,
+    scope::{Scope, ScopeIds},
     stack::{self, DeepTree},
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
@@ -84,7 +84,7 @@ impl LateFunction {
         let (code, is_kept) = self.read(context)?;
         if is_kept && let Some(key) = key {
             let after = self.body.scope().map_or(0, Scope::last_unique_id);
-            if let Some(once) = CompiledOnce::new(self, options, (before, after)) {
+            if let Some(once) = CompiledOnce::new(self, options, ScopeIds::new(before, after)) {
                 // The function itself could take the copy.
                 #[cfg(debug_assertions)]
                 if let Some(kept) = same_text::KeptCode::new(&code, &once) {

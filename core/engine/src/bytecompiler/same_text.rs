@@ -39,7 +39,7 @@ use crate::{
 use boa_ast::{
     LinearPosition, LinearSpan, Position,
     function::{FormalParameterList, FunctionTable, LateBody},
-    scope::{BindingLocator, NameOutside, Scope, ScopeCopies},
+    scope::{BindingLocator, NameOutside, Scope, ScopeCopies, ScopeIds},
     stack,
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
@@ -146,8 +146,8 @@ pub(crate) struct CompiledOnce {
     options: OptimizerOptions,
     /// The names that it takes from outside, and what the compiler knew of them.
     names: Rc<[(JsString, Option<NameOutside>)]>,
-    /// The scopes of the function have the unique IDs after the first of these, up to the second.
-    ids: (u32, u32),
+    /// The unique IDs of the scopes of the function.
+    ids: ScopeIds,
 }
 
 impl CompiledOnce {
@@ -156,7 +156,7 @@ impl CompiledOnce {
     pub(super) fn new(
         function: &LateFunction,
         options: OptimizerOptions,
-        ids: (u32, u32),
+        ids: ScopeIds,
     ) -> Option<Self> {
         let body = &function.body;
         let scope = body.scope()?;
@@ -213,7 +213,7 @@ impl KeptCode {
         // The function that takes the code has a path of its own.
         let path = SourcePath::None;
         let mut copier = Copier {
-            scopes: ScopeCopies::detached(body.scope()?.clone(), of.ids.0, of.ids.1),
+            scopes: ScopeCopies::detached(body.scope()?.clone(), of.ids),
             place: Place::Function {
                 from: body,
                 to: body,
@@ -262,7 +262,7 @@ impl KeptCode {
         &self,
         function: &LateFunction,
         options: OptimizerOptions,
-    ) -> Option<(Gc<CodeBlock>, (u32, u32))> {
+    ) -> Option<(Gc<CodeBlock>, ScopeIds)> {
         let of = &self.of;
         let (from, to) = (&of.body, &function.body);
         let (scope_from, scope_to) = (from.scope()?, to.scope()?);
@@ -280,17 +280,17 @@ impl KeptCode {
         }
         let before = scope_to.last_unique_id();
         let mut copier = Copier {
-            scopes: ScopeCopies::new(scope_from.clone(), scope_to.clone(), of.ids.0, of.ids.1),
+            scopes: ScopeCopies::new(scope_from.clone(), scope_to.clone(), of.ids)?,
             place: Place::Function { from, to },
             source: &function.compiler.spanned_source_text,
             path: function.compiler.path(),
         };
         let code = copier.code(&self.code, function.compiler.function_name())?;
-        Some((code, (before, scope_to.last_unique_id())))
+        Some((code, ScopeIds::new(before, scope_to.last_unique_id())))
     }
 
     /// What lets others take the code that [`Self::copy_for`] gave `function`, with these `ids`.
-    pub(crate) fn once_for(&self, function: &LateFunction, ids: (u32, u32)) -> CompiledOnce {
+    pub(crate) fn once_for(&self, function: &LateFunction, ids: ScopeIds) -> CompiledOnce {
         CompiledOnce {
             compiler: function.compiler.clone(),
             body: function.body.clone(),

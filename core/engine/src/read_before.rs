@@ -225,6 +225,9 @@ pub fn kept_script_bytes() -> usize {
 /// Asks every context of this process to drop what it keeps of the scripts, modules and functions that were
 /// read. From now on none is used again. Each context lets go of it when it next reads a script, compiles a
 /// function or runs its jobs; [`Context::tidy_read_scripts`](crate::Context::tidy_read_scripts) does it at once.
+///
+/// A script that was read before this and runs after it still takes the code that was found for it. Only its own
+/// page can tell.
 pub fn forget_read_scripts() {
     kept_bytes::forget();
 }
@@ -387,8 +390,10 @@ enum Used {
     Code(CodeKey),
 }
 
-/// Where the hashes of the texts start, so that no page can know them. A hash only finds a text, and then the
-/// whole text is compared: it has to be quick, since a page reads millions of units.
+/// Where the hashes of the texts start: another number in each context. That does not keep a page from making two
+/// texts with one hash, since some pairs collide wherever [`FxHasher`] starts. The second one is then read as if
+/// nothing were kept, and only realms of that page's own group can meet the two. A hash only finds a text, and then
+/// the whole text is compared: it has to be quick, since a page reads millions of units.
 #[derive(Debug)]
 struct Seed(u64);
 

@@ -35,7 +35,7 @@ use crate::{
 };
 use boa_ast::{
     function::FunctionTable,
-    scope::{BindingLocator, NameOutside, Scope, ScopeCopies},
+    scope::{BindingLocator, NameOutside, Scope, ScopeCopies, ScopeIds},
 };
 use boa_gc::{Finalize, Gc, Trace};
 use std::rc::Rc;
@@ -49,6 +49,14 @@ thread_local! {
 /// The names that reach the global scope, and what the compiler can learn of each.
 type Known = Rc<[(JsString, Option<NameOutside>)]>;
 
+/// What the compiler is about to learn of the names, and the unique ID of the last scope that was made before it
+/// began.
+#[derive(Debug)]
+pub(crate) struct BeforeCompile {
+    known: Known,
+    last: u32,
+}
+
 /// For each function in a block of a script whether it could be a `var` too.
 type Decided = Rc<[(JsString, bool)]>;
 
@@ -57,8 +65,8 @@ type Decided = Rc<[(JsString, bool)]>;
 pub(crate) struct Parsed {
     pub(crate) wanted: Wanted,
     names: Vec<JsString>,
-    /// The scopes of the text have larger unique IDs than this.
-    after: u32,
+    /// The parse gave the scopes of the text the unique IDs after the first of these, up to the second.
+    ids: (u32, u32),
 }
 
 impl Parsed {
@@ -74,19 +82,20 @@ impl Parsed {
         };
         let after = global.last_unique_id();
         let (result, names) = global.with_names_outside(parse);
-        let parsed = names.map(|names| {
-            Box::new(Self {
-                wanted,
-                names,
-                after,
-            })
-        });
+        let ids = (after, global.last_unique_id());
+        let parsed = names.map(|names| Box::new(Self { wanted, names, ids }));
         (result, parsed)
     }
 
-    /// What the compiler is about to learn of the names of the text, and of `more`.
-    pub(crate) fn known(&self, global: &Scope, more: impl Iterator<Item = JsString>) -> Known {
-        self.names
+    /// What the compiler is about to learn of the names of the text, and of `more`. Call it right before the text is
+    /// compiled.
+    pub(crate) fn before_compile(
+        &self,
+        global: &Scope,
+        more: impl Iterator<Item = JsString>,
+    ) -> BeforeCompile {
+        let known = self
+            .names
             .iter()
             .cloned()
             .chain(more)
@@ -94,25 +103,30 @@ impl Parsed {
                 let known = global.name_outside(&name);
                 (name, known)
             })
-            .collect()
+            .collect();
+        BeforeCompile {
+            known,
+            last: global.last_unique_id(),
+        }
     }
 
-    /// What goes with the code that the compiler has just made. `known` and `decided` are what it was told.
+    /// What goes with the code that the compiler has just made. `before` and `decided` are what it was told.
     pub(crate) fn once(
         &self,
         global: &Scope,
         options: OptimizerOptions,
-        known: Known,
+        before: BeforeCompile,
         decided: Vec<(JsString, bool)>,
         module: Option<WholeModule>,
     ) -> WholeOnce {
         WholeOnce {
             global: global.clone(),
             options,
-            known,
+            known: before.known,
             decided: decided.into(),
             module,
-            ids: (self.after, global.last_unique_id()),
+            // A module is compiled when it is linked. What was read since its parse is not of it.
+            ids: ScopeIds::of_two(self.ids, (before.last, global.last_unique_id())),
         }
     }
 }
@@ -128,8 +142,8 @@ pub(crate) struct WholeOnce {
     known: Known,
     decided: Decided,
     module: Option<WholeModule>,
-    /// The scopes of the text have the unique IDs after the first of these, up to the second.
-    ids: (u32, u32),
+    /// The unique IDs of the scopes of the text.
+    ids: ScopeIds,
 }
 
 /// What only a module has.
@@ -154,8 +168,8 @@ pub(crate) struct WholeCode {
     module: Option<WholeModule>,
     /// Stands for the global scope.
     around: Scope,
-    /// The scopes of the text have the unique IDs after the first of these, up to the second.
-    ids: (u32, u32),
+    /// The unique IDs of the scopes of the text.
+    ids: ScopeIds,
     bytes: usize,
 }
 
@@ -171,7 +185,7 @@ impl WholeCode {
         let ids = once.ids;
         let source = SpannedSourceText::new_source_only(source.held_by(true));
         let mut copier = Copier {
-            scopes: ScopeCopies::detached(once.global.clone(), ids.0, ids.1),
+            scopes: ScopeCopies::detached(once.global.clone(), ids),
             place: Place::Whole(table),
             source: &source,
             // Whoever takes the code has a path of its own.
@@ -287,9 +301,8 @@ impl KeptWhole {
         let kept = &*self.code;
         let source = SpannedSourceText::new_source_only(source.clone());
         let before = global.last_unique_id();
-        let (after, until) = kept.ids;
         let mut copier = Copier {
-            scopes: ScopeCopies::new(kept.around.clone(), global.clone(), after, until),
+            scopes: ScopeCopies::new(kept.around.clone(), global.clone(), kept.ids)?,
             place: Place::Whole(&self.wanted.table),
             source: &source,
             path,
@@ -319,7 +332,7 @@ impl KeptWhole {
             known: kept.known.clone(),
             decided: kept.decided.clone(),
             module,
-            ids: (before, global.last_unique_id()),
+            ids: ScopeIds::new(before, global.last_unique_id()),
         };
         Some(TakenWhole { code, once })
     }
