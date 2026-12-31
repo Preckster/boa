@@ -766,6 +766,8 @@ impl JsString {
     /// each character a bounded number of times. No string changes by it.
     ///
     /// Like [`Self::concat_array`], it does not look at [`Self::MAX_LEN`].
+    // Inlined so that a short result costs what a plain concatenation costs.
+    #[inline]
     #[must_use]
     pub fn append(&self, tail: JsStr<'_>) -> Self {
         let Some(len) = self.len().checked_add(tail.len()) else {
