@@ -173,6 +173,82 @@ impl ByteCompiler<'_> {
         true
     }
 
+    /// TRIAL (#561): a call with at most two arguments as one opcode that names the registers of `this`, the
+    /// function and the arguments, in the place of one push for each. Returns `false`, having compiled nothing,
+    /// if the call is not of this kind.
+    #[cfg(bare_registers)]
+    pub(super) fn call_with_registers(&mut self, call: &boa_ast::expression::Call) -> bool {
+        const TAKE: u32 = crate::vm::TAKE;
+        let args: Vec<&Expression> = call.args().iter().collect();
+        if self.in_with
+            || args.len() > 2
+            || args.iter().any(|arg| matches!(arg, Expression::Spread(_)))
+        {
+            return false;
+        }
+        // A temporary is moved to the stack, a variable copied.
+        let place = |register: &Register| {
+            let index = u32::from(register.variable());
+            if register.is_persistent() { index } else { index | TAKE }
+        };
+        let (this, function) = match call.function().flatten() {
+            Expression::Identifier(name) if name.sym() != boa_interner::Sym::EVAL => {
+                let function = self.held(call.function().flatten(), &args);
+                (CallFrame::undefined_register(), function)
+            }
+            Expression::PropertyAccess(PropertyAccess::Simple(access)) => match &*self.named(access.field()) {
+                PropertyAccessField::Const(name) => {
+                    let this = self.held(access.target(), &args);
+                    let function = self.register_allocator.alloc();
+                    self.emit_get_property_by_name(&function, None, &this, name.sym());
+                    (this, function)
+                }
+                PropertyAccessField::Expr(key) => {
+                    let mut later = args.clone();
+                    later.push(key);
+                    let this = self.held(access.target(), &later);
+                    let key = self.held(key, &[]);
+                    let function = self.register_allocator.alloc();
+                    self.bytecode.emit_get_property_by_value(
+                        function.variable(),
+                        key.variable(),
+                        this.variable(),
+                        this.variable(),
+                    );
+                    self.release(key);
+                    (this, function)
+                }
+            },
+            _ => return false,
+        };
+        let mut held = Vec::new();
+        for (i, arg) in args.iter().enumerate() {
+            held.push(self.held(arg, &args[i + 1..]));
+        }
+        let mut places = [0; 2];
+        for (to, register) in places.iter_mut().zip(&held) {
+            *to = place(register);
+        }
+        let operands = [place(&this), place(&function), places[0], places[1]].map(Into::into);
+        let [this_place, function_place, first, second] = operands;
+        {
+            let mut compiler = self.position_guard(call);
+            compiler.bytecode.emit_call_registers(
+                this_place,
+                function_place,
+                first,
+                second,
+                (args.len() as u32).into(),
+            );
+        }
+        for register in held.into_iter().rev() {
+            self.release(register);
+        }
+        self.release(function);
+        self.release(this);
+        true
+    }
+
     /// Compiles `object.name = value` or `object[key] = value`, whose own result nobody reads. What is a
     /// variable with a register stays there.
     fn assign_property_straight(&mut self, access: &SimplePropertyAccess, value: &Expression) {

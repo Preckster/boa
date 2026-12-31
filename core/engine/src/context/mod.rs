@@ -873,6 +873,9 @@ impl Context {
     /// Swaps the currently active realm with `realm`.
     pub(crate) fn swap_realm(&mut self, realm: &mut Realm) {
         let frame = self.vm.frame_mut();
+        if frame.realm != *realm {
+            frame.own();
+        }
         if frame.own_realm.is_none() && frame.realm != *realm {
             frame.own_realm = Some(frame.realm.clone());
         }

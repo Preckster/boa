@@ -63,12 +63,22 @@ impl This {
             return Ok(());
         }
 
-        let this = context
+        let this = if context.vm.frame().flags.contains(CallFrameFlags::THIS_PENDING) {
+            let this = context.vm.stack.get_this(context.vm.frame());
+            if this.is_null_or_undefined() {
+                context.realm().global_this().clone().into()
+            } else {
+                this.to_object(context)?.into()
+            }
+        } else {
+            context
             .vm
             .frame()
             .environments
             .get_this_binding()?
-            .unwrap_or(context.realm().global_this().clone().into());
+            .unwrap_or(context.realm().global_this().clone().into())
+        };
+        context.vm.frame_mut().flags.remove(CallFrameFlags::THIS_PENDING);
         context.vm.frame_mut().flags |= CallFrameFlags::THIS_VALUE_CACHED;
         context.vm.stack.set_this(
             context.vm.frames.last().js_expect("frame must exist")?,

@@ -485,7 +485,9 @@ impl Copier<'_> {
             .iter()
             .map(|locator| self.scopes.locator(locator))
             .collect::<Option<_>>()?;
-        Some(Gc::new(CodeBlock {
+        let mut block = CodeBlock {
+            moved_arguments: 0,
+            first_moved: 0,
             flags: Cell::new(code.flags),
             length: code.length,
             parameter_length: code.parameter_length,
@@ -506,7 +508,11 @@ impl Copier<'_> {
             late,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
-        }))
+        };
+        if code.flags.contains(crate::vm::CodeBlockFlags::PLAIN) {
+            block.note_plain();
+        }
+        Some(Gc::new(block))
     }
 
     /// Where the instructions are in the source.

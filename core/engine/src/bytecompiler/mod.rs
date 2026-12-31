@@ -2782,6 +2782,17 @@ impl<'ctx> ByteCompiler<'ctx> {
             Callable::New(new) => (new.call(), CallKind::New),
         };
 
+        #[cfg(bare_registers)]
+        if kind == CallKind::Call && self.call_with_registers(call) {
+            let mut compiler = self.position_guard(call);
+            match dst {
+                CallResultDest::Register(dst) => compiler.pop_into_register(dst),
+                CallResultDest::Discard => compiler.bytecode.emit_pop(),
+                CallResultDest::Stack => {}
+            }
+            return;
+        }
+
         match call.function().flatten() {
             Expression::PropertyAccess(access)
                 if kind == CallKind::Call && self.push_method_straight(access) => {}
@@ -2938,6 +2949,8 @@ impl<'ctx> ByteCompiler<'ctx> {
             register_count,
             this_mode: self.this_mode,
             parameter_length: self.parameter_length,
+            moved_arguments: 0,
+            first_moved: 0,
             bytecode: self.bytecode.into_bytecode(),
             constants: self.constants,
             bindings: self.bindings.into_boxed_slice(),

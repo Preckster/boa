@@ -42,7 +42,7 @@ pub(crate) struct EnvironmentNode {
 /// The global declarative environment is NOT stored here — it lives in the
 /// [`crate::realm::Realm`] and is accessed via `frame.realm.environment()`.
 /// This avoids a `Gc` clone on every function call.
-#[derive(Clone, Debug, Default, Trace, Finalize)]
+#[derive(Debug, Default, Trace, Finalize)]
 pub(crate) struct ClosedEnvironments {
     /// The tip (most recently pushed) environment in the chain.
     tip: Option<Gc<EnvironmentNode>>,
@@ -51,10 +51,36 @@ pub(crate) struct ClosedEnvironments {
     #[unsafe_ignore_trace]
     depth: u32,
 
+    /// TRIAL (#561): a bitwise copy of the function object's, which counts no reference.
+    #[unsafe_ignore_trace]
+    lent: bool,
+
     private_stack: ThinVec<Gc<PrivateEnvironment>>,
 }
 
+impl Clone for ClosedEnvironments {
+    #[inline]
+    fn clone(&self) -> Self {
+        Self {
+            tip: self.tip.clone(),
+            depth: self.depth,
+            lent: false,
+            private_stack: self.private_stack.clone(),
+        }
+    }
+}
+
 impl ClosedEnvironments {
+    /// TRIAL (#561): makes a lent copy an own one, before it is changed or dropped.
+    #[inline]
+    pub(crate) fn own(&mut self) {
+        if self.lent {
+            let own = self.clone();
+            // The lent copy was never counted, so it is forgotten and not dropped.
+            std::mem::forget(std::mem::replace(self, own));
+        }
+    }
+
     /// Get the number of environments (not counting global).
     #[inline]
     pub(crate) fn len(&self) -> usize {
@@ -63,11 +89,13 @@ impl ClosedEnvironments {
 
     /// Push a private environment to the private environment stack.
     pub(crate) fn push_private(&mut self, environment: Gc<PrivateEnvironment>) {
+        self.own();
         self.private_stack.push(environment);
     }
 
     /// Push an environment onto the chain.
     fn push(&mut self, env: Environment) {
+        self.own();
         self.tip = Some(Gc::new(EnvironmentNode {
             env,
             parent: self.tip.take(),
@@ -151,6 +179,43 @@ impl<'a> From<&'a Environment> for EnvironmentRef<'a> {
 }
 
 impl EnvironmentStack {
+    /// TRIAL (#561): writes the environments of a function to `to` without counting a reference.
+    ///
+    /// # Safety
+    ///
+    /// `to` is valid for writes, and the function object keeps `from` as it is until the copy is made an own
+    /// one or forgotten.
+    #[inline(always)]
+    pub(crate) unsafe fn lend(from: &ClosedEnvironments, to: *mut Self) {
+        // SAFETY: Up to the caller.
+        unsafe {
+            (&raw mut (*to).closed.tip).write(std::ptr::read(&raw const from.tip));
+            (&raw mut (*to).closed.depth).write(from.depth);
+            (&raw mut (*to).closed.lent).write(true);
+            (&raw mut (*to).closed.private_stack)
+                .write(std::ptr::read(&raw const from.private_stack));
+            (&raw mut (*to).open).write(ThinVec::new());
+        }
+    }
+
+    /// TRIAL (#561)
+    #[inline(always)]
+    pub(crate) fn is_lent(&self) -> bool {
+        self.closed.lent
+    }
+
+    /// TRIAL (#561)
+    #[inline(always)]
+    pub(crate) fn own(&mut self) {
+        self.closed.own();
+    }
+
+    /// TRIAL (#561)
+    #[inline(always)]
+    pub(crate) fn has_open_list(&self) -> bool {
+        self.open.capacity() != 0
+    }
+
     /// Create a new environment stack.
     pub(crate) fn new() -> Self {
         Self::default()
@@ -194,6 +259,7 @@ impl EnvironmentStack {
     /// Save all current environments and clear the stack, with the private names of the classes
     /// around. Used by indirect `eval` and by the `Function` constructors.
     pub(crate) fn pop_to_global(&mut self) -> SavedEnvironments {
+        self.closed.own();
         SavedEnvironments {
             tip: self.closed.tip.take(),
             depth: std::mem::replace(&mut self.closed.depth, 0),
@@ -204,6 +270,7 @@ impl EnvironmentStack {
 
     /// Restore environments from a previous `pop_to_global` call.
     pub(crate) fn restore_from_saved(&mut self, saved: SavedEnvironments) {
+        self.closed.own();
         self.closed.tip = saved.tip;
         self.closed.depth = saved.depth;
         self.open = saved.open;
@@ -410,6 +477,7 @@ impl EnvironmentStack {
 
     #[track_caller]
     fn pop_closed(&mut self) {
+        self.closed.own();
         let node = self
             .closed
             .tip
@@ -555,6 +623,7 @@ impl EnvironmentStack {
 
     /// Pop a private environment from the private environment stack.
     pub(crate) fn pop_private(&mut self) {
+        self.closed.own();
         self.closed.private_stack.pop();
     }
 

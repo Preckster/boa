@@ -215,6 +215,48 @@ impl Operation for Call {
     const COST: u8 = 3;
 }
 
+/// `CallRegisters` implements the Opcode Operation for `Opcode::CallRegisters`: TRIAL (#561).
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct CallRegisters;
+
+impl CallRegisters {
+    /// Pushes `this`, the function and the arguments.
+    #[inline(always)]
+    pub(crate) fn push(operands: [u32; 4], argument_count: u32, context: &mut Context) {
+        for operand in &operands[..2 + argument_count as usize] {
+            let index = (operand & !crate::vm::TAKE) as usize;
+            let value = if operand & crate::vm::TAKE == 0 {
+                context.vm.get_register(index).clone()
+            } else {
+                context.vm.take_register(index)
+            };
+            context.vm.stack.push(value);
+        }
+    }
+
+    #[inline(always)]
+    pub(super) fn operation(
+        (this, function, first, second, argument_count): (
+            RegisterOperand,
+            RegisterOperand,
+            RegisterOperand,
+            RegisterOperand,
+            IndexOperand,
+        ),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let operands = [this, function, first, second].map(u32::from);
+        Self::push(operands, argument_count.into(), context);
+        Call::operation(argument_count, context)
+    }
+}
+
+impl Operation for CallRegisters {
+    const NAME: &'static str = "CallRegisters";
+    const INSTRUCTION: &'static str = "INST - CallRegisters";
+    const COST: u8 = 3;
+}
+
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct CallSpread;
 

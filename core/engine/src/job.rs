@@ -692,6 +692,7 @@ impl JobCallback {
                 .host_hooks()
                 .call_job_callback(self, this, args, context);
         };
+        context.vm.frame_mut().own();
         let previous = context
             .vm
             .frame_mut()
