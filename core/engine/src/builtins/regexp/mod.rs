@@ -149,6 +149,14 @@ impl IntrinsicObject for RegExp {
         let get_source = BuiltInBuilder::callable(realm, Self::get_source)
             .name(js_string!("get source"))
             .build();
+        let exec = BuiltInBuilder::callable_with_object(
+            realm,
+            realm.intrinsics().objects().regexp_exec().clone().into(),
+            Self::exec,
+        )
+        .name(js_string!("exec"))
+        .length(1)
+        .build();
         let regexp = BuiltInBuilder::from_standard_constructor::<Self>(realm)
             .static_method(Self::escape, js_string!("escape"), 1)
             .static_accessor(
@@ -159,7 +167,11 @@ impl IntrinsicObject for RegExp {
             )
             .property(js_string!("lastIndex"), 0, Attribute::all())
             .method(Self::test, js_string!("test"), 1)
-            .method(Self::exec, js_string!("exec"), 1)
+            .property(
+                js_string!("exec"),
+                exec,
+                Attribute::WRITABLE | Attribute::NON_ENUMERABLE | Attribute::CONFIGURABLE,
+            )
             .method(Self::to_string, js_string!("toString"), 0)
             .method(Self::r#match, JsSymbol::r#match(), 1)
             .method(Self::match_all, JsSymbol::match_all(), 1)
@@ -1139,14 +1151,26 @@ impl RegExp {
             .to_string(context)?;
 
         // 4. Let match be ? RegExpExec(R, string).
-        let m = Self::abstract_exec(&this, arg_str, context)?;
-
         // 5. If match is not null, return true; else return false.
-        if m.is_some() {
-            Ok(JsValue::new(true))
-        } else {
-            Ok(JsValue::new(false))
+        context.check_interrupt()?;
+        let exec = this.get_named(&js_string!("exec"), context)?;
+
+        // Nobody sees the array of the match that this realm's own `exec` would build, so only
+        // the search is made. All that a script can see of it happens there.
+        let own_exec = context.intrinsics().objects().regexp_exec();
+        if exec
+            .as_object()
+            .is_some_and(|exec| JsObject::equals(&exec, own_exec))
+            && let Ok(regexp) = this.clone().downcast::<RegExp>()
+        {
+            let rx = regexp.borrow().data().clone();
+            let found = Self::search(&this, &rx, &arg_str, context)?;
+            return Ok(found.is_some().into());
         }
+
+        Ok(Self::call_exec(&this, &exec, arg_str, context)?
+            .is_some()
+            .into())
     }
 
     /// `RegExp.prototype.exec( string )`
@@ -1201,6 +1225,16 @@ impl RegExp {
         // 3. Let exec be ? Get(R, "exec").
         let exec = this.get_named(&js_string!("exec"), context)?;
 
+        Self::call_exec(this, &exec, input, context)
+    }
+
+    /// The steps of `RegExpExec` after `exec` has been read.
+    fn call_exec(
+        this: &JsObject,
+        exec: &JsValue,
+        input: JsString,
+        context: &mut Context,
+    ) -> JsResult<Option<JsObject>> {
         // 4. If IsCallable(exec) is true, then
         if let Some(exec) = exec.as_callable() {
             // a. Let result be ? Call(exec, R, « S »).
@@ -1228,20 +1262,19 @@ impl RegExp {
         Self::abstract_builtin_exec(this, &input, context)
     }
 
-    /// `22.2.7.2 RegExpBuiltinExec ( R, S )`
+    /// The steps of `RegExpBuiltinExec` up to the array of the match: the search and what it does to
+    /// `lastIndex`. `None` if there is no match, else the match and where it starts.
     ///
     /// More information:
     ///  - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-regexpbuiltinexec
-    pub(crate) fn abstract_builtin_exec(
-        this: JsObject<RegExp>,
+    fn search(
+        this: &JsObject,
+        rx: &RegExp,
         input: &JsString,
         context: &mut Context,
-    ) -> JsResult<Option<JsObject>> {
-        let rx = this.borrow().data().clone();
-        let this = this.upcast();
-
+    ) -> JsResult<Option<(regress::Match, u64)>> {
         // 1. Let length be the length of S.
         let length = input.len() as u64;
 
@@ -1370,6 +1403,29 @@ impl RegExp {
             // a. Perform ? Set(R, "lastIndex", 𝔽(e), true).
             this.set(js_string!("lastIndex"), e, true, context)?;
         }
+
+        Ok(Some((match_value, last_index)))
+    }
+
+    /// `22.2.7.2 RegExpBuiltinExec ( R, S )`
+    ///
+    /// More information:
+    ///  - [ECMAScript reference][spec]
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-regexpbuiltinexec
+    pub(crate) fn abstract_builtin_exec(
+        this: JsObject<RegExp>,
+        input: &JsString,
+        context: &mut Context,
+    ) -> JsResult<Option<JsObject>> {
+        // A copy: `lastIndex` may run a script that compiles the expression anew.
+        let rx = this.borrow().data().clone();
+        let this = this.upcast();
+        let Some((match_value, last_index)) = Self::search(&this, &rx, input, context)? else {
+            return Ok(None);
+        };
+        let e = match_value.end();
+        let has_indices = rx.original_flags.contains(b'd');
 
         // 17. Let n be the number of elements in r's captures List.
         let n = match_value.captures.len() as u64;

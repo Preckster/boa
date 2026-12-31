@@ -9,6 +9,7 @@ use std::hash::Hash;
 use bitflags::bitflags;
 use boa_gc::{Finalize, Gc, Trace, WeakGc, empty_trace};
 
+use crate::value::JsValue;
 use crate::{JsObject, object::JsPrototype, property::PropertyKey};
 
 use self::forward_transition::ForwardTransition;
@@ -452,6 +453,12 @@ impl SharedShape {
     pub(crate) fn has_enumerable_string_key(&self) -> bool {
         let property_table = self.property_table().inner().borrow();
         property_table.has_enumerable_string_key(self.property_count())
+    }
+
+    /// Appends the keys that are strings and enumerable, in creation order.
+    pub(crate) fn push_enumerable_string_keys(&self, keys: &mut Vec<JsValue>) {
+        let property_table = self.property_table().inner().borrow();
+        property_table.push_enumerable_string_keys(self.property_count(), keys);
     }
 
     /// Gets all keys first strings then symbols in creation order.

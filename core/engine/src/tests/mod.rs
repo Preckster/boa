@@ -11,6 +11,7 @@ mod borrowed_keys;
 mod borrows;
 mod call_bytecode;
 mod cheap_builtins;
+mod short_ways;
 mod class;
 mod constant_operands;
 mod constant_texts;

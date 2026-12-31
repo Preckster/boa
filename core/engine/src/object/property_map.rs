@@ -13,7 +13,7 @@ use crate::{
     property::{DescriptorKind, PropertyDescriptorBuilder},
 };
 use boa_gc::{Finalize, Trace};
-use boa_string::StaticJsStrings;
+use boa_string::{JsString, StaticJsStrings};
 use rustc_hash::FxHashMap;
 use std::{collections::hash_map, iter::FusedIterator};
 use thin_vec::ThinVec;
@@ -1228,6 +1228,47 @@ impl PropertyMap {
                 return None;
             }
         })
+    }
+
+    /// A copy of the elements from `start` to before `end`, if they are dense and all there.
+    pub(crate) fn dense_elements_between(
+        &self,
+        start: usize,
+        end: usize,
+    ) -> Option<IndexedProperties> {
+        Some(match &self.indexed_properties {
+            IndexedProperties::DenseI32(elements) => {
+                IndexedProperties::DenseI32(counted(elements.get(start..end)?.into()))
+            }
+            IndexedProperties::DenseF64(elements) => {
+                IndexedProperties::DenseF64(counted(elements.get(start..end)?.into()))
+            }
+            IndexedProperties::DenseElement(elements) => {
+                IndexedProperties::DenseElement(counted(elements.get(start..end)?.into()))
+            }
+            IndexedProperties::SparseProperty(_) | IndexedProperties::SparseElement(_) => {
+                return None;
+            }
+        })
+    }
+
+    /// The keys that are strings or indices and enumerable, in the order of `[[OwnPropertyKeys]]`.
+    /// `None` if the elements have descriptors of their own.
+    pub(crate) fn enumerable_string_keys(&self) -> Option<Vec<JsValue>> {
+        if matches!(
+            self.indexed_properties,
+            IndexedProperties::SparseProperty(_)
+        ) {
+            return None;
+        }
+        let mut indices: Vec<u32> = self.index_property_keys().collect();
+        indices.sort_unstable();
+        let mut keys: Vec<JsValue> = indices
+            .into_iter()
+            .map(|index| JsString::from(index.to_string()).into())
+            .collect();
+        self.shape.push_enumerable_string_keys(&mut keys);
+        Some(keys)
     }
 
     /// Returns the vec of dense indexed properties if they exist.

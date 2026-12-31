@@ -1179,6 +1179,12 @@ pub struct IntrinsicObjects {
     /// `unicode`, `unicodeSets`, `sticky`.
     regexp_flag_getters: [JsFunction; 8],
 
+    /// The `exec` that this realm's `RegExp.prototype` begins with.
+    regexp_exec: JsFunction,
+
+    /// The getter of `Symbol.species` that this realm's `%Array%` begins with.
+    array_species: JsFunction,
+
     /// Cached iterator prototypes.
     iterator_prototypes: IteratorPrototypes,
 
@@ -1257,6 +1263,8 @@ impl IntrinsicObjects {
             regexp_flag_getters: std::array::from_fn(|_| {
                 JsFunction::empty_intrinsic_function(false)
             }),
+            regexp_exec: JsFunction::empty_intrinsic_function(false),
+            array_species: JsFunction::empty_intrinsic_function(false),
             iterator_prototypes: IteratorPrototypes::default(),
             generator: JsObject::with_null_proto(),
             async_generator: JsObject::with_null_proto(),
@@ -1317,6 +1325,16 @@ impl IntrinsicObjects {
     /// Gets the getters of the flags that this realm's `RegExp.prototype` begins with.
     pub(crate) const fn regexp_flag_getters(&self) -> &[JsFunction; 8] {
         &self.regexp_flag_getters
+    }
+
+    /// Gets the `exec` that this realm's `RegExp.prototype` begins with.
+    pub(crate) const fn regexp_exec(&self) -> &JsFunction {
+        &self.regexp_exec
+    }
+
+    /// Gets the getter of `Symbol.species` that this realm's `%Array%` begins with.
+    pub(crate) const fn array_species(&self) -> &JsFunction {
+        &self.array_species
     }
 
     /// Gets the getter of `length` that this realm's typed arrays inherit.

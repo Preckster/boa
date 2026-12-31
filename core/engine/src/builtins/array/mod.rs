@@ -36,6 +36,7 @@ use std::cmp::{Ordering, min};
 
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
 use crate::object::internal_methods::get_at_once;
+use crate::object::{PropertyRead, shape::slot::Slot};
 
 mod array_iterator;
 mod merge_sort;
@@ -86,9 +87,13 @@ impl IntrinsicObject for Array {
         let symbol_iterator = JsSymbol::iterator();
         let symbol_unscopables = JsSymbol::unscopables();
 
-        let get_species = BuiltInBuilder::callable(realm, Self::get_species)
-            .name(js_string!("get [Symbol.species]"))
-            .build();
+        let get_species = BuiltInBuilder::callable_with_object(
+            realm,
+            realm.intrinsics().objects().array_species().clone().into(),
+            Self::get_species,
+        )
+        .name(js_string!("get [Symbol.species]"))
+        .build();
 
         let values_function = BuiltInBuilder::callable_with_object(
             realm,
@@ -492,6 +497,12 @@ impl Array {
         length: u64,
         context: &mut Context,
     ) -> JsResult<JsObject> {
+        // For an array that nothing was changed about, the steps below end in `ArrayCreate` and no
+        // script sees them run.
+        if Self::has_default_species(original_array, context) {
+            return Self::array_create(length, None, context);
+        }
+
         // 1. Let isArray be ? IsArray(originalArray).
         // 2. If isArray is false, return ? ArrayCreate(length).
         if !original_array.is_array_abstract()? {
@@ -545,6 +556,35 @@ impl Array {
         Err(JsNativeError::typ()
             .with_message("Symbol.species must be a constructor")
             .into())
+    }
+
+    /// Whether `object` is an array of this realm with no property of its own but `length` and the
+    /// prototype it was made with, and `constructor` of that prototype and `Symbol.species` of
+    /// `%Array%` are what the realm began with.
+    fn has_default_species(object: &JsObject, context: &Context) -> bool {
+        let intrinsics = context.intrinsics();
+        let template = intrinsics.templates().array().shape();
+        if !object.is_array() || object.borrow().shape().to_addr_usize() != template.to_addr_usize()
+        {
+            return false;
+        }
+
+        let array = intrinsics.constructors().array();
+        let constructor = array.constructor();
+        if !get_at_once(&array.prototype(), &CONSTRUCTOR.into())
+            .and_then(|found| found.as_object())
+            .is_some_and(|found| JsObject::equals(&found, &constructor))
+        {
+            return false;
+        }
+
+        let species = constructor
+            .borrow()
+            .properties()
+            .read_with_slot(&JsSymbol::species().into(), &mut Slot::new());
+        matches!(species, Some(PropertyRead::Getter(getter)) if getter
+            .as_object()
+            .is_some_and(|getter| JsObject::equals(&getter, intrinsics.objects().array_species())))
     }
 
     /// `Array.from(arrayLike)`
@@ -2307,6 +2347,24 @@ impl Array {
 
         // 11. Let count be max(final - k, 0).
         let count = final_.saturating_sub(k);
+
+        // All the elements asked for are in the list of an ordinary array, so the steps below would
+        // copy them one by one and nothing else.
+        if Self::has_default_species(&o, context) {
+            let elements = o
+                .borrow()
+                .properties()
+                .dense_elements_between(k as usize, (k + count) as usize);
+            if let Some(elements) = elements {
+                context.check_interrupt()?;
+                return Ok(context
+                    .intrinsics()
+                    .templates()
+                    .array()
+                    .create_with_indexed_properties(Array, vec![count.into()], elements)
+                    .into());
+            }
+        }
 
         // 12. Let A be ? ArraySpeciesCreate(O, count).
         let a = Self::array_species_create(&o, count, context)?;

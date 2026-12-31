@@ -5,6 +5,7 @@ use std::{
 
 use boa_gc::{Finalize, Gc, GcRefCell, Trace, WeakGc};
 
+use crate::value::JsValue;
 use crate::property::PropertyKey;
 
 use super::{
@@ -303,6 +304,13 @@ impl UniqueShape {
     pub(crate) fn has_enumerable_string_key(&self) -> bool {
         let property_table = self.property_table().borrow();
         property_table.has_enumerable_string_key(u32::MAX)
+    }
+
+    /// Appends the keys that are strings and enumerable, in creation order.
+    pub(crate) fn push_enumerable_string_keys(&self, keys: &mut Vec<JsValue>) {
+        self.property_table()
+            .borrow()
+            .push_enumerable_string_keys(u32::MAX, keys);
     }
 
     /// Gets all keys first strings then symbols in creation order.

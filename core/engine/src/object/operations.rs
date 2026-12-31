@@ -1,5 +1,6 @@
 use super::internal_methods::{
     InternalMethodPropertyContext, PrototypeWalk, create_at_once, get_at_once, get_text_at_once,
+    ordinary_get_own_property, ordinary_own_property_keys,
 };
 use crate::js_error;
 use crate::value::JsVariant;
@@ -800,6 +801,19 @@ impl JsObject {
             .into())
     }
 
+    /// The keys that `EnumerableOwnPropertyNames(O, key)` gives, if `O` lists and describes its
+    /// properties in the ordinary way. No script runs then. `None` if it is another case.
+    fn enumerable_keys_at_once(&self) -> Option<Vec<JsValue>> {
+        let methods = self.vtable();
+        if methods.__own_property_keys__ as usize != ordinary_own_property_keys as *const () as usize
+            || methods.__get_own_property__ as usize
+                != ordinary_get_own_property as *const () as usize
+        {
+            return None;
+        }
+        self.borrow().properties().enumerable_string_keys()
+    }
+
     /// It is used to iterate over names of object's keys.
     ///
     /// More information:
@@ -811,6 +825,14 @@ impl JsObject {
         kind: PropertyNameKind,
         context: &mut Context,
     ) -> JsResult<Vec<JsValue>> {
+        // The keys of an ordinary object, and whether they are enumerable, are read in one go.
+        if matches!(kind, PropertyNameKind::Key)
+            && let Some(keys) = self.enumerable_keys_at_once()
+        {
+            context.check_interrupt()?;
+            return Ok(keys);
+        }
+
         // 1. Assert: Type(O) is Object.
         // 2. Let ownKeys be ? O.[[OwnPropertyKeys]]().
         let own_keys =

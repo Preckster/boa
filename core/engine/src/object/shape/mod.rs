@@ -14,7 +14,7 @@ use std::fmt::Debug;
 
 use boa_gc::{Finalize, Trace};
 
-use crate::property::PropertyKey;
+use crate::{property::PropertyKey, value::JsValue};
 
 use self::{
     shared_shape::{TransitionKey, WeakSharedShape},
@@ -228,6 +228,14 @@ impl Shape {
         match &self.inner {
             Inner::Shared(shape) => shape.has_enumerable_string_key(),
             Inner::Unique(shape) => shape.has_enumerable_string_key(),
+        }
+    }
+
+    /// Appends the keys that are strings and enumerable, in insertion order.
+    pub(crate) fn push_enumerable_string_keys(&self, keys: &mut Vec<JsValue>) {
+        match &self.inner {
+            Inner::Shared(shape) => shape.push_enumerable_string_keys(keys),
+            Inner::Unique(shape) => shape.push_enumerable_string_keys(keys),
         }
     }
 

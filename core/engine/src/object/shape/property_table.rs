@@ -1,6 +1,7 @@
 use crate::{
     object::shape::slot::{Slot, SlotAttributes},
     property::PropertyKey,
+    value::JsValue,
 };
 use rustc_hash::{FxBuildHasher, FxHashMap};
 use std::{cell::RefCell, rc::Rc};
@@ -39,6 +40,18 @@ impl PropertyTableInner {
             matches!(key, PropertyKey::String(_))
                 && slot.attributes.contains(SlotAttributes::ENUMERABLE)
         })
+    }
+
+    /// Appends those of the first `n` keys that are strings and enumerable, in insertion order.
+    pub(crate) fn push_enumerable_string_keys(&self, n: u32, keys: &mut Vec<JsValue>) {
+        let n = self.keys.len().min(n as usize);
+        keys.reserve(n);
+        keys.extend(self.keys[..n].iter().filter_map(|(key, slot)| match key {
+            PropertyKey::String(key) if slot.attributes.contains(SlotAttributes::ENUMERABLE) => {
+                Some(key.clone().into())
+            }
+            _ => None,
+        }));
     }
 
     /// Returns all the keys, in insertion order.
