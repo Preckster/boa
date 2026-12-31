@@ -56,6 +56,15 @@ fn script(kind: &str, number: usize, count: usize) -> String {
                         + the_same_long_name_in_every_function.a_third_name_that_is_long_and_not_there + {n};
                 }}"
             ),
+            "locals" => {
+                // Only the scope has these names. It stays for the function that nobody calls. The interner of the
+                // context keeps names of up to 128 units for ever, so shorter ones would not be freed here.
+                let long = "_".repeat(120);
+                let locals: String = (0..12)
+                    .map(|local| format!("let {name}{long}{local} = first;\n"))
+                    .collect();
+                format!("function {name}(first) {{ {locals} return () => {{ return first; }}; }}")
+            }
             "nested" => format!(
                 "function {name}(a = {{ b: [1, 2, {n}], c: 'text' }}, d = () => {{ return a; }}) {{
                     return function (e = {{ f: [a, {n}] }}, g = (h) => {{ return h + e; }}) {{
@@ -91,6 +100,7 @@ fn what_is_counted_is_what_is_held() {
         ("small", 200, 145),
         ("names", 100, 120),
         ("shared", 200, 130),
+        ("locals", 100, 130),
         // The trees of parameters are only estimated.
         ("nested", 100, 240),
         ("text", 50, 110),
@@ -130,7 +140,7 @@ fn what_is_counted_is_what_is_held() {
         let freed = held - HELD.load(Ordering::Relaxed);
         println!("{kind}: {counted} bytes counted, {freed} freed");
         // Never less than there is, and not so much more that the room is wasted. If a name counted with each
-        // function that has it, all but "text" would be over.
+        // function that has it, all but "locals" and "text" would be over.
         if counted < freed || 100 * counted > most * freed {
             writeln!(wrong, "{kind}: {counted} bytes counted, {freed} freed").unwrap();
         }
