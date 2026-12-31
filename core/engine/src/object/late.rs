@@ -16,9 +16,9 @@ use boa_gc::{Finalize, GcRefCell, Trace};
 
 use super::internal_methods::{
     InternalMethodPropertyContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
-    ordinary_define_own_property, ordinary_delete, ordinary_get, ordinary_get_own_property,
-    ordinary_has_property, ordinary_own_property_keys, ordinary_prevent_extensions, ordinary_set,
-    ordinary_try_get,
+    ORDINARY_OBJECT_METHODS, ordinary_define_own_property, ordinary_delete, ordinary_get,
+    ordinary_get_own_property, ordinary_has_property, ordinary_own_property_keys,
+    ordinary_prevent_extensions, ordinary_set, ordinary_try_get,
 };
 use super::{JsData, JsObject, JsPrototype};
 use crate::property::{PropertyDescriptor, PropertyKey};
@@ -26,9 +26,34 @@ use crate::{Context, JsResult, JsValue};
 
 /// Properties that are not made yet.
 pub trait LateProperties: Trace {
-    /// Adds the properties to `object`, in their order, with [`JsObject::insert_property`]. The object has no other
-    /// property while this runs. It must not run script, and it is called once.
-    fn make(&self, object: &JsObject);
+    /// Adds the properties to `object`, in their order. The object has no other property while this runs. It must
+    /// not run script, and it is called once.
+    fn make(&self, object: &LateObject<'_>);
+}
+
+/// The object that [`LateProperties::make`] adds its properties to.
+#[derive(Debug)]
+pub struct LateObject<'a> {
+    object: &'a JsObject,
+}
+
+impl LateObject<'_> {
+    /// Adds a property, without a look at whether it may be added. The fields that `property` does not have get
+    /// their defaults, as with `[[DefineOwnProperty]]`: an accessor without a setter has `set: undefined`.
+    pub fn add<K, P>(&self, key: K, property: P)
+    where
+        K: Into<PropertyKey>,
+        P: Into<PropertyDescriptor>,
+    {
+        self.object
+            .insert_property(key, property.into().complete_property_descriptor());
+    }
+
+    /// A property that was added before.
+    #[must_use]
+    pub fn get(&self, key: &PropertyKey) -> Option<PropertyDescriptor> {
+        self.object.borrow().properties().get(key)
+    }
 }
 
 /// The data of an object that was made with [`object`].
@@ -95,7 +120,7 @@ pub(crate) fn make(object: &JsObject) {
         return;
     };
     // First, so that `pending` can add its properties.
-    object.set_vtable(&ORDINARY_INTERNAL_METHODS);
+    object.set_vtable(&ORDINARY_OBJECT_METHODS);
 
     // Those that are there go after the new ones.
     let there: Vec<(PropertyKey, PropertyDescriptor)> = {
@@ -116,7 +141,7 @@ pub(crate) fn make(object: &JsObject) {
     for (key, _) in there.iter().rev() {
         object.borrow_mut().remove(key);
     }
-    pending.make(object);
+    pending.make(&LateObject { object });
     for (key, property) in there {
         object.insert_property(key, property);
     }

@@ -79,7 +79,8 @@ impl<T: NativeObject> Clone for JsObject<T> {
 #[allow(missing_debug_implementations)]
 #[derive(Trace, Finalize)]
 pub(crate) struct VTableObject<T: NativeObject + ?Sized> {
-    /// Changed only for a function that gets its `prototype` (`builtins/function/late_prototype.rs`).
+    /// Changed only for a function that gets its `prototype` (`builtins/function/late_prototype.rs`) and for an
+    /// object whose properties the host deferred (`object/late.rs`).
     #[unsafe_ignore_trace]
     vtable: Cell<&'static InternalObjectMethods>,
     object: GcRefCell<Object<T>>,

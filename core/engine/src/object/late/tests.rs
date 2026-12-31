@@ -1,26 +1,42 @@
 use boa_gc::{Finalize, Trace};
 use indoc::indoc;
 
-use super::{LateProperties, defer, object};
+use super::{LateObject, LateProperties, defer, object};
 use crate::{
     Context, JsObject, JsValue, Source, js_string,
+    object::internal_methods::ORDINARY_OBJECT_METHODS,
     property::{Attribute, PropertyDescriptor},
 };
 
 #[derive(Trace, Finalize)]
-struct Members;
+struct Members {
+    getter: JsObject,
+}
+
+impl Members {
+    /// Two data properties and a getter without a setter, which says nothing of `set`.
+    fn properties(&self) -> [(&'static str, PropertyDescriptor); 3] {
+        let data = |value| {
+            PropertyDescriptor::builder()
+                .value(value)
+                .writable(true)
+                .enumerable(true)
+                .configurable(true)
+                .build()
+        };
+        let getter = PropertyDescriptor::builder()
+            .get(self.getter.clone())
+            .enumerable(true)
+            .configurable(true)
+            .build();
+        [("first", data(1)), ("second", data(2)), ("getter", getter)]
+    }
+}
 
 impl LateProperties for Members {
-    fn make(&self, object: &JsObject) {
-        for (name, value) in [("first", 1), ("second", 2)] {
-            object.insert_property(
-                js_string!(name),
-                PropertyDescriptor::builder()
-                    .value(value)
-                    .writable(true)
-                    .enumerable(true)
-                    .configurable(true),
-            );
+    fn make(&self, object: &LateObject<'_>) {
+        for (name, property) in self.properties() {
+            object.add(js_string!(name), property);
         }
     }
 }
@@ -32,7 +48,14 @@ fn context() -> (Context, JsObject) {
     let prototype = context.intrinsics().constructors().object().prototype();
     let late = object(Some(prototype.clone()));
     let eager = object(Some(prototype));
-    Members.make(&eager);
+    // Any function will do for the getter.
+    let getter = context.intrinsics().constructors().object().constructor();
+    let members = Members { getter };
+    for (name, property) in members.properties() {
+        eager
+            .define_property_or_throw(js_string!(name), property, &mut context)
+            .expect("an ordinary object takes the property");
+    }
     for target in [&late, &eager] {
         target.insert_property(
             js_string!("there"),
@@ -43,7 +66,7 @@ fn context() -> (Context, JsObject) {
                 .configurable(true),
         );
     }
-    defer(&late, Box::new(Members));
+    defer(&late, Box::new(members));
     for (name, value) in [("late", &late), ("eager", &eager)] {
         context
             .register_global_property(js_string!(name), value.clone(), Attribute::all())
@@ -116,9 +139,24 @@ fn every_way_in_finds_the_properties() {
         "var below = Object.create(o); below.first = 7; below.first + ':' + Object.keys(o).join()",
         "Reflect.get(o, 'first', {})",
         "Object.setPrototypeOf(o, null); Object.keys(o).join()",
+        "var d = Object.getOwnPropertyDescriptor(o, 'getter'); Object.keys(d).join() + ('set' in d)",
     ] {
         same(script);
     }
+}
+
+#[test]
+fn a_made_object_has_the_methods_of_every_ordinary_object() {
+    let (_context, late) = context();
+    assert!(!std::ptr::eq(
+        late.vtable(),
+        &raw const ORDINARY_OBJECT_METHODS
+    ));
+    late.complete_properties();
+    assert!(std::ptr::eq(
+        late.vtable(),
+        &raw const ORDINARY_OBJECT_METHODS
+    ));
 }
 
 #[test]
