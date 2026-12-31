@@ -875,7 +875,13 @@ fn appending_fills_the_room_and_changes_no_string() {
         let other = appended(&second, "4");
         assert_ne!(start_of(&second), start_of(&other));
 
-        // A string that reads itself.
+        // What is appended may be text of the same buffer.
+        let own = third.append(third.as_str().get(0..100).expect("in range"));
+        assert_eq!(start_of(&third), start_of(&own));
+        assert_eq!(
+            own,
+            JsString::from(format!("{}123{}", unit.repeat(2000), unit.repeat(100)).as_str())
+        );
         let twice = third.append(third.as_str());
 
         let text = unit.repeat(2000);
