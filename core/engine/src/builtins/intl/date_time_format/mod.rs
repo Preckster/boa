@@ -105,14 +105,12 @@ pub(crate) struct DateTimeFormat {
     formatter: DateTimeFormatter<CompositeFieldSet>,
     numeric_date: Option<numeric_date::NumericDate>,
     bound_format: Option<JsFunction>,
-    resolved_options: Option<JsObject>,
 }
 
-// SAFETY: `bound_format` and `resolved_options` are the only fields that hold a traceable object.
+// SAFETY: `bound_format` is the only field that holds a traceable object.
 unsafe impl Trace for DateTimeFormat {
     custom_trace!(this, mark, {
         mark(&this.bound_format);
-        mark(&this.resolved_options);
     });
 }
 
@@ -487,9 +485,6 @@ impl DateTimeFormat {
         //       a. Set dtf to ? UnwrapDateTimeFormat(dtf).
         // 3. Perform ? RequireInternalSlot(dtf, [[InitializedDateTimeFormat]]).
         let dtf_object = unwrap_date_time_format(this, context)?;
-        if let Some(cached) = dtf_object.borrow().data().resolved_options.clone() {
-            return Ok(cached.into());
-        }
 
         // 4. Let options be OrdinaryObjectCreate(%Object.prototype%).
         // 5. For each row of Table 15, except the header row, in table order, do
@@ -608,7 +603,6 @@ impl DateTimeFormat {
         };
 
         // 6. Return options.
-        dtf_object.borrow_mut().data_mut().resolved_options = Some(result.clone());
         Ok(result.into())
     }
 }
@@ -1069,7 +1063,6 @@ pub(crate) fn create_date_time_format(
         formatter,
         numeric_date,
         bound_format: None,
-        resolved_options: None,
     })
 }
 

@@ -548,7 +548,7 @@ impl ReadBefore {
             && let Some(source) = self.sources.get_mut(&script.source)
         {
             // The hash only finds the script. This decides.
-            if source.text.units() != units {
+            if !source.text.is(units) {
                 return alone();
             }
             // The page that reads it now holds it.
@@ -573,7 +573,7 @@ impl ReadBefore {
             if let Some(text) = note.text.upgrade()
                 && let Some(table) = note.table.upgrade()
             {
-                if text.units() != units {
+                if !text.is(units) {
                     return alone();
                 }
                 self.keep_script(key, table.clone(), &text, wanted);
@@ -677,7 +677,7 @@ impl ReadBefore {
         units: &[u16],
         source: &SourceText,
     ) {
-        if source.units() != units {
+        if !source.is(units) {
             return;
         }
         let ToKeep { key, before } = to_keep;
@@ -949,8 +949,7 @@ impl ReadBefore {
         held: &Held,
         leaving: &Leaving,
     ) -> bool {
-        let needed =
-            self.text_needed(text, table) + held.bytes() + self.names.placed_by(held) + ENTRY;
+        let needed = self.text_needed(text, table) + self.names.placed_by(held) + ENTRY;
         if self.places_are_too_much(leaving.stays + needed) {
             return false;
         }

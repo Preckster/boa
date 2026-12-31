@@ -348,3 +348,46 @@ fn a_string_with_a_separator_is_no_bigint() {
         TestAction::assert_eq("BigInt('0012')", JsBigInt::new(12)),
     ]);
 }
+
+// Topic `bigint-widths`.
+#[test]
+fn widths_that_no_number_fills() {
+    run_test_actions([
+        TestAction::assert("BigInt.asIntN(2 ** 53 - 1, 1n) === 1n"),
+        TestAction::assert("BigInt.asIntN(2 ** 53 - 1, -1n) === -1n"),
+        TestAction::assert("BigInt.asIntN(2 ** 32, -42n) === -42n"),
+        TestAction::assert("BigInt.asUintN(2 ** 53 - 1, 1n) === 1n"),
+        TestAction::assert("BigInt.asUintN(2 ** 53 - 1, 0n) === 0n"),
+        TestAction::assert("BigInt.asUintN(64, -1n) === 2n ** 64n - 1n"),
+        TestAction::assert_native_error(
+            "BigInt.asUintN(2 ** 53 - 1, -1n)",
+            JsNativeErrorKind::Range,
+            "Maximum BigInt size exceeded",
+        ),
+    ]);
+}
+
+#[test]
+fn zero_shifted_is_zero() {
+    run_test_actions([
+        TestAction::assert("0n << 2147483648n === 0n"),
+        TestAction::assert("0n << (1n << 70n) === 0n"),
+        TestAction::assert("0n >> -2147483649n === 0n"),
+        TestAction::assert("5n >> (1n << 70n) === 0n"),
+        TestAction::assert("-5n >> (1n << 70n) === -1n"),
+    ]);
+}
+
+#[test]
+fn no_sign_behind_the_base() {
+    run_test_actions([
+        TestAction::assert(
+            r#"["0x-1", "0x+1", "0b-1", "0O+7", "-0x1", "0x"].every(text => {
+                try { BigInt(text); return false; } catch (e) { return e instanceof SyntaxError; }
+            })"#,
+        ),
+        TestAction::assert("!(-1n == '0x-1')"),
+        TestAction::assert("BigInt('+10') === 10n && BigInt('-10') === -10n"),
+        TestAction::assert("BigInt('0x1f') === 31n"),
+    ]);
+}

@@ -797,9 +797,14 @@ impl Context {
     }
 
     /// [`Context::check_interrupt`] for a loop in Rust, at every 1024th of its steps `k`. A
-    /// built-in that the host itself runs on a few values therefore does not fail.
+    /// built-in that the host itself runs on a few values therefore does not fail. The host's
+    /// own long loops ask with it too.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeLimitError::Interrupted`], if the flag is set at a step that looks at it.
     #[inline]
-    pub(crate) fn check_interrupt_every(&self, k: u64) -> JsResult<()> {
+    pub fn check_interrupt_every(&self, k: u64) -> JsResult<()> {
         if k & 0x3FF == 0x3FF {
             self.check_interrupt()?;
         }

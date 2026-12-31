@@ -1057,3 +1057,49 @@ fn match_with_overridden_exec() {
         js_str!("fake"),
     )]);
 }
+
+#[test]
+fn primitive_out_of_range_index_checks_prototype() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+                String.prototype[3] = "from String.prototype";
+                Object.prototype[4] = "from Object.prototype";
+                Object.defineProperty(String.prototype, 5, {
+                    get() { "use strict"; return typeof this + ":" + this; },
+                });
+                const s = "abc";
+            "#}),
+        TestAction::assert_eq("s[2]", js_string!("c")),
+        TestAction::assert_eq("s[3]", js_string!("from String.prototype")),
+        TestAction::assert_eq("s[4]", js_string!("from Object.prototype")),
+        TestAction::assert_eq("s[5]", js_string!("string:abc")),
+        TestAction::assert_eq("s[6]", JsValue::undefined()),
+    ]);
+}
+
+#[test]
+fn normalize() {
+    run_test_actions([
+        TestAction::assert_eq("'e\\u0301'.normalize()", js_str!("\u{e9}")),
+        TestAction::assert_eq("'\\u00e9'.normalize('NFD')", js_str!("e\u{301}")),
+        TestAction::assert_eq("'\\ufb01'.normalize('NFKC')", js_str!("fi")),
+        TestAction::assert_eq("'\\ufb01'.normalize('NFKD')", js_str!("fi")),
+        TestAction::assert_native_error(
+            "'a'.normalize('NFX')",
+            JsNativeErrorKind::Range,
+            "The normalization form should be one of NFC, NFD, NFKC, NFKD.",
+        ),
+    ]);
+}
+
+#[test]
+fn normalize_keeps_unpaired_surrogates() {
+    run_test_actions([
+        TestAction::assert("'\\ud800'.normalize() === '\\ud800'"),
+        TestAction::assert("'a\\udc00b'.normalize('NFKC') === 'a\\udc00b'"),
+        TestAction::assert("'e\\u0301\\ud800e\\u0301'.normalize() === '\\u00e9\\ud800\\u00e9'"),
+        TestAction::assert(
+            "'\\u00e9\\udfff\\u00e9'.normalize('NFD') === 'e\\u0301\\udfffe\\u0301'",
+        ),
+    ]);
+}

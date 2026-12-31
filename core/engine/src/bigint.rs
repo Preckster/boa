@@ -13,6 +13,7 @@ use std::{
 };
 
 mod parts;
+mod widths;
 
 /// The raw bigint type.
 pub type RawBigInt = num_bigint::BigInt;
@@ -49,6 +50,9 @@ pub struct JsBigInt {
 }
 
 impl JsBigInt {
+    /// The most bits that the result of an operation may have.
+    const MAX_BITS: u64 = 1_000_000_000;
+
     /// Create a new [`JsBigInt`].
     #[must_use]
     pub fn new<T: Into<Self>>(value: T) -> Self {
@@ -185,6 +189,10 @@ impl JsBigInt {
             radix = 8;
             string = &string[2..];
         }
+        // `num-bigint` reads a sign here too, and a NonDecimalIntegerLiteral has none.
+        if radix != 10 && string.starts_with(['+', '-']) {
+            return None;
+        }
 
         Self::from_string_radix(string, radix)
     }
@@ -260,7 +268,7 @@ impl JsBigInt {
         .floor()
             + 1f64;
 
-        if num_bits > 1_000_000_000f64 {
+        if num_bits > Self::MAX_BITS as f64 {
             return Err(JsNativeError::range()
                 .with_message("Maximum BigInt size exceeded")
                 .into());
@@ -284,11 +292,6 @@ impl JsBigInt {
         Ok(Self::new(parts::div_rem(&x.inner, &y.inner, context)?.1))
     }
 
-    /// [`JsBigInt::mod_floor`], which the host can stop. `y` is not zero.
-    pub(crate) fn mod_floor_in(x: &Self, y: &Self, context: &Context) -> JsResult<Self> {
-        Ok(Self::new(parts::mod_floor(&x.inner, &y.inner, context)?))
-    }
-
     /// [`JsBigInt::to_string_radix`], which the host can stop.
     pub(crate) fn to_text(&self, radix: u32, context: &Context) -> JsResult<String> {
         parts::to_text(&self.inner, radix, context)
@@ -297,6 +300,9 @@ impl JsBigInt {
     /// Performs the `>>` operation.
     #[inline]
     pub fn shift_right(x: &Self, y: &Self) -> JsResult<Self> {
+        if x.is_zero() {
+            return Ok(Self::zero());
+        }
         match y.inner.to_i32() {
             Some(n) if n > 0 => Ok(Self::new(x.inner.as_ref().clone().shr(n as usize))),
             Some(n) => Ok(Self::new(x.inner.as_ref().clone().shl(n.unsigned_abs()))),
@@ -323,6 +329,9 @@ impl JsBigInt {
     /// Performs the `<<` operation.
     #[inline]
     pub fn shift_left(x: &Self, y: &Self) -> JsResult<Self> {
+        if x.is_zero() {
+            return Ok(Self::zero());
+        }
         match y.inner.to_i32() {
             Some(n) if n > 0 => Ok(Self::new(x.inner.as_ref().clone().shl(n as usize))),
             Some(n) => Ok(Self::new(x.inner.as_ref().clone().shr(n.unsigned_abs()))),

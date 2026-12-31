@@ -196,16 +196,6 @@ fn three_by_two(
     Ok((quotient, rest))
 }
 
-/// `x` modulo `y`, with the sign of `y`, which is not zero.
-pub(super) fn mod_floor(x: &RawBigInt, y: &RawBigInt, context: &Context) -> JsResult<RawBigInt> {
-    let (_, rest) = div_rem(x, y, context)?;
-    Ok(if rest.is_zero() || rest.sign() == y.sign() {
-        rest
-    } else {
-        rest + y
-    })
-}
-
 /// The digits of `x` in the base `radix`.
 pub(super) fn to_text(x: &RawBigInt, radix: u32, context: &Context) -> JsResult<String> {
     // Of a power of two every digit is some bits.
@@ -300,7 +290,7 @@ pub(super) fn from_decimal(text: &str, context: &Context) -> JsResult<Option<Raw
 
 #[cfg(test)]
 mod tests {
-    use super::{DIGITS, PART, RawBigInt, div_rem, from_decimal, mod_floor, mul, pow, to_text};
+    use super::{DIGITS, PART, RawBigInt, div_rem, from_decimal, mul, pow, to_text};
     use crate::Context;
     use num_bigint::Sign;
     use num_integer::Integer;
@@ -371,10 +361,6 @@ mod tests {
                         close.div_rem(y)
                     );
                 }
-                assert_eq!(
-                    mod_floor(x, y, &context).expect("not stopped"),
-                    x.mod_floor(y)
-                );
             }
         }
     }

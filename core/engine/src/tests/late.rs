@@ -457,7 +457,7 @@ fn the_oldest_script_is_dropped_when_there_is_no_room() {
     let mut context = late_context();
     // Reads a script whose page leaves at once, and gives how many are kept then.
     let mut read = |n: i32| {
-        let script = format!("function f() {{ return {n}; }}\n//{}", "-".repeat(1024));
+        let script = format!("function f() {{ return {n}; }}\n//{}", "-".repeat(2048));
         Script::parse(Source::from_bytes(&script), None, &mut context).unwrap();
         boa_gc::force_collect();
         context.tidy_read_scripts();

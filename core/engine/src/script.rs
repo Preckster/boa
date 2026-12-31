@@ -226,7 +226,8 @@ impl Script {
     /// Parses a script whose code was kept.
     fn read_again(&self, kept: &KeptWhole, context: &mut Context) -> JsResult<ScriptPhase> {
         let text = self.get_source();
-        let mut parser = Parser::new(Source::from_utf16(text.units()));
+        let units = text.units();
+        let mut parser = Parser::new(Source::from_utf16(&units));
         parser.set_functions(kept.wanted.table.clone());
         let strict = matches!(kept.wanted.key.3, Goal::Script { strict: true });
         let wanted = Some(kept.wanted.clone());

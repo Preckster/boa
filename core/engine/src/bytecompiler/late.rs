@@ -7,7 +7,10 @@ use super::{
     FunctionCompiler,
     same_text::{self, CompiledOnce},
 };
-use crate::{Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm, vm::CodeBlock};
+use crate::{
+    Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm,
+    spanned_source_text::wide, vm::CodeBlock,
+};
 use boa_ast::{
     LinearPosition, LinearSpan,
     function::{FormalParameterList, LateBody},
@@ -107,7 +110,8 @@ impl LateFunction {
         let source = self.compiler.spanned_source_text.with_span(span);
         let text = source.to_code_points().ok_or("its text is gone")?;
 
-        let mut parser = Parser::new(Source::from_utf16(text));
+        let units = wide(text);
+        let mut parser = Parser::new(Source::from_utf16(&units));
         parser.set_identifier(context.next_parser_identifier());
         // The check took the function for right, and it is. An error means that the parser
         // refuses something that is right (the list `PARSER_REFUSES` in `boa_parser::check`).
