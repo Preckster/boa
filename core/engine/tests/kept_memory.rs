@@ -49,6 +49,23 @@ fn script(kind: &str, number: usize, count: usize) -> String {
                     return [object.first, object.second, object.third_{n}, object.x1()];
                 }}"
             ),
+            "shared" => format!(
+                "function {name}(first) {{
+                    const the_same_long_name_in_every_function = {{ another_long_name_that_all_of_them_use: first }};
+                    return the_same_long_name_in_every_function.another_long_name_that_all_of_them_use
+                        + the_same_long_name_in_every_function.a_third_name_that_is_long_and_not_there + {n};
+                }}"
+            ),
+            "locals" => {
+                // Only the scope has these names. It stays for the function that nobody calls. The interner of the
+                // context keeps names of up to 128 units for ever, so shorter ones would not be freed here.
+                let long = "_".repeat(120);
+                let mut locals = String::new();
+                for local in 0..12 {
+                    writeln!(locals, "let {name}{long}{local} = first;").unwrap();
+                }
+                format!("function {name}(first) {{ {locals} return () => {{ return first; }}; }}")
+            }
             "nested" => format!(
                 "function {name}(a = {{ b: [1, 2, {n}], c: 'text' }}, d = () => {{ return a; }}) {{
                     return function (e = {{ f: [a, {n}] }}, g = (h) => {{ return h + e; }}) {{
@@ -79,11 +96,15 @@ fn read(context: &mut Context, script: &str, times: usize) {
 fn what_is_counted_is_what_is_held() {
     const LIMIT: usize = 32 << 20;
     let mut wrong = String::new();
-    for (kind, count) in [
-        ("small", 200),
-        ("names", 100),
-        ("nested", 100),
-        ("text", 50),
+    // With each kind how much may be counted for 100 bytes that are held.
+    for (kind, count, most) in [
+        ("small", 200, 145),
+        ("names", 100, 120),
+        ("shared", 200, 130),
+        ("locals", 100, 130),
+        // The trees of parameters are only estimated.
+        ("nested", 100, 240),
+        ("text", 50, 110),
     ] {
         let mut context = Context::default();
         context.set_late_functions(true);
@@ -119,8 +140,9 @@ fn what_is_counted_is_what_is_held() {
         }
         let freed = held - HELD.load(Ordering::Relaxed);
         println!("{kind}: {counted} bytes counted, {freed} freed");
-        // Never less than there is, and not so much more that the room is wasted.
-        if counted < freed || counted > 3 * freed {
+        // Never less than there is, and not so much more that the room is wasted. If a name counted with each
+        // function that has it, all but "locals" and "text" would be over.
+        if counted < freed || 100 * counted > most * freed {
             writeln!(wrong, "{kind}: {counted} bytes counted, {freed} freed").unwrap();
         }
     }
