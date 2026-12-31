@@ -2191,8 +2191,6 @@ impl String {
             }
         };
 
-        let s = s.iter().collect::<Vec<_>>();
-
         // A normalized text can be up to 18 times as long (U+FDFA in NFKC). Its
         // length is counted before it takes any memory.
         if s.len() > string::max_len() / 18 {
@@ -2203,7 +2201,7 @@ impl String {
                     len > string::max_len()
                 })
             }
-            let chars = || char::decode_utf16(s.iter().copied()).map(|c| c.unwrap_or('\u{FFFD}'));
+            let chars = || char::decode_utf16(s.iter()).map(|c| c.unwrap_or('\u{FFFD}'));
             let too_long = match normalization {
                 Normalization::Nfc => longer(normalizers.nfc.as_borrowed().normalize_iter(chars())),
                 Normalization::Nfd => longer(normalizers.nfd.as_borrowed().normalize_iter(chars())),
@@ -2219,15 +2217,19 @@ impl String {
             }
         }
 
-        let result = match normalization {
-            Normalization::Nfc => normalizers.nfc.as_borrowed().normalize_utf16(&s),
-            Normalization::Nfd => normalizers.nfd.as_borrowed().normalize_utf16(&s),
-            Normalization::Nfkc => normalizers.nfkc.as_borrowed().normalize_utf16(&s),
-            Normalization::Nfkd => normalizers.nfkd.as_borrowed().normalize_utf16(&s),
-        };
+        // Unpaired surrogates are not changed by the normalization.
+        let result = s.map_valid_segments(|segment| {
+            match normalization {
+                Normalization::Nfc => normalizers.nfc.as_borrowed().normalize(&segment),
+                Normalization::Nfd => normalizers.nfd.as_borrowed().normalize(&segment),
+                Normalization::Nfkc => normalizers.nfkc.as_borrowed().normalize(&segment),
+                Normalization::Nfkd => normalizers.nfkd.as_borrowed().normalize(&segment),
+            }
+            .into_owned()
+        });
 
         // 7. Return ns.
-        Ok(js_string!(&result[..]).into())
+        Ok(result.into())
     }
 
     /// `String.prototype.search( regexp )`

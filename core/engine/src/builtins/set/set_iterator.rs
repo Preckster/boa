@@ -83,12 +83,13 @@ impl SetIterator {
         kind: PropertyNameKind,
         context: &Context,
     ) -> JsValue {
+        let next_index = set.borrow().data().first_index();
         let set_iterator = JsObject::from_proto_and_data_with_shared_shape(
             context.root_shape(),
             context.intrinsics().objects().iterator_prototypes().set(),
             Self {
                 iterated_set: Some(SetIteratorLock::new(set)),
-                next_index: 0,
+                next_index,
                 iteration_kind: kind,
             },
         );

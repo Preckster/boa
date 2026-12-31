@@ -29,6 +29,13 @@ impl SourceText {
         }
     }
 
+    /// The code units of a text that starts where its script does.
+    #[must_use]
+    pub fn into_code_units(self) -> Vec<u16> {
+        debug_assert_eq!(self.base, 0, "a part of a script is not kept");
+        self.source_text
+    }
+
     /// How many bytes the text holds outside of this value.
     #[must_use]
     pub fn heap_size(&self) -> usize {

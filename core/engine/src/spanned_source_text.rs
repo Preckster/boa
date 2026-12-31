@@ -1,13 +1,59 @@
 use std::{
+    borrow::Cow,
     cell::Cell,
     rc::{Rc, Weak},
 };
 
 use boa_ast::{LinearPosition, LinearSpan};
 use boa_gc::{Finalize, Trace};
+use boa_string::{JsStr, JsStrVariant};
+
+/// The text of a source, with one byte for each code unit if all of them fit into one.
+enum Units {
+    Narrow(Box<[u8]>),
+    Wide(Box<[u16]>),
+}
+
+/// How many code units are looked at together, so that the compiler can take several at once.
+const BLOCK: usize = 64;
+
+impl Units {
+    fn new(units: Vec<u16>) -> Self {
+        let is_narrow = units
+            .chunks(BLOCK)
+            .all(|block| block.iter().fold(0, |all, &unit| all | unit) <= 0xFF);
+        if is_narrow {
+            Self::Narrow(units.iter().map(|unit| unit.to_le_bytes()[0]).collect())
+        } else {
+            Self::Wide(units.into_boxed_slice())
+        }
+    }
+
+    fn as_str(&self) -> JsStr<'_> {
+        match self {
+            Self::Narrow(units) => JsStr::latin1(units),
+            Self::Wide(units) => JsStr::utf16(units),
+        }
+    }
+
+    fn heap_size(&self) -> usize {
+        match self {
+            Self::Narrow(units) => units.len(),
+            Self::Wide(units) => size_of_val(&**units),
+        }
+    }
+}
+
+/// The code units of `text`, for the parser.
+pub(crate) fn wide(text: JsStr<'_>) -> Cow<'_, [u16]> {
+    match text.variant() {
+        JsStrVariant::Latin1(units) => units.iter().map(|&unit| u16::from(unit)).collect(),
+        JsStrVariant::Utf16(units) => Cow::Borrowed(units),
+    }
+}
 
 struct Inner {
-    source_text: boa_ast::SourceText,
+    source_text: Units,
     /// How many scripts, modules and functions of pages hold it. What `ReadBefore` holds does not count.
     pages: Cell<usize>,
 }
@@ -65,6 +111,7 @@ pub(crate) struct SourceText {
 impl SourceText {
     #[must_use]
     pub(crate) fn new(source_text: boa_ast::SourceText) -> Self {
+        let source_text = Units::new(source_text.into_code_units());
         Self {
             source_text: Some(Holder::new(
                 Rc::new(Inner {
@@ -97,7 +144,7 @@ impl SourceText {
     pub(crate) fn new_or(source_text: boa_ast::SourceText, earlier: Option<Self>) -> Self {
         let new = Self::new(source_text);
         match earlier {
-            Some(earlier) if earlier.units() == new.units() => earlier,
+            Some(earlier) if earlier.text() == new.text() => earlier,
             _ => new,
         }
     }
@@ -132,14 +179,36 @@ impl SourceText {
     }
 
     /// The whole text, or nothing if there is none.
-    pub(crate) fn units(&self) -> &[u16] {
-        self.inner().map_or(&[], |text| {
-            text.get_code_points_from_pos(LinearPosition::new(0))
-        })
+    pub(crate) fn text(&self) -> JsStr<'_> {
+        self.inner().map_or(JsStr::latin1(&[]), Units::as_str)
+    }
+
+    /// The code units of the whole text. A text that has one byte for each is copied.
+    pub(crate) fn units(&self) -> Cow<'_, [u16]> {
+        wide(self.text())
+    }
+
+    /// Whether the text is `units`.
+    pub(crate) fn is(&self, units: &[u16]) -> bool {
+        match self.text().variant() {
+            JsStrVariant::Latin1(text) => {
+                text.len() == units.len()
+                    && text
+                        .chunks(BLOCK)
+                        .zip(units.chunks(BLOCK))
+                        .all(|(text, units)| {
+                            text.iter()
+                                .zip(units)
+                                .fold(0, |all, (&a, &b)| all | (u16::from(a) ^ b))
+                                == 0
+                        })
+            }
+            JsStrVariant::Utf16(text) => text == units,
+        }
     }
 
     #[inline]
-    fn inner(&self) -> Option<&boa_ast::SourceText> {
+    fn inner(&self) -> Option<&Units> {
         self.source_text
             .as_ref()
             .map(|holder| &holder.inner.source_text)
@@ -259,9 +328,14 @@ impl SpannedSourceText {
 
     /// Gets inner code points.
     #[must_use]
-    pub fn to_code_points(&self) -> Option<&[u16]> {
+    pub fn to_code_points(&self) -> Option<JsStr<'_>> {
         if let (Some(source_text), Some(span)) = (self.source_text.inner(), self.span) {
-            Some(source_text.get_code_points_from_span(span))
+            let place = |position: LinearPosition| position.pos();
+            let text = source_text.as_str();
+            Some(
+                text.get(place(span.start())..place(span.end()))
+                    .expect("a span is in its text"),
+            )
         } else {
             None
         }
