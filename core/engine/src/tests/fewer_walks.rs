@@ -1,7 +1,8 @@
 //! The walk that gives the scopes their indices rewrites the tree as the optimiser on its own walk
 //! does (topic `fewer-walks`, see `PRECK.md`).
 
-use crate::{Context, Script, Source, optimizer::Optimizer, vm::Constant};
+use crate::{Context, Script, Source, js_string, optimizer::Optimizer, vm::Constant};
+use boa_ast::{Declaration, StatementListItem};
 use boa_parser::Parser;
 
 const SOURCES: &[&str] = &[
@@ -31,15 +32,84 @@ fn the_walk_for_the_indices_rewrites_like_the_optimiser() {
         let mut along = parse(context);
         along.index_scopes(&scope, &mut Optimizer::new(context));
 
-        let mut alone = parse(context);
-        alone.index_scopes(&scope, &mut ());
-        context.optimize_statement_list(alone.statements_mut());
+        let mut separately = parse(context);
+        separately.index_scopes(&scope, &mut ());
+        context.optimize_statement_list(separately.statements_mut());
 
-        assert_eq!(format!("{along:?}"), format!("{alone:?}"), "{source}");
+        assert_eq!(format!("{along:?}"), format!("{separately:?}"), "{source}");
         let mut untouched = parse(context);
         untouched.index_scopes(&scope, &mut ());
         assert_ne!(format!("{along:?}"), format!("{untouched:?}"), "{source}");
     }
+}
+
+#[test]
+fn a_statement_inside_an_expression_is_not_taken_out() {
+    for (source, eliminated) in [
+        ("if (false) { x(); }", 1),
+        ("function f() { if (false) { x(); } }", 1),
+        ("(function () { if (false) { x(); } });", 0),
+        ("(() => { while (false) {} });", 0),
+    ] {
+        let context = &mut Context::default();
+        let scope = context.realm().scope().clone();
+        let mut script = Parser::new(Source::from_bytes(source))
+            .parse_script(&scope, context.interner_mut())
+            .expect(source);
+        let statistics = context.optimize_statement_list(script.statements_mut());
+        assert_eq!(
+            statistics.dead_code_elimination_count, eliminated,
+            "{source}"
+        );
+    }
+}
+
+#[test]
+fn a_halving_is_a_multiplication() {
+    let context = &mut Context::default();
+    let source = "var x = 1; x / 2;";
+    let script = Script::parse(Source::from_bytes(source), None, context).expect(source);
+    let code = script.codeblock(context).expect(source).to_string();
+    assert!(code.contains("Mul") && !code.contains("Div"), "{code}");
+}
+
+/// Two names that nothing forces out of their registers but the rule of their scope.
+#[test]
+fn the_object_of_a_with_and_the_name_of_a_class_escape() {
+    let context = &mut Context::default();
+    let scope = context.realm().scope().clone();
+    let source = "function f() { var a = {}; with (a) {} } function g() { class A {} }";
+    let script = Parser::new(Source::from_bytes(source))
+        .parse_script(&scope, context.interner_mut())
+        .expect(source);
+    let mut functions = script.statements().iter().map(|item| match item {
+        StatementListItem::Declaration(declaration) => match declaration.as_ref() {
+            Declaration::FunctionDeclaration(function) => function,
+            _ => panic!("a function"),
+        },
+        StatementListItem::Statement(_) => panic!("a function"),
+    });
+
+    let f = functions.next().expect("f");
+    let a = f
+        .scopes()
+        .function_scope()
+        .get_binding_reference(&js_string!("a"))
+        .expect("a");
+    assert!(!a.local());
+
+    let g = functions.next().expect("g");
+    let Some(StatementListItem::Declaration(class)) = g.body().statements().first() else {
+        panic!("a class");
+    };
+    let Declaration::ClassDeclaration(class) = class.as_ref() else {
+        panic!("a class");
+    };
+    let name = class
+        .name_scope()
+        .get_binding_reference(&js_string!("A"))
+        .expect("A");
+    assert!(!name.local());
 }
 
 #[test]

@@ -948,9 +948,6 @@ pub trait Rewrite {
 
     /// All inside this statement has been seen.
     fn leave_statement(&mut self, _node: &mut Statement) {}
-
-    /// The parameters of a function whose body was left out: they get no indices now.
-    fn late_parameters(&mut self, _parameters: &mut FormalParameterList) {}
 }
 
 /// Changes nothing.
@@ -1497,8 +1494,8 @@ impl<R: Rewrite> ScopeIndexVisitor<'_, R> {
         arrow: bool,
         force_function_scope: bool,
     ) -> ControlFlow<()> {
+        // What is left out here is rewritten when the function gets its indices.
         if body.late.is_some() {
-            self.rewrite.late_parameters(parameters);
             return ControlFlow::Continue(());
         }
         let index = self.index;

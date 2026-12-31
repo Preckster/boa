@@ -5,7 +5,6 @@ use crate::Context;
 use bitflags::bitflags;
 use boa_ast::{
     Expression, StatementList,
-    function::FormalParameterList,
     scope_analyzer::Rewrite,
     statement::Statement,
     visitor::{VisitWith, VisitorMut},
@@ -220,10 +219,6 @@ impl Rewrite for Optimizer<'_> {
 
     fn leave_statement(&mut self, node: &mut Statement) {
         self.rewrite_statement(node);
-    }
-
-    fn late_parameters(&mut self, parameters: &mut FormalParameterList) {
-        let _ = self.visit_formal_parameter_list_mut(parameters);
     }
 }
 
