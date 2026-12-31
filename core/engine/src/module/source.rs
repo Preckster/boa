@@ -97,7 +97,8 @@ impl ModuleSource {
         realm: &Realm,
         context: &mut Context,
     ) -> JsResult<(DeepTree<boa_ast::Module>, Option<Box<Parsed>>)> {
-        let mut parser = Parser::new(Source::from_utf16(source_text.units()));
+        let units = source_text.units();
+        let mut parser = Parser::new(Source::from_utf16(&units));
         parser.set_functions(kept.wanted.table.clone());
         let wanted = Some(kept.wanted.clone());
         match Self::read(parser, realm, wanted, context)?.0 {

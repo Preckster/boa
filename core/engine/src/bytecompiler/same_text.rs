@@ -43,13 +43,9 @@ use boa_ast::{
     stack,
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
-use boa_string::JsString;
+use boa_string::{JsStr, JsStrVariant, JsString};
 use rustc_hash::FxHasher;
-use std::{
-    cell::Cell,
-    hash::{Hash, Hasher},
-    rc::Rc,
-};
+use std::{cell::Cell, hash::Hasher, rc::Rc};
 use thin_vec::ThinVec;
 
 /// Who may take the code, the hash of the text of a function and its length. The last two only find the code:
@@ -59,13 +55,34 @@ pub(crate) type Key = (ReaderGroup, u64, usize);
 /// The key of a function, if its code can be kept or copied at all.
 pub(super) fn key(function: &LateFunction, group: ReaderGroup) -> Option<Key> {
     let text = text(&function.compiler, &function.body)?;
+    Some((group, hash(text), text.len()))
+}
+
+/// The same for the same code units, whether the source has one byte or two for each.
+fn hash(text: JsStr<'_>) -> u64 {
+    const BLOCK: usize = 64;
     let mut hasher = FxHasher::default();
-    text.hash(&mut hasher);
-    Some((group, hasher.finish(), text.len()))
+    match text.variant() {
+        JsStrVariant::Latin1(text) => {
+            let mut wide = [0_u16; BLOCK];
+            for block in text.chunks(BLOCK) {
+                for (to, &from) in wide.iter_mut().zip(block) {
+                    *to = u16::from(from);
+                }
+                hasher.write(bytemuck::cast_slice(&wide[..block.len()]));
+            }
+        }
+        JsStrVariant::Utf16(text) => {
+            for block in text.chunks(BLOCK) {
+                hasher.write(bytemuck::cast_slice(block));
+            }
+        }
+    }
+    hasher.finish()
 }
 
 /// The whole text of a function, with its parameters.
-fn text<'a>(compiler: &'a FunctionCompiler, body: &LateBody) -> Option<&'a [u16]> {
+fn text<'a>(compiler: &'a FunctionCompiler, body: &LateBody) -> Option<JsStr<'a>> {
     let span = compiler.spanned_source_text.span()?;
     let place = body.function();
     // The places in the source are moved by how far the `{` is from the other one, so that has to be at the
@@ -164,7 +181,10 @@ impl CompiledOnce {
         let head = text.len() - (body.function().end - body.function().open) as usize;
         // A tagged template has a number that is its own in one reading of the text. The caller has looked
         // for one in the body. In the parameters any template will do.
-        if text[..head].contains(&u16::from(b'`'))
+        if text
+            .get(..head)
+            .expect("the head is a part of the text")
+            .contains(b'`')
             || body.has_open_names()
             || scope.is_below_direct_eval()
         {
