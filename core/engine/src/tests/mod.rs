@@ -59,6 +59,7 @@ mod realm_collected;
 mod same_text;
 mod shadowed_const;
 mod shape_attributes;
+mod shorter_arrays;
 mod simple_opcodes;
 mod small_arrays;
 mod spread;
