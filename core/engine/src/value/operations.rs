@@ -27,7 +27,7 @@ impl JsValue {
 
             // String concat
             (JsVariant::String(x), JsVariant::String(y)) => {
-                Self::from(string::concat(&[x.as_str(), y.as_str()])?)
+                Self::from(string::add(&x, y.as_str())?)
             }
 
             // Slow path:
@@ -35,10 +35,9 @@ impl JsValue {
                 let x = self.to_primitive(context, PreferredType::Default)?;
                 let y = other.to_primitive(context, PreferredType::Default)?;
                 match (x.variant(), y.variant()) {
-                    (JsVariant::String(x), _) => Self::from(string::concat(&[
-                        x.as_str(),
-                        y.to_string(context)?.as_str(),
-                    ])?),
+                    (JsVariant::String(x), _) => {
+                        Self::from(string::add(&x, y.to_string(context)?.as_str())?)
+                    }
                     (_, JsVariant::String(y)) => Self::from(string::concat(&[
                         x.to_string(context)?.as_str(),
                         y.as_str(),
