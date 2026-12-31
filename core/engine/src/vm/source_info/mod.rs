@@ -66,6 +66,10 @@ pub(crate) struct SourceMap {
 
 impl SourceMap {
     pub(crate) fn new(entries: impl IntoIterator<Item = Entry>, path: SourcePath) -> Self {
+        let mut entries: Vec<Entry> = entries.into_iter().collect();
+        if !entries.is_sorted_by_key(Entry::pc) {
+            entries = in_order(&entries);
+        }
         let entries = packed::pack(entries.into_iter()).map(Rc::from);
         Self::of_shared(entries, path)
     }
@@ -90,6 +94,44 @@ impl SourceMap {
     pub(crate) fn path(&self) -> &SourcePath {
         &self.path
     }
+}
+
+/// The builder does not always list the entries in the order of their `pc`. This is the list in that order that
+/// has the same position at every `pc` as [`search`] finds in `entries`, which is what a lookup has always given.
+fn in_order(entries: &[Entry]) -> Vec<Entry> {
+    let mut starts: Vec<u32> = entries.iter().map(Entry::pc).collect();
+    starts.sort_unstable();
+    starts.dedup();
+    starts
+        .into_iter()
+        .map(|pc| Entry {
+            pc,
+            position: search(entries, pc),
+        })
+        .collect()
+}
+
+/// The binary search that a lookup was before the table was packed. It only compares `pc` with the `pc` of
+/// entries, so what it finds changes nowhere but at those.
+fn search(entries: &[Entry], pc: u32) -> Option<Position> {
+    if pc < entries.first()?.pc {
+        return None;
+    }
+
+    let mut low = 0;
+    let mut high = entries.len() - 1;
+    while low <= high {
+        let mid = low.midpoint(high);
+        let end = entries.get(mid + 1).map_or(u32::MAX, |entry| entry.pc);
+        if pc < entries[mid].pc {
+            high = mid;
+        } else if pc >= end {
+            low = mid + 1;
+        } else {
+            return entries[mid].position;
+        }
+    }
+    entries.last().and_then(Entry::position)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

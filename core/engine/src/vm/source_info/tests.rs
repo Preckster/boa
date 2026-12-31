@@ -243,6 +243,46 @@ fn a_packed_table_has_the_positions_of_its_entries() {
     }
 }
 
+/// A list that is not in the order of the `pc` (from a script of a site) keeps what was found in it.
+#[test]
+fn a_list_out_of_order_keeps_its_positions() {
+    let entries: Vec<_> = [
+        (403, 398),
+        (412, 319),
+        (444, 405),
+        (486, 319),
+        (545, 444),
+        (554, 460),
+        (618, 442),
+        (554, 453),
+        (567, 447),
+        (577, 449),
+        (645, 463),
+        (656, 466),
+    ]
+    .into_iter()
+    .map(|(pc, column)| Entry {
+        pc,
+        position: Some((68, column).into()),
+    })
+    .collect();
+    let map = SourceMap::new(entries.iter().copied(), SourcePath::None);
+
+    // The columns that the search of the whole list gave.
+    for (pc, column) in [
+        (403, 398),
+        (553, 444),
+        (554, 460),
+        (567, 460),
+        (618, 449),
+        (700, 466),
+    ] {
+        assert_eq!(map.find(pc), Some((68, column).into()), "pc {pc}");
+    }
+    assert_eq!(map.find(402), None);
+    assert!(map.entries().map(|entry| entry.pc).is_sorted());
+}
+
 /// Entries that are near each other take 2 bytes, or 3 with another line.
 #[test]
 fn near_entries_take_few_bytes() {
