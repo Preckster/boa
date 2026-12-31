@@ -640,6 +640,44 @@ fn the_code_of_a_page_that_is_there_is_taken_from_it() {
     }
 }
 
+/// What goes to make room can share names with what comes. They stay, and count once as before.
+#[test]
+fn names_shared_with_what_goes_count_once() {
+    let name = |n: usize| format!("a_name_that_both_pages_have_{n}");
+    let mut context = context(true);
+    let limit = 400 << 10;
+    kept_bytes::set_limit(limit);
+    let leave = |context: &mut Context, scripts: &[String]| {
+        let realm = new_realm(context);
+        for script in scripts {
+            run(context, &realm, script);
+        }
+        context.keep_code_of(&realm);
+        drop(realm);
+        boa_gc::force_collect();
+        context.tidy_read_scripts();
+        assert!(kept_bytes::get() <= limit / 2);
+    };
+    let first: Vec<_> = (0..40)
+        .map(|n| long(&format!("({{}}).{} /*{}*/", name(n), "-".repeat(4000))))
+        .collect();
+    leave(&mut context, &first);
+    let kept = context.read_before.wholes();
+    assert!((8..40).contains(&kept), "{kept}");
+    // Its own names take much more than its text leaves free, so there is room to be made for them too.
+    let names: Vec<_> = (0..40)
+        .map(name)
+        .chain((0..400).map(|n| format!("a_name_that_only_the_second_page_has_{n}")))
+        .collect();
+    let second = long(&format!("[({{}}).{}]", names.join(", ({}).")));
+    leave(&mut context, std::slice::from_ref(&second));
+    assert!(context.read_before.holds(&second));
+    let left = context.read_before.wholes() - 1;
+    assert!((1..kept).contains(&left), "{left} of {kept}");
+    context.forget_read_scripts();
+    assert_eq!(kept_bytes::get(), 0);
+}
+
 /// What does not fit when the texts count is not kept: it would only push out what the page needs first.
 #[test]
 fn what_a_page_needs_first_is_kept_when_it_leaves() {
