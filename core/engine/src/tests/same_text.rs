@@ -370,7 +370,7 @@ fn code_that_nobody_takes_is_dropped() {
 fn a_text_that_is_read_once_is_only_noted() {
     let script = format!(
         "var f = function () {{ return () => {{ return 'f'; }}; }}; f()() //{}",
-        "-".repeat(100 << 10)
+        "-".repeat(200 << 10)
     );
     for page_is_there in [true, false] {
         let mut context = context();
@@ -534,8 +534,8 @@ fn a_function_asks_for_the_room_of_its_text() {
         let padding = "-".repeat(length);
         format!("var f = function () {{ return '{name}'; }}; f(); /*{padding}*/")
     };
-    let (one, two) = (script("one", 0), script("two", 8 << 10));
-    let long = script("long", 20 << 10);
+    let (one, two) = (script("one", 0), script("two", 16 << 10));
+    let long = script("long", 40 << 10);
     for page_is_there in [true, false] {
         let mut context = context();
         kept_bytes::set_limit(100 << 10);
@@ -559,7 +559,7 @@ fn a_function_asks_for_the_room_of_its_text() {
 fn a_text_is_held_once() {
     let script = format!(
         "var f = function () {{ return 'f'; }}, g = function () {{ return 'g'; }}; f(); if (globalThis.more) g(); //{}",
-        "-".repeat(50 << 10)
+        "-".repeat(100 << 10)
     );
     let mut context = context();
     for (page, copies) in [(1, 0), (2, 1), (3, 2), (4, 2)] {
@@ -644,7 +644,7 @@ fn every_context_finds_room() {
 #[test]
 fn long_scripts_with_a_short_function_are_dropped() {
     let mut context = context();
-    let padding = "-".repeat(8 << 10);
+    let padding = "-".repeat(16 << 10);
     let limit = 110 << 10;
     kept_bytes::set_limit(limit);
     let one = "function one() { return 'one'; } one()";
@@ -660,9 +660,9 @@ fn long_scripts_with_a_short_function_are_dropped() {
         }
         boa_gc::force_collect();
         context.tidy_read_scripts();
-        assert!(kept_bytes::get() >= 2 * padding.len(), "{n}");
+        assert!(kept_bytes::get() >= padding.len(), "{n}");
         assert!(kept_bytes::get() <= limit / 2, "{n}");
-        assert!(context.read_before.sources() <= 1 + limit / (2 * padding.len()));
+        assert!(context.read_before.sources() <= 1 + limit / padding.len());
         // What is used stays.
         assert_eq!(run(&mut context, one), ("one".into(), 1), "{n}");
         let (result, copies) = run_in_new_realm(&mut context, &script);
@@ -676,7 +676,7 @@ fn long_scripts_with_a_short_function_are_dropped() {
     let before = context.read_before.kept_codes();
     let script = format!(
         "var f = function () {{ return 'long'; }}; f(); /*{}*/",
-        "-".repeat(limit / 2)
+        "-".repeat(limit)
     );
     for _ in 0..3 {
         run(&mut context, &script);
@@ -692,7 +692,7 @@ fn a_long_script_counts_once_for_all_its_functions() {
         .map(|n| format!("var f = function () {{ return {n}; }}; all += f();"))
         .collect::<Vec<_>>()
         .concat();
-    let script = format!("var all = 0; {calls} all /*{}*/", "-".repeat(200 << 10));
+    let script = format!("var all = 0; {calls} all /*{}*/", "-".repeat(400 << 10));
     assert_eq!(run_in_new_realm(&mut context, &script), ("190".into(), 0));
     assert_eq!(context.read_before.kept_codes(), 0);
     assert_eq!(run_in_new_realm(&mut context, &script), ("190".into(), 20));

@@ -43,6 +43,7 @@ mod late;
 mod late_prototype;
 mod loop_close;
 mod made_in_with;
+mod narrow_text;
 mod odd_prototypes;
 mod open_environments;
 mod operator_calls;

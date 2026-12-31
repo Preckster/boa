@@ -499,8 +499,8 @@ fn what_was_read_once_gives_way() {
 /// The text of a script is there anyway while a page holds it. It counts when the last one is gone.
 #[test]
 fn a_text_counts_when_its_page_is_gone() {
-    let text = 2 * (50 << 10);
-    let script = format!("var a = () => {{}}; a //{}", "-".repeat(50 << 10));
+    let text = 100 << 10;
+    let script = format!("var a = () => {{}}; a //{}", "-".repeat(100 << 10));
     let mut context = context(true);
     let (one, two) = (new_realm(&mut context), new_realm(&mut context));
     run(&mut context, &one, &script);
