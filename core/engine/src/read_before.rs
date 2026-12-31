@@ -25,9 +25,10 @@
 //!
 //! The host can give one context more room
 //! ([`Context::set_more_for_read_scripts`](crate::Context::set_more_for_read_scripts)), as a browser does for the
-//! tab in front. What such a context keeps fills that room first, and only the rest counts among what all contexts
-//! keep together. So the others have as much as before. When the room is taken back, what filled it goes at once,
-//! and never counts among what all share: no other context has to drop anything for it.
+//! tab in front. What such a context keeps counts among what all share as it would without the room, and only what
+//! has no place there fills the room. If the others come to need more, some of it moves into the room. So a context
+//! that keeps little loses nothing when the room is taken back. What filled the room goes then, and never counts
+//! among what all share: no other context has to drop anything because the room is taken back.
 //!
 //! A page that has more functions than there is room for reads them in the same order each time. If each new one
 //! took the place of the oldest, every one would go right before it is needed. So a script or a function takes a
@@ -178,6 +179,7 @@ pub(crate) mod kept_bytes {
             static FORGOTTEN: Cell<u64> = const { Cell::new(0) };
             static MAX: Cell<usize> = const { Cell::new(super::LIMIT) };
             static MOST_SHARED: Cell<usize> = const { Cell::new(0) };
+            static TIMES_MORE_SHARED: Cell<usize> = const { Cell::new(0) };
         }
 
         pub(crate) fn add(bytes: usize) {
@@ -195,6 +197,12 @@ pub(crate) mod kept_bytes {
         pub(crate) fn add_shared(bytes: usize) {
             SHARED.set(SHARED.get() + bytes);
             MOST_SHARED.set(MOST_SHARED.get().max(SHARED.get()));
+            TIMES_MORE_SHARED.set(TIMES_MORE_SHARED.get() + 1);
+        }
+
+        /// How often [`shared`] went up.
+        pub(crate) fn times_more_shared() -> usize {
+            TIMES_MORE_SHARED.get()
         }
 
         pub(crate) fn remove_shared(bytes: usize) {
@@ -232,29 +240,60 @@ pub(crate) mod kept_bytes {
 #[derive(Debug, Default)]
 struct OwnBytes {
     bytes: Cell<usize>,
-    /// How many of them the host gave this context beside what all share.
+    /// How many of them count among what all contexts share. The others fill the room of this context.
+    shared: Cell<usize>,
+    /// How large that room is, which the host gave this context beside what all share.
     more: Cell<usize>,
+    /// Bytes that have just come and are not shared out yet: [`Self::arrive`].
+    arriving: Cell<usize>,
 }
 
 impl OwnBytes {
     fn add(&self, bytes: usize) {
         kept_bytes::add(bytes);
-        self.set(self.bytes.get() + bytes, self.more.get());
+        self.bytes.set(self.bytes.get() + bytes);
+        self.share(self.shared.get() + bytes);
+    }
+
+    /// Adds bytes that the others do not see before [`Self::have_arrived`], so that what is too much can go first.
+    fn arrive(&self, bytes: usize) {
+        kept_bytes::add(bytes);
+        self.bytes.set(self.bytes.get() + bytes);
+        self.arriving.set(self.arriving.get() + bytes);
+    }
+
+    /// Lets the others see them, as far as they do not fill the room. Moves into it what the others need now.
+    fn have_arrived(&self) {
+        self.share(self.shared.get() + self.arriving.take());
     }
 
     fn remove(&self, bytes: usize) {
         kept_bytes::remove(bytes);
-        self.set(self.bytes.get() - bytes, self.more.get());
+        self.bytes.set(self.bytes.get() - bytes);
+        self.settle();
     }
 
     fn set_more(&self, more: usize) {
-        self.set(self.bytes.get(), more);
+        self.more.set(more);
+        self.settle();
     }
 
-    fn set(&self, bytes: usize, more: usize) {
-        let before = self.shared_of(self.bytes.replace(bytes));
-        self.more.set(more);
-        let now = self.shared_of(bytes);
+    /// Moves what the others need now into the room. Nothing ever comes back from there, or the others would have
+    /// less room without anything new: only new bytes make the shared part larger.
+    fn settle(&self) {
+        self.share(self.shared.get());
+    }
+
+    /// Counts `at_most` so many bytes among what all share: no more than this context would get without its room,
+    /// but always what the room does not hold.
+    fn share(&self, at_most: usize) {
+        let bytes = self.bytes.get();
+        let free = kept_bytes::limit().saturating_sub(self.others()) / 2;
+        let now = at_most
+            .min(bytes)
+            .min(free)
+            .max(bytes.saturating_sub(self.more.get() + self.arriving.get()));
+        let before = self.shared.replace(now);
         if now > before {
             kept_bytes::add_shared(now - before);
         } else {
@@ -266,16 +305,20 @@ impl OwnBytes {
         self.bytes.get()
     }
 
-    /// How many of `bytes` that this context keeps count among what all contexts share.
-    fn shared_of(&self, bytes: usize) -> usize {
-        bytes.saturating_sub(self.more.get())
+    /// How many of them count among what all share.
+    fn shared(&self) -> usize {
+        self.shared.get()
+    }
+
+    /// What the other contexts count for among what all share.
+    fn others(&self) -> usize {
+        kept_bytes::shared().saturating_sub(self.shared.get())
     }
 
     /// Whether the context may keep so many bytes in all. If one context is alone, it gets half of what all share;
     /// of several that all read much, each gets as much as is left over for the next.
     fn may_be(&self, bytes: usize) -> bool {
-        let others = kept_bytes::shared().saturating_sub(self.shared_of(self.bytes.get()));
-        2 * self.shared_of(bytes) + others <= kept_bytes::limit()
+        2 * bytes.saturating_sub(self.more.get()) + self.others() <= kept_bytes::limit()
     }
 
     /// Whether the context keeps more than is free.
@@ -746,16 +789,18 @@ impl ReadBefore {
     /// Gives this context room for so many bytes that do not count among what all contexts share.
     ///
     /// If it gets less than before, what filled the rest goes first, while it still has that room. So this context
-    /// never counts for more among what all share than it did, and the others keep what they have. The texts that
-    /// pages hold are taken as if they counted, since they do once those pages have left.
+    /// never counts for more among what all share than it did, and the others keep what they have.
+    ///
+    /// The texts that pages hold count once those pages have left, as for any context: [`Self::tidy`] sees to that,
+    /// also for pages that have left since it last looked.
     pub(crate) fn set_more(&mut self, bytes: usize) {
         if bytes < self.own.more.get() {
-            let most = bytes + self.own.shared_of(self.own.get());
-            self.drop_oldest_while(|kept| kept.own.get() + kept.held_by_pages > most);
+            // What counts there can get less meanwhile, if the others came to need more. It must not come back.
+            self.drop_oldest_while(|kept| kept.own.get() > bytes + kept.own.shared());
         }
         self.own.set_more(bytes);
         self.give_up_places();
-        self.tidy();
+        self.drop_oldest_while(|kept| kept.own.is_too_much());
     }
 
     /// Goes up when a script or function is wanted that could be kept.
@@ -1338,7 +1383,7 @@ impl ReadBefore {
             for source in self.sources.values_mut() {
                 let counts = !source.text.is_held_by_a_page();
                 if counts && !source.counts {
-                    self.own.add(source.bytes);
+                    self.own.arrive(source.bytes);
                     self.held_by_pages -= source.bytes;
                 } else if source.counts && !counts {
                     self.own.remove(source.bytes);
@@ -1353,6 +1398,7 @@ impl ReadBefore {
             "each entry has a use of its own, or it would never go"
         );
         self.drop_oldest_while(|kept| kept.own.is_too_much());
+        self.own.have_arrived();
     }
 
     /// Drops the entries that were not used for the longest time, and the notes, while `is_too_much` says so.
@@ -1439,5 +1485,31 @@ impl ReadBefore {
 impl Drop for ReadBefore {
     fn drop(&mut self) {
         self.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OwnBytes, kept_bytes};
+
+    /// A context that has more than is free, since another one came, counts for all of it until it drops something.
+    /// Else some of it would count for nobody once the other one has gone.
+    #[test]
+    fn what_the_room_does_not_hold_always_counts() {
+        kept_bytes::set_limit(400);
+        let (one, other) = (OwnBytes::default(), OwnBytes::default());
+        for (more, shared) in [(0, 200), (50, 150)] {
+            one.set_more(more);
+            one.add(200);
+            other.add(180);
+            assert!(one.is_too_much());
+            one.settle();
+            assert_eq!(kept_bytes::shared(), shared + 180, "{more}");
+            other.remove(180);
+            one.settle();
+            assert_eq!(kept_bytes::shared(), shared, "{more}");
+            one.remove(200);
+            assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+        }
     }
 }
