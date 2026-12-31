@@ -135,7 +135,11 @@ impl SharedNames {
         let names: usize = held
             .names()
             .iter()
-            .filter(|name| self.0.get(&name.address()).is_none_or(|all| count(all) == 0))
+            .filter(|name| {
+                self.0
+                    .get(&name.address())
+                    .is_none_or(|all| count(all) == 0)
+            })
             .map(Self::bytes_of)
             .sum();
         held.bytes + names
@@ -148,7 +152,10 @@ mod tests {
 
     #[test]
     fn a_shared_name_counts_with_its_first_holder_and_goes_with_its_last() {
-        let (shared, own) = (JsString::from("a shared name"), JsString::from("a name of its own"));
+        let (shared, own) = (
+            JsString::from("a shared name"),
+            JsString::from("a name of its own"),
+        );
         // The same characters in another string take room of their own.
         let other = JsString::from("a shared name");
         assert_ne!(shared.address(), other.address());
