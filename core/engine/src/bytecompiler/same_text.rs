@@ -30,7 +30,8 @@ use crate::{
     read_before::ReaderGroup,
     spanned_source_text::SourceText,
     vm::{
-        CodeBlock, CodeBlockFlags, Constant, Handler, InlineCache, LiteralKeys, OperatorBody,
+        CodeBlock, CodeBlockFlags, Constant, GlobalFunctionBinding, GlobalLexicalBinding, Handler,
+        InlineCache, LiteralKeys, OperatorBody,
         opcode::Bytecode,
         source_info::{Entry, SourceInfo, SourceMap, SourcePath},
     },
@@ -38,7 +39,7 @@ use crate::{
 use boa_ast::{
     LinearPosition, LinearSpan, Position,
     function::{FormalParameterList, FunctionTable, LateBody},
-    scope::{BindingLocator, NameOutside, Scope, ScopeCopies},
+    scope::{BindingLocator, NameOutside, Scope, ScopeCopies, ScopeIds},
     stack,
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
@@ -76,11 +77,11 @@ fn text<'a>(compiler: &'a FunctionCompiler, body: &LateBody) -> Option<&'a [u16]
 }
 
 /// About what the scope takes that stands for the one around a kept function.
-const AROUND: usize = 256;
+pub(super) const AROUND: usize = 256;
 
 /// What is kept of a [`CodeBlock`]: all that follows from the text, and nothing that belongs to a realm.
 #[derive(Debug)]
-struct Block {
+pub(super) struct Block {
     flags: CodeBlockFlags,
     length: u32,
     parameter_length: u32,
@@ -101,6 +102,17 @@ struct Block {
     /// Its text is that of the kept source, and `compiled` is empty.
     late: Option<Box<LateFunction>>,
     operator_body: Option<Box<OperatorBody>>,
+    /// Only the top level of a script has any.
+    globals: Option<Box<Globals>>,
+}
+
+/// What a script declares in the global scope and on the global object, as in the [`CodeBlock`].
+#[derive(Debug)]
+struct Globals {
+    lexs: Box<[GlobalLexicalBinding]>,
+    fns: Box<[GlobalFunctionBinding]>,
+    vars: Box<[u32]>,
+    block_fns: Box<[u32]>,
 }
 
 /// What is kept of a [`Constant`].
@@ -133,9 +145,9 @@ pub(crate) struct CompiledOnce {
     body: LateBody,
     options: OptimizerOptions,
     /// The names that it takes from outside, and what the compiler knew of them.
-    names: Box<[(JsString, Option<NameOutside>)]>,
-    /// The scopes of the function have the unique IDs after the first of these, up to the second.
-    ids: (u32, u32),
+    names: Rc<[(JsString, Option<NameOutside>)]>,
+    /// The unique IDs of the scopes of the function.
+    ids: ScopeIds,
 }
 
 impl CompiledOnce {
@@ -144,7 +156,7 @@ impl CompiledOnce {
     pub(super) fn new(
         function: &LateFunction,
         options: OptimizerOptions,
-        ids: (u32, u32),
+        ids: ScopeIds,
     ) -> Option<Self> {
         let body = &function.body;
         let scope = body.scope()?;
@@ -176,6 +188,11 @@ impl CompiledOnce {
     pub(crate) fn source(&self) -> SourceText {
         self.compiler.spanned_source_text.source_text()
     }
+
+    /// The functions of that source.
+    pub(crate) fn table(&self) -> &Rc<FunctionTable> {
+        &self.body.table
+    }
 }
 
 /// The code of a function, for others with the same text.
@@ -192,13 +209,15 @@ impl KeptCode {
     /// cannot be copied.
     pub(crate) fn new(code: &CodeBlock, of: &CompiledOnce) -> Option<Self> {
         let body = &of.body;
-        let source = of.compiler.spanned_source_text.clone();
+        let source = of.compiler.spanned_source_text.for_keeping();
         // The function that takes the code has a path of its own.
         let path = SourcePath::None;
         let mut copier = Copier {
-            scopes: ScopeCopies::detached(body.scope()?.clone(), of.ids.0, of.ids.1),
-            from: body,
-            to: body,
+            scopes: ScopeCopies::detached(body.scope()?.clone(), of.ids),
+            place: Place::Function {
+                from: body,
+                to: body,
+            },
             source: &source,
             path: &path,
         };
@@ -238,12 +257,12 @@ impl KeptCode {
         self.bytes
     }
 
-    /// The code for `function`, whose key is the same.
-    pub(super) fn copy_for(
+    /// The code for `function`, whose key is the same, and the unique IDs of its scopes as in [`CompiledOnce`].
+    pub(crate) fn copy_for(
         &self,
         function: &LateFunction,
         options: OptimizerOptions,
-    ) -> Option<Gc<CodeBlock>> {
+    ) -> Option<(Gc<CodeBlock>, ScopeIds)> {
         let of = &self.of;
         let (from, to) = (&of.body, &function.body);
         let (scope_from, scope_to) = (from.scope()?, to.scope()?);
@@ -259,42 +278,73 @@ impl KeptCode {
         {
             return None;
         }
+        let before = scope_to.last_unique_id();
         let mut copier = Copier {
-            scopes: ScopeCopies::new(scope_from.clone(), scope_to.clone(), of.ids.0, of.ids.1),
-            from,
-            to,
+            scopes: ScopeCopies::new(scope_from.clone(), scope_to.clone(), of.ids)?,
+            place: Place::Function { from, to },
             source: &function.compiler.spanned_source_text,
             path: function.compiler.path(),
         };
-        copier.code(&self.code, function.compiler.function_name())
+        let code = copier.code(&self.code, function.compiler.function_name())?;
+        Some((code, ScopeIds::new(before, scope_to.last_unique_id())))
+    }
+
+    /// What lets others take the code that [`Self::copy_for`] gave `function`, with these `ids`.
+    pub(crate) fn once_for(&self, function: &LateFunction, ids: ScopeIds) -> CompiledOnce {
+        CompiledOnce {
+            compiler: function.compiler.clone(),
+            body: function.body.clone(),
+            options: self.of.options,
+            names: self.of.names.clone(),
+            ids,
+        }
     }
 }
 
+/// What is copied, and to where.
+#[derive(Clone, Copy)]
+pub(super) enum Place<'a> {
+    Function {
+        from: &'a LateBody,
+        to: &'a LateBody,
+    },
+    /// All of a script or module, for the same text. These are its functions.
+    Whole(&'a Rc<FunctionTable>),
+}
+
 /// Puts right what depends on the place of a function.
-struct Copier<'a> {
-    scopes: ScopeCopies,
-    from: &'a LateBody,
-    to: &'a LateBody,
+pub(super) struct Copier<'a> {
+    pub(super) scopes: ScopeCopies,
+    pub(super) place: Place<'a>,
     /// Any part of the text that the other function is in.
-    source: &'a SpannedSourceText,
-    path: &'a SourcePath,
+    pub(super) source: &'a SpannedSourceText,
+    pub(super) path: &'a SourcePath,
 }
 
 impl Copier<'_> {
     /// Whether the two are one function of one text, read again in another realm.
     fn is_same_place(&self) -> bool {
-        Rc::ptr_eq(&self.from.table, &self.to.table) && self.from.index == self.to.index
+        match self.place {
+            Place::Function { from, to } => {
+                Rc::ptr_eq(&from.table, &to.table) && from.index == to.index
+            }
+            Place::Whole(_) => true,
+        }
     }
 
     /// The number of a function inside this one, whose number is `index`.
     fn index(&self, index: usize) -> usize {
-        index
-            .wrapping_sub(self.from.index)
-            .wrapping_add(self.to.index)
+        match self.place {
+            Place::Function { from, to } => index.wrapping_sub(from.index).wrapping_add(to.index),
+            Place::Whole(_) => index,
+        }
     }
 
     fn linear(&self, position: LinearPosition) -> LinearPosition {
-        let (from, to) = (self.from.function().open, self.to.function().open);
+        let Place::Function { from, to } = self.place else {
+            return position;
+        };
+        let (from, to) = (from.function().open, to.function().open);
         LinearPosition::new(
             position
                 .pos()
@@ -310,7 +360,10 @@ impl Copier<'_> {
         if self.is_same_place() {
             return Some(position);
         }
-        let (from, to) = (self.from.start, self.to.start);
+        let Place::Function { from, to } = self.place else {
+            return Some(position);
+        };
+        let (from, to) = (from.start, to.start);
         if position.line_number() < from.line_number() {
             return None;
         }
@@ -334,19 +387,28 @@ impl Copier<'_> {
     }
 
     /// What is to be kept of `code`, which the compiler has just made.
-    fn keep(&mut self, code: &CodeBlock) -> Option<Block> {
+    pub(super) fn keep(&mut self, code: &CodeBlock) -> Option<Block> {
         // A function in a function comes back here.
         stack::with_room(|| self.keep_unchecked(code))
     }
 
     fn keep_unchecked(&mut self, code: &CodeBlock) -> Option<Block> {
+        let declares_nothing = code.global_lexs.is_empty()
+            && code.global_fns.is_empty()
+            && code.global_vars.is_empty()
+            && code.global_block_fns.is_empty();
         debug_assert!(
-            code.global_lexs.is_empty()
-                && code.global_fns.is_empty()
-                && code.global_vars.is_empty()
-                && code.global_block_fns.is_empty(),
+            declares_nothing || matches!(self.place, Place::Whole(_)),
             "only a script declares names of the global object"
         );
+        let globals = (!declares_nothing).then(|| {
+            Box::new(Globals {
+                lexs: code.global_lexs.clone(),
+                fns: code.global_fns.clone(),
+                vars: code.global_vars.clone(),
+                block_fns: code.global_block_fns.clone(),
+            })
+        });
         let constants = code
             .constants
             .iter()
@@ -382,11 +444,12 @@ impl Copier<'_> {
             span: code.source_info.text_spanned().span(),
             late,
             operator_body: code.operator_body.clone(),
+            globals,
         })
     }
 
     /// The code block for a function, with caches of its own.
-    fn code(&mut self, code: &Block, name: &JsString) -> Option<Gc<CodeBlock>> {
+    pub(super) fn code(&mut self, code: &Block, name: &JsString) -> Option<Gc<CodeBlock>> {
         // A function in a function comes back here.
         stack::with_room(|| self.code_unchecked(code, name))
     }
@@ -413,6 +476,7 @@ impl Copier<'_> {
             Some(late) => Some(Box::new(self.late(late)?)),
             None => None,
         };
+        let globals = code.globals.as_deref();
         let bindings = code
             .bindings
             .iter()
@@ -432,10 +496,10 @@ impl Copier<'_> {
             handlers: code.handlers.clone(),
             ic: code.caches.iter().cloned().map(InlineCache::new).collect(),
             source_info: SourceInfo::new(self.places(code)?, name.clone(), self.text(code.span)),
-            global_lexs: Box::default(),
-            global_fns: Box::default(),
-            global_vars: Box::default(),
-            global_block_fns: Box::default(),
+            global_lexs: globals.map(|all| all.lexs.clone()).unwrap_or_default(),
+            global_fns: globals.map(|all| all.fns.clone()).unwrap_or_default(),
+            global_vars: globals.map(|all| all.vars.clone()).unwrap_or_default(),
+            global_block_fns: globals.map(|all| all.block_fns.clone()).unwrap_or_default(),
             debug_id: CodeBlock::get_next_codeblock_id(),
             late,
             operator_body: code.operator_body.clone(),
@@ -475,7 +539,10 @@ impl Copier<'_> {
             return None;
         }
         let index = self.index(late.body.index);
-        let table: &Rc<FunctionTable> = &self.to.table;
+        let table = match self.place {
+            Place::Function { to, .. } => &to.table,
+            Place::Whole(table) => table,
+        };
         let (from, to) = (late.body.function(), table.functions().get(index)?);
         let is_there = |from: u32, to: u32| {
             self.linear(LinearPosition::new(from as usize)) == LinearPosition::new(to as usize)
@@ -499,10 +566,15 @@ impl Copier<'_> {
 }
 
 impl Block {
+    /// The name of the function.
+    pub(super) const fn name(&self) -> &JsString {
+        &self.name
+    }
+
     /// About how many bytes this holds, without its scopes, its source and the table of that. A name that several
     /// blocks share is counted in each, and what the running code has a part in is counted whole: that code can go
     /// at any time.
-    fn bytes(&self) -> usize {
+    pub(super) fn bytes(&self) -> usize {
         /// What the counts and the lengths of the parts take.
         const HEADS: usize = 128;
         /// A tree of parameters that are more than names takes up to this for each code unit of their text.
@@ -559,13 +631,20 @@ impl Block {
                 .operator_body
                 .as_ref()
                 .map_or(0, |_| size_of::<OperatorBody>())
+            + self.globals.as_ref().map_or(0, |all| {
+                size_of::<Globals>()
+                    + size_of_val(&*all.lexs)
+                    + size_of_val(&*all.fns)
+                    + size_of_val(&*all.vars)
+                    + size_of_val(&*all.block_fns)
+            })
             + late
     }
 }
 
 /// Stops if a copy is not what the compiler makes.
 #[cfg(debug_assertions)]
-pub(super) fn assert_same(copy: &CodeBlock, made: &CodeBlock) {
+pub(crate) fn assert_same(copy: &CodeBlock, made: &CodeBlock) {
     if let Some(what) = stack::with_room(|| difference(copy, made)) {
         panic!(
             "the copied code of `{}` has other {what}:\n{copy}\n{made}",
@@ -605,8 +684,27 @@ fn difference(a: &CodeBlock, b: &CodeBlock) -> Option<&'static str> {
             code.flags.get().bits(),
         )
     };
+    let globals = |code: &CodeBlock| {
+        let lexs: Vec<_> = code
+            .global_lexs
+            .iter()
+            .map(|lex| (lex.name_index, lex.mutable))
+            .collect();
+        let fns: Vec<_> = code
+            .global_fns
+            .iter()
+            .map(|function| (function.name_index, function.function_index))
+            .collect();
+        (
+            lexs,
+            fns,
+            code.global_vars.clone(),
+            code.global_block_fns.clone(),
+        )
+    };
     let (text_a, text_b) = (a.source_info.text_spanned(), b.source_info.text_spanned());
     let found = [
+        ("global names", globals(a) != globals(b)),
         ("numbers", numbers(a) != numbers(b)),
         ("`this`", a.this_mode != b.this_mode),
         (

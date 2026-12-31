@@ -13,16 +13,21 @@ use std::rc::Rc;
 
 use rustc_hash::FxHashMap;
 
-use boa_ast::stack::DeepTree;
+#[cfg(debug_assertions)]
+use crate::bytecompiler::assert_same;
+
+use boa_ast::{operations::lexically_declared_names, stack::DeepTree};
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source, check::Goal, source::ReadChar};
 
 use crate::{
     Context, HostDefined, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
-    bytecompiler::{ByteCompiler, global_declaration_instantiation_context},
+    bytecompiler::{
+        ByteCompiler, KeptWhole, Parsed, ToJsString, global_declaration_instantiation_context,
+    },
     environments::EnvironmentStack,
     js_string,
-    read_before::Reading,
+    read_before::{Reading, Wanted},
     realm::Realm,
     spanned_source_text::SourceText,
     vm::{ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock},
@@ -48,7 +53,14 @@ impl std::fmt::Debug for Script {
 
 #[derive(Trace, Debug, Finalize)]
 enum ScriptPhase {
-    Ast(#[unsafe_ignore_trace] DeepTree<boa_ast::Script>),
+    /// With what is needed to keep its code, if it is to be kept.
+    Ast(
+        #[unsafe_ignore_trace] DeepTree<boa_ast::Script>,
+        #[unsafe_ignore_trace] Option<Box<Parsed>>,
+    ),
+    /// It was read before, and was not parsed again.
+    // SAFETY: what is kept holds nothing that is traced.
+    Kept(#[unsafe_ignore_trace] KeptWhole),
     Codeblock(Gc<CodeBlock>),
 }
 
@@ -109,8 +121,10 @@ impl Script {
     ) -> JsResult<Self> {
         let path = src.path().map(Path::to_path_buf);
         let realm = realm.unwrap_or_else(|| context.realm().clone());
+        let strict = context.is_strict();
         if !context.late_functions() {
-            return Self::parse_with(Parser::new(src), path, realm, None, context);
+            let (phase, source) = Self::read(Parser::new(src), strict, &realm, None, context)?;
+            return Ok(Self::new(phase, SourceText::new(source), path, realm));
         }
         let group = realm.reader_group();
         let units = src
@@ -118,116 +132,220 @@ impl Script {
             .map_err(|error| JsNativeError::syntax().with_message(error.to_string()))?;
         let mut parser = Parser::new(Source::from_utf16(&units));
         // Without a table the parser reads every function now.
-        let goal = Goal::Script {
-            strict: context.is_strict(),
-        };
-        let (mut keep, mut earlier) = (None, None);
+        let goal = Goal::Script { strict };
+        let (mut keep, mut earlier, mut wanted) = (None, None, None);
         if let Some((functions, reading)) = context.read_before.table(group, &units, goal) {
             match reading {
                 Reading::Alone => {}
-                Reading::New(key) => keep = Some((key, functions.clone())),
-                Reading::Again(text) => earlier = Some(text),
+                Reading::New(new) => {
+                    wanted = Some(new.wanted(&functions));
+                    keep = Some((new, functions.clone()));
+                }
+                Reading::Again {
+                    wanted: again,
+                    text,
+                    whole,
+                } => {
+                    if let Some(code) = whole {
+                        let whole = KeptWhole {
+                            code,
+                            wanted: again.clone(),
+                        };
+                        if whole.has_options(context.optimizer_options()) {
+                            // The text was parsed before, so it has no errors.
+                            whole.declare_names(realm.scope());
+                            return Ok(Self::new(ScriptPhase::Kept(whole), text, path, realm));
+                        }
+                    }
+                    wanted = Some(again);
+                    earlier = Some(text);
+                }
             }
             parser.set_functions(functions);
         }
-        let script = Self::parse_with(parser, path, realm, earlier, context)?;
+        let (phase, source) = Self::read(parser, strict, &realm, wanted, context)?;
+        let source_text = SourceText::new_or(source, earlier);
         if let Some((key, functions)) = keep {
             context
                 .read_before
-                .keep(key, functions, &units, &script.inner.source_text);
+                .keep(key, functions, &units, &source_text);
         }
-        Ok(script)
+        Ok(Self::new(phase, source_text, path, realm))
     }
 
-    fn parse_with<R: ReadChar>(
-        mut parser: Parser<'_, R>,
+    fn new(
+        phase: ScriptPhase,
+        source_text: SourceText,
         path: Option<PathBuf>,
         realm: Realm,
-        earlier: Option<SourceText>,
-        context: &mut Context,
-    ) -> JsResult<Self> {
-        parser.set_identifier(context.next_parser_identifier());
-        if context.is_strict() {
-            parser.set_strict();
-        }
-        let scope = realm.scope().clone();
-        let (mut code, source) = parser.parse_script_with_source(&scope, context.interner_mut())?;
-        if !context.optimizer_options().is_empty() {
-            context.optimize_statement_list(code.statements_mut());
-        }
-
-        let source_text = SourceText::new_or(source, earlier);
-
-        Ok(Self {
+    ) -> Self {
+        Self {
             inner: Gc::new(Inner {
                 realm,
-                phase: GcRefCell::new(ScriptPhase::Ast(DeepTree::new(code))),
+                phase: GcRefCell::new(phase),
                 source_text,
                 loaded_modules: GcRefCell::default(),
                 host_defined: HostDefined::default(),
                 path: path.map(Rc::from),
                 host_data: std::cell::OnceCell::new(),
             }),
-        })
+        }
+    }
+
+    /// Parses the script. If its code is `wanted`, it is to be kept when it is compiled.
+    fn read<R: ReadChar>(
+        mut parser: Parser<'_, R>,
+        strict: bool,
+        realm: &Realm,
+        wanted: Option<Wanted>,
+        context: &mut Context,
+    ) -> JsResult<(ScriptPhase, boa_ast::SourceText)> {
+        parser.set_identifier(context.next_parser_identifier());
+        if strict {
+            parser.set_strict();
+        }
+        let scope = realm.scope();
+        let (result, parsed) = Parsed::note(wanted, scope, || {
+            parser.parse_script_with_source(scope, context.interner_mut())
+        });
+        let (mut code, source) = result?;
+        let parsed = parsed.filter(|_| !parser.has_tagged_templates());
+        if !context.optimizer_options().is_empty() {
+            context.optimize_statement_list(code.statements_mut());
+        }
+        Ok((ScriptPhase::Ast(DeepTree::new(code), parsed), source))
+    }
+
+    /// Parses a script whose code was kept.
+    fn read_again(&self, kept: &KeptWhole, context: &mut Context) -> JsResult<ScriptPhase> {
+        let text = self.get_source();
+        let mut parser = Parser::new(Source::from_utf16(text.units()));
+        parser.set_functions(kept.wanted.table.clone());
+        let strict = matches!(kept.wanted.key.3, Goal::Script { strict: true });
+        let wanted = Some(kept.wanted.clone());
+        Self::read(parser, strict, &self.inner.realm, wanted, context).map(|read| read.0)
     }
 
     /// Compiles the codeblock of this script.
     ///
     /// This is a no-op if this has been called previously.
     pub fn codeblock(&self, context: &mut Context) -> JsResult<Gc<CodeBlock>> {
+        let kept = match &*self.inner.phase.borrow() {
+            ScriptPhase::Codeblock(codeblock) => return Ok(codeblock.clone()),
+            ScriptPhase::Ast(..) => None,
+            ScriptPhase::Kept(kept) => Some(kept.clone()),
+        };
+        if let Some(kept) = kept {
+            let realm = &self.inner.realm;
+            let path = self.shared_path().into();
+            let taken = kept.take(&self.inner.source_text, &path, realm.scope(), context)?;
+            if let Some(taken) = taken {
+                #[cfg(debug_assertions)]
+                {
+                    let read = self.read_again(&kept, context)?;
+                    let ScriptPhase::Ast(source, _) = &read else {
+                        unreachable!("it was parsed");
+                    };
+                    let made = self.compile(source, None, context)?;
+                    assert_same(&taken.code, &made);
+                }
+                let code = taken.code;
+                context.read_before.note_whole(
+                    &kept.wanted,
+                    &self.inner.source_text,
+                    &code,
+                    taken.once,
+                );
+                *self.inner.phase.borrow_mut() = ScriptPhase::Codeblock(code.clone());
+                return Ok(code);
+            }
+            let read = self.read_again(&kept, context)?;
+            *self.inner.phase.borrow_mut() = read;
+        }
+
         let cb = {
             let phase = self.inner.phase.borrow();
-            let source = match &*phase {
-                ScriptPhase::Codeblock(codeblock) => return Ok(codeblock.clone()),
-                ScriptPhase::Ast(source) => source,
+            let ScriptPhase::Ast(source, parsed) = &*phase else {
+                unreachable!("the script was parsed and not compiled");
             };
-
-            let mut annex_b_function_names = Vec::new();
-            let mut block_functions = Vec::new();
-
-            global_declaration_instantiation_context(
-                &mut annex_b_function_names,
-                &mut block_functions,
-                source,
-                self.inner.realm.scope(),
-                context,
-            )?;
-
-            let spanned_source_text = SpannedSourceText::new_source_only(self.get_source());
-
-            let mut compiler = ByteCompiler::new(
-                js_string!("<main>"),
-                source.strict(),
-                false,
-                self.inner.realm.scope().clone(),
-                self.inner.realm.scope().clone(),
-                false,
-                false,
-                context.interner_mut(),
-                false,
-                spanned_source_text,
-                self.path().map(Path::to_owned).into(),
-            );
-
-            #[cfg(feature = "annex-b")]
-            {
-                compiler.annex_b_function_names = annex_b_function_names;
-            }
-
-            compiler.global_declaration_instantiation(source, block_functions);
-            compiler.compile_statement_list(source.statements(), true, false);
-
-            let codeblock = compiler.finish();
-            for name in &codeblock.global_lexs {
-                let name = codeblock.constant_string(name.name_index as usize);
-                self.inner.realm.scope().set_compiled_now(&name, false);
-            }
-            Gc::new(codeblock)
+            self.compile(source, parsed.as_deref(), context)?
         };
 
         *self.inner.phase.borrow_mut() = ScriptPhase::Codeblock(cb.clone());
 
         Ok(cb)
+    }
+
+    /// Compiles the script `source`. Others can take its code if there is a `parsed`.
+    fn compile(
+        &self,
+        source: &boa_ast::Script,
+        parsed: Option<&Parsed>,
+        context: &mut Context,
+    ) -> JsResult<Gc<CodeBlock>> {
+        let scope = self.inner.realm.scope();
+        let mut annex_b_function_names = Vec::new();
+        let mut block_functions = Vec::new();
+        let mut decided = Vec::new();
+
+        global_declaration_instantiation_context(
+            &mut annex_b_function_names,
+            &mut block_functions,
+            &mut decided,
+            source,
+            scope,
+            context,
+        )?;
+
+        let before = parsed.map(|parsed| {
+            let lexs = lexically_declared_names(source)
+                .into_iter()
+                .map(|name| name.to_js_string(context.interner()));
+            let functions = decided.iter().map(|(name, _)| name.clone());
+            (parsed, parsed.before_compile(scope, lexs.chain(functions)))
+        });
+
+        let spanned_source_text = SpannedSourceText::new_source_only(self.get_source());
+
+        let mut compiler = ByteCompiler::new(
+            js_string!("<main>"),
+            source.strict(),
+            false,
+            scope.clone(),
+            scope.clone(),
+            false,
+            false,
+            context.interner_mut(),
+            false,
+            spanned_source_text,
+            self.path().map(Path::to_owned).into(),
+        );
+
+        #[cfg(feature = "annex-b")]
+        {
+            compiler.annex_b_function_names = annex_b_function_names;
+        }
+
+        compiler.global_declaration_instantiation(source, block_functions);
+        compiler.compile_statement_list(source.statements(), true, false);
+
+        let codeblock = compiler.finish();
+        for name in &codeblock.global_lexs {
+            let name = codeblock.constant_string(name.name_index as usize);
+            scope.set_compiled_now(&name, false);
+        }
+        let codeblock = Gc::new(codeblock);
+        if let Some((parsed, before)) = before {
+            let options = context.optimizer_options();
+            let once = parsed.once(scope, options, before, decided, None);
+            context.read_before.compiled_whole(
+                &parsed.wanted,
+                &self.inner.source_text,
+                &codeblock,
+                once,
+            );
+        }
+        Ok(codeblock)
     }
 
     /// Evaluates this script and returns its result.

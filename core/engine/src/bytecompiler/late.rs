@@ -11,7 +11,7 @@ use crate::{Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm
 use boa_ast::{
     LinearPosition, LinearSpan,
     function::{FormalParameterList, LateBody},
-    scope::Scope,
+    scope::{Scope, ScopeIds},
     stack::{self, DeepTree},
 };
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
@@ -72,9 +72,7 @@ impl LateFunction {
         let options = context.optimizer_options();
         let key = same_text::key(self, realm.reader_group());
         if let Some(key) = key
-            && let Some(code) = context
-                .read_before
-                .code(key, |kept| kept.copy_for(self, options))
+            && let Some(code) = context.read_before.code(key, self, options)
         {
             #[cfg(test)]
             COPIED.set(COPIED.get() + 1);
@@ -86,11 +84,11 @@ impl LateFunction {
         let (code, is_kept) = self.read(context)?;
         if is_kept && let Some(key) = key {
             let after = self.body.scope().map_or(0, Scope::last_unique_id);
-            if let Some(once) = CompiledOnce::new(self, options, (before, after)) {
+            if let Some(once) = CompiledOnce::new(self, options, ScopeIds::new(before, after)) {
                 // The function itself could take the copy.
                 #[cfg(debug_assertions)]
                 if let Some(kept) = same_text::KeptCode::new(&code, &once) {
-                    same_text::assert_same(&kept.copy_for(self, options).expect("a copy"), &code);
+                    same_text::assert_same(&kept.copy_for(self, options).expect("a copy").0, &code);
                 }
                 context.read_before.compiled(key, &code, once);
             }

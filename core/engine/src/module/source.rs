@@ -23,6 +23,7 @@ use boa_ast::{
 use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_interner::Interner;
 use boa_macros::js_str;
+use boa_parser::{Parser, Source, source::ReadChar};
 use dynify::Dynify;
 use indexmap::IndexSet;
 use rustc_hash::{FxHashMap, FxHashSet, FxHasher};
@@ -31,12 +32,15 @@ use crate::{
     Context, JsArgs, JsError, JsExpect, JsNativeError, JsObject, JsResult, JsString, JsValue,
     NativeFunction, SpannedSourceText,
     builtins::{Promise, promise::PromiseCapability},
-    bytecompiler::{BindingAccessOpcode, ByteCompiler, FunctionSpec, ToJsString},
+    bytecompiler::{
+        BindingAccessOpcode, ByteCompiler, FunctionSpec, KeptWhole, Parsed, ToJsString, WholeModule,
+    },
     environments::{ClosedEnvironments, DeclarativeEnvironment, EnvironmentStack},
     job::NativeAsyncJob,
     js_string,
     module::ModuleKind,
     object::{FunctionObjectBuilder, JsPromise},
+    read_before::Wanted,
     realm::Realm,
     vm::{
         ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock, CompletionRecord,
@@ -44,10 +48,64 @@ use crate::{
     },
 };
 
+#[cfg(debug_assertions)]
+use crate::bytecompiler::assert_same;
+
 use super::{
     BindingName, GraphLoadingState, Module, Referrer, ResolveExportError, ResolvedBinding,
     SourceText,
 };
+
+/// The body of a module that is not linked yet.
+// SAFETY: neither holds anything that is traced.
+#[derive(Debug)]
+pub(super) enum ModuleSource {
+    /// With what is needed to keep its code, if it is to be kept.
+    Ast(DeepTree<boa_ast::Module>, Option<Box<Parsed>>),
+    /// It was read before, and was not parsed again.
+    Kept(KeptWhole),
+}
+
+impl Default for ModuleSource {
+    fn default() -> Self {
+        Self::Ast(DeepTree::default(), None)
+    }
+}
+
+impl ModuleSource {
+    /// Parses a module. If its code is `wanted`, it is to be kept when it is compiled.
+    pub(super) fn read<R: ReadChar>(
+        mut parser: Parser<'_, R>,
+        realm: &Realm,
+        wanted: Option<Wanted>,
+        context: &mut Context,
+    ) -> JsResult<(Self, boa_ast::SourceText)> {
+        parser.set_identifier(context.next_parser_identifier());
+        let scope = realm.scope();
+        let (result, parsed) = Parsed::note(wanted, scope, || {
+            parser.parse_module_with_source(scope, context.interner_mut())
+        });
+        let (module, source) = result?;
+        let parsed = parsed.filter(|_| !parser.has_tagged_templates());
+        Ok((Self::Ast(DeepTree::new(module), parsed), source))
+    }
+
+    /// Parses a module whose code was kept.
+    fn read_again(
+        kept: &KeptWhole,
+        source_text: &SourceText,
+        realm: &Realm,
+        context: &mut Context,
+    ) -> JsResult<(DeepTree<boa_ast::Module>, Option<Box<Parsed>>)> {
+        let mut parser = Parser::new(Source::from_utf16(source_text.units()));
+        parser.set_functions(kept.wanted.table.clone());
+        let wanted = Some(kept.wanted.clone());
+        match Self::read(parser, realm, wanted, context)?.0 {
+            Self::Ast(module, parsed) => Ok((module, parsed)),
+            Self::Kept(_) => unreachable!("it was parsed"),
+        }
+    }
+}
 
 /// Current status of a [`SourceTextModule`].
 ///
@@ -60,18 +118,18 @@ use super::{
 enum ModuleStatus {
     Unlinked {
         #[unsafe_ignore_trace]
-        source: DeepTree<boa_ast::Module>,
+        source: ModuleSource,
         source_text: SourceText,
     },
     Linking {
         #[unsafe_ignore_trace]
-        source: DeepTree<boa_ast::Module>,
+        source: ModuleSource,
         source_text: SourceText,
         ancestor_index: usize,
     },
     PreLinked {
         #[unsafe_ignore_trace]
-        source: DeepTree<boa_ast::Module>,
+        source: ModuleSource,
         source_text: SourceText,
         environment: Gc<DeclarativeEnvironment>,
         context: SourceTextContext,
@@ -117,7 +175,7 @@ impl ModuleStatus {
         *self = f(std::mem::replace(
             self,
             ModuleStatus::Unlinked {
-                source: DeepTree::default(),
+                source: ModuleSource::default(),
                 source_text: SourceText::default(),
             },
         ));
@@ -214,7 +272,7 @@ impl ModuleStatus {
     }
 
     /// If this module is in the unlinked or linking states, gets its source.
-    fn source(&self) -> Option<(&boa_ast::Module, &SourceText)> {
+    fn source(&self) -> Option<(&ModuleSource, &SourceText)> {
         match self {
             ModuleStatus::Unlinked {
                 source,
@@ -278,13 +336,61 @@ impl std::fmt::Debug for SourceTextModule {
 
 #[derive(Debug)]
 struct ModuleCode {
+    entries: Rc<ModuleEntries>,
+    path: Option<PathBuf>,
+}
+
+impl std::ops::Deref for ModuleCode {
+    type Target = ModuleEntries;
+
+    fn deref(&self) -> &ModuleEntries {
+        &self.entries
+    }
+}
+
+/// What a module asks of others and gives to them. It follows from its text.
+#[derive(Debug)]
+pub(crate) struct ModuleEntries {
     has_tla: bool,
     requested_modules: IndexSet<super::ModuleRequest, BuildHasherDefault<FxHasher>>,
-    path: Option<PathBuf>,
     import_entries: Vec<ImportEntry>,
     local_export_entries: Vec<LocalExportEntry>,
     indirect_export_entries: Vec<IndirectExportEntry>,
     star_export_entries: Vec<super::ModuleRequest>,
+}
+
+impl ModuleEntries {
+    /// About how many bytes this takes. The attributes of an import are few and short.
+    pub(crate) fn heap_size(&self) -> usize {
+        /// The table of an `IndexSet`, for each entry.
+        const PLACE: usize = 2 * size_of::<usize>();
+        /// The attributes of one import, with their texts.
+        const ATTRIBUTES: usize = 128;
+
+        let request = |request: &super::ModuleRequest| {
+            let attributes = if request.attributes().is_empty() {
+                0
+            } else {
+                ATTRIBUTES
+            };
+            size_of::<super::ModuleRequest>() + request.specifier().heap_size() + attributes
+        };
+        let attributes = |any: bool| if any { ATTRIBUTES } else { 0 };
+        size_of::<Self>()
+            + self
+                .requested_modules
+                .iter()
+                .map(|one| request(one) + PLACE)
+                .sum::<usize>()
+            + self.star_export_entries.iter().map(request).sum::<usize>()
+            + self
+                .import_entries
+                .iter()
+                .map(|entry| size_of_val(entry) + attributes(!entry.attributes().is_empty()))
+                .sum::<usize>()
+            + size_of_val(&*self.local_export_entries)
+            + size_of_val(&*self.indirect_export_entries)
+    }
 }
 
 struct ModuleRequestsVisitor<'a> {
@@ -350,18 +456,11 @@ fn place_of(path: Option<&std::path::Path>, start: Option<boa_ast::Position>) ->
     }
 }
 
-impl SourceTextModule {
-    /// Creates a new `SourceTextModule` from a parsed `ModuleSource`.
-    ///
-    /// Contains part of the abstract operation [`ParseModule`][parse].
+impl ModuleEntries {
+    /// The entries of a module that was parsed: part of the abstract operation [`ParseModule`][parse].
     ///
     /// [parse]: https://tc39.es/ecma262/#sec-parsemodule
-    pub(super) fn new(
-        source: boa_ast::Module,
-        interner: &Interner,
-        source_text: SourceText,
-        path: Option<PathBuf>,
-    ) -> Self {
+    fn new(source: &boa_ast::Module, interner: &Interner) -> Self {
         // 3. Let requestedModules be the ModuleRequests of body.
         let requested_modules = {
             use boa_ast::visitor::Visitor;
@@ -370,7 +469,7 @@ impl SourceTextModule {
                 interner,
                 requests: IndexSet::default(),
             };
-            let _ = visitor.visit_module(&source);
+            let _ = visitor.visit_module(source);
             visitor.requests
         };
         // 4. Let importEntries be ImportEntries of body.
@@ -478,8 +577,39 @@ impl SourceTextModule {
         }
 
         // 11. Let async be body Contains await.
-        let has_tla = contains(&source, ContainsSymbol::AwaitExpression);
+        let has_tla = contains(source, ContainsSymbol::AwaitExpression);
 
+        Self {
+            has_tla,
+            requested_modules,
+            import_entries,
+            local_export_entries,
+            indirect_export_entries,
+            star_export_entries,
+        }
+    }
+}
+
+impl SourceTextModule {
+    /// Creates a new `SourceTextModule` from a parsed `ModuleSource`.
+    ///
+    /// Contains part of the abstract operation [`ParseModule`][parse].
+    ///
+    /// [parse]: https://tc39.es/ecma262/#sec-parsemodule
+    pub(super) fn new(
+        source: ModuleSource,
+        interner: &Interner,
+        source_text: SourceText,
+        path: Option<PathBuf>,
+    ) -> Self {
+        let entries = match &source {
+            ModuleSource::Ast(module, _) => Rc::new(ModuleEntries::new(module, interner)),
+            ModuleSource::Kept(kept) => kept
+                .module()
+                .expect("the code of a module is kept as that")
+                .entries
+                .clone(),
+        };
         // 12. Return Source Text Module Record {
         //     [[Realm]]: realm, [[Environment]]: empty, [[Namespace]]: empty, [[CycleRoot]]: empty,
         //     [[HasTLA]]: async, [[AsyncEvaluation]]: false, [[TopLevelCapability]]: empty,
@@ -495,21 +625,13 @@ impl SourceTextModule {
         // Most of this can be ignored, since `Status` takes care of the remaining state.
         Self {
             status: GcRefCell::new(ModuleStatus::Unlinked {
-                source: DeepTree::new(source),
+                source,
                 source_text,
             }),
             loaded_modules: GcRefCell::default(),
             async_parent_modules: GcRefCell::default(),
             import_meta: GcRefCell::default(),
-            code: ModuleCode {
-                has_tla,
-                requested_modules,
-                path,
-                import_entries,
-                local_export_entries,
-                indirect_export_entries,
-                star_export_entries,
-            },
+            code: ModuleCode { entries, path },
         }
     }
 
@@ -1662,6 +1784,130 @@ impl SourceTextModule {
         // 2. Return unused.
     }
 
+    /// Compiles the body of the module: the rest of [`InitializeEnvironment ( )`][spec] that follows from its text
+    /// and its scopes. Gives also the functions that are there before the module runs.
+    ///
+    /// [spec]: https://tc39.es/ecma262/#sec-source-text-module-record-initialize-environment
+    #[allow(clippy::type_complexity)]
+    fn compile(
+        &self,
+        source: &boa_ast::Module,
+        source_text: &SourceText,
+        context: &mut Context,
+    ) -> JsResult<(Gc<CodeBlock>, Vec<(u32, BindingLocator)>)> {
+        let env = source.scope().clone();
+
+        let spanned_source_text = SpannedSourceText::new_source_only(source_text.clone());
+        let mut compiler = ByteCompiler::new(
+            js_string!("<main>"),
+            true,
+            false,
+            source.scope().clone(),
+            source.scope().clone(),
+            self.code.has_tla,
+            false,
+            context.interner_mut(),
+            false,
+            spanned_source_text,
+            self.code.path.clone().into(),
+        );
+
+        compiler.async_handler = self.code.has_tla.then(|| compiler.push_handler());
+
+        // 18. Let code be module.[[ECMAScriptCode]].
+        // 19. Let varDeclarations be the VarScopedDeclarations of code.
+        let var_declarations = var_scoped_declarations(source);
+        // 20. Let declaredVarNames be a new empty List.
+        let mut declared_var_names = Vec::new();
+        // 21. For each element d of varDeclarations, do
+        for var in var_declarations {
+            // a. For each element dn of the BoundNames of d, do
+            for name in var.bound_names() {
+                let name = name.to_js_string(compiler.interner());
+
+                // i. If declaredVarNames does not contain dn, then
+                if !declared_var_names.contains(&name) {
+                    // 1. Perform ! env.CreateMutableBinding(dn, false).
+                    // 2. Perform ! env.InitializeBinding(dn, undefined).
+                    let binding = env
+                        .get_binding_reference(&name)
+                        .js_expect("binding must exist")?;
+                    let index = compiler.insert_binding(binding);
+                    compiler.emit_binding_access(
+                        BindingAccessOpcode::DefInitVar,
+                        &index,
+                        &CallFrame::undefined_register(),
+                    );
+
+                    // 3. Append dn to declaredVarNames.
+                    declared_var_names.push(name);
+                }
+            }
+        }
+
+        // 22. Let lexDeclarations be the LexicallyScopedDeclarations of code.
+        // 23. Let privateEnv be null.
+        let lex_declarations = lexically_scoped_declarations(source);
+        let mut functions = Vec::new();
+        // 24. For each element d of lexDeclarations, do
+        for declaration in lex_declarations {
+            // ii. Else,
+            // a. For each element dn of the BoundNames of d, do
+            // 1. Perform ! env.CreateMutableBinding(dn, false).
+            //
+            // iii. If d is either a FunctionDeclaration, a GeneratorDeclaration, an
+            //      AsyncFunctionDeclaration, or an AsyncGeneratorDeclaration, then
+            // 1. Let fo be InstantiateFunctionObject of d with arguments env and privateEnv.
+            // 2. Perform ! env.InitializeBinding(dn, fo).
+            //
+            // deferred to below.
+            let (spec, locator): (FunctionSpec<'_>, _) = match declaration {
+                LexicallyScopedDeclaration::FunctionDeclaration(f) => {
+                    let name = bound_names(f)[0].to_js_string(compiler.interner());
+                    let locator = env.get_binding(&name).js_expect("binding must exist")?;
+
+                    (f.into(), locator)
+                }
+                LexicallyScopedDeclaration::GeneratorDeclaration(g) => {
+                    let name = bound_names(g)[0].to_js_string(compiler.interner());
+                    let locator = env.get_binding(&name).js_expect("binding must exist")?;
+
+                    (g.into(), locator)
+                }
+                LexicallyScopedDeclaration::AsyncFunctionDeclaration(af) => {
+                    let name = bound_names(af)[0].to_js_string(compiler.interner());
+                    let locator = env.get_binding(&name).js_expect("binding must exist")?;
+
+                    (af.into(), locator)
+                }
+                LexicallyScopedDeclaration::AsyncGeneratorDeclaration(ag) => {
+                    let name = bound_names(ag)[0].to_js_string(compiler.interner());
+                    let locator = env.get_binding(&name).js_expect("binding must exist")?;
+
+                    (ag.into(), locator)
+                }
+                LexicallyScopedDeclaration::ClassDeclaration(_)
+                | LexicallyScopedDeclaration::LexicalDeclaration(_)
+                | LexicallyScopedDeclaration::AssignmentExpression(_) => {
+                    continue;
+                }
+            };
+
+            functions.push((spec, locator));
+        }
+
+        // Should compile after initializing bindings first to ensure inner calls
+        // are correctly resolved to the outer functions instead of as global bindings.
+        let functions = functions
+            .into_iter()
+            .map(|(spec, locator)| (compiler.function(spec), locator))
+            .collect::<Vec<_>>();
+
+        compiler.compile_module_item_list(source.items());
+
+        Ok((Gc::new(compiler.finish()), functions))
+    }
+
     /// Abstract operation [`InitializeEnvironment ( )`][spec].
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-source-text-module-record-initialize-environment
@@ -1730,30 +1976,34 @@ impl SourceTextModule {
             .source()
             .js_expect("module can only initialize its environment in the linking phase")?;
 
+        // The code of an earlier reading, or the parsed module.
+        let mut taken = None;
+        let read;
+        let (module, parsed) = match source {
+            ModuleSource::Ast(module, parsed) => (Some(module), parsed.as_deref()),
+            ModuleSource::Kept(kept) => {
+                let path = self.code.path.clone().into();
+                taken = kept.take(source_text, &path, realm.scope(), context)?;
+                if taken.is_none() || cfg!(debug_assertions) {
+                    read = ModuleSource::read_again(kept, source_text, &realm, context)?;
+                    (Some(&read.0), read.1.as_deref())
+                } else {
+                    (None, None)
+                }
+            }
+        };
+
         // 5. Let env be NewModuleEnvironment(realm.[[GlobalEnv]]).
         // 6. Set module.[[Environment]] to env.
-        let env = source.scope().clone();
-
-        let spanned_source_text = SpannedSourceText::new_source_only(source_text.clone());
-        let mut compiler = ByteCompiler::new(
-            js_string!("<main>"),
-            true,
-            false,
-            source.scope().clone(),
-            source.scope().clone(),
-            self.code.has_tla,
-            false,
-            context.interner_mut(),
-            false,
-            spanned_source_text,
-            self.code.path.clone().into(),
-        );
-
-        compiler.async_handler = self.code.has_tla.then(|| compiler.push_handler());
+        let env = match (&taken, module) {
+            (Some(taken), _) => taken.module().map(|module| module.scope.clone()),
+            (None, module) => module.map(|module| module.scope().clone()),
+        }
+        .js_expect("a module has a scope")?;
 
         let mut imports = Vec::new();
 
-        let (codeblock, functions) = {
+        {
             // 7. For each ImportEntry Record in of module.[[ImportEntries]], do
             for entry in &self.code.import_entries {
                 // Where the module imports the binding.
@@ -1765,19 +2015,19 @@ impl SourceTextModule {
                 };
                 // a. Let importedModule be GetImportedModule(module, in.[[ModuleRequest]]).
                 let module_request = super::ModuleRequest::from_ast(
-                    entry.module_request().to_js_string(compiler.interner()),
+                    entry.module_request().to_js_string(context.interner()),
                     entry.attributes(),
-                    compiler.interner(),
+                    context.interner(),
                 );
                 let imported_module = self.loaded_modules.borrow()[&module_request].clone();
 
                 if let ImportName::Name(name) = entry.import_name() {
-                    let name = name.to_js_string(compiler.interner());
+                    let name = name.to_js_string(context.interner());
                     // c. Else,
                     //    i. Let resolution be importedModule.ResolveExport(in.[[ImportName]]).
                     let resolution =
                         imported_module
-                            .resolve_export(&name, &mut HashSet::default(), compiler.interner())
+                            .resolve_export(&name, &mut HashSet::default(), context.interner())
                             // ii. If resolution is either null or ambiguous, throw a SyntaxError exception.
                             .map_err(|err| match err {
                                 ResolveExportError::TooDeep => JsNativeError::range()
@@ -1786,21 +2036,21 @@ impl SourceTextModule {
                                     .with_message(format!(
                                         "could not find export `{}` in module `{}`{}",
                                         name.to_std_string_escaped(),
-                                        compiler.interner().resolve_expect(entry.module_request()),
+                                        context.interner().resolve_expect(entry.module_request()),
                                         place()
                                     )),
                                 ResolveExportError::Ambiguous => JsNativeError::syntax()
                                     .with_message(format!(
                                         "could not resolve ambiguous export `{}` in module `{}`{}",
                                         name.to_std_string_escaped(),
-                                        compiler.interner().resolve_expect(entry.module_request()),
+                                        context.interner().resolve_expect(entry.module_request()),
                                         place()
                                     )),
                             })?;
 
                     // 2. Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
                     // 3. Perform ! env.InitializeBinding(in.[[LocalName]], namespace).
-                    let local_name = entry.local_name().to_js_string(compiler.interner());
+                    let local_name = entry.local_name().to_js_string(context.interner());
                     let locator = env
                         .get_binding(&local_name)
                         .js_expect("binding must exist")?;
@@ -1825,7 +2075,7 @@ impl SourceTextModule {
                     // b. If in.[[ImportName]] is namespace-object, then
                     //    ii. Perform ! env.CreateImmutableBinding(in.[[LocalName]], true).
                     //    iii. Perform ! env.InitializeBinding(in.[[LocalName]], namespace).
-                    let name = entry.local_name().to_js_string(compiler.interner());
+                    let name = entry.local_name().to_js_string(context.interner());
                     let locator = env.get_binding(&name).js_expect("binding must exist")?;
 
                     //    i. Let namespace be GetModuleNamespace(importedModule).
@@ -1836,104 +2086,56 @@ impl SourceTextModule {
                     });
                 }
             }
+        }
 
-            // 18. Let code be module.[[ECMAScriptCode]].
-            // 19. Let varDeclarations be the VarScopedDeclarations of code.
-            let var_declarations = var_scoped_declarations(source);
-            // 20. Let declaredVarNames be a new empty List.
-            let mut declared_var_names = Vec::new();
-            // 21. For each element d of varDeclarations, do
-            for var in var_declarations {
-                // a. For each element dn of the BoundNames of d, do
-                for name in var.bound_names() {
-                    let name = name.to_js_string(compiler.interner());
-
-                    // i. If declaredVarNames does not contain dn, then
-                    if !declared_var_names.contains(&name) {
-                        // 1. Perform ! env.CreateMutableBinding(dn, false).
-                        // 2. Perform ! env.InitializeBinding(dn, undefined).
-                        let binding = env
-                            .get_binding_reference(&name)
-                            .js_expect("binding must exist")?;
-                        let index = compiler.insert_binding(binding);
-                        compiler.emit_binding_access(
-                            BindingAccessOpcode::DefInitVar,
-                            &index,
-                            &CallFrame::undefined_register(),
-                        );
-
-                        // 3. Append dn to declaredVarNames.
-                        declared_var_names.push(name);
-                    }
-                }
-            }
-
-            // 22. Let lexDeclarations be the LexicallyScopedDeclarations of code.
-            // 23. Let privateEnv be null.
-            let lex_declarations = lexically_scoped_declarations(source);
-            let mut functions = Vec::new();
-            // 24. For each element d of lexDeclarations, do
-            for declaration in lex_declarations {
-                // ii. Else,
-                // a. For each element dn of the BoundNames of d, do
-                // 1. Perform ! env.CreateMutableBinding(dn, false).
-                //
-                // iii. If d is either a FunctionDeclaration, a GeneratorDeclaration, an
-                //      AsyncFunctionDeclaration, or an AsyncGeneratorDeclaration, then
-                // 1. Let fo be InstantiateFunctionObject of d with arguments env and privateEnv.
-                // 2. Perform ! env.InitializeBinding(dn, fo).
-                //
-                // deferred to below.
-                let (spec, locator): (FunctionSpec<'_>, _) = match declaration {
-                    LexicallyScopedDeclaration::FunctionDeclaration(f) => {
-                        let name = bound_names(f)[0].to_js_string(compiler.interner());
-                        let locator = env.get_binding(&name).js_expect("binding must exist")?;
-
-                        (f.into(), locator)
-                    }
-                    LexicallyScopedDeclaration::GeneratorDeclaration(g) => {
-                        let name = bound_names(g)[0].to_js_string(compiler.interner());
-                        let locator = env.get_binding(&name).js_expect("binding must exist")?;
-
-                        (g.into(), locator)
-                    }
-                    LexicallyScopedDeclaration::AsyncFunctionDeclaration(af) => {
-                        let name = bound_names(af)[0].to_js_string(compiler.interner());
-                        let locator = env.get_binding(&name).js_expect("binding must exist")?;
-
-                        (af.into(), locator)
-                    }
-                    LexicallyScopedDeclaration::AsyncGeneratorDeclaration(ag) => {
-                        let name = bound_names(ag)[0].to_js_string(compiler.interner());
-                        let locator = env.get_binding(&name).js_expect("binding must exist")?;
-
-                        (ag.into(), locator)
-                    }
-                    LexicallyScopedDeclaration::ClassDeclaration(_)
-                    | LexicallyScopedDeclaration::LexicalDeclaration(_)
-                    | LexicallyScopedDeclaration::AssignmentExpression(_) => {
-                        continue;
-                    }
+        let (codeblock, functions) = if let Some(taken) = taken {
+            #[cfg(debug_assertions)]
+            if let Some(module) = module {
+                let (made, functions) = self.compile(module, source_text, context)?;
+                assert_same(&taken.code, &made);
+                let places = |functions: &[(u32, BindingLocator)]| -> Vec<_> {
+                    functions
+                        .iter()
+                        .map(|(index, name)| (*index, name.scope(), name.binding_index()))
+                        .collect()
                 };
-
-                functions.push((spec, locator));
+                let copies = taken.module().expect("it is a module");
+                assert_eq!(places(&copies.functions), places(&functions));
+                assert!(copies.scope.is_like(module.scope()));
             }
-
-            // Should compile after initializing bindings first to ensure inner calls
-            // are correctly resolved to the outer functions instead of as global bindings.
-            let functions = functions
-                .into_iter()
-                .map(|(spec, locator)| (compiler.function(spec), locator))
-                .collect::<Vec<_>>();
-
-            compiler.compile_module_item_list(source.items());
-
-            (Gc::new(compiler.finish()), functions)
+            let functions = taken
+                .module()
+                .map_or_else(Vec::new, |module| module.functions.to_vec());
+            if let ModuleSource::Kept(kept) = source {
+                context
+                    .read_before
+                    .note_whole(&kept.wanted, source_text, &taken.code, taken.once);
+            }
+            (taken.code, functions)
+        } else {
+            let module = module.js_expect("it was parsed if no code was taken")?;
+            let global = realm.scope();
+            let before =
+                parsed.map(|parsed| (parsed, parsed.before_compile(global, std::iter::empty())));
+            let (codeblock, functions) = self.compile(module, source_text, context)?;
+            if let Some((parsed, before)) = before {
+                let options = context.optimizer_options();
+                let whole = WholeModule {
+                    entries: self.code.entries.clone(),
+                    scope: module.scope().clone(),
+                    functions: functions.clone().into(),
+                };
+                let once = parsed.once(global, options, before, Vec::new(), Some(whole));
+                context
+                    .read_before
+                    .compiled_whole(&parsed.wanted, source_text, &codeblock, once);
+            }
+            (codeblock, functions)
         };
 
         // 8. Let moduleContext be a new ECMAScript code execution context.
         let mut envs = EnvironmentStack::new();
-        envs.push_module(source.scope().clone());
+        envs.push_module(env);
         drop(status);
 
         // 9. Set the Function of moduleContext to null.

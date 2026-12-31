@@ -123,6 +123,7 @@ impl<'ast> VisitorMut<'ast> for BindingEscapeAnalyzer<'_> {
         if matches!(node.function().flatten(), Expression::Identifier(f) if f.sym() == Sym::EVAL) {
             self.scope
                 .access_binding(&Sym::ARGUMENTS.to_js_string(self.interner), true);
+            self.scope.note_direct_eval();
         }
         node.visit_with_mut(self)
     }
