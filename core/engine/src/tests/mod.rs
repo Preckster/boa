@@ -4,6 +4,7 @@ use boa_macros::js_str;
 use indoc::indoc;
 
 mod added_properties;
+mod appends;
 mod arrays_in_registers;
 mod async_generator;
 mod borrowed_keys;
@@ -22,8 +23,11 @@ mod env;
 mod eval_names;
 mod few_arguments;
 mod fewer_blocks;
+mod fewer_walks;
 mod filled_holes;
 mod folded_parentheses;
+mod for_in_names;
+mod for_in_short;
 mod function;
 mod function_patterns;
 mod generators;
@@ -68,6 +72,7 @@ mod super_write;
 mod switch_table;
 mod to_string;
 mod using_in_for;
+mod whole_scripts;
 
 use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};
 

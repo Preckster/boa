@@ -83,6 +83,12 @@ mod tests;
 
 #[cfg(test)]
 thread_local! {
+    /// How many elements were appended to an array on this thread without the full write.
+    pub(crate) static APPENDS_AT_ONCE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+thread_local! {
     /// How many results of calls on this thread were written into a register at once.
     pub(crate) static RESULTS_AT_ONCE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }

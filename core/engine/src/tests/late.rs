@@ -1,10 +1,15 @@
 //! Functions that are parsed when they are first called (topic `late-parse`, see `PRECK.md`).
 
 use crate::{
-    Context, JsNativeErrorKind, JsValue, Module, Script, Source, builtins::promise::PromiseState,
-    bytecompiler::COMPILED, js_string, read_before::ReadBefore, spanned_source_text::SourceText,
+    Context, JsNativeErrorKind, JsValue, Module, Script, Source,
+    builtins::promise::PromiseState,
+    bytecompiler::COMPILED,
+    js_string,
+    read_before::{ReadBefore, ReaderGroup, Reading, kept_bytes},
+    spanned_source_text::SourceText,
 };
 use boa_parser::check::Goal;
+use std::num::NonZeroU64;
 
 fn late_context() -> Context {
     let mut context = Context::default();
@@ -386,6 +391,7 @@ fn read_again(script: &str, times: usize) -> (Context, Vec<JsValue>) {
     let values = (0..times)
         .map(|_| {
             let realm = context.create_realm().unwrap();
+            realm.set_reader_group(NonZeroU64::MIN);
             let outer = context.enter_realm(realm);
             let value = context
                 .eval(Source::from_bytes(&script))
@@ -418,14 +424,14 @@ fn a_script_read_again_does_the_same() {
     for value in &values {
         assert_eq!(value, &values[0]);
     }
-    assert!(context.read_before.kept_codes().0 >= 2);
+    assert!(context.read_before.kept_codes() >= 2);
 }
 
 #[test]
 fn each_realm_has_its_own_code_of_a_script_read_again() {
     let script = "function f() { return 1; } f()";
     let before = COMPILED.get();
-    assert_eq!(read_again(script, 3).0.read_before.kept_codes().0, 1);
+    assert_eq!(read_again(script, 3).0.read_before.kept_codes(), 1);
     assert_eq!(COMPILED.get() - before, 3);
 }
 
@@ -442,27 +448,37 @@ fn a_function_with_a_tagged_template_is_not_kept() {
         let value = context.eval(Source::from_bytes(&script)).unwrap();
         assert_eq!(value.as_boolean(), Some(false));
     }
-    assert_eq!(context.read_before.kept_codes(), (0, 0));
+    assert_eq!(context.read_before.kept_codes(), 0);
 }
 
+/// The script that was not used for the longest time goes, and only that one.
 #[test]
-fn all_that_was_kept_is_dropped_when_a_script_does_not_fit() {
+fn the_oldest_script_is_dropped_when_there_is_no_room() {
     let mut context = late_context();
-    // Three of these fit in the limit of the tests, the fourth does not.
+    // Reads a script whose page leaves at once, and gives how many are kept then.
     let mut read = |n: i32| {
-        let script = format!("function f() {{ return {n}; }} f()\n//{}", "-".repeat(1024));
-        let value = context.eval(Source::from_bytes(&script)).unwrap();
-        assert_eq!(value.as_i32(), Some(n));
-        context.read_before.scripts()
+        let script = format!("function f() {{ return {n}; }}\n//{}", "-".repeat(1024));
+        Script::parse(Source::from_bytes(&script), None, &mut context).unwrap();
+        boa_gc::force_collect();
+        context.tidy_read_scripts();
+        (context.read_before.scripts(), kept_bytes::get())
     };
-    assert_eq!(read(0), 1);
-    assert_eq!(read(0), 1);
-    assert_eq!(read(1), 2);
-    assert_eq!(read(2), 3);
-    assert_eq!(read(3), 1);
-    assert_eq!(read(3), 1);
-    // It was dropped, so it is kept anew.
-    assert_eq!(read(0), 2);
+    // The first reading is only noted.
+    assert_eq!(read(0).0, 0);
+    let (scripts, bytes) = read(0);
+    assert_eq!(scripts, 1);
+    // The text counts, which is most of it.
+    assert!(bytes >= 2 * 1024, "{bytes}");
+    // A context keeps as much as it leaves free.
+    kept_bytes::set_limit(2 * (3 * bytes + bytes * 3 / 4));
+    for n in 1..8 {
+        let wanted = 3.min(usize::try_from(n).unwrap() + 1);
+        read(n);
+        let (scripts, bytes) = read(n);
+        assert_eq!(scripts, wanted, "{n}");
+        // Used again each time, so it is never the oldest: it is there and is not kept anew.
+        assert_eq!(read(0), (wanted, bytes), "{n}");
+    }
 }
 
 /// What is kept holds the source of the script and is found by the text that was read. That needs a
@@ -485,11 +501,20 @@ fn a_script_is_found_by_the_text_that_it_was_read_from() {
 fn a_source_that_is_not_the_text_is_not_kept() {
     let mut kept = ReadBefore::default();
     let units: Vec<u16> = format!("//{}", "-".repeat(1024)).encode_utf16().collect();
-    let (table, key) = kept.table(&units, Goal::Script { strict: false }).unwrap();
+    let (table, reading) = kept
+        .table(
+            ReaderGroup::OneRealm(0),
+            &units,
+            Goal::Script { strict: false },
+        )
+        .unwrap();
     let mut other = boa_ast::SourceText::with_capacity(0);
     other.collect_code_units(&units[1..]);
-    kept.keep(key.unwrap(), table, &units, &SourceText::new(other));
-    assert_eq!(kept.scripts(), 0);
+    let Reading::New(key) = reading else {
+        panic!("{reading:?}");
+    };
+    kept.keep(key, table, &units, &SourceText::new(other));
+    assert_eq!((kept.scripts(), kept.noted_scripts()), (0, 0));
 }
 
 /// The check of a sloppy text takes it for right. A strict context must not take its word.
@@ -666,12 +691,13 @@ fn a_module_read_again_does_the_same() {
     );
     for round in 0..3 {
         let realm = context.create_realm().unwrap();
+        realm.set_reader_group(NonZeroU64::MIN);
         let outer = context.enter_realm(realm);
         assert_eq!(run_module(&mut context, &source).0, "\"2\"", "{round}");
         context.enter_realm(outer);
     }
     assert_eq!(context.read_before.scripts(), 1);
-    assert_eq!(context.read_before.kept_codes().0, 2);
+    assert_eq!(context.read_before.kept_codes(), 2);
 }
 
 #[test]

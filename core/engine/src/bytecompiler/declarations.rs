@@ -1,6 +1,6 @@
 use super::{BindingAccessOpcode, BindingKind, ToJsString};
 use crate::{
-    Context, JsNativeError, JsResult, SpannedSourceText,
+    Context, JsNativeError, JsResult, JsString, SpannedSourceText,
     builtins::function::arguments::MappedArguments,
     bytecompiler::{ByteCompiler, FunctionCompiler, FunctionSpec, NodeKind},
     vm::{CallFrame, GlobalFunctionBinding, GlobalLexicalBinding, opcode::BindingOpcode},
@@ -39,6 +39,7 @@ use boa_ast::operations::annex_b_function_declarations_names;
 pub(crate) fn global_declaration_instantiation_context(
     _annex_b_function_names: &mut Vec<Identifier>,
     _block_functions: &mut Vec<Sym>,
+    _decided: &mut Vec<(JsString, bool)>,
     _script: &Script,
     _env: &Scope,
     _context: &mut Context,
@@ -52,7 +53,8 @@ pub(crate) fn global_declaration_instantiation_context(
 /// Many steps are skipped that are done during bytecode compilation.
 ///
 /// `block_functions` gets the names for which the script has to make a `var` when it starts to run: it
-/// may still be refused then, and declares nothing in that case.
+/// may still be refused then, and declares nothing in that case. `decided` gets all names that were asked
+/// about, and whether each can be a `var`: the rest follows from the text of the script.
 ///
 /// More information:
 ///  - [ECMAScript reference][spec]
@@ -62,6 +64,7 @@ pub(crate) fn global_declaration_instantiation_context(
 pub(crate) fn global_declaration_instantiation_context(
     annex_b_function_names: &mut Vec<Identifier>,
     block_functions: &mut Vec<Sym>,
+    decided: &mut Vec<(JsString, bool)>,
     script: &Script,
     env: &Scope,
     context: &mut Context,
@@ -153,33 +156,30 @@ pub(crate) fn global_declaration_instantiation_context(
                 let f_string = f.to_js_string(context.interner());
 
                 // a. If env.HasLexicalDeclaration(F) is false, then
-                if !env.has_lex_binding(&f_string) {
-                    // i. Let fnDefinable be ? env.CanDeclareGlobalVar(F).
-                    let fn_definable = context.can_declare_global_function(&f_string)?;
+                // i. Let fnDefinable be ? env.CanDeclareGlobalVar(F).
+                let can_be_var = block_function_can_be_var(&f_string, env, context)?;
+                decided.push((f_string, can_be_var));
+                // ii. If fnDefinable is true, then
+                if can_be_var {
+                    // i. NOTE: A var binding for F is only instantiated here if it is neither
+                    //          a VarDeclaredName nor the name of another FunctionDeclaration.
+                    // ii. If declaredFunctionOrVarNames does not contain F, then
+                    if !declared_function_names.contains(&f) && !declared_var_names.contains(&f) {
+                        // i. Perform ? env.CreateGlobalVarBinding(F, false).
+                        // Done in `Context::global_declaration_instantiation`.
+                        block_functions.push(f);
 
-                    // ii. If fnDefinable is true, then
-                    if fn_definable {
-                        // i. NOTE: A var binding for F is only instantiated here if it is neither
-                        //          a VarDeclaredName nor the name of another FunctionDeclaration.
-                        // ii. If declaredFunctionOrVarNames does not contain F, then
-                        if !declared_function_names.contains(&f) && !declared_var_names.contains(&f)
-                        {
-                            // i. Perform ? env.CreateGlobalVarBinding(F, false).
-                            // Done in `Context::global_declaration_instantiation`.
-                            block_functions.push(f);
-
-                            // ii. Append F to declaredFunctionOrVarNames.
-                            declared_function_names.push(f);
-                        }
-                        // iii. When the FunctionDeclaration f is evaluated, perform the following
-                        //      steps in place of the FunctionDeclaration Evaluation algorithm provided in 15.2.6:
-                        //     i. Let genv be the running execution context's VariableEnvironment.
-                        //     ii. Let benv be the running execution context's LexicalEnvironment.
-                        //     iii. Let fobj be ! benv.GetBindingValue(F, false).
-                        //     iv. Perform ? genv.SetMutableBinding(F, fobj, false).
-                        //     v. Return unused.
-                        annex_b_function_names.push(name);
+                        // ii. Append F to declaredFunctionOrVarNames.
+                        declared_function_names.push(f);
                     }
+                    // iii. When the FunctionDeclaration f is evaluated, perform the following
+                    //      steps in place of the FunctionDeclaration Evaluation algorithm provided in 15.2.6:
+                    //     i. Let genv be the running execution context's VariableEnvironment.
+                    //     ii. Let benv be the running execution context's LexicalEnvironment.
+                    //     iii. Let fobj be ! benv.GetBindingValue(F, false).
+                    //     iv. Perform ? genv.SetMutableBinding(F, fobj, false).
+                    //     v. Return unused.
+                    annex_b_function_names.push(name);
                 }
             }
         }
@@ -193,6 +193,15 @@ pub(crate) fn global_declaration_instantiation_context(
 
     // 18. Return unused.
     Ok(())
+}
+
+/// Whether the function `name` in a block of a script can be a `var` too, by what the realm has now.
+pub(crate) fn block_function_can_be_var(
+    name: &JsString,
+    env: &Scope,
+    context: &mut Context,
+) -> JsResult<bool> {
+    Ok(!env.has_lex_binding(name) && context.can_declare_global_function(name)?)
 }
 
 /// `EvalDeclarationInstantiation ( body, varEnv, lexEnv, privateEnv, strict )`

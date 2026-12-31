@@ -569,6 +569,33 @@ impl Context {
         self.late_functions = late_functions;
     }
 
+    /// Drops all that is kept of the scripts, modules and functions that were read, for when one of them is
+    /// read again. What runs is not touched.
+    ///
+    /// [`forget_read_scripts`](crate::forget_read_scripts) does it for every context of the process.
+    pub fn forget_read_scripts(&mut self) {
+        self.read_before.clear();
+    }
+
+    /// Whether scripts, modules and functions that were read once can be kept while there is room, when the host
+    /// calls [`Context::keep_code_of`]. By default only what is read again is kept. What was read once goes first
+    /// when room is needed.
+    pub const fn set_keep_what_is_read_once(&mut self, keep: bool) {
+        self.read_before.set_keeps_once(keep);
+    }
+
+    /// Keeps the code of the realms that share with `realm`, while there is room: call it before the last of these
+    /// realms goes. Does nothing unless [`Context::set_keep_what_is_read_once`] was set.
+    pub fn keep_code_of(&mut self, realm: &Realm) {
+        self.read_before.keep_code_of(realm.reader_group());
+    }
+
+    /// Drops what [`forget_read_scripts`](crate::forget_read_scripts) asked for, and what is over the bound
+    /// since other contexts keep more. [`Context::run_jobs`] and each script that is read do this too.
+    pub fn tidy_read_scripts(&mut self) {
+        self.read_before.tidy();
+    }
+
     /// Names the script or module that code belongs to when it is made from a string while none is running,
     /// which happens when the host calls `eval` or `Function` itself, as a browser does for
     /// `setTimeout(eval, 0, text)`. `None`, the default, leaves such code without one.
@@ -604,6 +631,7 @@ impl Context {
     /// Runs all the jobs with the provided job executor.
     #[inline]
     pub fn run_jobs(&mut self) -> JsResult<()> {
+        self.read_before.tidy();
         self.job_executor().run_jobs(self)
     }
 

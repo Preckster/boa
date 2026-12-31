@@ -166,12 +166,28 @@ impl<'a, R: ReadChar> Parser<'a, R> {
         scope: &Scope,
         interner: &mut Interner,
     ) -> ParseResult<ScriptParseOutput> {
+        let (mut ast, source) = self.parse_script_without_indices(scope, interner)?;
+        stack::with_tree_room(|| ast.index_scopes(scope, &mut ()));
+        Ok((ast, source))
+    }
+
+    /// Like [`Self::parse_script_with_source`], but the scopes have no indices yet: the caller gives
+    /// them with [`boa_ast::Script::index_scopes`] before the script is compiled.
+    ///
+    /// # Errors
+    ///
+    /// Will return `Err` on any parsing error, including invalid reads of the bytes being parsed.
+    pub fn parse_script_without_indices(
+        &mut self,
+        scope: &Scope,
+        interner: &mut Interner,
+    ) -> ParseResult<ScriptParseOutput> {
         self.cursor.set_goal(InputElement::HashbangOrRegExp);
         // A tree that the analysis refuses is dropped here too.
         stack::with_tree_room(|| {
             let (mut ast, source) = ScriptParser::new(false).parse(&mut self.cursor, interner)?;
             refuse_duplicate_proto(&self.cursor, &ast)?;
-            if let Err(reason) = ast.analyze_scope(scope, interner) {
+            if let Err(reason) = ast.analyze_bindings(scope, interner) {
                 return Err(Error::scope_analysis(reason));
             }
             Ok((ast, source))

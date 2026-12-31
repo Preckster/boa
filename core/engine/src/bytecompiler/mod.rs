@@ -38,6 +38,7 @@ mod same_text;
 mod statement;
 mod straight;
 mod utils;
+mod whole;
 
 use std::{
     borrow::{Borrow, BorrowMut},
@@ -92,7 +93,8 @@ use statement::using::DisposableResource;
 use thin_vec::ThinVec;
 
 pub(crate) use declarations::{
-    global_declaration_instantiation_context, prepare_eval_declaration_instantiation,
+    block_function_can_be_var, global_declaration_instantiation_context,
+    prepare_eval_declaration_instantiation,
 };
 pub(crate) use function::FunctionCompiler;
 pub(crate) use jump_control::JumpControlInfo;
@@ -100,7 +102,12 @@ pub(crate) use late::LateFunction;
 #[cfg(all(test, feature = "annex-b"))]
 pub(crate) use late::{COMPILED, COPIED};
 pub(crate) use register::*;
-pub(crate) use same_text::{KeptCode, Key as CodeKey};
+#[cfg(debug_assertions)]
+pub(crate) use same_text::assert_same;
+pub(crate) use same_text::{CompiledOnce, KeptCode, Key as CodeKey};
+#[cfg(test)]
+pub(crate) use whole::TAKEN;
+pub(crate) use whole::{KeptWhole, Parsed, WholeCode, WholeModule, WholeOnce};
 
 pub(crate) trait ToJsString {
     fn to_js_string(&self, interner: &Interner) -> JsString;

@@ -1,29 +1,130 @@
-use std::rc::Rc;
+use std::{
+    cell::Cell,
+    rc::{Rc, Weak},
+};
 
 use boa_ast::{LinearPosition, LinearSpan};
 use boa_gc::{Finalize, Trace};
 
 struct Inner {
     source_text: boa_ast::SourceText,
+    /// How many scripts, modules and functions of pages hold it. What `ReadBefore` holds does not count.
+    pages: Cell<usize>,
 }
-impl Inner {
-    fn new(source_text: boa_ast::SourceText) -> Self {
-        Self { source_text }
+
+thread_local! {
+    /// How often a text that `ReadBefore` holds has lost the last page that held it too.
+    static LEFT: Cell<u64> = const { Cell::new(0) };
+}
+
+/// Goes up each time that a text which `ReadBefore` holds has lost the last page that held it too.
+pub(crate) fn texts_left_by_pages() -> u64 {
+    LEFT.get()
+}
+
+/// A part in a text, for a page or for what is kept when the page is gone.
+struct Holder {
+    inner: Rc<Inner>,
+    is_kept: bool,
+}
+
+impl Holder {
+    fn new(inner: Rc<Inner>, is_kept: bool) -> Self {
+        if !is_kept {
+            inner.pages.set(inner.pages.get() + 1);
+        }
+        Self { inner, is_kept }
+    }
+}
+
+impl Clone for Holder {
+    fn clone(&self) -> Self {
+        Self::new(self.inner.clone(), self.is_kept)
+    }
+}
+
+impl Drop for Holder {
+    fn drop(&mut self) {
+        if self.is_kept {
+            return;
+        }
+        let pages = self.inner.pages.get() - 1;
+        self.inner.pages.set(pages);
+        if pages == 0 && Rc::strong_count(&self.inner) > 1 {
+            LEFT.set(LEFT.get() + 1);
+        }
     }
 }
 
 #[derive(Default, Trace, Finalize, Clone)]
 pub(crate) struct SourceText {
     #[unsafe_ignore_trace]
-    source_text: Option<Rc<Inner>>,
+    source_text: Option<Holder>,
 }
 
 impl SourceText {
     #[must_use]
     pub(crate) fn new(source_text: boa_ast::SourceText) -> Self {
         Self {
-            source_text: Some(Rc::new(Inner::new(source_text))),
+            source_text: Some(Holder::new(
+                Rc::new(Inner {
+                    source_text,
+                    pages: Cell::new(0),
+                }),
+                false,
+            )),
         }
+    }
+
+    /// The same text for what is kept (`is_kept`), or for a page. Clones are for the same as this.
+    pub(crate) fn held_by(&self, is_kept: bool) -> Self {
+        Self {
+            source_text: self
+                .source_text
+                .as_ref()
+                .map(|holder| Holder::new(holder.inner.clone(), is_kept)),
+        }
+    }
+
+    /// Whether a script, module or function of a page holds the text.
+    pub(crate) fn is_held_by_a_page(&self) -> bool {
+        self.source_text
+            .as_ref()
+            .is_some_and(|holder| holder.inner.pages.get() > 0)
+    }
+
+    /// `earlier` if it has the text of `source_text`, so that all who read one text hold it once.
+    pub(crate) fn new_or(source_text: boa_ast::SourceText, earlier: Option<Self>) -> Self {
+        let new = Self::new(source_text);
+        match earlier {
+            Some(earlier) if earlier.units() == new.units() => earlier,
+            _ => new,
+        }
+    }
+
+    /// The text for as long as something holds it: a script, module or function of it, or `ReadBefore`.
+    pub(crate) fn downgrade(&self) -> WeakSourceText {
+        WeakSourceText(
+            self.source_text
+                .as_ref()
+                .map(|holder| Rc::downgrade(&holder.inner)),
+        )
+    }
+
+    /// How many bytes the text takes.
+    pub(crate) fn bytes(&self) -> usize {
+        self.source_text.as_ref().map_or(0, |holder| {
+            size_of::<Inner>() + holder.inner.source_text.heap_size()
+        })
+    }
+
+    /// What tells the source from every other one that is alive.
+    pub(crate) fn id(&self) -> SourceId {
+        SourceId(
+            self.source_text
+                .as_ref()
+                .map(|holder| Rc::as_ptr(&holder.inner)),
+        )
     }
 
     fn new_empty() -> Self {
@@ -39,11 +140,37 @@ impl SourceText {
 
     #[inline]
     fn inner(&self) -> Option<&boa_ast::SourceText> {
-        self.source_text.as_ref().map(|x| &x.source_text)
+        self.source_text
+            .as_ref()
+            .map(|holder| &holder.inner.source_text)
     }
 
     fn is_empty(&self) -> bool {
         self.source_text.is_none()
+    }
+}
+
+/// A [`SourceText`] that does not hold the text.
+pub(crate) struct WeakSourceText(Option<Weak<Inner>>);
+
+impl WeakSourceText {
+    /// [`SourceText::id`] of the text. No other one gets it while this is there.
+    pub(crate) fn id(&self) -> SourceId {
+        SourceId(self.0.as_ref().map(Weak::as_ptr))
+    }
+
+    /// The text for a page.
+    pub(crate) fn upgrade(&self) -> Option<SourceText> {
+        let inner = self.0.as_ref()?.upgrade()?;
+        Some(SourceText {
+            source_text: Some(Holder::new(inner, false)),
+        })
+    }
+}
+
+impl std::fmt::Debug for WeakSourceText {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WeakSourceText").finish()
     }
 }
 
@@ -93,16 +220,18 @@ impl SpannedSourceText {
         }
     }
 
+    /// The same part of the text, for what is kept.
+    pub(crate) fn for_keeping(&self) -> Self {
+        Self {
+            source_text: self.source_text.held_by(true),
+            span: self.span,
+        }
+    }
+
     /// Returns the [`SourceText`].
     #[must_use]
     pub(crate) fn source_text(&self) -> SourceText {
         self.source_text.clone()
-    }
-
-    /// What tells the source from every other one that is alive, and the length of all of it.
-    pub(crate) fn source_id(&self) -> (SourceId, usize) {
-        let id = self.source_text.source_text.as_ref().map(Rc::as_ptr);
-        (SourceId(id), self.source_text.units().len())
     }
 
     /// The part of the source that this is, if it is not all of it.
@@ -113,13 +242,7 @@ impl SpannedSourceText {
     /// Whether both are of one source.
     #[cfg(debug_assertions)]
     pub(crate) fn has_source_of(&self, other: &Self) -> bool {
-        match (
-            &self.source_text.source_text,
-            &other.source_text.source_text,
-        ) {
-            (Some(ours), Some(theirs)) => Rc::ptr_eq(ours, theirs),
-            (ours, theirs) => ours.is_none() && theirs.is_none(),
-        }
+        self.source_text.id() == other.source_text.id()
     }
 
     /// Test if the span is empty.

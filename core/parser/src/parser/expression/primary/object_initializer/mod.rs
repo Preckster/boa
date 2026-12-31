@@ -244,15 +244,13 @@ where
                         )));
                     }
 
-                    return Ok(PropertyDefinitionNode::MethodDefinition(
-                        ObjectMethodDefinition::new(
-                            property_name,
-                            params,
-                            body,
-                            MethodDefinitionKind::AsyncGenerator,
-                            start_linear_pos,
-                        ),
-                    ));
+                    return Ok(PropertyDefinitionNode::method(ObjectMethodDefinition::new(
+                        property_name,
+                        params,
+                        body,
+                        MethodDefinitionKind::AsyncGenerator,
+                        start_linear_pos,
+                    )));
                 }
                 let (class_element_name, params, body) =
                     AsyncMethod::new(self.allow_yield, self.allow_await).parse(cursor, interner)?;
@@ -272,15 +270,13 @@ where
                     )));
                 }
 
-                return Ok(PropertyDefinitionNode::MethodDefinition(
-                    ObjectMethodDefinition::new(
-                        property_name,
-                        params,
-                        body,
-                        MethodDefinitionKind::Async,
-                        start_linear_pos,
-                    ),
-                ));
+                return Ok(PropertyDefinitionNode::method(ObjectMethodDefinition::new(
+                    property_name,
+                    params,
+                    body,
+                    MethodDefinitionKind::Async,
+                    start_linear_pos,
+                )));
             }
             _ => {}
         }
@@ -308,15 +304,13 @@ where
                 )));
             }
 
-            return Ok(PropertyDefinitionNode::MethodDefinition(
-                ObjectMethodDefinition::new(
-                    property_name,
-                    params,
-                    body,
-                    MethodDefinitionKind::Generator,
-                    start_linear_pos,
-                ),
-            ));
+            return Ok(PropertyDefinitionNode::method(ObjectMethodDefinition::new(
+                property_name,
+                params,
+                body,
+                MethodDefinitionKind::Generator,
+                start_linear_pos,
+            )));
         }
 
         let set_or_get_escaped_position = match token.kind() {
@@ -383,15 +377,13 @@ where
                     )));
                 }
 
-                Ok(PropertyDefinitionNode::MethodDefinition(
-                    ObjectMethodDefinition::new(
-                        property_name,
-                        FormalParameterList::default(),
-                        body,
-                        MethodDefinitionKind::Get,
-                        start_linear_pos,
-                    ),
-                ))
+                Ok(PropertyDefinitionNode::method(ObjectMethodDefinition::new(
+                    property_name,
+                    FormalParameterList::default(),
+                    body,
+                    MethodDefinitionKind::Get,
+                    start_linear_pos,
+                )))
             }
             // MethodDefinition[?Yield, ?Await] -> set ClassElementName[?Yield, ?Await] ( PropertySetParameterList ) { FunctionBody[~Yield, ~Await] }
             PropertyNameNode::Literal(str) if str == Sym::SET && !ordinary_method => {
@@ -444,15 +436,13 @@ where
                     )));
                 }
 
-                Ok(PropertyDefinitionNode::MethodDefinition(
-                    ObjectMethodDefinition::new(
-                        property_name,
-                        params,
-                        body,
-                        MethodDefinitionKind::Set,
-                        start_linear_pos,
-                    ),
-                ))
+                Ok(PropertyDefinitionNode::method(ObjectMethodDefinition::new(
+                    property_name,
+                    params,
+                    body,
+                    MethodDefinitionKind::Set,
+                    start_linear_pos,
+                )))
             }
             // MethodDefinition[?Yield, ?Await] -> ClassElementName[?Yield, ?Await] ( UniqueFormalParameters[~Yield, ~Await] ) { FunctionBody[~Yield, ~Await] }
             _ => {
@@ -514,15 +504,13 @@ where
                     )));
                 }
 
-                Ok(PropertyDefinitionNode::MethodDefinition(
-                    ObjectMethodDefinition::new(
-                        property_name,
-                        params,
-                        body,
-                        MethodDefinitionKind::Ordinary,
-                        start_linear_pos,
-                    ),
-                ))
+                Ok(PropertyDefinitionNode::method(ObjectMethodDefinition::new(
+                    property_name,
+                    params,
+                    body,
+                    MethodDefinitionKind::Ordinary,
+                    start_linear_pos,
+                )))
             }
         }
     }
