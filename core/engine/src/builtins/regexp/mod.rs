@@ -1148,8 +1148,8 @@ impl RegExp {
         input: &JsString,
         context: &mut Context,
     ) -> JsResult<Option<JsObject>> {
-        let rx = this.borrow().data().clone();
-        let this = this.upcast();
+        let regexp = this;
+        let this = regexp.clone().upcast();
 
         // 1. Let length be the length of S.
         let length = input.len() as u64;
@@ -1158,6 +1158,10 @@ impl RegExp {
         let mut last_index = this
             .get(js_string!("lastIndex"), context)?
             .to_length(context)?;
+
+        // Only now: the read of `lastIndex` can run script that calls `compile` on `R`, and the
+        // flags and the matcher are those that `R` has after it.
+        let rx = regexp.borrow().data().clone();
 
         // 3. Let flags be R.[[OriginalFlags]].
         let flags = &rx.original_flags;
