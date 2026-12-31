@@ -1,4 +1,5 @@
 use super::{IndexOperand, RegisterOperand};
+use crate::object::internal_methods::has_text_at_once;
 use crate::{Context, JsResult, error::JsNativeError, vm::opcode::Operation};
 
 pub(crate) mod logical;
@@ -82,8 +83,15 @@ impl In {
                 .into());
         };
         let lhs = context.vm.get_register(lhs.into()).clone();
-        let key = lhs.to_property_key(context)?;
-        let value = rhs.has_property(key, context)?;
+        let at_once = lhs
+            .as_string()
+            .and_then(|key| has_text_at_once(&rhs, &key, context));
+        let value = if let Some(value) = at_once {
+            value
+        } else {
+            let key = lhs.to_property_key(context)?;
+            rhs.has_property(key, context)?
+        };
         context.vm.set_register(dst.into(), value.into());
         Ok(())
     }

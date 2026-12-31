@@ -899,6 +899,40 @@ pub(crate) fn get_text_at_once(
     }
 }
 
+/// The usual case of `key in obj` for a key that is a text, by the places that reads remember
+/// ([`KeyedCache`]): `obj` and the objects of its chain that are asked have their properties in the
+/// ordinary way. No script runs then. `None` if it is another case, or the key is an index.
+#[inline]
+pub(crate) fn has_text_at_once(obj: &JsObject, key: &JsString, context: &Context) -> Option<bool> {
+    let cache = &context.vm.keyed_cache;
+    let mut next = obj.clone();
+    loop {
+        let methods = next.vtable();
+        if !reads_by_shape(&next)
+            || methods.__has_property__ as usize != ordinary_has_property as *const () as usize
+        {
+            return None;
+        }
+        let object = next.borrow();
+        let place = if let Some(place) = cache.find(object.shape(), key) {
+            place
+        } else if PropertyKey::index_of_text(key).is_some() {
+            return None;
+        } else {
+            cache.look_up(object.shape(), key)
+        };
+        if !matches!(place, Place::Nothing) {
+            return Some(true);
+        }
+        let prototype = object.prototype();
+        drop(object);
+        let Some(prototype) = prototype else {
+            return Some(false);
+        };
+        next = prototype;
+    }
+}
+
 /// The usual case of `O.[[Set]](P, V, O)`: `obj` itself has the property, it is a writable data property, and all
 /// that is left is to change its value. `false` if it is another case; nothing was done.
 #[inline]

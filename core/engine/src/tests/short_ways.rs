@@ -84,6 +84,7 @@ fn slice_asks_the_prototypes_for_what_is_not_there() {
         TestAction::run("Array.prototype[2] = 'p'; const a = [0, 1]; a.length = 4;"),
         TestAction::assert("a.slice().hasOwnProperty(2) && a.slice()[2] === 'p'"),
         TestAction::assert("!(3 in a.slice()) && a.slice().length === 4"),
+        TestAction::assert("!(1 in [0, , 2].slice()) && [0, , 2].slice().length === 3"),
     ]);
 }
 
@@ -156,6 +157,36 @@ fn keys_of_an_ordinary_object() {
         TestAction::assert_eq("Object.keys(e).join()", js_string!("1")),
         TestAction::assert_eq("Object.keys('ab').join()", js_string!("0,1")),
         TestAction::assert_eq("Object.keys(new Int8Array(2)).join()", js_string!("0,1")),
+    ]);
+}
+
+#[test]
+fn in_with_a_name() {
+    run_test_actions([
+        TestAction::run(
+            "const proto = { up: undefined, get g() { throw 1; } };
+             const o = { __proto__: proto, own: 1 };
+             const a = [1];",
+        ),
+        // Twice: the second question is answered from the remembered place.
+        TestAction::assert("['own', 'up', 'g', 'toString'].every(k => k in o && k in o)"),
+        TestAction::assert("!('no' in o) && !('no' in o)"),
+        TestAction::assert("'0' in a && !('1' in a) && 'length' in a && '0' in 'x'.split('')"),
+        TestAction::run("delete proto.up; o.late = 1;"),
+        TestAction::assert("!('up' in o) && 'late' in o"),
+        TestAction::assert("'0' in new Int8Array(1) && !('-0' in new Int8Array(1))"),
+    ]);
+}
+
+#[test]
+fn in_asks_a_proxy() {
+    run_test_actions([
+        TestAction::run(
+            "let asked = 0;
+             const p = new Proxy({}, { has() { asked++; return true; } });
+             const below = { __proto__: p };",
+        ),
+        TestAction::assert("'a' in p && 'a' in below && asked === 2"),
     ]);
 }
 
