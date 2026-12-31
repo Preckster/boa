@@ -460,6 +460,7 @@ fn the_oldest_script_is_dropped_when_there_is_no_room() {
         let script = format!("function f() {{ return {n}; }}\n//{}", "-".repeat(1024));
         Script::parse(Source::from_bytes(&script), None, &mut context).unwrap();
         boa_gc::force_collect();
+        context.tidy_read_scripts();
         (context.read_before.scripts(), kept_bytes::get())
     };
     // The first reading is only noted.

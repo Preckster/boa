@@ -68,6 +68,7 @@ mod super_write;
 mod switch_table;
 mod to_string;
 mod using_in_for;
+mod whole_scripts;
 
 use crate::{JsNativeErrorKind, JsValue, TestAction, run_test_actions};
 

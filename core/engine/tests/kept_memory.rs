@@ -108,6 +108,8 @@ fn what_is_counted_is_what_is_held() {
         for _ in 0..3 {
             boa_gc::force_collect();
         }
+        // The texts count from now on.
+        context.tidy_read_scripts();
         let (held, counted) = (HELD.load(Ordering::Relaxed), kept_script_bytes());
         forget_read_scripts();
         context.tidy_read_scripts();

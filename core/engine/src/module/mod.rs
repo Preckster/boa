@@ -42,10 +42,11 @@ use boa_parser::{Parser, Source};
 pub use crate::vm::opcode::DynamicImport;
 pub use loader::*;
 pub use namespace::ModuleNamespace;
-use source::SourceTextModule;
+pub(crate) use source::ModuleEntries;
+use source::{ModuleSource, SourceTextModule};
 pub use synthetic::{SyntheticModule, SyntheticModuleInitializer};
 
-use crate::bytecompiler::ToJsString;
+use crate::bytecompiler::{KeptWhole, ToJsString};
 use crate::object::TypedJsFunction;
 use crate::read_before::Reading;
 use crate::spanned_source_text::SourceText;
@@ -285,15 +286,21 @@ impl Module {
         let path = src.path().map(Path::to_path_buf);
         let realm = realm.unwrap_or_else(|| context.realm().clone());
         if !context.late_functions() {
-            return Self::parse_with(Parser::new(src), path, realm, None, context)
-                .map(|parsed| parsed.0);
+            let (source, text) = ModuleSource::read(Parser::new(src), &realm, None, context)?;
+            return Ok(Self::new(
+                source,
+                SourceText::new(text),
+                path,
+                realm,
+                context,
+            ));
         }
         let units = src
             .into_code_units()
             .map_err(|error| JsNativeError::syntax().with_message(error.to_string()))?;
         let mut parser = Parser::new(Source::from_utf16(&units));
         // Without a table the parser reads every function now.
-        let (mut keep, mut earlier) = (None, None);
+        let (mut keep, mut earlier, mut wanted) = (None, None, None);
         if let Some((functions, reading)) =
             context
                 .read_before
@@ -301,40 +308,49 @@ impl Module {
         {
             match reading {
                 Reading::Alone => {}
-                Reading::New(key) => keep = Some((key, functions.clone())),
-                Reading::Again(text) => earlier = Some(text),
+                Reading::New(new) => {
+                    wanted = Some(new.wanted(&functions));
+                    keep = Some((new, functions.clone()));
+                }
+                Reading::Again {
+                    wanted: again,
+                    text,
+                    whole,
+                } => {
+                    if let Some(code) = whole {
+                        let whole = KeptWhole {
+                            code,
+                            wanted: again,
+                        };
+                        // The text was parsed before, so it has no errors.
+                        let source = ModuleSource::Kept(whole);
+                        return Ok(Self::new(source, text, path, realm, context));
+                    }
+                    wanted = Some(again);
+                    earlier = Some(text);
+                }
             }
             parser.set_functions(functions);
         }
-        let (module, source_text) = Self::parse_with(parser, path, realm, earlier, context)?;
+        let (source, text) = ModuleSource::read(parser, &realm, wanted, context)?;
+        let source_text = SourceText::new_or(text, earlier);
         if let Some((key, functions)) = keep {
             context
                 .read_before
                 .keep(key, functions, &units, &source_text);
         }
-        Ok(module)
+        Ok(Self::new(source, source_text, path, realm, context))
     }
 
-    fn parse_with<R: ReadChar>(
-        mut parser: Parser<'_, R>,
+    fn new(
+        source: ModuleSource,
+        source_text: SourceText,
         path: Option<PathBuf>,
         realm: Realm,
-        earlier: Option<SourceText>,
-        context: &mut Context,
-    ) -> JsResult<(Self, SourceText)> {
-        parser.set_identifier(context.next_parser_identifier());
-        let (module, source) =
-            parser.parse_module_with_source(realm.scope(), context.interner_mut())?;
-
-        let source_text = SourceText::new_or(source, earlier);
-        let src = SourceTextModule::new(
-            module,
-            context.interner(),
-            source_text.clone(),
-            path.clone(),
-        );
-
-        let module = Self {
+        context: &Context,
+    ) -> Self {
+        let src = SourceTextModule::new(source, context.interner(), source_text, path.clone());
+        Self {
             inner: Gc::new(ModuleRepr {
                 realm,
                 namespace: GcRefCell::default(),
@@ -343,8 +359,7 @@ impl Module {
                 path: path.map(Rc::from),
                 host_data: std::cell::OnceCell::new(),
             }),
-        };
-        Ok((module, source_text))
+        }
     }
 
     /// Abstract operation [`CreateSyntheticModule ( exportNames, evaluationSteps, realm )`][spec].
