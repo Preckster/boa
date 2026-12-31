@@ -48,11 +48,22 @@ fn splice_that_script_adds_elements_to() {
             // With a hole, and fewer places to ask than there are elements.
             var d = [0, 1, 2, 3, 4, 5, 6, 7];
             d.splice(0, { valueOf() { delete d[3]; d.push(8); return 1; } });
+            // The one element too many stands right at the new length: in an array without a
+            // hole, and with one, far from the old end and close to it.
+            var e = [1, 2, 3];
+            e.splice(0, { valueOf() { e.push(4); return 0; } });
+            var f = [1, 2, 3];
+            f.splice(0, { valueOf() { delete f[1]; f[3] = 4; f.length = 20; return 0; } });
+            var g = [0, 1, 2, 3, 4, 5, 6, 7];
+            g.splice(0, { valueOf() { delete g[3]; g.push(8); return 0; } });
         "#}),
         TestAction::assert("check(a, 2, '0,1')"),
         TestAction::assert("check(b, 2, '0,1')"),
         TestAction::assert("check(c, 2, '0,1')"),
         TestAction::assert("check(d, 7, '0,1,3,4,5,6')"),
+        TestAction::assert("check(e, 3, '0,1,2')"),
+        TestAction::assert("check(f, 3, '0,2')"),
+        TestAction::assert("check(g, 8, '0,1,2,4,5,6,7')"),
     ]);
 }
 
