@@ -55,6 +55,35 @@ fn object_rest_excludes_nested_pattern_keys() {
     ]);
 }
 
+/// The rest can go to a property too (`...o.rest`), and then it leaves out the same keys.
+#[test]
+fn object_rest_into_a_property_excludes_the_keys_before_it() {
+    run_test_actions([
+        TestAction::run("var o = {}, t = {}, a, k = 'a';"),
+        // A plain key, into a variable and into a property.
+        TestAction::run("({ a, ...o.rest } = { a: 1, b: 2 });"),
+        TestAction::assert_eq("a", 1),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":2}"#)),
+        TestAction::run("({ a: t.x, ...o['rest'] } = { a: 3, b: 4 });"),
+        TestAction::assert_eq("t.x", 3),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":4}"#)),
+        // A computed key, into a variable and into a property.
+        TestAction::run("({ [k]: a, ...o.rest } = { a: 5, b: 6 });"),
+        TestAction::assert_eq("a", 5),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":6}"#)),
+        TestAction::run("({ [k]: t.x, ...o.rest } = { a: 7, b: 8 });"),
+        TestAction::assert_eq("t.x", 7),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":8}"#)),
+        // The key of a nested pattern, plain and computed.
+        TestAction::run("({ a: { c: a }, ...o.rest } = { a: { c: 9 }, b: 10 });"),
+        TestAction::assert_eq("a", 9),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":10}"#)),
+        TestAction::run("({ [k]: { c: a }, ...o.rest } = { a: { c: 11 }, b: 12 });"),
+        TestAction::assert_eq("a", 11),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":12}"#)),
+    ]);
+}
+
 #[test]
 fn spread_with_arguments() {
     run_test_actions([
