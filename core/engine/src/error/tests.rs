@@ -1,4 +1,4 @@
-use std::path::Path;
+use std::{fmt::Write, path::Path};
 
 use crate::{
     Context, JsError, JsValue, Source,
@@ -200,7 +200,7 @@ fn a_read_of_a_missing_name_is_placed_at_the_name() {
 fn an_error_deep_in_a_long_function_has_its_line_and_column() {
     let mut code = String::from("function f(n, o) {\n  let v;\n");
     for i in 0..300 {
-        code.push_str(&format!("  if (n === {i}) v = o.a.b;\n"));
+        writeln!(code, "  if (n === {i}) v = o.a.b;").expect("a String takes all");
     }
     code.push_str("}\nf");
     let mut context = Context::default();
@@ -220,7 +220,7 @@ fn an_error_deep_in_a_long_function_has_its_line_and_column() {
         let ShadowEntry::Bytecode { pc, map, .. } = entry else {
             panic!("expected a bytecode frame for {i}");
         };
-        let column = format!("  if (n === {i}) v = o.a.").len() as u32;
+        let column = format!("  if (n === {i}) v = o.a.b").len() as u32;
         let position = map.find(*pc).expect("a position");
         assert_eq!(
             (position.line_number(), position.column_number()),
