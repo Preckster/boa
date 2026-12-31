@@ -1,6 +1,11 @@
-use crate::vm::source_info::find_entry;
+use boa_ast::Position;
 
-use super::Entry;
+use super::{Entry, SourceMap, SourcePath, packed};
+
+/// Looks up `pc` in the packed table of `entries`.
+fn find_entry(entries: &[Entry], pc: u32) -> Option<Position> {
+    SourceMap::new(entries.iter().copied(), SourcePath::None).find(pc)
+}
 
 #[test]
 fn find_empty() {
@@ -170,4 +175,70 @@ fn find_with_single_entry() {
 
     assert_eq!(find_entry(entries, 33), None);
     assert_eq!(find_entry(entries, u32::MAX), None);
+}
+
+/// Numbers of all sizes, from a fixed seed.
+fn random_entries(seed: &mut u64, count: usize) -> Vec<Entry> {
+    let mut next = move |limit: u64| {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed % limit
+    };
+    let size = |choice: u64| [2, 100, 20_000, 5_000_000, u64::from(u32::MAX) - 1][choice as usize];
+    let mut pc = next(3) as u32;
+    let (mut line, mut column) = (1, 1);
+    (0..count)
+        .map(|_| {
+            if next(3) == 0 {
+                line = 1 + next(size(next(5))) as u32;
+            }
+            if next(2) == 0 {
+                column = 1 + next(size(next(5))) as u32;
+            }
+            let entry = Entry {
+                pc,
+                position: (next(5) != 0).then(|| (line, column).into()),
+            };
+            pc = pc.saturating_add(1 + next(size(next(3))) as u32);
+            entry
+        })
+        .collect()
+}
+
+/// What is packed comes back, and each `pc` has the position of the last entry that is not after it.
+#[test]
+fn a_packed_table_has_the_positions_of_its_entries() {
+    const B: usize = packed::BLOCK;
+    let mut seed = 0x1234_5678_9abc_def1;
+    let counts = [1, 2, B - 1, B, B + 1, 2 * B, 2 * B + 1, 7 * B + 3, 200 * B];
+    for count in counts.into_iter().cycle().take(20 * counts.len()) {
+        let entries = random_entries(&mut seed, count);
+        let map = SourceMap::new(entries.iter().copied(), SourcePath::None);
+        assert_eq!(map.entries().collect::<Vec<_>>(), entries);
+
+        let expected = |pc: u32| {
+            let after = entries.partition_point(|entry| entry.pc <= pc);
+            after.checked_sub(1).and_then(|last| entries[last].position)
+        };
+        for entry in &entries {
+            for pc in [entry.pc.saturating_sub(1), entry.pc, entry.pc.saturating_add(1)] {
+                assert_eq!(map.find(pc), expected(pc), "pc {pc} of {count} entries");
+            }
+        }
+        for pc in [0, u32::MAX] {
+            assert_eq!(map.find(pc), expected(pc), "pc {pc} of {count} entries");
+        }
+    }
+}
+
+/// Entries that are near each other take 2 bytes, or 3 with another line.
+#[test]
+fn near_entries_take_few_bytes() {
+    let entries = (0..30).map(|i| Entry {
+        pc: 9 * i,
+        position: Some((1 + i / 10, 5 + i % 10).into()),
+    });
+    let table = packed::pack(entries).expect("there are entries");
+    assert_eq!(table.len(), 1 + 30 * 2 + 3);
 }

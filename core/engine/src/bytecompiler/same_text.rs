@@ -33,7 +33,7 @@ use crate::{
         CodeBlock, CodeBlockFlags, Constant, GlobalFunctionBinding, GlobalLexicalBinding, Handler,
         InlineCache, LiteralKeys, OperatorBody,
         opcode::Bytecode,
-        source_info::{Entry, SourceInfo, SourceMap, SourcePath},
+        source_info::{Entries, Entry, SourceInfo, SourceMap, SourcePath},
     },
 };
 use boa_ast::{
@@ -113,7 +113,7 @@ pub(super) struct Block {
     handlers: ThinVec<Handler>,
     /// The name of each inline cache.
     caches: Box<[JsString]>,
-    places: Option<Rc<[Entry]>>,
+    places: Option<Rc<[u8]>>,
     name: JsString,
     span: Option<LinearSpan>,
     /// Its text is that of the kept source, and `compiled` is empty.
@@ -534,10 +534,7 @@ impl Copier<'_> {
         if self.is_same_place() {
             return Some(SourceMap::of_shared(code.places.clone(), path));
         }
-        let entries = code
-            .places
-            .iter()
-            .flat_map(|entries| entries.iter())
+        let entries = Entries::new(code.places.as_deref())
             .map(|entry| {
                 let position = match entry.position() {
                     Some(position) => Some(self.position(position)?),
@@ -548,7 +545,7 @@ impl Copier<'_> {
                     position,
                 })
             })
-            .collect::<Option<_>>()?;
+            .collect::<Option<Vec<_>>>()?;
         Some(SourceMap::new(entries, path))
     }
 
@@ -743,7 +740,7 @@ fn difference(a: &CodeBlock, b: &CodeBlock) -> Option<&'static str> {
         ),
         (
             "places",
-            a.source_info.map().entries() != b.source_info.map().entries(),
+            a.source_info.map().shared_entries() != b.source_info.map().shared_entries(),
         ),
         ("path", a.path() != b.path()),
         ("name", a.name() != b.name()),

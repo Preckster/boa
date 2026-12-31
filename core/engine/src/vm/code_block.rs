@@ -227,7 +227,7 @@ impl CodeBlock {
             handlers: ThinVec::default(),
             ic: Box::default(),
             source_info: SourceInfo::new(
-                SourceMap::new(Vec::new(), SourcePath::None),
+                SourceMap::new([], SourcePath::None),
                 name,
                 SpannedSourceText::new_empty(),
             ),
@@ -1144,13 +1144,14 @@ impl Display for CodeBlock {
             }
         }
         f.write_str("Source Map:")?;
-        if self.source_info().map().entries().is_empty() {
+        let entries: Vec<_> = self.source_info().map().entries().collect();
+        if entries.is_empty() {
             f.write_str(" <empty>\n")?;
         } else {
             f.write_char('\n')?;
 
             let bytecode_len = self.bytecode.bytes.len() as u32;
-            for (i, handler) in self.source_info().map().entries().windows(2).enumerate() {
+            for (i, handler) in entries.windows(2).enumerate() {
                 let current = handler[0];
                 let next = handler.get(1);
 

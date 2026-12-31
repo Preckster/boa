@@ -7,7 +7,7 @@ use thin_vec::ThinVec;
 
 use super::{
     CallFrame, Vm,
-    source_info::{NativeSourceInfo, SourceInfo},
+    source_info::{NativeSourceInfo, SourceMap},
 };
 use crate::error::ThrownBy;
 
@@ -70,7 +70,8 @@ pub(crate) enum ShadowEntry {
     },
     Bytecode {
         pc: u32,
-        source_info: SourceInfo,
+        function_name: JsString,
+        map: SourceMap,
     },
 }
 
@@ -121,20 +122,24 @@ impl Display for DisplayShadowEntry<'_> {
                     f.write_str(" (native)")?;
                 }
             }
-            ShadowEntry::Bytecode { pc, source_info } => {
+            ShadowEntry::Bytecode {
+                pc,
+                function_name,
+                map,
+            } => {
                 if self.show_function_name {
-                    let has_function_name = !source_info.function_name().is_empty();
+                    let has_function_name = !function_name.is_empty();
                     if has_function_name {
-                        write!(f, "{}", source_info.function_name().to_std_string_escaped())?;
+                        write!(f, "{}", function_name.to_std_string_escaped())?;
                     } else {
                         f.write_str("<main>")?;
                     }
                 }
                 f.write_str(" (")?;
 
-                source_info.map().path().fmt(f)?;
+                map.path().fmt(f)?;
 
-                if let Some(position) = source_info.map().find(*pc) {
+                if let Some(position) = map.find(*pc) {
                     write!(
                         f,
                         ":{}:{}",
@@ -223,7 +228,8 @@ impl ShadowStack {
             Some(ShadowEntry::Bytecode {
                 // NOTE: pc points to the next opcode, so we offset by -1 to put it within range.
                 pc: frame.pc.saturating_sub(1),
-                source_info: frame.code_block.source_info.clone(),
+                function_name: frame.code_block.source_info.function_name().clone(),
+                map: frame.code_block.source_info.map().clone(),
             })
         })
     }
