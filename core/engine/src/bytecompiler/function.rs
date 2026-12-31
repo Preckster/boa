@@ -310,6 +310,7 @@ impl FunctionCompiler {
         if !self.r#async && !self.generator {
             code.operator_body = OperatorBody::of(parameters, body);
         }
+        code.note_plain();
 
         Gc::new(code)
     }

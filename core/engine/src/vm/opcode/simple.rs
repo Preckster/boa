@@ -48,11 +48,11 @@ impl Context {
     pub(crate) fn run_simple(&mut self) -> Option<(Opcode, usize)> {
         let frame = self.vm.frame();
         let mut pc = frame.pc as usize;
-        let rp = frame.rp as usize;
+        let mut rp = frame.rp as usize;
         let code: *const [u8] = &raw const *frame.code_block.bytecode.bytes;
         // SAFETY: The frame holds its code block, whose code does not change, and no opcode below changes the
         // frames.
-        let code: &[u8] = unsafe { &*code };
+        let mut code: &[u8] = unsafe { &*code };
 
         macro_rules! register {
             ($index:expr) => {{
@@ -60,6 +60,17 @@ impl Context {
                 debug_assert!(index < self.vm.stack.stack.len());
                 // SAFETY: As in `Vm::get_register`: the compiler gives only registers of the frame.
                 unsafe { self.vm.stack.stack.get_unchecked_mut(index) }
+            }};
+        }
+        // After a call or a return: the frame on top is another one.
+        macro_rules! other_frame {
+            () => {{
+                let frame = self.vm.frame();
+                pc = frame.pc as usize;
+                rp = frame.rp as usize;
+                let bytes: *const [u8] = &raw const *frame.code_block.bytecode.bytes;
+                // SAFETY: As above, until the next call or return comes by here.
+                code = unsafe { &*bytes };
             }};
         }
         macro_rules! set {
@@ -297,6 +308,37 @@ impl Context {
                     pc += 1;
                 }
 
+                Opcode::Call => {
+                    let ([count], next) = read::<[u32; 1]>(code, pc + 1);
+                    if !self.bare_call(count as usize, next) {
+                        return Some((opcode, pc));
+                    }
+                    other_frame!();
+                }
+                Opcode::CallRegisters => {
+                    let ([this, function, first, second], at) = read::<[u32; 4]>(code, pc + 1);
+                    let ([count], next) = read::<[u32; 1]>(code, at);
+                    super::CallRegisters::push([this, function, first, second], count, self);
+                    if !self.bare_call(count as usize, next) {
+                        // The values are pushed: the rest is what `Call` does, and reads as one.
+                        return Some((Opcode::Call, at - 1));
+                    }
+                    other_frame!();
+                }
+                Opcode::ReturnFrom => {
+                    let ([src], _) = read::<[u32; 1]>(code, pc + 1);
+                    if !self.bare_return(Some(rp + src as usize)) {
+                        return Some((opcode, pc));
+                    }
+                    other_frame!();
+                }
+                Opcode::Return => {
+                    if !self.bare_return(None) {
+                        return Some((opcode, pc));
+                    }
+                    other_frame!();
+                }
+
                 Opcode::StoreUndefined => store!(JsValue::undefined()),
                 Opcode::StoreNull => store!(JsValue::null()),
                 Opcode::StoreTrue => store!(JsValue::new(true)),
@@ -415,8 +457,8 @@ impl Context {
                 | Opcode::ThrowNewTypeError | Opcode::ThrowNewReferenceError | Opcode::GetFunctionObject
                 | Opcode::ThisForObjectEnvironmentName | Opcode::SuperCall | Opcode::SuperCallSpread
                 | Opcode::SuperCallDerived | Opcode::BindThisValue | Opcode::ImportCall | Opcode::GetFunction
-                | Opcode::CallEval | Opcode::CallEvalSpread | Opcode::Call | Opcode::CallSpread | Opcode::New
-                | Opcode::NewSpread | Opcode::Return | Opcode::AsyncGeneratorClose | Opcode::Generator
+                | Opcode::CallEval | Opcode::CallEvalSpread | Opcode::CallSpread | Opcode::New
+                | Opcode::NewSpread | Opcode::AsyncGeneratorClose | Opcode::Generator
                 | Opcode::AsyncGenerator | Opcode::SetRegisterFromAccumulator | Opcode::PushScope
                 | Opcode::PushObjectEnvironment | Opcode::PopEnvironment | Opcode::IncrementLoopIteration
                 | Opcode::CreateForInIterator | Opcode::GetIterator | Opcode::GetAsyncIterator
@@ -432,8 +474,8 @@ impl Context {
                 | Opcode::CreateUnmappedArgumentsObject | Opcode::SetNameUnlessImmutable | Opcode::PopLocator
                 | Opcode::AddDisposableResource | Opcode::CreateSuppressedError | Opcode::IteratorNextKeep
                 | Opcode::IteratorValueKeep | Opcode::SetVarName | Opcode::SwitchTable
-                | Opcode::StoreSmallArray | Opcode::IteratorCallNext | Opcode::ReturnFrom
-                | Opcode::Reserved18 | Opcode::Reserved19 | Opcode::Reserved20 | Opcode::Reserved21
+                | Opcode::StoreSmallArray | Opcode::IteratorCallNext
+                | Opcode::Reserved19 | Opcode::Reserved20 | Opcode::Reserved21
                 | Opcode::Reserved22 | Opcode::Reserved23 | Opcode::Reserved24 | Opcode::Reserved25
                 | Opcode::Reserved26 | Opcode::Reserved27 | Opcode::Reserved28 | Opcode::Reserved29
                 | Opcode::Reserved30 | Opcode::Reserved31 | Opcode::Reserved32 | Opcode::Reserved33

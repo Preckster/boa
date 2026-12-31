@@ -57,6 +57,10 @@ bitflags! {
         /// compiler did not see.
         const BELOW_DIRECT_EVAL = 0b10_0000_0000;
 
+        /// TRIAL (#561): an ordinary function, no class constructor, not late, with a frame and without a name
+        /// of its own in a scope: a call takes the short way.
+        const PLAIN = 0b100_0000_0000;
+
         /// Trace instruction execution to `stdout`.
         #[cfg(feature = "trace")]
         const TRACEABLE = 0b1000_0000_0000_0000;
@@ -154,6 +158,11 @@ pub struct CodeBlock {
 
     pub(crate) register_count: u32,
 
+    /// TRIAL (#561): the code begins with this many `GetArgument`, for the arguments from the first on and
+    /// registers in a row from `first_moved` on.
+    pub(crate) moved_arguments: u32,
+    pub(crate) first_moved: u32,
+
     /// `[[ThisMode]]`
     pub(crate) this_mode: ThisMode,
 
@@ -224,6 +233,8 @@ impl CodeBlock {
             this_mode: ThisMode::Global,
             mapped_arguments_binding_indices: ThinVec::new(),
             parameter_length: 0,
+            moved_arguments: 0,
+            first_moved: 0,
             handlers: ThinVec::default(),
             ic: Box::default(),
             source_info: SourceInfo::new(
@@ -240,6 +251,39 @@ impl CodeBlock {
             operator_body: None,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
+        }
+    }
+
+    /// TRIAL (#561): works out once what a call would ask each time.
+    pub(crate) fn note_plain(&mut self) {
+        let mut flags = self.flags.get();
+        let plain = !flags.intersects(
+            CodeBlockFlags::IS_ASYNC
+                | CodeBlockFlags::IS_GENERATOR
+                | CodeBlockFlags::IS_CLASS_CONSTRUCTOR
+                | CodeBlockFlags::HAS_BINDING_IDENTIFIER,
+        ) && self.operator_body.is_none()
+            && self.late.is_none();
+        flags.set(CodeBlockFlags::PLAIN, plain);
+        self.flags.set(flags);
+        if !plain {
+            return;
+        }
+        let mut pc = 0;
+        while pc < self.bytecode.bytes.len() {
+            let (Instruction::GetArgument { index, dst }, next) = self.bytecode.next_instruction(pc)
+            else {
+                break;
+            };
+            let dst = u32::from(dst);
+            if self.moved_arguments == 0 {
+                self.first_moved = dst;
+            }
+            if u32::from(index) != self.moved_arguments || dst != self.first_moved + self.moved_arguments {
+                break;
+            }
+            self.moved_arguments += 1;
+            pc = next;
         }
     }
 
@@ -572,6 +616,9 @@ impl CodeBlock {
             | Instruction::PushScope { scope_index } => {
                 format!("scope_index:{scope_index}")
             }
+            Instruction::CallRegisters { argument_count, this, function, first, second } => format!(
+                "this:{this}, function:{function}, first:{first}, second:{second}, argument_count:{argument_count}"
+            ),
             Instruction::Call { argument_count }
             | Instruction::New { argument_count }
             | Instruction::SuperCall { argument_count } => {
@@ -988,8 +1035,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved18
-            | Instruction::Reserved19
+            Instruction::Reserved19
             | Instruction::Reserved20
             | Instruction::Reserved21
             | Instruction::Reserved22

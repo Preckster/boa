@@ -65,6 +65,8 @@ mod operator_call;
 #[cfg(test)]
 pub(crate) use inline_cache::{Holder, SWITCHED_OFF};
 pub(crate) use keyed_cache::{KeyedCache, Place};
+#[cfg(not(any(feature = "trace", feature = "fuzz")))]
+mod bare_call;
 mod runtime_limits;
 
 pub(crate) mod opcode;
@@ -92,6 +94,9 @@ thread_local! {
     /// How many results of calls on this thread were written into a register at once.
     pub(crate) static RESULTS_AT_ONCE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
+
+/// TRIAL (#561): in an operand of `CallRegisters`: the register is a temporary, its value moves.
+pub(crate) const TAKE: u32 = 1 << 31;
 
 /// Virtual Machine.
 #[derive(Debug)]
@@ -172,7 +177,7 @@ pub struct Vm {
 /// ```
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) struct Stack {
-    stack: Vec<JsValue>,
+    pub(in crate::vm) stack: Vec<JsValue>,
 }
 
 /// Up to this many arguments are kept without memory of their own.
@@ -781,6 +786,7 @@ impl Vm {
         if self.frames.len() <= 1 {
             return None;
         }
+        self.frame_mut().own();
         self.frames.pop()
     }
 
@@ -793,6 +799,7 @@ impl Vm {
         // Don't drop the dummy frame (index 0).
         assert!(self.frames.len() > 1, "frame must exist");
         let (frame, spare) = self.frame_and_spare();
+        frame.own();
         frame.environments.recycle(spare);
         self.frames.truncate(self.frames.len() - 1);
     }
@@ -1040,6 +1047,7 @@ impl Context {
 
     fn handle_return(&mut self) -> ControlFlow<CompletionRecord> {
         let exit_early = self.vm.frame().exit_early();
+        self.vm.frame_mut().own();
         let frame = self.vm.frames.last().expect("frame must exist");
         self.vm.stack.truncate_to_frame(frame);
 

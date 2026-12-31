@@ -33,6 +33,13 @@ bitflags::bitflags! {
 
         /// If the `this` value has been cached.
         const THIS_VALUE_CACHED = 0b0000_1000;
+
+        /// TRIAL (#561): code, realm, script and closed environments are bitwise copies of the function
+        /// object's, which count no reference. The function object is on the stack as long as the frame lives.
+        const LENT = 0b0001_0000;
+
+        /// TRIAL (#561): `this` of sloppy code is no object yet; whoever reads it first makes it one.
+        const THIS_PENDING = 0b0010_0000;
     }
 }
 
@@ -186,6 +193,24 @@ impl CallFrame {
         }
     }
 
+    /// TRIAL (#561): makes what was lent the frame's own, before it is changed, moved out or dropped.
+    #[inline(always)]
+    pub(crate) fn own(&mut self) {
+        if self.flags.contains(CallFrameFlags::LENT) {
+            self.own_lent();
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    fn own_lent(&mut self) {
+        self.flags.remove(CallFrameFlags::LENT);
+        std::mem::forget(self.code_block.clone());
+        std::mem::forget(self.realm.clone());
+        std::mem::forget(self.active_runnable.clone());
+        self.environments.own();
+    }
+
     /// Creates a second `CallFrame` with the same state. Both then share the environments, which move to the
     /// heap for it.
     pub(crate) fn duplicate(&mut self) -> Self {
@@ -203,7 +228,7 @@ impl CallFrame {
             environments: self.environments.close().clone().into(),
             realm: self.realm.clone(),
             own_realm: self.own_realm.clone(),
-            flags: self.flags,
+            flags: self.flags.difference(CallFrameFlags::LENT),
         }
     }
 

@@ -2316,8 +2316,9 @@ generate_opcodes! {
     ///
     /// `rhs` is the bits of an `i32`.
     UnsignedShiftRightInt { dst: RegisterOperand, lhs: RegisterOperand, rhs: u32 },
-    /// Reserved [`Opcode`].
-    Reserved18 => Reserved,
+    /// TRIAL (#561): a call whose values stand in registers. `argument_count` comes last: from the byte before
+    /// it the instruction reads as a `Call`.
+    CallRegisters { this: RegisterOperand, function: RegisterOperand, first: RegisterOperand, second: RegisterOperand, argument_count: IndexOperand },
     /// Reserved [`Opcode`].
     Reserved19 => Reserved,
     /// Reserved [`Opcode`].

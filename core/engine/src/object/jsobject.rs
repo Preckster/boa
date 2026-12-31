@@ -1019,6 +1019,17 @@ impl<T: NativeObject> JsObject<T> {
         )
     }
 
+    /// TRIAL (#561): the data of a function whose methods say that it is an ordinary one, without counting a
+    /// borrow.
+    #[inline(always)]
+    pub(crate) fn function_data(&self) -> *const crate::builtins::function::OrdinaryFunction {
+        // SAFETY: Up to the caller: only then is this the type.
+        unsafe {
+            let inner = Gc::cast_ref_unchecked::<VTableObject<crate::builtins::function::OrdinaryFunction>>(&self.inner);
+            std::ptr::from_ref((*inner.object.as_ptr()).data())
+        }
+    }
+
     pub(crate) fn vtable(&self) -> &'static InternalObjectMethods {
         self.inner.vtable.get()
     }

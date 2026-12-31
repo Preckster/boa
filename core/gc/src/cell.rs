@@ -116,6 +116,12 @@ impl<T> GcRefCell<T> {
 }
 
 impl<T: ?Sized> GcRefCell<T> {
+    /// TRIAL (#561): the place of the value.
+    #[inline(always)]
+    pub fn as_ptr(&self) -> *mut T {
+        self.cell.get()
+    }
+
     /// Immutably borrows the wrapped value.
     ///
     /// The borrow lasts until the returned `GcCellRef` exits scope.
