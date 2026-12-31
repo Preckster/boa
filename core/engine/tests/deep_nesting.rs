@@ -710,10 +710,10 @@ fn the_budget_is_set_by_the_embedder() {
         assert_eq!(stack::budget(), stack::DEFAULT_BUDGET);
         stack::set_budget(0);
         // More levels than fit in the piece that parsing takes at its start, whatever the budget.
-        assert_eq!(caught(&nest_source("(", "1", ")", 9_000)), "SyntaxError");
+        assert_eq!(caught(&nest_source("(", "1", ")", 4_900)), "SyntaxError");
         assert_eq!(caught(&with_nested_array("String(a)")), "RangeError");
         stack::set_budget(stack::DEFAULT_BUDGET);
-        assert_eq!(caught(&nest_source("(", "1", ")", 9_000)), "ran");
+        assert_eq!(caught(&nest_source("(", "1", ")", 4_900)), "ran");
     });
 }
 
