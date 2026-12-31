@@ -690,6 +690,17 @@ fn escape_of_a_long_text() {
 }
 
 #[test]
+fn a_loop_of_the_host_asks_at_every_1024th_step() {
+    let context = Context::default();
+    context.interrupt_flag().store(true, Ordering::SeqCst);
+    for step in 0..1023 {
+        context.check_interrupt_every(step).expect("does not look");
+    }
+    let error = context.check_interrupt_every(1023).expect_err("looks");
+    assert!(interrupted(&error), "{error}");
+}
+
+#[test]
 fn a_back_reference_to_a_long_capture() {
     // Each start position compares the rest of the text with itself.
     stops("var a = 'a'.repeat(30000000);", "/(?=(a*))\\1b/.test(a)");
