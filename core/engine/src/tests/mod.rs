@@ -22,6 +22,7 @@ mod env;
 mod eval_names;
 mod few_arguments;
 mod fewer_blocks;
+mod fewer_walks;
 mod filled_holes;
 mod folded_parentheses;
 mod for_in_names;

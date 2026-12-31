@@ -27,6 +27,7 @@ use crate::{
     },
     environments::EnvironmentStack,
     js_string,
+    optimizer::Optimizer,
     read_before::{Reading, Wanted},
     realm::Realm,
     spanned_source_text::SourceText,
@@ -206,13 +207,19 @@ impl Script {
         }
         let scope = realm.scope();
         let (result, parsed) = Parsed::note(wanted, scope, || {
-            parser.parse_script_with_source(scope, context.interner_mut())
+            parser.parse_script_without_indices(scope, context.interner_mut())
         });
         let (mut code, source) = result?;
         let parsed = parsed.filter(|_| !parser.has_tagged_templates());
-        if !context.optimizer_options().is_empty() {
-            context.optimize_statement_list(code.statements_mut());
-        }
+        boa_ast::stack::with_tree_room(|| {
+            if context.optimizer_options().is_empty() {
+                code.index_scopes(scope, &mut ());
+            } else {
+                let mut optimizer = Optimizer::new(context);
+                code.index_scopes(scope, &mut optimizer);
+                optimizer.report();
+            }
+        });
         Ok((ScriptPhase::Ast(DeepTree::new(code), parsed), source))
     }
 
