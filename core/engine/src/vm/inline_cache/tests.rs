@@ -670,7 +670,10 @@ fn entries_are_kept_as_in_a_list() {
         assert_eq!(entries.is_full(), list.is_full());
         for i in 0..5 {
             assert_eq!(entries.at(i).map(|e| e.slot.index), list.get(i).copied());
-            assert_eq!(entries.at_mut(i).map(|e| e.slot.index), list.get(i).copied());
+            assert_eq!(
+                entries.at_mut(i).map(|e| e.slot.index),
+                list.get(i).copied()
+            );
         }
         full += usize::from(list.is_full());
     }

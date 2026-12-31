@@ -47,10 +47,7 @@ impl Entries {
             self.first = Some(entry);
             return true;
         }
-        self.others
-            .get_or_insert_default()
-            .try_push(entry)
-            .is_ok()
+        self.others.get_or_insert_default().try_push(entry).is_ok()
     }
 
     /// Takes out an entry. The last one gets its place.
