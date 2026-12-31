@@ -235,8 +235,7 @@ impl Default for FormalParameterListFlags {
 #[cfg_attr(feature = "arbitrary", derive(arbitrary::Arbitrary))]
 #[derive(Clone, Debug, PartialEq)]
 pub struct FormalParameter {
-    // Boxed: a parameter is moved by value while its list is read.
-    variable: Box<Variable>,
+    variable: Variable,
     is_rest_param: bool,
 }
 
@@ -247,20 +246,20 @@ impl FormalParameter {
         D: Into<Variable>,
     {
         Self {
-            variable: Box::new(variable.into()),
+            variable: variable.into(),
             is_rest_param,
         }
     }
 
     /// Gets the variable of the formal parameter
     #[must_use]
-    pub fn variable(&self) -> &Variable {
+    pub const fn variable(&self) -> &Variable {
         &self.variable
     }
 
     /// Gets the initialization node of the formal parameter, if any.
     #[must_use]
-    pub fn init(&self) -> Option<&Expression> {
+    pub const fn init(&self) -> Option<&Expression> {
         self.variable.init()
     }
 
