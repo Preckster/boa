@@ -39,15 +39,28 @@ pub struct OrderedMap<V> {
     map: IndexMap<MapKey, Option<V>>,
     lock: u32,
     empty_count: usize,
+    /// The places that `clear` emptied while something walked the map. They come before the
+    /// first entry of `map`, so that a walk goes on behind them.
+    cleared: usize,
 }
 
 // Written out so that the collector is told about the entries of a copy (topic `gc-growth`).
 impl<V: Clone> Clone for OrderedMap<V> {
     fn clone(&self) -> Self {
+        // Nothing walks the copy, so it needs neither the lock nor the empty entries.
         let copy = Self {
-            map: self.map.clone(),
-            lock: self.lock,
-            empty_count: self.empty_count,
+            map: if self.empty_count == 0 {
+                self.map.clone()
+            } else {
+                self.map
+                    .iter()
+                    .filter(|(key, _)| matches!(key, MapKey::Key(_)))
+                    .map(|(key, value)| (key.clone(), value.clone()))
+                    .collect()
+            },
+            lock: 0,
+            empty_count: 0,
+            cleared: 0,
         };
         copy.report_capacity(0);
         copy
@@ -85,6 +98,7 @@ impl<V> OrderedMap<V> {
             map: IndexMap::new(),
             lock: 0,
             empty_count: 0,
+            cleared: 0,
         }
     }
 
@@ -95,6 +109,7 @@ impl<V> OrderedMap<V> {
             map: IndexMap::with_capacity(capacity),
             lock: 0,
             empty_count: 0,
+            cleared: 0,
         };
         map.report_capacity(0);
         map
@@ -115,7 +130,14 @@ impl<V> OrderedMap<V> {
     /// Computes in **O(1)** time.
     #[must_use]
     pub fn full_len(&self) -> usize {
-        self.map.len()
+        self.cleared + self.map.len()
+    }
+
+    /// The first place that can hold an entry. A walk that begins now begins here: what was
+    /// before it has been cleared while another walk was under way.
+    #[must_use]
+    pub(crate) fn first_index(&self) -> usize {
+        self.cleared
     }
 
     /// Gets the number of key-value pairs in the map, not including empty values.
@@ -175,7 +197,13 @@ impl<V> OrderedMap<V> {
 
     /// Removes all elements from the map and resets the counter of
     /// empty entries.
+    ///
+    /// While something walks the map, the places of the elements stay taken, so that the walk
+    /// meets what is added afterwards.
     pub fn clear(&mut self) {
+        if self.lock != 0 {
+            self.cleared += self.map.len();
+        }
         self.map.clear();
         self.map.shrink_to_fit();
         self.empty_count = 0;
@@ -196,7 +224,9 @@ impl<V> OrderedMap<V> {
     /// Computes in O(1) time.
     #[must_use]
     pub fn get_index(&self, index: usize) -> Option<(&JsValue, &V)> {
-        if let (MapKey::Key(key), Some(value)) = self.map.get_index(index)? {
+        if let (MapKey::Key(key), Some(value)) =
+            self.map.get_index(index.checked_sub(self.cleared)?)?
+        {
             Some((key, value))
         } else {
             None
@@ -235,6 +265,7 @@ impl<V> OrderedMap<V> {
         if self.lock == 0 {
             self.map.retain(|k, _| matches!(k, MapKey::Key(_)));
             self.empty_count = 0;
+            self.cleared = 0;
         }
     }
 }

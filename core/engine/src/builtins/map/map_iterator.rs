@@ -83,9 +83,10 @@ impl MapIterator {
         kind: PropertyNameKind,
         context: &mut Context,
     ) -> JsValue {
+        let next_index = map.borrow().data().first_index();
         let iter = Self {
             iterated_map: Some(MapIteratorLock::new(map)),
-            next_index: 0,
+            next_index,
             iteration_kind: kind,
         };
         let map_iterator = JsObject::from_proto_and_data_with_shared_shape(

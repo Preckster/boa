@@ -485,7 +485,7 @@ impl Map {
 
         // 4. Let entries be the List that is M.[[MapData]].
         // 5. For each Record { [[Key]], [[Value]] } e of entries, do
-        let mut index = 0;
+        let mut index = map.borrow().data().first_index();
         loop {
             // The callback may be a native function that adds entries without end.
             context.check_interrupt()?;
@@ -537,7 +537,7 @@ impl Map {
 
         let _lock = MapLock::new(&map);
 
-        let mut index = 0;
+        let mut index = map.borrow().data().first_index();
         loop {
             let (k, v) = {
                 let map = map.borrow();
@@ -546,7 +546,9 @@ impl Map {
                     return Ok(());
                 }
 
-                let Some((k, v)) = map.get_index(index) else {
+                // Also past an empty place.
+                index += 1;
+                let Some((k, v)) = map.get_index(index - 1) else {
                     continue;
                 };
 
@@ -554,7 +556,6 @@ impl Map {
             };
 
             f(k, v)?;
-            index += 1;
         }
     }
 
