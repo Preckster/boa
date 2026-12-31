@@ -61,6 +61,7 @@ mod same_text;
 mod shadowed_const;
 mod shape_attributes;
 mod short_ways;
+mod shorter_arrays;
 mod simple_opcodes;
 mod small_arrays;
 mod spread;

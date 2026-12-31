@@ -202,20 +202,29 @@ impl ScopeCopies {
         })
     }
 
-    /// About how many bytes the copies hold that were made, with the names in them.
+    /// About how many bytes the copies hold that were made, without the names in them: see [`Self::names`].
     #[must_use]
     pub fn heap_size(&self) -> usize {
         self.made
             .values()
             .map(|scope| {
                 let bindings = scope.inner.bindings.borrow();
-                let names: usize = bindings.list.iter().map(|b| b.name.heap_size()).sum();
                 size_of::<Inner>()
                     + bindings.list.capacity() * size_of::<Binding>()
                     + bindings.positions.capacity() * (size_of::<usize>() + 1)
-                    + names
             })
             .sum()
+    }
+
+    /// The names in the copies that were made. One that is in several scopes comes several times.
+    #[must_use]
+    pub fn names(&self) -> Vec<JsString> {
+        let mut names = Vec::new();
+        for scope in self.made.values() {
+            let bindings = scope.inner.bindings.borrow();
+            names.extend(bindings.list.iter().map(|binding| binding.name.clone()));
+        }
+        names
     }
 
     /// The copy of `scope`, which is one of the function or the one around it. There is one copy of each.
@@ -315,6 +324,7 @@ mod tests {
         let around = detached.around().clone();
         assert!(kept.is_like(&inner));
         assert!(detached.heap_size() > size_of::<Inner>());
+        assert_eq!(detached.names(), std::slice::from_ref(&name));
         drop(detached);
         assert_eq!(Rc::strong_count(&global.inner), 2);
         // `from` and the scope of the function.

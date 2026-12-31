@@ -317,6 +317,9 @@ impl Array {
                     .array()
                     .shape()
                     .to_addr_usize()
+                // Script may have added elements since the built-in read the `length`. Those from
+                // `len` on have to be deleted, which the full write below does.
+                && !borrowed_object.properties().has_element_from(len as u32)
             {
                 // NOTE: The "length" property is the first element.
                 borrowed_object.properties_mut().storage[0] = JsValue::new(len);

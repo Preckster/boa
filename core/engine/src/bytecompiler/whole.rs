@@ -29,7 +29,7 @@ use crate::{
     Context, JsResult, JsString, SpannedSourceText,
     module::ModuleEntries,
     optimizer::OptimizerOptions,
-    read_before::Wanted,
+    read_before::{Held, Wanted},
     spanned_source_text::SourceText,
     vm::{CodeBlock, source_info::SourcePath},
 };
@@ -170,7 +170,7 @@ pub(crate) struct WholeCode {
     around: Scope,
     /// The unique IDs of the scopes of the text.
     ids: ScopeIds,
-    bytes: usize,
+    held: Held,
 }
 
 impl WholeCode {
@@ -206,20 +206,21 @@ impl WholeCode {
             .map(|lex| (code.constant_string(lex.name_index as usize), lex.mutable))
             .collect();
         let (known, decided) = (once.known.clone(), once.decided.clone());
+        let of_scopes = copier.scopes.names();
+        let mut names: Vec<_> = known.iter().map(|(name, _)| name).collect();
+        names.extend(decided.iter().map(|(name, _)| name));
+        names.extend(&of_scopes);
         let bytes = size_of::<Self>()
-            + block.bytes()
+            + block.bytes(&mut names)
             + AROUND
             + copier.scopes.heap_size()
             + size_of_val(&*known)
-            + known
-                .iter()
-                .map(|(name, _)| name.heap_size())
-                .sum::<usize>()
             + size_of_val(&*lexs)
             + size_of_val(&*decided)
             + module.as_ref().map_or(0, |module| {
                 module.entries.heap_size() + size_of_val(&*module.functions)
             });
+        let held = Held::new(bytes, names);
         Some(Self {
             code: block,
             options: once.options,
@@ -229,13 +230,13 @@ impl WholeCode {
             module,
             around: copier.scopes.around().clone(),
             ids,
-            bytes,
+            held,
         })
     }
 
-    /// About how many bytes this holds, without the source and its table.
-    pub(crate) const fn bytes(&self) -> usize {
-        self.bytes
+    /// About what this holds, without the source and its table.
+    pub(crate) const fn held(&self) -> &Held {
+        &self.held
     }
 }
 

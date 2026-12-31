@@ -1163,8 +1163,7 @@ impl RegExp {
             .is_some_and(|exec| JsObject::equals(&exec, own_exec))
             && let Ok(regexp) = this.clone().downcast::<RegExp>()
         {
-            let rx = regexp.borrow().data().clone();
-            let found = Self::find_match(&this, &rx, &arg_str, context)?;
+            let found = Self::find_match(&regexp, &arg_str, context)?;
             return Ok(found.is_some().into());
         }
 
@@ -1263,18 +1262,20 @@ impl RegExp {
     }
 
     /// The steps of `RegExpBuiltinExec` up to the array of the match: the search and what it does to
-    /// `lastIndex`. `None` if there is no match, else the match and where it starts.
+    /// `lastIndex`. `None` if there is no match, else the data of the expression that was searched
+    /// with, the match and where it starts.
     ///
     /// More information:
     ///  - [ECMAScript reference][spec]
     ///
     /// [spec]: https://tc39.es/ecma262/#sec-regexpbuiltinexec
     fn find_match(
-        this: &JsObject,
-        rx: &RegExp,
+        regexp: &JsObject<RegExp>,
         input: &JsString,
         context: &mut Context,
-    ) -> JsResult<Option<(regress::Match, u64)>> {
+    ) -> JsResult<Option<(RegExp, regress::Match, u64)>> {
+        let this = regexp.clone().upcast();
+
         // 1. Let length be the length of S.
         let length = input.len() as u64;
 
@@ -1282,6 +1283,10 @@ impl RegExp {
         let mut last_index = this
             .get_named(&js_string!("lastIndex"), context)?
             .to_length(context)?;
+
+        // Only now: the read of `lastIndex` can run script that calls `compile` on `R`, and the
+        // flags and the matcher are those that `R` has after it.
+        let rx = regexp.borrow().data().clone();
 
         // 3. Let flags be R.[[OriginalFlags]].
         let flags = &rx.original_flags;
@@ -1401,7 +1406,7 @@ impl RegExp {
             this.set(js_string!("lastIndex"), e, true, context)?;
         }
 
-        Ok(Some((match_value, last_index)))
+        Ok(Some((rx, match_value, last_index)))
     }
 
     /// `22.2.7.2 RegExpBuiltinExec ( R, S )`
@@ -1415,10 +1420,7 @@ impl RegExp {
         input: &JsString,
         context: &mut Context,
     ) -> JsResult<Option<JsObject>> {
-        // A copy: `lastIndex` may run a script that compiles the expression anew.
-        let rx = this.borrow().data().clone();
-        let this = this.upcast();
-        let Some((match_value, last_index)) = Self::find_match(&this, &rx, input, context)? else {
+        let Some((rx, match_value, last_index)) = Self::find_match(&this, input, context)? else {
             return Ok(None);
         };
         let e = match_value.end();

@@ -27,7 +27,7 @@ use crate::{
     builtins::function::ThisMode,
     environments::GlobalNameCache,
     optimizer::OptimizerOptions,
-    read_before::ReaderGroup,
+    read_before::{Held, ReaderGroup},
     spanned_source_text::SourceText,
     vm::{
         CodeBlock, CodeBlockFlags, Constant, GlobalFunctionBinding, GlobalLexicalBinding, Handler,
@@ -201,7 +201,7 @@ pub(crate) struct KeptCode {
     code: Block,
     /// Its scope only stands for the one around the function.
     of: CompiledOnce,
-    bytes: usize,
+    held: Held,
 }
 
 impl KeptCode {
@@ -222,15 +222,15 @@ impl KeptCode {
             path: &path,
         };
         let code = copier.keep(code)?;
+        let of_scopes = copier.scopes.names();
+        let mut names: Vec<_> = of.names.iter().map(|(name, _)| name).collect();
+        names.extend(&of_scopes);
         let bytes = size_of::<Self>()
             + size_of_val(&*of.names)
-            + of.names
-                .iter()
-                .map(|(name, _)| name.heap_size())
-                .sum::<usize>()
-            + code.bytes()
+            + code.bytes(&mut names)
             + AROUND
             + copier.scopes.heap_size();
+        let held = Held::new(bytes, names);
         let around = copier.scopes.around().clone();
         let of = CompiledOnce {
             compiler: of.compiler.moved(source.clone(), SourcePath::None)?,
@@ -239,7 +239,7 @@ impl KeptCode {
             names: of.names.clone(),
             ids: of.ids,
         };
-        Some(Self { code, of, bytes })
+        Some(Self { code, of, held })
     }
 
     /// The source that the function is in. All of it stays as long as the code is kept.
@@ -252,9 +252,9 @@ impl KeptCode {
         &self.of.body.table
     }
 
-    /// About how many bytes this holds, without the source and its table.
-    pub(crate) const fn bytes(&self) -> usize {
-        self.bytes
+    /// About what this holds, without the source and its table.
+    pub(crate) const fn held(&self) -> &Held {
+        &self.held
     }
 
     /// The code for `function`, whose key is the same, and the unique IDs of its scopes as in [`CompiledOnce`].
@@ -571,30 +571,36 @@ impl Block {
         &self.name
     }
 
-    /// About how many bytes this holds, without its scopes, its source and the table of that. A name that several
-    /// blocks share is counted in each, and what the running code has a part in is counted whole: that code can go
-    /// at any time.
-    pub(super) fn bytes(&self) -> usize {
+    /// About how many bytes this holds, without its scopes, its source and the table of that. The strings are not
+    /// in it but are added to `strings`, since blocks share them. What the running code has a part in is counted
+    /// whole: that code can go at any time.
+    pub(super) fn bytes<'a>(&'a self, strings: &mut Vec<&'a JsString>) -> usize {
         /// What the counts and the lengths of the parts take.
         const HEADS: usize = 128;
         /// A tree of parameters that are more than names takes up to this for each code unit of their text.
         const TREE: usize = 64;
 
-        let names = |names: &[JsString]| -> usize {
-            size_of_val(names) + names.iter().map(JsString::heap_size).sum::<usize>()
-        };
+        strings.push(&self.name);
+        strings.extend(self.bindings.iter().map(BindingLocator::name));
+        strings.extend(&self.caches);
         let constants: usize = self
             .constants
             .iter()
             .map(|constant| match constant {
-                KeptConstant::String(text) => text.heap_size(),
+                KeptConstant::String(text) => {
+                    strings.push(text);
+                    0
+                }
                 KeptConstant::BigInt(number) => {
                     usize::try_from(number.as_inner().bits() / 8).unwrap_or(usize::MAX / 2) + HEADS
                 }
-                KeptConstant::Function(code) => stack::with_room(|| code.bytes()),
+                KeptConstant::Function(code) => stack::with_room(|| code.bytes(strings)),
                 // Counted where they were copied.
                 KeptConstant::Scope(_) => 0,
-                KeptConstant::Keys(keys) => names(keys),
+                KeptConstant::Keys(keys) => {
+                    strings.extend(keys.iter());
+                    size_of_val(&**keys)
+                }
             })
             .sum();
         let late = self.late.as_ref().map_or(0, |late| {
@@ -613,19 +619,13 @@ impl Block {
         });
         size_of::<Self>()
             + HEADS
-            + self.name.heap_size()
             + self.places.as_deref().map_or(0, size_of_val)
             + self.bytecode.bytes.len()
             + size_of_val(&*self.constants)
             + constants
             + size_of_val(&*self.bindings)
-            + self
-                .bindings
-                .iter()
-                .map(|locator| locator.name().heap_size())
-                .sum::<usize>()
             + size_of_val(&*self.handlers)
-            + names(&self.caches)
+            + size_of_val(&*self.caches)
             + size_of_val(&*self.mapped_arguments)
             + self
                 .operator_body
