@@ -591,8 +591,9 @@ impl Context {
     }
 
     /// Lets this context keep so many bytes more of the scripts, modules and functions that it has read than what
-    /// all contexts of the process share. By default it is 0. If it gets less than before, what is over goes at
-    /// once, and what was not used for the longest time goes first.
+    /// all contexts of the process share. By default it is 0. If it gets less than before, what filled the rest
+    /// goes at once, and what was not used for the longest time goes first. None of it moves to what all share, so
+    /// other contexts do not notice.
     ///
     /// A browser gives it to the tab in front, and takes it back when the tab goes to the back, is not used or
     /// memory is short.

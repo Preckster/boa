@@ -26,7 +26,8 @@
 //! The host can give one context more room
 //! ([`Context::set_more_for_read_scripts`](crate::Context::set_more_for_read_scripts)), as a browser does for the
 //! tab in front. What such a context keeps fills that room first, and only the rest counts among what all contexts
-//! keep together. So the others have as much as before, and what is over goes at once when the room is taken back.
+//! keep together. So the others have as much as before. When the room is taken back, what filled it goes at once,
+//! and never counts among what all share: no other context has to drop anything for it.
 //!
 //! A page that has more functions than there is room for reads them in the same order each time. If each new one
 //! took the place of the oldest, every one would go right before it is needed. So a script or a function takes a
@@ -176,6 +177,7 @@ pub(crate) mod kept_bytes {
             static SHARED: Cell<usize> = const { Cell::new(0) };
             static FORGOTTEN: Cell<u64> = const { Cell::new(0) };
             static MAX: Cell<usize> = const { Cell::new(super::LIMIT) };
+            static MOST_SHARED: Cell<usize> = const { Cell::new(0) };
         }
 
         pub(crate) fn add(bytes: usize) {
@@ -192,6 +194,7 @@ pub(crate) mod kept_bytes {
 
         pub(crate) fn add_shared(bytes: usize) {
             SHARED.set(SHARED.get() + bytes);
+            MOST_SHARED.set(MOST_SHARED.get().max(SHARED.get()));
         }
 
         pub(crate) fn remove_shared(bytes: usize) {
@@ -200,6 +203,11 @@ pub(crate) mod kept_bytes {
 
         pub(crate) fn shared() -> usize {
             SHARED.get()
+        }
+
+        /// The most that [`shared`] was since this was last asked.
+        pub(crate) fn most_shared() -> usize {
+            MOST_SHARED.replace(SHARED.get())
         }
 
         pub(crate) fn forget() {
@@ -735,9 +743,16 @@ impl ReadBefore {
         self.tidy();
     }
 
-    /// Gives this context room for so many bytes that do not count among what all contexts share. What is over goes
-    /// at once.
+    /// Gives this context room for so many bytes that do not count among what all contexts share.
+    ///
+    /// If it gets less than before, what filled the rest goes first, while it still has that room. So this context
+    /// never counts for more among what all share than it did, and the others keep what they have. The texts that
+    /// pages hold are taken as if they counted, since they do once those pages have left.
     pub(crate) fn set_more(&mut self, bytes: usize) {
+        if bytes < self.own.more.get() {
+            let most = bytes + self.own.shared_of(self.own.get());
+            self.drop_oldest_while(|kept| kept.own.get() + kept.held_by_pages > most);
+        }
         self.own.set_more(bytes);
         self.give_up_places();
         self.tidy();
@@ -1337,7 +1352,12 @@ impl ReadBefore {
             self.scripts.len() + self.codes.len(),
             "each entry has a use of its own, or it would never go"
         );
-        while self.own.is_too_much() {
+        self.drop_oldest_while(|kept| kept.own.is_too_much());
+    }
+
+    /// Drops the entries that were not used for the longest time, and the notes, while `is_too_much` says so.
+    fn drop_oldest_while(&mut self, is_too_much: impl Fn(&Self) -> bool) {
+        while is_too_much(self) {
             // The notes get no more than half of the room.
             if let Some((_, oldest)) = self.uses.first_key_value()
                 && 2 * NOTE * self.notes() <= self.own.get()
