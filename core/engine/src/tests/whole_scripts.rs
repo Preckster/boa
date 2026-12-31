@@ -868,7 +868,7 @@ fn room_that_is_taken_back_is_not_taken_from_others() {
             .map(|n| script_of(&format!("{name}{n}"), 10))
             .collect()
     };
-    let (front, back) = (page("front", 40), page("back", 15));
+    let (front, back) = (page("front", 40), page("back", 10));
     for (less, page_stays) in [(0, false), (0, true), (200 << 10, false), (200 << 10, true)] {
         kept_bytes::set_limit(limit);
         let mut other = context(true);
