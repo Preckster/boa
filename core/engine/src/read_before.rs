@@ -20,7 +20,8 @@
 //! Only realms of one [`ReaderGroup`] share any of it. All contexts of the process together keep up to a
 //! number of bytes. A text that a page holds is there anyway: it counts when the last such page is gone. A context
 //! can drop only what it keeps itself, so it never keeps more than it leaves free: the next one always finds room.
-//! What was not used for the longest time goes first.
+//! What was not used for the longest time goes first. A name that several entries hold counts once
+//! (`read_before/names.rs`).
 //!
 //! A page that has more functions than there is room for reads them in the same order each time. If each new one
 //! took the place of the oldest, every one would go right before it is needed. So a script or a function takes a
@@ -32,6 +33,10 @@
 //! before anything with a place.
 //!
 //! With the table of a script goes the finished code of its top level: see `bytecompiler/whole.rs`.
+
+mod names;
+
+pub(crate) use names::Held;
 
 use std::{
     cell::Cell,
@@ -46,6 +51,7 @@ use boa_gc::{Ephemeron, Gc, Trace};
 use boa_parser::check::{self, Goal};
 use rustc_hash::{FxHashMap, FxHasher};
 
+use self::names::SharedNames;
 use crate::{
     bytecompiler::{CodeKey, CompiledOnce, KeptCode, LateFunction, WholeCode, WholeOnce},
     optimizer::OptimizerOptions,
@@ -366,7 +372,7 @@ struct Entry<T> {
     kept: T,
     /// Its place in [`ReadBefore::uses`].
     used: LastUse,
-    bytes: usize,
+    held: Held,
     source: SourceId,
 }
 
@@ -416,6 +422,8 @@ impl Seed {
 pub(crate) struct ReadBefore {
     /// How much is kept here.
     own: OwnBytes,
+    /// The names of the entries.
+    names: SharedNames,
     seed: Seed,
     scripts: FxHashMap<Key, Entry<KeptScript>>,
     /// The finished code of functions by their text.
@@ -621,7 +629,7 @@ impl ReadBefore {
         source: &SourceText,
         before: u64,
     ) {
-        if let Some(place) = self.way_in(key.0, source, &table, 0, before) {
+        if let Some(place) = self.way_in(key.0, source, &table, &Held::default(), before) {
             self.add_script(key, table, source, None, place);
         }
     }
@@ -634,14 +642,16 @@ impl ReadBefore {
         whole: Option<Rc<WholeCode>>,
         place: bool,
     ) {
-        let bytes = whole.as_ref().map_or(0, |whole| whole.bytes());
-        let Some((source, used)) = self.add(source, &table, bytes, Used::Script(key), place) else {
+        let held = whole
+            .as_ref()
+            .map_or_else(Held::default, |whole| whole.held().clone());
+        let Some((source, used)) = self.add(source, &table, &held, Used::Script(key), place) else {
             return;
         };
         let entry = Entry {
             kept: KeptScript { table, whole },
             used,
-            bytes,
+            held,
             source,
         };
         let earlier = self.scripts.insert(key, entry);
@@ -680,9 +690,10 @@ impl ReadBefore {
             let Some(whole) = make() else {
                 return;
             };
-            let (bytes, earlier, has_place) = (whole.bytes(), script.bytes, script.used.0);
-            let more = bytes.saturating_sub(earlier);
-            if !(has_place && self.has_a_place(more, before.unwrap_or(0))) {
+            let (held, earlier, has_place) = (whole.held(), script.held.bytes(), script.used.0);
+            let placed = self.names.placed_by(held).saturating_sub(earlier);
+            let more = self.names.added_by(held).saturating_sub(earlier);
+            if !(has_place && self.has_a_place(placed, before.unwrap_or(0))) {
                 if !(self.keeps_once_for(key.0) && self.can_stay(more, self.last_use)) {
                     return;
                 }
@@ -697,7 +708,7 @@ impl ReadBefore {
         if self.keeps_once_for(key.0)
             && self.can_stay(of_source, self.last_use)
             && let Some(whole) = make()
-            && self.can_stay(of_source + whole.bytes(), self.last_use)
+            && self.can_stay(of_source + self.names.added_by(whole.held()), self.last_use)
         {
             self.add_script(key, table.clone(), source, Some(whole), false);
         }
@@ -706,13 +717,16 @@ impl ReadBefore {
     /// Puts the finished code to a script that is kept.
     fn put_whole(&mut self, key: Key, whole: Rc<WholeCode>) {
         if let Some(script) = self.scripts.get_mut(&key) {
-            let (earlier, bytes) = (script.bytes, whole.bytes());
-            self.own.remove(earlier);
-            self.own.add(bytes);
+            let held = whole.held().clone();
+            let earlier = std::mem::replace(&mut script.held, held.clone());
+            // The new names first: most of the earlier ones are among them.
+            self.own.add(held.bytes() + self.names.hold(&held));
             if script.used.0 {
-                self.placed = self.placed - earlier + bytes;
+                self.placed += held.bytes() + self.names.place(&held);
+                self.placed -= earlier.bytes() + self.names.displace(&earlier);
             }
-            script.bytes = bytes;
+            self.own
+                .remove(earlier.bytes() + self.names.let_go(&earlier));
             script.kept.whole = Some(whole);
         }
         self.give_up_places();
@@ -765,11 +779,11 @@ impl ReadBefore {
         {
             return None;
         }
-        if !self.make_room(&text, &table, 0, first) {
+        if !self.make_room(&text, &table, &Held::default(), first) {
             return None;
         }
         let whole = self.whole_of_a_page(&key, &text, &table)?;
-        if !self.make_room(&text, &table, whole.bytes(), first) {
+        if !self.make_room(&text, &table, whole.held(), first) {
             return Some(false);
         }
         let whole = Rc::new(whole);
@@ -786,21 +800,23 @@ impl ReadBefore {
         let once = self.code_notes.get(&key)?.code.get()?.value()?;
         let (text, table) = (once.source(), once.table().clone());
         drop(once);
-        if !self.sources.contains_key(&text.id()) && !self.make_room(&text, &table, 0, first) {
+        if !self.sources.contains_key(&text.id())
+            && !self.make_room(&text, &table, &Held::default(), first)
+        {
             return None;
         }
         let holder = self.code_notes.get(&key)?.code.get()?;
         let (once, code) = (holder.value()?, holder.key()?);
         let kept = KeptCode::new(&code, &once)?;
         drop(once);
-        if !self.make_room(&text, &table, kept.bytes(), first) {
+        if !self.make_room(&text, &table, kept.held(), first) {
             return Some(false);
         }
         self.keep_code(key, kept, false);
         Some(true)
     }
 
-    /// Whether there is room for `bytes` and the text beside all that is kept, when no page holds any of the texts.
+    /// Whether there is room for `held` and the text beside all that is kept, when no page holds any of the texts.
     fn has_room_later(&self, text: &SourceText, table: &FunctionTable, bytes: usize) -> bool {
         let text = if self.sources.contains_key(&text.id()) {
             0
@@ -817,16 +833,24 @@ impl ReadBefore {
         &mut self,
         text: &SourceText,
         table: &FunctionTable,
-        bytes: usize,
+        held: &Held,
         first: u64,
     ) -> bool {
-        while !self.has_room_later(text, table, bytes) {
+        // Meanwhile `held` counts as one that has its names: what goes gives back only the others.
+        let names = self.names.hold(held);
+        let has_room = loop {
+            if self.has_room_later(text, table, held.bytes() + names) {
+                break true;
+            }
             match self.uses.first_key_value() {
                 Some((&(false, oldest), &which)) if oldest < first => self.remove(which),
-                _ => return false,
+                _ => break false,
             }
-        }
-        true
+        };
+        // With it go the names that only it has now.
+        let left = self.names.let_go(held);
+        self.own.remove(left - names);
+        has_room
     }
 
     /// Whether something without a place can stay: there is room, or the oldest of its kind was last used `before`.
@@ -839,17 +863,16 @@ impl ReadBefore {
                 .is_some_and(|((has_place, oldest), _)| !has_place && *oldest < before)
     }
 
-    /// Whether a script or function that takes `bytes` beside its text can be kept, and then whether it has a place.
+    /// Whether a script or function that takes `held` beside its text can be kept, and then whether it has a place.
     /// It was wanted `before` too.
     fn way_in(
         &self,
         group: ReaderGroup,
         source: &SourceText,
         table: &FunctionTable,
-        bytes: usize,
+        held: &Held,
         before: u64,
     ) -> Option<bool> {
-        let bytes = bytes + ENTRY;
         let is_placed = self
             .sources
             .get(&source.id())
@@ -859,31 +882,32 @@ impl ReadBefore {
         } else {
             source.bytes() + table.heap_size()
         };
-        if self.has_a_place(text + bytes, before) {
+        if self.has_a_place(text + self.names.placed_by(held) + ENTRY, before) {
             return Some(true);
         }
-        let bytes = self.bytes_of_source(source, table) + bytes;
+        let bytes = self.bytes_of_source(source, table) + self.names.added_by(held) + ENTRY;
         (self.keeps_once_for(group) && self.can_stay(bytes, self.last_use)).then_some(false)
     }
 
     /// Notes that an entry is used `now`. If it had no place it may get one.
     fn used_again(&mut self, which: Used, now: u64) {
-        let (used, id, bytes) = match which {
+        let (used, id, held) = match which {
             Used::Script(key) => {
                 let entry = &self.scripts[&key];
-                (entry.used, entry.source, entry.bytes)
+                (entry.used, entry.source, entry.held.clone())
             }
             Used::Code(key) => {
                 let entry = &self.codes[&key];
-                (entry.used, entry.source, entry.bytes)
+                (entry.used, entry.source, entry.held.clone())
             }
         };
         let source = &self.sources[&id];
         let text = if source.placed > 0 { 0 } else { source.bytes };
-        let gets_place = !used.0 && self.has_a_place(text + bytes + ENTRY, used.1);
+        let gets_place =
+            !used.0 && self.has_a_place(text + self.names.placed_by(&held) + ENTRY, used.1);
         self.set_used(which, (used.0 || gets_place, now));
         if gets_place {
-            self.place(id, bytes);
+            self.place(id, &held);
             self.give_up_places();
         }
     }
@@ -900,9 +924,9 @@ impl ReadBefore {
         }
     }
 
-    /// Counts an entry that holds `bytes` and the source `id` among those with a place.
-    fn place(&mut self, id: SourceId, bytes: usize) {
-        self.placed += bytes + ENTRY;
+    /// Counts an entry that holds `held` and the source `id` among those with a place.
+    fn place(&mut self, id: SourceId, held: &Held) {
+        self.placed += held.bytes() + self.names.place(held) + ENTRY;
         if let Some(source) = self.sources.get_mut(&id) {
             source.placed += 1;
             if source.placed == 1 {
@@ -912,8 +936,8 @@ impl ReadBefore {
     }
 
     /// Takes back [`Self::place`].
-    fn displace(&mut self, id: SourceId, bytes: usize) {
-        self.placed -= bytes + ENTRY;
+    fn displace(&mut self, id: SourceId, held: &Held) {
+        self.placed -= held.bytes() + self.names.displace(held) + ENTRY;
         if let Some(source) = self.sources.get_mut(&id) {
             source.placed -= 1;
             if source.placed == 0 {
@@ -924,17 +948,17 @@ impl ReadBefore {
 
     /// Takes the place of an entry. It stays while there is room.
     fn give_up_place(&mut self, which: Used) {
-        let (used, id, bytes) = match which {
+        let (used, id, held) = match which {
             Used::Script(key) => {
                 let entry = &self.scripts[&key];
-                (entry.used, entry.source, entry.bytes)
+                (entry.used, entry.source, entry.held.clone())
             }
             Used::Code(key) => {
                 let entry = &self.codes[&key];
-                (entry.used, entry.source, entry.bytes)
+                (entry.used, entry.source, entry.held.clone())
             }
         };
-        self.displace(id, bytes);
+        self.displace(id, &held);
         self.set_used(which, (false, used.1));
     }
 
@@ -1005,7 +1029,7 @@ impl ReadBefore {
 
     /// [`Self::way_in`] for a function.
     fn way_in_for(&self, key: CodeKey, kept: &KeptCode, before: u64) -> Option<bool> {
-        self.way_in(key.0, &kept.source(), kept.table(), kept.bytes(), before)
+        self.way_in(key.0, &kept.source(), kept.table(), kept.held(), before)
     }
 
     /// Whether something that takes `bytes` with its text gets a place: there is room, or the oldest entry with a
@@ -1066,16 +1090,16 @@ impl ReadBefore {
     /// Keeps the code of a function in place of an earlier one with this key.
     fn keep_code(&mut self, key: CodeKey, kept: KeptCode, place: bool) {
         self.remove(Used::Code(key));
-        let bytes = kept.bytes();
+        let held = kept.held().clone();
         let Some((source, used)) =
-            self.add(&kept.source(), kept.table(), bytes, Used::Code(key), place)
+            self.add(&kept.source(), kept.table(), &held, Used::Code(key), place)
         else {
             return;
         };
         let entry = Entry {
             kept: Box::new(kept),
             used,
-            bytes,
+            held,
             source,
         };
         self.codes.insert(key, entry);
@@ -1083,13 +1107,13 @@ impl ReadBefore {
         self.tidy();
     }
 
-    /// Counts an entry that holds `bytes`, the source `text` and its `table`, and has a `place` or not. Gives its
+    /// Counts an entry that holds `held`, the source `text` and its `table`, and has a `place` or not. Gives its
     /// source and its place in [`Self::uses`], or nothing if it can never have room.
     fn add(
         &mut self,
         text: &SourceText,
         table: &FunctionTable,
-        bytes: usize,
+        held: &Held,
         used: Used,
         place: bool,
     ) -> Option<(SourceId, LastUse)> {
@@ -1098,7 +1122,7 @@ impl ReadBefore {
             source.entries += 1;
         } else {
             let of_source = text.bytes() + table.heap_size();
-            if of_source + bytes + ENTRY > kept_bytes::limit() / 2 {
+            if of_source + self.names.added_by(held) + ENTRY > kept_bytes::limit() / 2 {
                 return None;
             }
             let counts = !text.is_held_by_a_page();
@@ -1116,9 +1140,9 @@ impl ReadBefore {
             };
             self.sources.insert(id, source);
         }
-        self.own.add(bytes + ENTRY);
+        self.own.add(held.bytes() + self.names.hold(held) + ENTRY);
         if place {
-            self.place(id, bytes);
+            self.place(id, held);
         }
         self.last_use += 1;
         let last_use = (place, self.last_use);
@@ -1131,20 +1155,21 @@ impl ReadBefore {
             Used::Script(key) => self
                 .scripts
                 .remove(&key)
-                .map(|entry| (entry.used, entry.bytes, entry.source)),
+                .map(|entry| (entry.used, entry.held, entry.source)),
             Used::Code(key) => self
                 .codes
                 .remove(&key)
-                .map(|entry| (entry.used, entry.bytes, entry.source)),
+                .map(|entry| (entry.used, entry.held, entry.source)),
         };
-        let Some((used, bytes, id)) = removed else {
+        let Some((used, held, id)) = removed else {
             return;
         };
         self.uses.remove(&used);
-        self.own.remove(bytes + ENTRY);
         if used.0 {
-            self.displace(id, bytes);
+            self.displace(id, &held);
         }
+        self.own
+            .remove(held.bytes() + self.names.let_go(&held) + ENTRY);
         if let Some(source) = self.sources.get_mut(&id) {
             source.entries -= 1;
             if source.entries == 0 {
@@ -1206,6 +1231,9 @@ impl ReadBefore {
         while let Some((_, oldest)) = self.uses.first_key_value() {
             self.remove(*oldest);
         }
+        debug_assert_eq!(self.placed, 0, "what had a place gave it back");
+        debug_assert_eq!(self.held_by_pages, 0, "no text is left");
+        debug_assert!(self.names.is_empty(), "no name is left");
     }
 
     /// How many functions have their code kept.
