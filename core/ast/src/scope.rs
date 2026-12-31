@@ -14,6 +14,7 @@ use std::{
 };
 
 mod copies;
+mod outside;
 
 pub use copies::{NameOutside, ScopeCopies};
 
@@ -470,7 +471,7 @@ impl Scope {
     /// Scripts that have not run can declare the same name in different ways. They share one binding, and
     /// it is a `const` only if it is one in all of them: a write to a mutable binding of the global scope
     /// is still checked when it runs.
-    pub(crate) fn create_script_binding(&self, name: JsString, mutable: bool) {
+    pub fn create_script_binding(&self, name: JsString, mutable: bool) {
         if let Some(binding) = self.inner.bindings.borrow_mut().find_mut(Key::new(&name)) {
             if mutable && !binding.is_declared() {
                 binding.flags.insert(BindingFlags::MUTABLE);
@@ -695,6 +696,9 @@ impl Scope {
                 if crossed_function_border || eval_or_with {
                     binding.flags.insert(BindingFlags::ESCAPES);
                 }
+                if current.is_global() {
+                    context.outside.note(key);
+                }
                 return;
             }
             if let Some(outer) = &current.inner.outer {
@@ -703,6 +707,7 @@ impl Scope {
                 }
                 current = outer;
             } else {
+                current.inner.context.outside.note(key);
                 return;
             }
         }
@@ -881,6 +886,9 @@ struct ScopeContext {
 
     /// Such a function used a variable of that code that the code keeps in a register.
     missed: Cell<bool>,
+
+    /// The names that reach the global scope, while somebody wants to know them.
+    outside: outside::Names,
 }
 
 impl ScopeContext {

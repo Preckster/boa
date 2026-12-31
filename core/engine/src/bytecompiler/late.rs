@@ -72,9 +72,7 @@ impl LateFunction {
         let options = context.optimizer_options();
         let key = same_text::key(self, realm.reader_group());
         if let Some(key) = key
-            && let Some(code) = context
-                .read_before
-                .code(key, |kept| kept.copy_for(self, options))
+            && let Some(code) = context.read_before.code(key, self, options)
         {
             #[cfg(test)]
             COPIED.set(COPIED.get() + 1);
@@ -90,7 +88,7 @@ impl LateFunction {
                 // The function itself could take the copy.
                 #[cfg(debug_assertions)]
                 if let Some(kept) = same_text::KeptCode::new(&code, &once) {
-                    same_text::assert_same(&kept.copy_for(self, options).expect("a copy"), &code);
+                    same_text::assert_same(&kept.copy_for(self, options).expect("a copy").0, &code);
                 }
                 context.read_before.compiled(key, &code, once);
             }
