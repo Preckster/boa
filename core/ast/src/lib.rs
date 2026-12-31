@@ -28,6 +28,8 @@ mod module_item_list;
 mod name_list;
 mod position;
 mod punctuator;
+#[cfg(all(test, target_pointer_width = "64"))]
+mod sizes;
 mod source;
 mod source_text;
 mod statement_list;
