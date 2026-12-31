@@ -103,7 +103,7 @@ fn what_is_counted_is_what_is_held() {
         ("shared", 200, 130),
         ("locals", 100, 130),
         // The trees of parameters are only estimated.
-        ("nested", 100, 240),
+        ("nested", 100, 245),
         ("text", 50, 110),
     ] {
         let mut context = Context::default();

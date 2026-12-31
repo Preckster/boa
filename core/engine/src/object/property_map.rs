@@ -575,6 +575,20 @@ impl IndexedProperties {
         }
     }
 
+    /// Whether there is an element at `start` or after it. All elements must be before `end`.
+    fn has_element_between(&self, start: u32, end: u32) -> bool {
+        if let Some(count) = self.dense_len() {
+            return count > start as usize;
+        }
+        // Whichever is shorter: asking for each place, or going through all the elements.
+        let mut keys = self.keys();
+        if (end.saturating_sub(start) as usize) < keys.len() {
+            (start..end).any(|key| self.contains_key(key))
+        } else {
+            keys.any(|key| key >= start)
+        }
+    }
+
     /// The number of elements if they are dense.
     fn dense_len(&self) -> Option<usize> {
         match self {
@@ -942,6 +956,16 @@ impl PropertyMap {
         report_storage(&self.storage, capacity);
 
         false
+    }
+
+    /// Whether an array whose first property is its `length` has an element at `index` or after it.
+    /// An array has none at its `length` or after it.
+    pub(crate) fn has_element_from(&self, index: u32) -> bool {
+        // A `length` that is no number is no bound; all elements are looked at then.
+        let length = self.storage[0]
+            .as_number()
+            .map_or(u32::MAX, |length| length as u32);
+        self.indexed_properties.has_element_between(index, length)
     }
 
     /// Whether `index` is the one right after the dense elements. Not if the elements are not dense.

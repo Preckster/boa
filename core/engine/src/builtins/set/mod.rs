@@ -443,7 +443,7 @@ impl Set {
         // 4. Let entries be S.[[SetData]].
         // 5. Let numEntries be the number of elements in entries.
         // 6. Let index be 0.
-        let mut index = 0;
+        let mut index = obj.borrow().data().first_index();
 
         // 7. Repeat, while index < numEntries,
         while index < obj.borrow().data().full_len() {
@@ -497,14 +497,16 @@ impl Set {
             })?;
         let _lock = SetLock::new(&set);
 
-        let mut index = 0;
+        let mut index = set.borrow().data().first_index();
         loop {
             let v = {
                 let set = set.borrow();
                 let set = set.data();
 
                 if index < set.full_len() {
-                    if let Some(k) = set.get_index(index) {
+                    // Also past an empty place.
+                    index += 1;
+                    if let Some(k) = set.get_index(index - 1) {
                         k.clone()
                     } else {
                         continue;
@@ -515,7 +517,6 @@ impl Set {
             };
 
             f(v)?;
-            index += 1;
         }
     }
 
@@ -609,10 +610,13 @@ impl Set {
 
         // 4. If SetDataSize(O.[[SetData]]) ≤ otherRec.[[Size]], then
         if this.borrow().data().len() <= other_rec.size {
+            // `has` of the other one can run a script that changes this set: the lock keeps the places.
+            let _lock = SetLock::new(&this);
+
             // a. Let thisSize be the number of elements in O.[[SetData]].
             let mut this_size = this.borrow().data().full_len();
             // b. Let index be 0.
-            let mut index = 0;
+            let mut index = this.borrow().data().first_index();
             // c. Repeat, while index < thisSize,
             while index < this_size {
                 context.check_interrupt()?;
@@ -696,10 +700,13 @@ impl Set {
             return Ok(JsValue::from(false));
         }
 
+        // `has` of the other one can run a script that changes this set: the lock keeps the places.
+        let _lock = SetLock::new(&this);
+
         // 5. Let thisSize be the number of elements in O.[[SetData]].
         let mut this_size = this.borrow().data().full_len();
         // 6. Let index be 0.
-        let mut index = 0;
+        let mut index = this.borrow().data().first_index();
 
         // 7. Repeat, while index < thisSize,
         while index < this_size {
@@ -943,10 +950,13 @@ impl Set {
 
         // 5. If SetDataSize(O.[[SetData]]) ≤ otherRec.[[Size]], then
         if this.borrow().data().len() <= other_rec.size {
+            // `has` of the other one can run a script that changes this set: the lock keeps the places.
+            let _lock = SetLock::new(&this);
+
             // a. Let thisSize be the number of elements in O.[[SetData]].
             let mut this_size = this.borrow().data().full_len();
             // b. Let index be 0.
-            let mut index = 0;
+            let mut index = this.borrow().data().first_index();
             // c. Repeat, while index < thisSize,
             while index < this_size {
                 context.check_interrupt()?;
@@ -970,10 +980,10 @@ impl Set {
                     //     b. If SetDataHas(resultSetData, e) is false, then
                     //        i. Append e to resultSetData.
                     result_set.add(e);
-                    //  3. NOTE: The number of elements in O.[[SetData]] may have increased during execution of otherRec.[[Has]].
-                    //  4. Set thisSize to the number of elements in O.[[SetData]].
-                    this_size = this.borrow().data().full_len();
                 }
+                //      3. NOTE: The number of elements in O.[[SetData]] may have increased during execution of otherRec.[[Has]].
+                //      4. Set thisSize to the number of elements in O.[[SetData]].
+                this_size = this.borrow().data().full_len();
             }
 
         // 6. Else,

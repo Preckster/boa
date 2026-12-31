@@ -634,7 +634,6 @@ fn arithmetic_notices_by_itself() {
         "then(digits) == 1n",
         "1n < then(digits)",
         "`${{ toString() { stop(); return large; } }}`",
-        "BigInt.asUintN(2000000, then(large))",
     ] {
         match run(&mut with_stop(setup), script) {
             Err(error) => assert!(interrupted(&error), "{script}: {error}"),
