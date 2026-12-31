@@ -590,6 +590,23 @@ impl Context {
         self.read_before.keep_code_of(realm.reader_group());
     }
 
+    /// Lets this context keep so many bytes more of the scripts, modules and functions that it has read than what
+    /// all contexts of the process share. By default it is 0. If it gets less than before, what is over goes at
+    /// once, and what was not used for the longest time goes first.
+    ///
+    /// A browser gives it to the tab in front, and takes it back when the tab goes to the back, is not used or
+    /// memory is short.
+    pub fn set_more_for_read_scripts(&mut self, bytes: usize) {
+        self.read_before.set_more(bytes);
+    }
+
+    /// A number that goes up when this context reads a script or module, or calls a function for the first time. If
+    /// it stays the same, nothing that is kept is in use.
+    #[must_use]
+    pub const fn read_scripts_uses(&self) -> u64 {
+        self.read_before.last_use()
+    }
+
     /// Drops what [`forget_read_scripts`](crate::forget_read_scripts) asked for, and what is over the bound
     /// since other contexts keep more. [`Context::run_jobs`] and each script that is read do this too.
     pub fn tidy_read_scripts(&mut self) {
