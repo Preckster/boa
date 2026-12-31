@@ -818,3 +818,177 @@ fn text_of_an_allocated_string() {
     assert_eq!(utf16.as_str(), JsStr::utf16(&[0x100, 0xFF, 0x20]));
     assert_eq!(utf16.code_points().count(), 3);
 }
+
+// Topic `appended-text` of the Preckster fork of Boa: `JsString::append`.
+
+/// Where the characters of a string lie.
+fn start_of(text: &JsString) -> usize {
+    match text.variant() {
+        crate::JsStrVariant::Latin1(units) => units.as_ptr().addr(),
+        crate::JsStrVariant::Utf16(units) => units.as_ptr().addr(),
+    }
+}
+
+fn appended(text: &JsString, tail: &str) -> JsString {
+    text.append(JsString::from(tail).as_str())
+}
+
+#[test]
+fn append_gives_what_concat_gives() {
+    let texts = [
+        "",
+        "a",
+        "é",
+        "中",
+        &"b".repeat(1023),
+        &"ü".repeat(1500),
+        &"€".repeat(1100),
+    ];
+    for head in texts {
+        for tail in texts {
+            let (head, tail) = (JsString::from(head), JsString::from(tail));
+            let mut made = head.append(tail.as_str());
+            let mut wanted = JsString::concat(head.as_str(), tail.as_str());
+            assert_eq!(made, wanted);
+            // And on from there, in every encoding.
+            for more in texts {
+                let more = JsString::from(more);
+                made = made.append(more.as_str());
+                wanted = JsString::concat(wanted.as_str(), more.as_str());
+                assert_eq!(made, wanted);
+                assert_eq!(made.len(), wanted.len());
+            }
+        }
+    }
+}
+
+#[test]
+fn a_short_result_of_an_append_is_an_ordinary_string() {
+    let short = appended(&JsString::from("a".repeat(1022)), "b");
+    assert_eq!(short.kind(), JsStringKind::Latin1Sequence);
+    let long = appended(&short, "c");
+    assert_eq!(long.kind(), JsStringKind::Appended);
+}
+
+#[test]
+fn appending_fills_the_room_and_changes_no_string() {
+    for unit in ["a", "中"] {
+        let base = appended(&JsString::from(unit.repeat(2000)), "1");
+        // The second append takes room, the third writes into it.
+        let second = appended(&base, "2");
+        let third = appended(&second, "3");
+        assert_eq!(start_of(&second), start_of(&third));
+
+        // `second` no longer ends where the buffer is filled to: a copy.
+        let other = appended(&second, "4");
+        assert_ne!(start_of(&second), start_of(&other));
+
+        // What is appended may be text of the same buffer.
+        let own = third.append(third.as_str().get(0..100).expect("in range"));
+        assert_eq!(start_of(&third), start_of(&own));
+        assert_eq!(
+            own,
+            JsString::from(format!("{}123{}", unit.repeat(2000), unit.repeat(100)).as_str())
+        );
+        let twice = third.append(third.as_str());
+
+        let text = unit.repeat(2000);
+        for (made, end) in [
+            (&base, "1"),
+            (&second, "12"),
+            (&third, "123"),
+            (&other, "124"),
+        ] {
+            assert_eq!(*made, JsString::from(format!("{text}{end}").as_str()));
+        }
+        assert_eq!(
+            twice,
+            JsString::from(format!("{text}123{text}123").as_str())
+        );
+    }
+}
+
+#[test]
+fn pieces_are_copied_a_bounded_number_of_times() {
+    for piece in ["<tr><td>", "<tr>€<td"] {
+        let piece = JsString::from(piece);
+        let mut all = vec![JsString::default()];
+        let mut moves = 0;
+        for _ in 0..100_000 {
+            let last = all.last().expect("not empty");
+            let next = last.append(piece.as_str());
+            if next.len() >= 1024 && start_of(&next) != start_of(last) {
+                moves += 1;
+            }
+            all.push(next);
+        }
+        // The buffer doubles: far fewer moves than appends.
+        assert!(moves < 20, "{moves}");
+        for (count, text) in all.iter().enumerate().step_by(997) {
+            assert_eq!(text.len(), count * 8);
+            assert!(count == 0 || text.ends_with(piece.as_str()));
+        }
+        // All are held at once and then dropped: none holds another, so no
+        // depth is walked.
+        drop(all);
+    }
+}
+
+#[test]
+fn an_append_takes_room_in_advance_only_when_it_is_appended_to_again() {
+    let len = 100_000;
+    let flat = JsString::from("x".repeat(len));
+    let held = crate::text_held;
+    let since = |before: usize| held().wrapping_sub(before);
+
+    let before = held();
+    let base = appended(&flat, "y");
+    assert!(since(before) < len + 200, "{}", since(before));
+
+    // The first append to it: room for as much again.
+    let before = held();
+    let first = appended(&base, "1");
+    assert!(since(before) > 2 * len, "{}", since(before));
+    assert!(since(before) < 2 * len + 200, "{}", since(before));
+
+    // Every further one to the same string is a plain copy.
+    for _ in 0..3 {
+        let before = held();
+        let other = appended(&base, "2");
+        assert!(since(before) < len + 200, "{}", since(before));
+        drop(other);
+    }
+    drop(first);
+}
+
+#[test]
+fn appended_texts_are_counted_until_they_are_freed() {
+    let held = crate::text_held;
+    let before = held();
+    {
+        let mut text = JsString::from("x".repeat(2000));
+        let mut kept = Vec::new();
+        for i in 0..2000 {
+            text = appended(&text, if i < 1000 { "ab" } else { "中" });
+            if i % 100 == 0 {
+                kept.push(text.clone());
+            }
+        }
+        assert!(held().wrapping_sub(before) >= 2 * text.len());
+        drop(text);
+        // What a kept string holds is counted while it is held.
+        assert!(held().wrapping_sub(before) >= kept.iter().map(JsString::len).max().unwrap_or(0));
+    }
+    assert_eq!(held(), before);
+}
+
+#[test]
+fn a_slice_of_an_appended_string_keeps_it() {
+    let text = appended(&JsString::from("x".repeat(2000)), "tail");
+    let slice = text.slice(1000, 2004);
+    assert_eq!(slice.kind(), JsStringKind::Slice);
+    assert_eq!(text.refcount(), Some(2));
+    let longer = appended(&text, "more");
+    drop((text, longer));
+    assert_eq!(slice.slice(999, 1004), JsString::from("xtail"));
+}
