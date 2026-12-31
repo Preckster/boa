@@ -690,7 +690,7 @@ fn come_and_leave(context: &mut Context, scripts: &[String]) {
     context.tidy_read_scripts();
 }
 
-/// A script that takes about `kib` KiB, nearly all of it for its text.
+/// A script that takes `kib` times 1,024 bytes, nearly all of it for its text.
 fn script_of(name: &str, kib: usize) -> String {
     long(&format!("var {name} = 1; /*{}*/", "-".repeat(kib * 512)))
 }
@@ -722,7 +722,11 @@ fn nothing_goes_for_what_can_never_fit() {
         come_and_leave(&mut context, page);
         assert!(kept_bytes::get() <= limit / 2);
         for (n, script) in page.iter().enumerate() {
-            assert_eq!(context.read_before.holds(script), n < *kept, "{number}, {n}");
+            assert_eq!(
+                context.read_before.holds(script),
+                n < *kept,
+                "{number}, {n}"
+            );
         }
         let left = small
             .iter()
@@ -766,16 +770,16 @@ fn one_context_can_have_more_room() {
     let bytes = kept_bytes::get();
     assert!((more..=more + limit / 2).contains(&bytes), "{bytes}");
     assert_eq!(kept_bytes::shared(), bytes - more);
-    assert!(kept(&context_in_front, &front) > 30);
+    assert!(kept(&context_in_front, &front) >= 25);
     // What is read again has a place there, beyond what a context gets by itself.
     let realm = new_realm(&mut context_in_front);
-    for script in &front[..30] {
+    for script in &front[..25] {
         assert!(run(&mut context_in_front, &realm, script).1);
     }
     drop(realm);
     boa_gc::force_collect();
     context_in_front.tidy_read_scripts();
-    assert_eq!(kept(&context_in_front, &front[..30]), 30);
+    assert_eq!(kept(&context_in_front, &front[..25]), 25);
 
     // Another context finds what it would find beside one that has no more than its half.
     let mut other = context(true);

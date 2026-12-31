@@ -849,7 +849,9 @@ impl ReadBefore {
         let stays = self.uses.range((false, first)..(true, 0));
         let mut leaving = Leaving {
             first,
-            stays: stays.map(|(_, which)| self.bytes_without_names(*which)).sum(),
+            stays: stays
+                .map(|(_, which)| self.bytes_without_names(*which))
+                .sum(),
         };
         for (_, which) in left {
             let is_kept = match which {
@@ -947,7 +949,8 @@ impl ReadBefore {
         held: &Held,
         leaving: &Leaving,
     ) -> bool {
-        let needed = self.text_needed(text, table) + held.bytes() + self.names.placed_by(held) + ENTRY;
+        let needed =
+            self.text_needed(text, table) + held.bytes() + self.names.placed_by(held) + ENTRY;
         if self.places_are_too_much(leaving.stays + needed) {
             return false;
         }
