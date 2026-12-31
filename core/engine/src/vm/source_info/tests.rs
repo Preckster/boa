@@ -293,3 +293,12 @@ fn near_entries_take_few_bytes() {
     let table = packed::pack(entries).expect("there are entries");
     assert_eq!(table.len(), 1 + 30 * 2 + 3);
 }
+
+/// The table and the record around it lie in the code block. With the 16 bytes that the collector puts before
+/// it, it has to stay within the 256 bytes that are a size of the allocator; the next size is 320.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn a_code_block_stays_small() {
+    let size = size_of::<crate::vm::CodeBlock>();
+    assert!(size <= 240, "a code block is {size} bytes");
+}

@@ -137,6 +137,36 @@ pub(crate) struct GlobalLexicalBinding {
     pub(crate) mutable: bool,
 }
 
+/// What a script declares in the global scope and on the global object.
+#[derive(Clone, Debug)]
+pub(crate) struct Globals {
+    pub(crate) lexs: Box<[GlobalLexicalBinding]>,
+    pub(crate) fns: Box<[GlobalFunctionBinding]>,
+    pub(crate) vars: Box<[u32]>,
+    /// The names of functions in blocks of a script that are a `var` too.
+    pub(crate) block_fns: Box<[u32]>,
+}
+
+impl Globals {
+    /// `None` if nothing is declared.
+    pub(crate) fn new(
+        lexs: Vec<GlobalLexicalBinding>,
+        fns: Vec<GlobalFunctionBinding>,
+        vars: Vec<u32>,
+        block_fns: Vec<u32>,
+    ) -> Option<Box<Self>> {
+        let nothing = lexs.is_empty() && fns.is_empty() && vars.is_empty() && block_fns.is_empty();
+        (!nothing).then(|| {
+            Box::new(Self {
+                lexs: lexs.into(),
+                fns: fns.into(),
+                vars: vars.into(),
+                block_fns: block_fns.into(),
+            })
+        })
+    }
+}
+
 /// The internal representation of a JavaScript function.
 ///
 /// A `CodeBlock` is generated for each function compiled by the
@@ -185,11 +215,10 @@ pub struct CodeBlock {
     /// Bytecode to source code mapping.
     pub(crate) source_info: SourceInfo,
 
-    pub(crate) global_lexs: Box<[GlobalLexicalBinding]>,
-    pub(crate) global_fns: Box<[GlobalFunctionBinding]>,
-    pub(crate) global_vars: Box<[u32]>,
-    /// The names of functions in blocks of a script that are a `var` too, and nothing else that it declares.
-    pub(crate) global_block_fns: Box<[u32]>,
+    /// What a script declares. `None` for a function, which declares nothing there: four lists in the code
+    /// block itself would put it into the next larger size of the allocator.
+    #[unsafe_ignore_trace]
+    pub(crate) globals: Option<Box<Globals>>,
 
     // Used for identifying anonymous functions in compiled output and call frames.
     pub(crate) debug_id: u64,
@@ -231,16 +260,33 @@ impl CodeBlock {
                 name,
                 SpannedSourceText::new_empty(),
             ),
-            global_lexs: Box::default(),
-            global_fns: Box::default(),
-            global_vars: Box::default(),
-            global_block_fns: Box::default(),
+            globals: None,
             debug_id: CodeBlock::get_next_codeblock_id(),
             late: None,
             operator_body: None,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }
+    }
+
+    /// The `let`, `const` and `class` of a script.
+    pub(crate) fn global_lexs(&self) -> &[GlobalLexicalBinding] {
+        self.globals.as_ref().map_or(&[], |all| &all.lexs)
+    }
+
+    /// The functions of a script.
+    pub(crate) fn global_fns(&self) -> &[GlobalFunctionBinding] {
+        self.globals.as_ref().map_or(&[], |all| &all.fns)
+    }
+
+    /// The names of the `var` of a script.
+    pub(crate) fn global_vars(&self) -> &[u32] {
+        self.globals.as_ref().map_or(&[], |all| &all.vars)
+    }
+
+    /// The names in [`Globals::block_fns`].
+    pub(crate) fn global_block_fns(&self) -> &[u32] {
+        self.globals.as_ref().map_or(&[], |all| &all.block_fns)
     }
 
     /// Retrieves the name associated with this code block.

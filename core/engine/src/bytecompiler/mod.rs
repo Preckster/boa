@@ -53,7 +53,7 @@ use crate::{
     js_string,
     vm::{
         CallFrame, CodeBlock, CodeBlockFlags, Constant, GeneratorResumeKind, GlobalFunctionBinding,
-        GlobalLexicalBinding, Handler, InlineCache,
+        GlobalLexicalBinding, Globals, Handler, InlineCache,
         opcode::{Address, BindingOpcode, BytecodeEmitter, RegisterOperand},
         source_info::{SourceInfo, SourceMap, SourceMapBuilder, SourcePath},
     },
@@ -2936,10 +2936,12 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.function_name,
                 self.spanned_source_text,
             ),
-            global_lexs: self.global_lexs.into_boxed_slice(),
-            global_fns: self.global_fns.into_boxed_slice(),
-            global_vars: self.global_vars.into_boxed_slice(),
-            global_block_fns: self.global_block_fns.into_boxed_slice(),
+            globals: Globals::new(
+                self.global_lexs,
+                self.global_fns,
+                self.global_vars,
+                self.global_block_fns,
+            ),
             debug_id: CodeBlock::get_next_codeblock_id(),
             late: None,
             #[cfg(feature = "trace")]
