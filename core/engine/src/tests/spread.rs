@@ -16,6 +16,75 @@ fn object_spread() {
 }
 
 #[test]
+fn object_rest_excludes_nested_pattern_keys() {
+    run_test_actions([
+        TestAction::run(indoc! {r#"
+            let reads = 0;
+            const source = {
+                get b() {
+                    reads++;
+                    return { c: 2 };
+                },
+                d: 3,
+            };
+            const { b: { c } = {}, ...rest } = source;
+        "#}),
+        TestAction::assert_eq("c", 2),
+        TestAction::assert_eq("rest.d", 3),
+        TestAction::assert_eq(r#"Object.hasOwn(rest, "b")"#, false),
+        TestAction::assert_eq("reads", 1),
+        TestAction::run(indoc! {r#"
+            const symbol = Symbol("nested");
+            let conversions = 0;
+            const key = {
+                [Symbol.toPrimitive]() {
+                    conversions++;
+                    return symbol;
+                },
+            };
+            let value, computedRest;
+            ({ [key]: { value } = { value: 5 }, ...computedRest } = {
+                [symbol]: undefined,
+                keep: 4,
+            });
+        "#}),
+        TestAction::assert_eq("value", 5),
+        TestAction::assert_eq("computedRest.keep", 4),
+        TestAction::assert_eq("Object.hasOwn(computedRest, symbol)", false),
+        TestAction::assert_eq("conversions", 1),
+    ]);
+}
+
+/// The rest can go to a property too (`...o.rest`), and then it leaves out the same keys.
+#[test]
+fn object_rest_into_a_property_excludes_the_keys_before_it() {
+    run_test_actions([
+        TestAction::run("var o = {}, t = {}, a, k = 'a';"),
+        // A plain key, into a variable and into a property.
+        TestAction::run("({ a, ...o.rest } = { a: 1, b: 2 });"),
+        TestAction::assert_eq("a", 1),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":2}"#)),
+        TestAction::run("({ a: t.x, ...o['rest'] } = { a: 3, b: 4 });"),
+        TestAction::assert_eq("t.x", 3),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":4}"#)),
+        // A computed key, into a variable and into a property.
+        TestAction::run("({ [k]: a, ...o.rest } = { a: 5, b: 6 });"),
+        TestAction::assert_eq("a", 5),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":6}"#)),
+        TestAction::run("({ [k]: t.x, ...o.rest } = { a: 7, b: 8 });"),
+        TestAction::assert_eq("t.x", 7),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":8}"#)),
+        // The key of a nested pattern, plain and computed.
+        TestAction::run("({ a: { c: a }, ...o.rest } = { a: { c: 9 }, b: 10 });"),
+        TestAction::assert_eq("a", 9),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":10}"#)),
+        TestAction::run("({ [k]: { c: a }, ...o.rest } = { a: { c: 11 }, b: 12 });"),
+        TestAction::assert_eq("a", 11),
+        TestAction::assert_eq("JSON.stringify(o.rest)", js_str!(r#"{"b":12}"#)),
+    ]);
+}
+
+#[test]
 fn spread_with_arguments() {
     run_test_actions([
         TestAction::run(indoc! {r#"
@@ -149,5 +218,27 @@ fn spread_with_call() {
             g('message');
         "#},
         js_str!("message"),
+    )]);
+}
+
+#[test]
+fn spread_ignores_inherited_index_accessor() {
+    run_test_actions([TestAction::assert_eq(
+        indoc! {r#"
+            let out = "";
+            function log(s) { out += s + "\n"; }
+            Object.defineProperty(Object.prototype, 1, {
+              get() { return "inherited"; },
+              configurable: true,
+            });
+
+            function h(a, b) { return a + "," + b; }
+
+            try { const copy = [...[1, 2]]; log("copy: " + copy[0] + " " + copy[1]); } catch (e) { log("copy: " + e.name + ": " + e.message); }
+            try { log("call: " + h(...[1, 2])); } catch (e) { log("call: " + e.name + ": " + e.message); }
+            try { new (function C(a, b) {})(...[1, 2]); log("new: ok"); } catch (e) { log("new: " + e.name + ": " + e.message); }
+            out;
+        "#},
+        js_str!("copy: 1 2\ncall: 1,2\nnew: ok\n"),
     )]);
 }

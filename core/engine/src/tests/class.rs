@@ -322,3 +322,36 @@ fn static_private_method_reads_super_from_the_parent_class() {
         TestAction::assert_eq("B.call({})", js_str!("static A.m")),
     ]);
 }
+
+#[test]
+fn static_field_throws_if_property_cannot_be_defined() {
+    const CANNOT_DEFINE: &str = "failed to define own property";
+    let non_configurable = |field: &str| {
+        TestAction::assert_native_error(
+            format!(
+                "(class {{
+                    static {{
+                        Object.defineProperty(this, 'x', {{ value: 1, configurable: false }});
+                    }}
+                    {field}
+                }})"
+            ),
+            crate::JsNativeErrorKind::Type,
+            CANNOT_DEFINE,
+        )
+    };
+
+    run_test_actions([
+        non_configurable("static x = 2;"),
+        non_configurable("static x;"),
+        non_configurable("static x = () => {};"),
+        non_configurable("static ['x'] = 2;"),
+        TestAction::assert_native_error(
+            "(class { static { Object.freeze(this); } static x = 2; })",
+            crate::JsNativeErrorKind::Type,
+            CANNOT_DEFINE,
+        ),
+        // Defining a field again is allowed while the property is configurable.
+        TestAction::assert_eq("(class { static x = 1; static x = 2; }).x", 2),
+    ]);
+}
