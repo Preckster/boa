@@ -736,9 +736,24 @@ impl Vm {
         unsafe { self.frames.last_mut().unwrap_unchecked() }
     }
 
-    pub(crate) fn push_frame(&mut self, mut frame: CallFrame) {
+    pub(crate) fn push_frame(&mut self, frame: CallFrame) {
+        self.push_frame_with(move || frame);
+    }
+
+    /// Pushes the frame that `frame` makes. It is written into its place in the list of frames, and the rest
+    /// is filled in there.
+    ///
+    /// A frame that is put together elsewhere and then moved is stored in narrow parts and copied with wide
+    /// loads, which wait until the stores have reached the cache. So a caller that every call goes through
+    /// makes its frame inside `frame` and does not hand one over.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn push_frame_with(&mut self, frame: impl FnOnce() -> CallFrame) {
         // Each function call starts with an implicit `undefined` return value.
         self.return_value = JsValue::undefined();
+
+        self.frames.extend(std::iter::once_with(frame));
+        let (frame, callers) = self.frames.split_last_mut().expect("frame must exist");
 
         // NOTE: We need to check if we already pushed the registers,
         //       since generator-like functions push the same call
@@ -756,12 +771,11 @@ impl Vm {
 
         // Keep carrying the last active runnable in case the current callframe
         // yields.
-        if frame.active_runnable.is_none() {
-            let current = self.frame();
-            frame.active_runnable.clone_from(&current.active_runnable);
+        if frame.active_runnable.is_none()
+            && let Some(caller) = callers.last()
+        {
+            frame.active_runnable.clone_from(&caller.active_runnable);
         }
-
-        self.frames.push(frame);
     }
 
     pub(crate) fn push_frame_with_stack(

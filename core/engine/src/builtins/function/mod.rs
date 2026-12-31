@@ -1167,11 +1167,6 @@ pub(crate) fn function_call(
     let mut flags = CallFrameFlags::empty();
     flags.set(CallFrameFlags::THIS_VALUE_CACHED, !lexical_this);
 
-    let frame = CallFrame::new(code, script_or_module, environments.into(), realm)
-        .with_argument_count(argument_count as u32)
-        .with_env_fp(env_fp)
-        .with_flags(flags);
-
     #[cfg(feature = "native-backtrace")]
     {
         let native_source_info = context.native_source_info();
@@ -1182,7 +1177,13 @@ pub(crate) fn function_call(
             .patch_last_native(frames, native_source_info);
     }
 
-    context.vm.push_frame(frame);
+    // Made where it stays: see `Vm::push_frame_with`.
+    context.vm.push_frame_with(move || {
+        CallFrame::new(code, script_or_module, environments.into(), realm)
+            .with_argument_count(argument_count as u32)
+            .with_env_fp(env_fp)
+            .with_flags(flags)
+    });
 
     let context = context.context();
 
