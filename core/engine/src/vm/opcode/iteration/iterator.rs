@@ -352,15 +352,17 @@ impl IteratorReturn {
             return Ok(());
         }
 
+        // The look-up can run a script too (a getter, a proxy).
+        let old_return_value = context.vm.get_return_value();
+
         let Some(ret) = record
             .iterator()
             .get_method(js_string!("return"), context)?
         else {
+            context.vm.set_return_value(old_return_value);
             context.vm.set_register(called.into(), false.into());
             return Ok(());
         };
-
-        let old_return_value = context.vm.get_return_value();
 
         let return_value = ret.call(&record.iterator().clone().into(), &[], context)?;
 

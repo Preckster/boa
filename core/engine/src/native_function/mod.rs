@@ -386,7 +386,10 @@ pub(crate) fn native_function_call(
     let mut realm = realm.unwrap_or_else(|| context.realm().clone());
 
     context.swap_realm(&mut realm);
-    context.vm.native_active_function = Some(this_function_object);
+    let caller = context
+        .vm
+        .native_active_function
+        .replace(this_function_object);
 
     let result = if constructor.is_some() {
         function.call(&JsValue::undefined(), &args, context)
@@ -395,7 +398,7 @@ pub(crate) fn native_function_call(
     }
     .map_err(|err| err.inject_realm(context.realm().clone()));
 
-    context.vm.native_active_function = None;
+    context.vm.native_active_function = caller;
     context.swap_realm(&mut realm);
 
     context.vm.shadow_stack.pop_native();
@@ -443,7 +446,10 @@ fn native_function_construct(
     let mut realm = realm.unwrap_or_else(|| context.realm().clone());
 
     context.swap_realm(&mut realm);
-    context.vm.native_active_function = Some(this_function_object);
+    let caller = context
+        .vm
+        .native_active_function
+        .replace(this_function_object);
 
     let new_target = context.vm.stack.pop();
     let args = context.vm.stack.pop_arguments(argument_count);
@@ -476,7 +482,7 @@ fn native_function_construct(
             }
         });
 
-    context.vm.native_active_function = None;
+    context.vm.native_active_function = caller;
     context.swap_realm(&mut realm);
 
     context.vm.shadow_stack.pop_native();
