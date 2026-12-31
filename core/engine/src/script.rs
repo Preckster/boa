@@ -18,6 +18,7 @@ use boa_gc::{Finalize, Gc, GcRefCell, Trace};
 use boa_parser::{Parser, Source, check::Goal, source::ReadChar};
 
 use crate::{
+    optimizer::Optimizer,
     Context, HostDefined, JsNativeError, JsResult, JsString, JsValue, Module, SpannedSourceText,
     bytecompiler::{ByteCompiler, global_declaration_instantiation_context},
     environments::EnvironmentStack,
@@ -151,10 +152,17 @@ impl Script {
             parser.set_strict();
         }
         let scope = realm.scope().clone();
-        let (mut code, source) = parser.parse_script_with_source(&scope, context.interner_mut())?;
-        if !context.optimizer_options().is_empty() {
-            context.optimize_statement_list(code.statements_mut());
-        }
+        let (mut code, source) =
+            parser.parse_script_without_indices(&scope, context.interner_mut())?;
+        boa_ast::stack::with_tree_room(|| {
+            if context.optimizer_options().is_empty() {
+                code.index_scopes(&scope, &mut ());
+            } else {
+                let mut optimizer = Optimizer::new(context);
+                code.index_scopes(&scope, &mut optimizer);
+                optimizer.report();
+            }
+        });
 
         let source_text = SourceText::new_or(source, earlier);
 

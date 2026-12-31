@@ -8,7 +8,7 @@ use crate::{
     LinearPosition, Position,
     expression::Identifier,
     scope::{FunctionScopes, Scope},
-    scope_analyzer::analyze_late_function,
+    scope_analyzer::{Rewrite, analyze_late_function, index_late_function},
 };
 use bitflags::bitflags;
 use boa_interner::Interner;
@@ -258,6 +258,36 @@ impl LateBody {
         body: &mut FunctionBody,
         interner: &Interner,
     ) -> Result<(FunctionScopes, Option<Scope>), &'static str> {
+        let (mut scopes, mut name_scope) = self.analyze_bindings(parameters, body, interner)?;
+        self.index_scopes(parameters, body, &mut scopes, &mut name_scope, &mut ());
+        Ok((scopes, name_scope))
+    }
+
+    /// The first half of [`Self::analyze_scope`]: the scopes get their bindings.
+    /// [`Self::index_scopes`] has to follow before the function is compiled.
+    ///
+    /// # Errors
+    ///
+    /// Those of [`Self::analyze_scope`].
+    pub fn analyze_bindings(
+        &self,
+        parameters: &mut FormalParameterList,
+        body: &mut FunctionBody,
+        interner: &Interner,
+    ) -> Result<(FunctionScopes, Option<Scope>), &'static str> {
         analyze_late_function(self, parameters, body, interner)
+    }
+
+    /// Gives the scopes that [`Self::analyze_bindings`] made their indices; `rewrite` sees the nodes
+    /// on the way.
+    pub fn index_scopes<R: Rewrite>(
+        &self,
+        parameters: &mut FormalParameterList,
+        body: &mut FunctionBody,
+        scopes: &mut FunctionScopes,
+        name_scope: &mut Option<Scope>,
+        rewrite: &mut R,
+    ) {
+        index_late_function(self, parameters, body, scopes, name_scope, rewrite);
     }
 }

@@ -1,14 +1,12 @@
 pub(crate) mod pass;
-pub(crate) mod walker;
 
-use self::{
-    pass::{ConstantFolding, DeadCodeElimination, StrengthReduction},
-    walker::Walker,
-};
+use self::pass::{ConstantFolding, DeadCodeElimination, StrengthReduction};
 use crate::Context;
 use bitflags::bitflags;
 use boa_ast::{
     Expression, StatementList,
+    function::FormalParameterList,
+    scope_analyzer::Rewrite,
     statement::Statement,
     visitor::{VisitWith, VisitorMut},
 };
@@ -91,6 +89,11 @@ impl fmt::Display for OptimizerStatistics {
 pub(crate) struct Optimizer<'context> {
     statistics: OptimizerStatistics,
     context: &'context mut Context,
+    /// How many expressions the walk is inside.
+    expression_depth: usize,
+    /// Whether the whole expression at hand was folded or reduced somewhere.
+    folded: bool,
+    reduced: bool,
 }
 
 impl<'context> Optimizer<'context> {
@@ -99,74 +102,91 @@ impl<'context> Optimizer<'context> {
         Self {
             statistics: OptimizerStatistics::default(),
             context,
+            expression_depth: 0,
+            folded: false,
+            reduced: false,
         }
     }
 
-    /// Run the constant folding optimization on an expression.
-    fn run_constant_folding_pass(&mut self, expr: &mut Expression) -> bool {
-        self.statistics.constant_folding_run_count += 1;
-
-        let mut has_changes = false;
+    /// Folds the constants at `expr`, whose parts are done already.
+    fn fold(&mut self, expr: &mut Expression) -> bool {
+        let mut changed = false;
         for _ in 0..Self::MAX_PASS_ITERATIONS {
-            self.statistics.constant_folding_pass_count += 1;
-            let mut walker = Walker::new(|expr| -> PassAction<Expression> {
-                ConstantFolding::fold_expression(expr, self.context)
-            });
-            // NOTE: postoder traversal is optimal for constant folding,
-            // since it evaluates the tree bottom-up.
-            walker.walk_expression_postorder(expr);
-            if !walker.changed() {
-                break;
+            match ConstantFolding::fold_expression(expr, self.context) {
+                PassAction::Keep => break,
+                PassAction::Modified => {}
+                PassAction::Replace(new) => *expr = new,
             }
-            has_changes = true;
+            changed = true;
         }
-        has_changes
+        changed
     }
 
-    /// Maximum number of iterations for optimization passes.
+    /// Maximum number of rewrites of one node.
     /// This prevents infinite loops if a pass has a bug that keeps producing changes.
     const MAX_PASS_ITERATIONS: usize = 10;
 
-    /// Run the strength reduction optimization on an expression.
-    fn run_strength_reduction_pass(&mut self, expr: &mut Expression) -> bool {
-        self.statistics.strength_reduction_run_count += 1;
-
-        let mut has_changes = false;
-        for _ in 0..Self::MAX_PASS_ITERATIONS {
-            self.statistics.strength_reduction_pass_count += 1;
-            let mut walker = Walker::new(|expr| -> PassAction<Expression> {
-                StrengthReduction::reduce_expression(expr)
-            });
-            walker.walk_expression_postorder(expr);
-            if !walker.changed() {
-                break;
+    /// Reduces the strength of the operation at `expr`.
+    fn reduce(expr: &mut Expression) -> bool {
+        match StrengthReduction::reduce_expression(expr) {
+            PassAction::Keep => false,
+            PassAction::Modified => true,
+            PassAction::Replace(new) => {
+                *expr = new;
+                true
             }
-            has_changes = true;
-        }
-        has_changes
-    }
-
-    fn run_all(&mut self, expr: &mut Expression) {
-        if self
-            .context
-            .optimizer_options()
-            .contains(OptimizerOptions::CONSTANT_FOLDING)
-        {
-            self.run_constant_folding_pass(expr);
-        }
-        if self
-            .context
-            .optimizer_options()
-            .contains(OptimizerOptions::STRENGTH_REDUCTION)
-        {
-            self.run_strength_reduction_pass(expr);
         }
     }
 
-    /// Apply optimizations inplace.
-    pub(crate) fn apply(&mut self, statement_list: &mut StatementList) -> OptimizerStatistics {
-        let _ = self.visit_statement_list_mut(statement_list);
+    /// Rewrites one expression whose parts are done already.
+    fn rewrite_expression(&mut self, expr: &mut Expression) {
+        let options = self.context.optimizer_options();
+        if options.contains(OptimizerOptions::CONSTANT_FOLDING) {
+            self.folded |= self.fold(expr);
+        }
+        if options.contains(OptimizerOptions::STRENGTH_REDUCTION) {
+            self.reduced |= Self::reduce(expr);
+        }
+        if self.expression_depth == 0 {
+            // A whole expression is done: what the statistics count.
+            if options.contains(OptimizerOptions::CONSTANT_FOLDING) {
+                self.statistics.constant_folding_run_count += 1;
+                self.statistics.constant_folding_pass_count += 1 + usize::from(self.folded);
+            }
+            if options.contains(OptimizerOptions::STRENGTH_REDUCTION) {
+                self.statistics.strength_reduction_run_count += 1;
+                self.statistics.strength_reduction_pass_count += 1 + usize::from(self.reduced);
+            }
+            self.folded = false;
+            self.reduced = false;
+        }
+    }
 
+    /// Eliminates dead code at one statement whose parts are done already. A statement inside an
+    /// expression (in the body of a function expression) is left as it is.
+    fn rewrite_statement(&mut self, node: &mut Statement) {
+        if self.expression_depth != 0
+            || !self
+                .context
+                .optimizer_options()
+                .contains(OptimizerOptions::DEAD_CODE_ELIMINATION)
+        {
+            return;
+        }
+        let action = match node {
+            Statement::If(if_stmt) => DeadCodeElimination::try_eliminate_if(if_stmt),
+            Statement::WhileLoop(while_loop) => DeadCodeElimination::try_eliminate_while(while_loop),
+            Statement::ForLoop(for_loop) => DeadCodeElimination::try_eliminate_for(for_loop),
+            _ => return,
+        };
+        if let PassAction::Replace(replacement) = action {
+            *node = replacement;
+            self.statistics.dead_code_elimination_count += 1;
+        }
+    }
+
+    /// Prints the statistics if the options ask for them.
+    pub(crate) fn report(&self) {
         #[allow(clippy::print_stdout)]
         if self
             .context
@@ -175,58 +195,50 @@ impl<'context> Optimizer<'context> {
         {
             println!("{}", self.statistics);
         }
+    }
+
+    /// Apply optimizations inplace.
+    pub(crate) fn apply(&mut self, statement_list: &mut StatementList) -> OptimizerStatistics {
+        let _ = self.visit_statement_list_mut(statement_list);
+        self.report();
         self.statistics
     }
 }
 
+/// The optimiser along the walk that gives the scopes their indices.
+impl Rewrite for Optimizer<'_> {
+    fn enter_expression(&mut self) {
+        self.expression_depth += 1;
+    }
+
+    fn leave_expression(&mut self, node: &mut Expression) {
+        self.expression_depth -= 1;
+        self.rewrite_expression(node);
+    }
+
+    fn leave_statement(&mut self, node: &mut Statement) {
+        self.rewrite_statement(node);
+    }
+
+    fn late_parameters(&mut self, parameters: &mut FormalParameterList) {
+        let _ = self.visit_formal_parameter_list_mut(parameters);
+    }
+}
+
+/// The optimiser on its own walk, for a tree that has its indices.
 impl<'ast> VisitorMut<'ast> for Optimizer<'_> {
     type BreakTy = ();
 
     fn visit_expression_mut(&mut self, node: &'ast mut Expression) -> ControlFlow<Self::BreakTy> {
-        self.run_all(node);
+        self.enter_expression();
+        node.visit_with_mut(self)?;
+        self.leave_expression(node);
         ControlFlow::Continue(())
     }
 
     fn visit_statement_mut(&mut self, node: &'ast mut Statement) -> ControlFlow<Self::BreakTy> {
-        // First, recurse into children so constant folding and
-        // strength reduction run on nested expressions.
         node.visit_with_mut(self)?;
-
-        // Then apply dead code elimination if enabled.
-        if self
-            .context
-            .optimizer_options()
-            .contains(OptimizerOptions::DEAD_CODE_ELIMINATION)
-        {
-            match node {
-                Statement::If(if_stmt) => {
-                    if let PassAction::Replace(replacement) =
-                        DeadCodeElimination::try_eliminate_if(if_stmt)
-                    {
-                        *node = replacement;
-                        self.statistics.dead_code_elimination_count += 1;
-                    }
-                }
-                Statement::WhileLoop(while_loop) => {
-                    if let PassAction::Replace(replacement) =
-                        DeadCodeElimination::try_eliminate_while(while_loop)
-                    {
-                        *node = replacement;
-                        self.statistics.dead_code_elimination_count += 1;
-                    }
-                }
-                Statement::ForLoop(for_loop) => {
-                    if let PassAction::Replace(replacement) =
-                        DeadCodeElimination::try_eliminate_for(for_loop)
-                    {
-                        *node = replacement;
-                        self.statistics.dead_code_elimination_count += 1;
-                    }
-                }
-                _ => {}
-            }
-        }
-
+        self.rewrite_statement(node);
         ControlFlow::Continue(())
     }
 }

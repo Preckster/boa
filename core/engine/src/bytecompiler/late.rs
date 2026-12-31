@@ -119,15 +119,31 @@ impl LateFunction {
         // Each reading of a tagged template is a site of its own.
         let is_kept = !parser.has_tagged_templates();
         let mut parameters = (**self.parameters).clone();
-        let (scopes, name_scope) = self
+        let (mut scopes, mut name_scope) = self
             .body
-            .analyze_scope(&mut parameters, &mut body, context.interner())
+            .analyze_bindings(&mut parameters, &mut body, context.interner())
             .inspect_err(|reason| {
                 // Here it is the check that missed something.
                 debug_assert!(false, "a name of a function was not listed: {reason}");
             })?;
-        if !context.optimizer_options().is_empty() {
-            Optimizer::new(context).apply(body.statement_list_mut());
+        if context.optimizer_options().is_empty() {
+            self.body.index_scopes(
+                &mut parameters,
+                &mut body,
+                &mut scopes,
+                &mut name_scope,
+                &mut (),
+            );
+        } else {
+            let mut optimizer = Optimizer::new(context);
+            self.body.index_scopes(
+                &mut parameters,
+                &mut body,
+                &mut scopes,
+                &mut name_scope,
+                &mut optimizer,
+            );
+            optimizer.report();
         }
         let code = self.compiler.clone().name_scope(name_scope).compile(
             &parameters,

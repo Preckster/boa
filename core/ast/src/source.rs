@@ -7,7 +7,7 @@ use crate::{
     expression::Identifier,
     scope::Scope,
     scope_analyzer::{
-        EvalDeclarationBindings, analyze_binding_escapes, collect_bindings,
+        EvalDeclarationBindings, Rewrite, collect_bindings,
         eval_declaration_instantiation_scope, optimize_scope_indices,
     },
     visitor::{VisitWith, Visitor, VisitorMut},
@@ -59,10 +59,28 @@ impl Script {
         scope: &Scope,
         interner: &Interner,
     ) -> Result<(), &'static str> {
-        collect_bindings(self, self.strict(), false, scope, interner)?;
-        analyze_binding_escapes(self, false, scope.clone(), interner)?;
-        optimize_scope_indices(self, scope);
+        self.analyze_bindings(scope, interner)?;
+        self.index_scopes(scope, &mut ());
         Ok(())
+    }
+
+    /// The first half of [`Self::analyze_scope`]: the scopes get their bindings. [`Self::index_scopes`]
+    /// has to follow before the script is compiled.
+    ///
+    /// # Errors
+    /// Any scope or binding errors that happened during the analysis.
+    pub fn analyze_bindings(
+        &mut self,
+        scope: &Scope,
+        interner: &Interner,
+    ) -> Result<(), &'static str> {
+        collect_bindings(self, self.strict(), false, scope, interner)
+    }
+
+    /// The second half of [`Self::analyze_scope`]: the scopes get their indices, and `rewrite` sees
+    /// the nodes on the way.
+    pub fn index_scopes<R: Rewrite>(&mut self, scope: &Scope, rewrite: &mut R) {
+        optimize_scope_indices(self, scope, rewrite);
     }
 
     /// Analyze the scope of the script in eval mode.
@@ -90,15 +108,12 @@ impl Script {
         if let Err(reason) = collect_bindings(self, strict, true, lexical_scope, interner) {
             return Err(format!("Failed to analyze scope: {reason}"));
         }
-        if let Err(reason) = analyze_binding_escapes(self, true, lexical_scope.clone(), interner) {
-            return Err(format!("Failed to analyze scope: {reason}"));
-        }
 
         variable_scope.escape_all_bindings();
         lexical_scope.escape_all_bindings();
         variable_scope.reorder_binding_indices();
         lexical_scope.reorder_binding_indices();
-        optimize_scope_indices(self, lexical_scope);
+        optimize_scope_indices(self, lexical_scope, &mut ());
 
         Ok(bindings)
     }
@@ -188,8 +203,7 @@ impl Module {
         interner: &Interner,
     ) -> Result<(), &'static str> {
         collect_bindings(self, true, false, scope, interner)?;
-        analyze_binding_escapes(self, false, scope.clone(), interner)?;
-        optimize_scope_indices(self, &self.scope.clone());
+        optimize_scope_indices(self, &self.scope.clone(), &mut ());
 
         Ok(())
     }
