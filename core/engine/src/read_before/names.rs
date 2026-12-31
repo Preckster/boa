@@ -61,6 +61,11 @@ impl SharedNames {
         name.heap_size() + PLACE
     }
 
+    /// Whether no entry holds a name.
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
     /// Notes one more entry. Gives the bytes of the names that no other one holds.
     pub(crate) fn hold(&mut self, held: &Held) -> usize {
         let mut bytes = 0;

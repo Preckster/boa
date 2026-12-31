@@ -1233,6 +1233,7 @@ impl ReadBefore {
         }
         debug_assert_eq!(self.placed, 0, "what had a place gave it back");
         debug_assert_eq!(self.held_by_pages, 0, "no text is left");
+        debug_assert!(self.names.is_empty(), "no name is left");
     }
 
     /// How many functions have their code kept.
