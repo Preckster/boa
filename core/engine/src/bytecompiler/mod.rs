@@ -2061,6 +2061,44 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
     }
 
+    /// Compiles what is called, if it is neither a property nor an optional chain, and the `this` of the call.
+    ///
+    /// That is `undefined`, but for a name inside `with`: if the object has the name, the object is the `this`.
+    fn compile_callee(&mut self, expr: &Expression, this: &Register, value: &Register) {
+        if self.in_with
+            && let Expression::Identifier(ident) = expr
+        {
+            self.compile_name_in_with(*ident, this, value);
+        } else {
+            self.bytecode.emit_store_undefined(this.variable());
+            self.compile_expr(expr, value);
+        }
+    }
+
+    /// Reads a name inside `with`, and the `this` that a call of it gets.
+    fn compile_name_in_with(&mut self, ident: Identifier, this: &Register, value: &Register) {
+        let name = self.resolve_identifier_expect(ident);
+        let binding = self.lexical_scope.get_identifier_reference(name);
+        let index = match self.get_binding(&binding) {
+            BindingKind::Global(index) | BindingKind::Stack(index) => index,
+            BindingKind::Local(_) => unreachable!("with binding cannot be local"),
+        };
+        // Resolve the binding exactly once. `GetNameAndLocator` fetches
+        // the callee value and records the resolved locator on the
+        // binding stack; `ThisForObjectEnvironmentName` then derives the
+        // `this` value (`WithBaseObject`) from that same locator without
+        // re-scanning the environment chain. This guarantees `HasBinding`
+        // (and the binding object's `[[HasProperty]]` trap) runs once, as
+        // required by the specification.
+        let mut compiler = self.position_guard(ident);
+        compiler
+            .bytecode
+            .emit_get_name_and_locator(value.variable(), index.into());
+        compiler
+            .bytecode
+            .emit_this_for_object_environment_name(this.variable());
+    }
+
     /// Compile an optional chain expression, prepending `this` to the property value in the stack.
     ///
     /// This compiles the access in a way that the state of the stack after executing the optional
@@ -2085,10 +2123,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.compile_access_preserve_this(access, this, value);
             }
             Expression::Optional(opt) => self.compile_optional_preserve_this(opt, this, value),
-            expr => {
-                self.bytecode.emit_store_undefined(this.variable());
-                self.compile_expr(expr, value);
-            }
+            expr => self.compile_callee(expr, this, value),
         }
 
         jumps.push(self.jump_if_null_or_undefined(value));
@@ -2137,10 +2172,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             Expression::Optional(opt) => {
                 self.compile_optional_preserve_this(opt, &this, &value);
             }
-            expr => {
-                self.bytecode.emit_store_undefined(this.variable());
-                self.compile_expr(expr, &value);
-            }
+            expr => self.compile_callee(expr, &this, &value),
         }
 
         jumps.push(self.jump_if_null_or_undefined(&value));
@@ -2774,28 +2806,9 @@ impl<'ctx> ByteCompiler<'ctx> {
                     }
 
                     if self.in_with {
-                        let name = self.resolve_identifier_expect(*ident);
-                        let binding = self.lexical_scope.get_identifier_reference(name);
-                        let index = self.get_binding(&binding);
-                        let index = match index {
-                            BindingKind::Global(index) | BindingKind::Stack(index) => index,
-                            BindingKind::Local(_) => {
-                                unreachable!("with binding cannot be local")
-                            }
-                        };
-                        // Resolve the binding exactly once. `GetNameAndLocator` fetches
-                        // the callee value and records the resolved locator on the
-                        // binding stack; `ThisForObjectEnvironmentName` then derives the
-                        // `this` value (`WithBaseObject`) from that same locator without
-                        // re-scanning the environment chain. This guarantees `HasBinding`
-                        // (and the binding object's `[[HasProperty]]` trap) runs once, as
-                        // required by the specification.
                         let this = self.register_allocator.alloc();
                         let value = self.register_allocator.alloc();
-                        self.bytecode
-                            .emit_get_name_and_locator(value.variable(), index.into());
-                        self.bytecode
-                            .emit_this_for_object_environment_name(this.variable());
+                        self.compile_name_in_with(*ident, &this, &value);
                         self.push_from_register(&this);
                         self.push_from_register(&value);
                         self.register_allocator.dealloc(value);
