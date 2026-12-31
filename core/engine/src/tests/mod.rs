@@ -24,6 +24,8 @@ mod few_arguments;
 mod fewer_blocks;
 mod filled_holes;
 mod folded_parentheses;
+mod for_in_names;
+mod for_in_short;
 mod function;
 mod function_patterns;
 mod generators;
