@@ -29,8 +29,8 @@ use crate::display::{JsStrDisplayEscaped, JsStrDisplayLossy, JsStringDebugInfo};
 use crate::iter::CodePointsIter;
 use crate::r#type::{Latin1, Utf16};
 pub use crate::vtable::StaticString;
-use crate::vtable::slice::is_shared;
 use crate::vtable::appended::MIN_APPENDED_LEN;
+use crate::vtable::slice::is_shared;
 use crate::vtable::{AppendedString, SequenceString, SliceString};
 #[doc(inline)]
 pub use crate::{

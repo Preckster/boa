@@ -835,7 +835,15 @@ fn appended(text: &JsString, tail: &str) -> JsString {
 
 #[test]
 fn append_gives_what_concat_gives() {
-    let texts = ["", "a", "é", "中", &"b".repeat(1023), &"ü".repeat(1500), &"€".repeat(1100)];
+    let texts = [
+        "",
+        "a",
+        "é",
+        "中",
+        &"b".repeat(1023),
+        &"ü".repeat(1500),
+        &"€".repeat(1100),
+    ];
     for head in texts {
         for tail in texts {
             let (head, tail) = (JsString::from(head), JsString::from(tail));
@@ -885,10 +893,18 @@ fn appending_fills_the_room_and_changes_no_string() {
         let twice = third.append(third.as_str());
 
         let text = unit.repeat(2000);
-        for (made, end) in [(&base, "1"), (&second, "12"), (&third, "123"), (&other, "124")] {
+        for (made, end) in [
+            (&base, "1"),
+            (&second, "12"),
+            (&third, "123"),
+            (&other, "124"),
+        ] {
             assert_eq!(*made, JsString::from(format!("{text}{end}").as_str()));
         }
-        assert_eq!(twice, JsString::from(format!("{text}123{text}123").as_str()));
+        assert_eq!(
+            twice,
+            JsString::from(format!("{text}123{text}123").as_str())
+        );
     }
 }
 

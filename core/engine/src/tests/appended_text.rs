@@ -37,13 +37,31 @@ fn moves(all: &[JsString]) -> usize {
 #[test]
 fn every_way_of_adding_to_the_end_fills_the_room() {
     for (script, end) in [
-        ("let s = ''; for (let i = 0; i < n; i++) { s += '<tr><td>'; all.push(s); }", "<tr><td>"),
-        ("var s = ''; for (var i = 0; i < n; i++) { s += '<tr><td>'; all.push(s); }", "<tr><td>"),
-        ("const o = { s: '' }; for (let i = 0; i < n; i++) { o.s += '<tr><td>'; all.push(o.s); }", "<tr><td>"),
-        ("let s = ''; for (let i = 0; i < n; i++) { s = s + '<tr>' + i; all.push(s); }", "<tr>19999"),
-        ("let s = ''; for (let i = 0; i < n; i++) { s += '<tr>\\u20ac<td'; all.push(s); }", "<tr>\u{20ac}<td"),
+        (
+            "let s = ''; for (let i = 0; i < n; i++) { s += '<tr><td>'; all.push(s); }",
+            "<tr><td>",
+        ),
+        (
+            "var s = ''; for (var i = 0; i < n; i++) { s += '<tr><td>'; all.push(s); }",
+            "<tr><td>",
+        ),
+        (
+            "const o = { s: '' }; for (let i = 0; i < n; i++) { o.s += '<tr><td>'; all.push(o.s); }",
+            "<tr><td>",
+        ),
+        (
+            "let s = ''; for (let i = 0; i < n; i++) { s = s + '<tr>' + i; all.push(s); }",
+            "<tr>19999",
+        ),
+        (
+            "let s = ''; for (let i = 0; i < n; i++) { s += '<tr>\\u20ac<td'; all.push(s); }",
+            "<tr>\u{20ac}<td",
+        ),
         // A number after a string.
-        ("let s = 'x'.repeat(2000); for (let i = 0; i < n; i++) { s += 7; all.push(s); }", "77"),
+        (
+            "let s = 'x'.repeat(2000); for (let i = 0; i < n; i++) { s += 7; all.push(s); }",
+            "77",
+        ),
     ] {
         let all = strings(script);
         assert_eq!(all.len(), PIECES as usize, "{script}");
@@ -65,6 +83,10 @@ fn the_longest_length_still_throws_at_the_plus() {
         let result = Context::default().eval(Source::from_bytes(script));
         TEST_MAX_LEN.set(JsString::MAX_LEN);
         let wanted = js_string!("RangeError 7998");
-        assert_eq!(result.expect("the script runs").as_string(), Some(wanted), "{script}");
+        assert_eq!(
+            result.expect("the script runs").as_string(),
+            Some(wanted),
+            "{script}"
+        );
     }
 }
