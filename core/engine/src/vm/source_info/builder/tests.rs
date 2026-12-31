@@ -218,7 +218,7 @@ fn finish_does_not_insert_none_position_if_len_is_equal() {
     builder.pop_source_position(10);
 
     assert_eq!(
-        builder.build(10),
+        builder.build(10).collect::<Vec<_>>(),
         vec![Entry {
             pc: 0,
             position: Some((1, 1).into()),
@@ -233,7 +233,7 @@ fn finish_inserts_none_position_if_len_is_not_equal() {
     builder.pop_source_position(10);
 
     assert_eq!(
-        builder.build(20),
+        builder.build(20).collect::<Vec<_>>(),
         vec![
             Entry {
                 pc: 0,
@@ -262,7 +262,7 @@ fn finish_full_consecutive_duplicates() {
     builder.pop_source_position(10);
 
     assert_eq!(
-        builder.build(20),
+        builder.build(20).collect::<Vec<_>>(),
         vec![
             Entry {
                 pc: 0,
@@ -291,7 +291,7 @@ fn finish_outer_consecutive_duplicates() {
     builder.pop_source_position(10);
 
     assert_eq!(
-        builder.build(20),
+        builder.build(20).collect::<Vec<_>>(),
         vec![
             Entry {
                 pc: 0,
@@ -328,7 +328,7 @@ fn finish_inner_consecutive_duplicates() {
     builder.pop_source_position(10);
 
     assert_eq!(
-        builder.build(20),
+        builder.build(20).collect::<Vec<_>>(),
         vec![
             Entry {
                 pc: 0,

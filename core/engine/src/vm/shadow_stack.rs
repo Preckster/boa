@@ -7,7 +7,7 @@ use thin_vec::ThinVec;
 
 use super::{
     CallFrame, Vm,
-    source_info::{NativeSourceInfo, SourceInfo},
+    source_info::{NativeSourceInfo, SourceMap},
 };
 use crate::error::ThrownBy;
 
@@ -70,7 +70,8 @@ pub(crate) enum ShadowEntry {
     },
     Bytecode {
         pc: u32,
-        source_info: SourceInfo,
+        function_name: JsString,
+        map: SourceMap,
     },
 }
 
@@ -121,20 +122,24 @@ impl Display for DisplayShadowEntry<'_> {
                     f.write_str(" (native)")?;
                 }
             }
-            ShadowEntry::Bytecode { pc, source_info } => {
+            ShadowEntry::Bytecode {
+                pc,
+                function_name,
+                map,
+            } => {
                 if self.show_function_name {
-                    let has_function_name = !source_info.function_name().is_empty();
+                    let has_function_name = !function_name.is_empty();
                     if has_function_name {
-                        write!(f, "{}", source_info.function_name().to_std_string_escaped())?;
+                        write!(f, "{}", function_name.to_std_string_escaped())?;
                     } else {
                         f.write_str("<main>")?;
                     }
                 }
                 f.write_str(" (")?;
 
-                source_info.map().path().fmt(f)?;
+                map.path().fmt(f)?;
 
-                if let Some(position) = source_info.map().find(*pc) {
+                if let Some(position) = map.find(*pc) {
                     write!(
                         f,
                         ":{}:{}",
@@ -223,7 +228,8 @@ impl ShadowStack {
             Some(ShadowEntry::Bytecode {
                 // NOTE: pc points to the next opcode, so we offset by -1 to put it within range.
                 pc: frame.pc.saturating_sub(1),
-                source_info: frame.code_block.source_info.clone(),
+                function_name: frame.code_block.source_info.function_name().clone(),
+                map: frame.code_block.source_info.map().clone(),
             })
         })
     }
@@ -231,8 +237,14 @@ impl ShadowStack {
 
 impl Backtrace {
     /// Puts calls into the order of a backtrace, which begins with the first one.
-    fn new(calls: impl Iterator<Item = ShadowEntry>, thrown_by: Option<ThrownBy>) -> Self {
-        let mut stack = calls.collect::<ThinVec<_>>();
+    fn new(
+        at_most: usize,
+        calls: impl Iterator<Item = ShadowEntry>,
+        thrown_by: Option<ThrownBy>,
+    ) -> Self {
+        // Room for all at once: a vector that grows would copy them again.
+        let mut stack = ThinVec::with_capacity(at_most);
+        stack.extend(calls);
         stack.reverse();
         Self {
             calls: Rc::new(Calls { stack, thrown_by }),
@@ -248,9 +260,15 @@ impl Vm {
         Some(ThrownBy::new(frame.script_or_module()))
     }
 
+    /// How many of the last `n` calls there can be.
+    fn calls_at_most(&self, n: usize) -> usize {
+        n.min(self.frames.len() + self.shadow_stack.natives.len())
+    }
+
     /// The last `n` calls.
     pub(crate) fn backtrace(&self, n: usize) -> Backtrace {
         Backtrace::new(
+            self.calls_at_most(n),
             self.shadow_stack.calls(&self.frames).take(n),
             self.thrown_by(),
         )
@@ -259,12 +277,17 @@ impl Vm {
     /// The last `n` calls, and `value` as one more.
     pub(crate) fn backtrace_and(&self, n: usize, value: ShadowEntry) -> Backtrace {
         let calls = self.shadow_stack.calls(&self.frames).take(n);
-        Backtrace::new(std::iter::once(value).chain(calls), self.thrown_by())
+        Backtrace::new(
+            self.calls_at_most(n) + 1,
+            std::iter::once(value).chain(calls),
+            self.thrown_by(),
+        )
     }
 
     /// The last `n` calls without the function that runs now.
     pub(crate) fn caller_backtrace(&self, n: usize) -> Backtrace {
         Backtrace::new(
+            self.calls_at_most(n),
             self.shadow_stack.calls(&self.frames).skip(1).take(n),
             self.thrown_by(),
         )

@@ -201,7 +201,7 @@ impl WholeCode {
             None => None,
         };
         let lexs: Box<[_]> = code
-            .global_lexs
+            .global_lexs()
             .iter()
             .map(|lex| (code.constant_string(lex.name_index as usize), lex.mutable))
             .collect();

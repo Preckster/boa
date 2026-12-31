@@ -32,7 +32,7 @@ pub(crate) struct SourceMapBuilder {
 }
 
 impl SourceMapBuilder {
-    pub(crate) fn build(self, final_pc: u32) -> Vec<Entry> {
+    pub(crate) fn build(self, final_pc: u32) -> impl Iterator<Item = Entry> {
         assert!(self.stack.is_empty(), "forgot to pop source scope");
         let end_entry = self
             .entries
@@ -54,7 +54,6 @@ impl SourceMapBuilder {
                 pc: entry.start,
                 position: entry.position,
             })
-            .collect()
     }
 
     pub(crate) fn push_source_position(&mut self, start_pc: u32, position: Option<Position>) {

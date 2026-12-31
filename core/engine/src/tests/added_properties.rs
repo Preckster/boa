@@ -260,18 +260,18 @@ fn a_write_that_adds_is_cached() {
             .expect("it does not throw")
     };
     let put = run("var put = function (o) { o.x = 1; return o; }; put({}); put({}); put");
-    let entries = |value: &JsValue| code_of(value).ic[0].entries.borrow().len();
+    let entries = |value: &JsValue| code_of(value).ic[0].entries().len();
     assert_eq!(entries(&put), 1);
     // More kinds than there are places do not give up the cache.
     run("put({ a: 1 }); put({ b: 1 }); put({ c: 1 }); put({ d: 1 }); put({ e: 1 });");
     assert_eq!(entries(&put), 4);
-    assert!(!code_of(&put).ic[0].megamorphic.get());
+    assert!(!code_of(&put).ic[0].is_megamorphic());
     // Objects that have the property come first.
     run("for (const k of 'abcd') put({ [k]: 1, x: 0 });");
     assert_eq!(entries(&put), 4);
-    assert!(!code_of(&put).ic[0].megamorphic.get());
+    assert!(!code_of(&put).ic[0].is_megamorphic());
     run("put({ e: 1, x: 0 });");
-    assert!(code_of(&put).ic[0].megamorphic.get());
+    assert!(code_of(&put).ic[0].is_megamorphic());
     // Not where the write is no plain one.
     for other in [
         "put = function (o) { o.x = 1; return o; }; for (let i = 0; i < 3; i++) put(new Proxy({}, {})); put",
@@ -283,8 +283,7 @@ fn a_write_that_adds_is_cached() {
         let put = run(other);
         assert_eq!(
             code_of(&put).ic[0]
-                .entries
-                .borrow()
+                .entries()
                 .iter()
                 .filter(|entry| matches!(entry.holder, crate::vm::Holder::Added { .. }))
                 .count(),

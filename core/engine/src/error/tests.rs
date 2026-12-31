@@ -1,7 +1,7 @@
-use std::path::Path;
+use std::{fmt::Write, path::Path};
 
 use crate::{
-    Context, JsError, Source,
+    Context, JsError, JsValue, Source,
     builtins::{function::OrdinaryFunction, promise::PromiseState},
     module::Module,
     vm::{shadow_stack::ShadowEntry, source_info::SourcePath},
@@ -45,21 +45,22 @@ fn assert_bytecode_frame(
     expected_col: u32,
 ) {
     match entry {
-        ShadowEntry::Bytecode { pc, source_info } => {
+        ShadowEntry::Bytecode {
+            pc,
+            function_name,
+            map,
+        } => {
             assert_eq!(
-                source_info.function_name().to_std_string_escaped(),
+                function_name.to_std_string_escaped(),
                 expected_fn,
                 "function name mismatch"
             );
             assert_eq!(
-                source_info.map().path(),
+                map.path(),
                 &SourcePath::Path(expected_path.into()),
                 "path mismatch"
             );
-            let pos = source_info
-                .map()
-                .find(*pc)
-                .expect("should have a source position");
+            let pos = map.find(*pc).expect("should have a source position");
             assert_eq!(pos.line_number(), expected_line, "line number mismatch");
             assert_eq!(pos.column_number(), expected_col, "column number mismatch");
         }
@@ -182,14 +183,49 @@ fn a_read_of_a_missing_name_is_placed_at_the_name() {
             .as_ref()
             .and_then(|backtrace| backtrace.iter().last())
             .expect("a backtrace");
-        let ShadowEntry::Bytecode { pc, source_info } = entry else {
+        let ShadowEntry::Bytecode { pc, map, .. } = entry else {
             panic!("expected a bytecode frame for {code:?}");
         };
-        let position = source_info.map().find(*pc).expect("a position");
+        let position = map.find(*pc).expect("a position");
         assert_eq!(
             (position.line_number(), position.column_number()),
             (line, column),
             "{code:?}"
+        );
+    }
+}
+
+/// The table of a long function is in several blocks. Each error in it has its own line and column.
+#[test]
+fn an_error_deep_in_a_long_function_has_its_line_and_column() {
+    let mut code = String::from("function f(n, o) {\n  let v;\n");
+    for i in 0..300 {
+        writeln!(code, "  if (n === {i}) v = o.a.b;").expect("a String takes all");
+    }
+    code.push_str("}\nf");
+    let mut context = Context::default();
+    let f = context
+        .eval(Source::from_bytes(&code))
+        .expect("the code runs");
+    let f = f.as_callable().expect("a function");
+    for i in (0..300).step_by(7) {
+        let error = f
+            .call(&JsValue::undefined(), &[i.into(), 0.into()], &mut context)
+            .expect_err("`o.a` is undefined");
+        let entry = error
+            .backtrace
+            .as_ref()
+            .and_then(|backtrace| backtrace.iter().last())
+            .expect("a backtrace");
+        let ShadowEntry::Bytecode { pc, map, .. } = entry else {
+            panic!("expected a bytecode frame for {i}");
+        };
+        let column = format!("  if (n === {i}) v = o.a.b").len() as u32;
+        let position = map.find(*pc).expect("a position");
+        assert_eq!(
+            (position.line_number(), position.column_number()),
+            (i + 3, column),
+            "{i}"
         );
     }
 }
@@ -206,7 +242,7 @@ fn a_read_of_a_name_in_a_register_has_no_position() {
         let function = function
             .downcast_ref::<OrdinaryFunction>()
             .expect("an ordinary function");
-        function.codeblock().source_info().map().entries().len()
+        function.codeblock().source_info().map().entries().count()
     };
     assert_eq!(
         positions("(function () { let q = 1; return { q }; })"),
@@ -252,10 +288,9 @@ fn calls_of(code: &str, limit: usize) -> Vec<(String, Option<u32>)> {
         .map(|entry| {
             let line = match entry {
                 ShadowEntry::Native { .. } => None,
-                ShadowEntry::Bytecode { pc, source_info } => source_info
-                    .map()
-                    .find(*pc)
-                    .map(boa_ast::Position::line_number),
+                ShadowEntry::Bytecode { pc, map, .. } => {
+                    map.find(*pc).map(boa_ast::Position::line_number)
+                }
             };
             let shown = entry.display(true).to_string();
             let name = shown.split(" (").next().unwrap_or_default();

@@ -1125,7 +1125,7 @@ impl Context {
         //       i. Assert: d is either a FunctionDeclaration, a GeneratorDeclaration, an AsyncFunctionDeclaration, or an AsyncGeneratorDeclaration.
         //       ii. NOTE: If there are multiple function declarations for the same name, the last declaration is used.
         //       iii. Let fn be the sole element of the BoundNames of d.
-        for fun in codeblock.global_fns.iter().rev() {
+        for fun in codeblock.global_fns().iter().rev() {
             // ...
             // 1. Let fnDefinable be ? env.CanDeclareGlobalFunction(fn).
             // 2. If fnDefinable is false, throw a TypeError exception.
@@ -1136,7 +1136,7 @@ impl Context {
         }
 
         // 10. For each element d of varDeclarations, do
-        for global_var in &codeblock.global_vars {
+        for global_var in codeblock.global_vars() {
             // ...
             // a. Let vnDefinable be ? env.CanDeclareGlobalVar(vn).
             // b. If vnDefinable is false, throw a TypeError exception.
@@ -1147,14 +1147,14 @@ impl Context {
         }
 
         // 12. NOTE: Annex B.3.2.2 adds additional steps at this point.
-        for name in &codeblock.global_block_fns {
+        for name in codeblock.global_block_fns() {
             // Perform ? env.CreateGlobalVarBinding(F, false).
             let name = codeblock.constant_string(*name as usize);
             self.create_global_var_binding(name, configurable_globals)?;
         }
 
         // 16. For each Parse Node f of functionsToInitialize, do
-        for fun in &codeblock.global_fns {
+        for fun in codeblock.global_fns() {
             // ...
             // c. Perform ? env.CreateGlobalFunctionBinding(fn, fo, false).
             let function = create_function_object_fast(
@@ -1166,7 +1166,7 @@ impl Context {
         }
 
         // 17. For each String vn of declaredVarNames, do
-        for global_declared_var in &codeblock.global_vars {
+        for global_declared_var in codeblock.global_vars() {
             // a. Perform ? env.CreateGlobalVarBinding(vn, false).
             let name = codeblock.constant_string(*global_declared_var as usize);
             self.create_global_var_binding(name, configurable_globals)?;
@@ -1186,7 +1186,7 @@ impl Context {
         codeblock: &CodeBlock,
     ) -> JsResult<()> {
         // 3. For each element name of lexNames, do
-        for global_lex in &codeblock.global_lexs {
+        for global_lex in codeblock.global_lexs() {
             let name = codeblock.constant_string(global_lex.name_index as usize);
             // a. If env.HasVarDeclaration(name) is true, throw a SyntaxError exception.
             // Note: Such a name is a property that cannot be configured, which step d refuses.
@@ -1202,8 +1202,8 @@ impl Context {
         }
 
         // 4. For each element name of varNames, do
-        let functions = codeblock.global_fns.iter().map(|f| f.name_index);
-        for name in functions.chain(codeblock.global_vars.iter().copied()) {
+        let functions = codeblock.global_fns().iter().map(|f| f.name_index);
+        for name in functions.chain(codeblock.global_vars().iter().copied()) {
             // a. If env.HasLexicalDeclaration(name) is true, throw a SyntaxError exception.
             self.refuse_declared_name(&codeblock.constant_string(name as usize))?;
         }
@@ -1213,7 +1213,7 @@ impl Context {
         // 15. For each element d of lexDeclarations, do
         // Note: The specification does this before it creates the functions and variables, which runs no
         //       code of the program. After it, no name is declared by a script that fails here.
-        for global_lex in &codeblock.global_lexs {
+        for global_lex in codeblock.global_lexs() {
             let name = codeblock.constant_string(global_lex.name_index as usize);
             self.realm().declare_global_name(&name, global_lex.mutable);
         }
