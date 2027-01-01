@@ -590,6 +590,29 @@ impl Context {
         self.read_before.keep_code_of(realm.reader_group());
     }
 
+    /// Lets this context keep so many bytes more of the scripts, modules and functions that it has read than what
+    /// all contexts of the process share. By default it is 0. What this context keeps counts among what all share as
+    /// it would without this, and only the rest fills the room. If the context gets less room than before, what
+    /// filled it goes at once, and what was not used for the longest time goes first. A context that keeps no more
+    /// than it could without the room loses nothing.
+    ///
+    /// None of it moves to what all share, so other contexts never have less room because of this call. They can have
+    /// more: by the rest of the last entry that went, or, if they came to need more since this context last looked, by
+    /// what it keeps over its bound of today. The texts that a page holds count when it has left, as in any context.
+    ///
+    /// A browser gives it to the tab in front, and takes it back when the tab goes to the back, is not used or
+    /// memory is short.
+    pub fn set_more_for_read_scripts(&mut self, bytes: usize) {
+        self.read_before.set_more(bytes);
+    }
+
+    /// A number that goes up when this context reads a script or module, or calls a function for the first time. If
+    /// it stays the same, nothing that is kept is in use.
+    #[must_use]
+    pub const fn read_scripts_uses(&self) -> u64 {
+        self.read_before.last_use()
+    }
+
     /// Drops what [`forget_read_scripts`](crate::forget_read_scripts) asked for, and what is over the bound
     /// since other contexts keep more. [`Context::run_jobs`] and each script that is read do this too.
     pub fn tidy_read_scripts(&mut self) {
@@ -780,9 +803,14 @@ impl Context {
     }
 
     /// [`Context::check_interrupt`] for a loop in Rust, at every 1024th of its steps `k`. A
-    /// built-in that the host itself runs on a few values therefore does not fail.
+    /// built-in that the host itself runs on a few values therefore does not fail. The host's
+    /// own long loops ask with it too.
+    ///
+    /// # Errors
+    ///
+    /// [`RuntimeLimitError::Interrupted`], if the flag is set at a step that looks at it.
     #[inline]
-    pub(crate) fn check_interrupt_every(&self, k: u64) -> JsResult<()> {
+    pub fn check_interrupt_every(&self, k: u64) -> JsResult<()> {
         if k & 0x3FF == 0x3FF {
             self.check_interrupt()?;
         }
@@ -1097,7 +1125,7 @@ impl Context {
         //       i. Assert: d is either a FunctionDeclaration, a GeneratorDeclaration, an AsyncFunctionDeclaration, or an AsyncGeneratorDeclaration.
         //       ii. NOTE: If there are multiple function declarations for the same name, the last declaration is used.
         //       iii. Let fn be the sole element of the BoundNames of d.
-        for fun in codeblock.global_fns.iter().rev() {
+        for fun in codeblock.global_fns().iter().rev() {
             // ...
             // 1. Let fnDefinable be ? env.CanDeclareGlobalFunction(fn).
             // 2. If fnDefinable is false, throw a TypeError exception.
@@ -1108,7 +1136,7 @@ impl Context {
         }
 
         // 10. For each element d of varDeclarations, do
-        for global_var in &codeblock.global_vars {
+        for global_var in codeblock.global_vars() {
             // ...
             // a. Let vnDefinable be ? env.CanDeclareGlobalVar(vn).
             // b. If vnDefinable is false, throw a TypeError exception.
@@ -1119,14 +1147,14 @@ impl Context {
         }
 
         // 12. NOTE: Annex B.3.2.2 adds additional steps at this point.
-        for name in &codeblock.global_block_fns {
+        for name in codeblock.global_block_fns() {
             // Perform ? env.CreateGlobalVarBinding(F, false).
             let name = codeblock.constant_string(*name as usize);
             self.create_global_var_binding(name, configurable_globals)?;
         }
 
         // 16. For each Parse Node f of functionsToInitialize, do
-        for fun in &codeblock.global_fns {
+        for fun in codeblock.global_fns() {
             // ...
             // c. Perform ? env.CreateGlobalFunctionBinding(fn, fo, false).
             let function = create_function_object_fast(
@@ -1138,7 +1166,7 @@ impl Context {
         }
 
         // 17. For each String vn of declaredVarNames, do
-        for global_declared_var in &codeblock.global_vars {
+        for global_declared_var in codeblock.global_vars() {
             // a. Perform ? env.CreateGlobalVarBinding(vn, false).
             let name = codeblock.constant_string(*global_declared_var as usize);
             self.create_global_var_binding(name, configurable_globals)?;
@@ -1158,7 +1186,7 @@ impl Context {
         codeblock: &CodeBlock,
     ) -> JsResult<()> {
         // 3. For each element name of lexNames, do
-        for global_lex in &codeblock.global_lexs {
+        for global_lex in codeblock.global_lexs() {
             let name = codeblock.constant_string(global_lex.name_index as usize);
             // a. If env.HasVarDeclaration(name) is true, throw a SyntaxError exception.
             // Note: Such a name is a property that cannot be configured, which step d refuses.
@@ -1174,8 +1202,8 @@ impl Context {
         }
 
         // 4. For each element name of varNames, do
-        let functions = codeblock.global_fns.iter().map(|f| f.name_index);
-        for name in functions.chain(codeblock.global_vars.iter().copied()) {
+        let functions = codeblock.global_fns().iter().map(|f| f.name_index);
+        for name in functions.chain(codeblock.global_vars().iter().copied()) {
             // a. If env.HasLexicalDeclaration(name) is true, throw a SyntaxError exception.
             self.refuse_declared_name(&codeblock.constant_string(name as usize))?;
         }
@@ -1185,7 +1213,7 @@ impl Context {
         // 15. For each element d of lexDeclarations, do
         // Note: The specification does this before it creates the functions and variables, which runs no
         //       code of the program. After it, no name is declared by a script that fails here.
-        for global_lex in &codeblock.global_lexs {
+        for global_lex in codeblock.global_lexs() {
             let name = codeblock.constant_string(global_lex.name_index as usize);
             self.realm().declare_global_name(&name, global_lex.mutable);
         }

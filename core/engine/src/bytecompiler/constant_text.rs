@@ -61,7 +61,7 @@ impl ByteCompiler<'_> {
 }
 
 /// Whether `text` may be what `ToString` makes of a number, or `"-0"`. It errs towards yes.
-fn may_be_number(text: &[u16]) -> bool {
+pub(super) fn may_be_number(text: &[u16]) -> bool {
     text.first().is_some_and(|&first| {
         first == u16::from(b'-') || (u8::try_from(first).is_ok_and(|c| c.is_ascii_digit()))
     }) || ["Infinity", "NaN"]

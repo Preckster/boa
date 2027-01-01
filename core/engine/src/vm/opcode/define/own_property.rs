@@ -30,7 +30,7 @@ impl DefineOwnPropertyByName {
         if create_at_once(&object, &key, &value) {
             return Ok(());
         }
-        object.__define_own_property__(
+        let success = object.__define_own_property__(
             &key,
             PropertyDescriptor::builder()
                 .value(value.clone())
@@ -40,6 +40,11 @@ impl DefineOwnPropertyByName {
                 .build(),
             &mut InternalMethodPropertyContext::new(context),
         )?;
+        if !success {
+            return Err(JsNativeError::typ()
+                .with_message("failed to define own property")
+                .into());
+        }
         Ok(())
     }
 }
@@ -83,7 +88,7 @@ impl DefineOwnPropertyByValue {
         )?;
         if !success {
             return Err(JsNativeError::typ()
-                .with_message("failed to defined own property")
+                .with_message("failed to define own property")
                 .into());
         }
         Ok(())

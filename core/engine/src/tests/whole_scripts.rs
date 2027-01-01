@@ -678,6 +678,489 @@ fn names_shared_with_what_goes_count_once() {
     assert_eq!(kept_bytes::get(), 0);
 }
 
+/// Runs the scripts in a page of their own, which then leaves.
+fn come_and_leave(context: &mut Context, scripts: &[String]) {
+    let realm = new_realm(context);
+    for script in scripts {
+        run(context, &realm, script);
+    }
+    context.keep_code_of(&realm);
+    drop(realm);
+    boa_gc::force_collect();
+    context.tidy_read_scripts();
+}
+
+/// A script that takes `kib` times 1,024 bytes, nearly all of it for its text.
+fn script_of(name: &str, kib: usize) -> String {
+    long(&format!("var {name} = 1; /*{}*/", "-".repeat(kib << 10)))
+}
+
+/// What the pages before left is not dropped for something that has no room even then.
+#[test]
+fn nothing_goes_for_what_can_never_fit() {
+    let limit = 400 << 10;
+    let small: Vec<_> = (0..5).map(|n| script_of(&format!("small{n}"), 8)).collect();
+    // The text and the code have room, but not with the names.
+    let names: Vec<_> = (0..800)
+        .map(|n| format!("a_name_that_only_this_page_has_{n:090}"))
+        .collect();
+    let with_names = long(&format!("[({{}}).{}]", names.join(", ({}).")));
+    assert!(with_names.len() < limit / 2);
+    let cases = [
+        (vec![script_of("large", 300)], 0),
+        (vec![with_names], 0),
+        // The second one has room without the small ones, but not beside the first.
+        (vec![script_of("one", 120), script_of("two", 100)], 1),
+        // Here it helps that they go.
+        (vec![script_of("one", 120), script_of("two", 60)], 2),
+    ];
+    for (number, (page, kept)) in cases.iter().enumerate() {
+        let mut context = context(true);
+        kept_bytes::set_limit(limit);
+        come_and_leave(&mut context, &small);
+        assert_eq!(context.read_before.wholes(), small.len());
+        come_and_leave(&mut context, page);
+        assert!(kept_bytes::get() <= limit / 2);
+        for (n, script) in page.iter().enumerate() {
+            assert_eq!(
+                context.read_before.holds(script),
+                n < *kept,
+                "{number}, {n}"
+            );
+        }
+        let left = small
+            .iter()
+            .filter(|script| context.read_before.holds(script))
+            .count();
+        if number < 3 {
+            assert_eq!(left, small.len(), "{number}");
+        } else {
+            assert!(left < small.len(), "{number}");
+        }
+    }
+}
+
+/// What a script takes beside its text counts once when the room for it is looked for.
+#[test]
+fn what_has_room_is_kept_when_its_page_leaves() {
+    let limit = 400 << 10;
+    kept_bytes::set_limit(limit);
+    // Much code and little text: counted twice it would be too much, counted once it has room.
+    let script = (1..100)
+        .map(|n| long(&format!("[{}]", "0.5,".repeat(n * 500))))
+        .find(|script| {
+            let mut context = context(true);
+            come_and_leave(&mut context, std::slice::from_ref(script));
+            kept_bytes::get() > 130 << 10 || script.len() > limit / 2
+        })
+        .unwrap();
+    let mut context = context(true);
+    come_and_leave(&mut context, std::slice::from_ref(&script));
+    let alone = kept_bytes::get();
+    assert!(
+        alone < limit / 2 && 2 * alone - script.len() > limit / 2,
+        "{alone}"
+    );
+    context.forget_read_scripts();
+
+    // It has room only if some of these go.
+    let small: Vec<_> = (0..8)
+        .map(|n| script_of(&format!("small{n}"), 16))
+        .collect();
+    come_and_leave(&mut context, &small);
+    assert_eq!(context.read_before.wholes(), small.len());
+    come_and_leave(&mut context, std::slice::from_ref(&script));
+    assert!(context.read_before.holds(&script));
+    assert!(kept_bytes::get() <= limit / 2);
+    let left = context.read_before.wholes() - 1;
+    assert!((1..small.len()).contains(&left), "{left}");
+}
+
+/// One script may take more than half of what all share, if the context has more room.
+#[test]
+fn one_script_can_fill_the_room_of_its_context() {
+    let (limit, more) = (200 << 10, 300 << 10);
+    kept_bytes::set_limit(limit);
+    let script = script_of("large", 250);
+    for (more, is_kept) in [(0, false), (more, true)] {
+        let mut context = context(true);
+        context.set_more_for_read_scripts(more);
+        come_and_leave(&mut context, std::slice::from_ref(&script));
+        assert_eq!(context.read_before.holds(&script), is_kept, "{more}");
+    }
+}
+
+/// The host gives one context more room. The others have as much as before, and it goes back at once.
+#[test]
+fn one_context_can_have_more_room() {
+    let (limit, more) = (200 << 10, 300 << 10);
+    let page = |name: &str| -> Vec<_> {
+        (0..60)
+            .map(|n| script_of(&format!("{name}{n}"), 10))
+            .collect()
+    };
+    let (front, back) = (page("front"), page("back"));
+    let kept = |context: &Context, scripts: &[String]| {
+        scripts
+            .iter()
+            .filter(|script| context.read_before.holds(script))
+            .count()
+    };
+    kept_bytes::set_limit(limit);
+    let mut other = context(true);
+    come_and_leave(&mut other, &back);
+    let alone = (kept(&other, &back), kept_bytes::get());
+    assert!((5..10).contains(&alone.0), "{alone:?}");
+    drop(other);
+    assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+
+    let mut context_in_front = context(true);
+    context_in_front.set_more_for_read_scripts(more);
+    come_and_leave(&mut context_in_front, &front);
+    let bytes = kept_bytes::get();
+    assert!((more..=more + limit / 2).contains(&bytes), "{bytes}");
+    // It counts for as much among what all share as it would without the room.
+    assert_eq!(kept_bytes::shared(), limit / 2);
+    assert!(kept(&context_in_front, &front) >= 25);
+    // What is read again has a place there, beyond what a context gets by itself.
+    let realm = new_realm(&mut context_in_front);
+    for script in &front[..25] {
+        assert!(run(&mut context_in_front, &realm, script).1);
+    }
+    drop(realm);
+    boa_gc::force_collect();
+    context_in_front.tidy_read_scripts();
+    assert_eq!(kept(&context_in_front, &front[..25]), 25);
+
+    // Another context finds what it would find beside one that has no more than its half.
+    let mut other = context(true);
+    come_and_leave(&mut other, &back);
+    let beside = kept_bytes::get() - bytes;
+    assert!(beside > 0);
+    assert!(kept_bytes::shared() <= limit);
+
+    // The room is taken back: what filled it goes at once, and what counted before may stay.
+    let shared = kept_bytes::shared();
+    kept_bytes::most_shared();
+    context_in_front.set_more_for_read_scripts(0);
+    assert_eq!(kept_bytes::shared(), kept_bytes::get());
+    assert!(kept_bytes::most_shared() <= shared);
+    let left = kept_bytes::get() - beside;
+    assert!((1..=shared - beside).contains(&left), "{left}");
+    // The other one came meanwhile, so it is less than before.
+    assert!(2 * left + beside <= limit, "{left}, {beside}");
+    assert!(kept(&context_in_front, &front) > 0);
+
+    // It can be given again, which the others do not notice, and all goes when the context goes.
+    context_in_front.set_more_for_read_scripts(more);
+    assert_eq!(kept_bytes::shared(), left + beside);
+    drop(context_in_front);
+    drop(other);
+    assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+}
+
+/// When the room of one context is taken back or gets smaller, no other context has to drop anything, neither
+/// meanwhile nor later.
+#[test]
+fn room_that_is_taken_back_is_not_taken_from_others() {
+    let (limit, more) = (400 << 10, 600 << 10);
+    let page = |name: &str, count: usize| -> Vec<_> {
+        (0..count)
+            .map(|n| script_of(&format!("{name}{n}"), 10))
+            .collect()
+    };
+    // The other one has room beside a context that takes all of its share.
+    let (front, back) = (page("front", 40), page("back", 8));
+    for (less, page_stays) in [(0, false), (0, true), (200 << 10, false), (200 << 10, true)] {
+        kept_bytes::set_limit(limit);
+        let mut other = context(true);
+        come_and_leave(&mut other, &back);
+        let alone = (other.read_before.wholes(), kept_bytes::get());
+        assert_eq!(alone.0, back.len());
+
+        let mut context_in_front = context(true);
+        context_in_front.set_more_for_read_scripts(more);
+        come_and_leave(&mut context_in_front, &front);
+        // A page that is still there holds the texts, which do not count for so long.
+        let realm = page_stays.then(|| {
+            let realm = new_realm(&mut context_in_front);
+            for script in &front {
+                assert!(run(&mut context_in_front, &realm, script).1);
+            }
+            context_in_front.tidy_read_scripts();
+            assert!(context_in_front.read_before.held_by_pages() > less);
+            realm
+        });
+        assert_eq!(context_in_front.read_before.wholes(), front.len());
+        // It is more than a context gets by itself.
+        let before = kept_bytes::shared();
+        let half = (limit - alone.1) / 2;
+        assert!((1..=half).contains(&(before - alone.1)));
+        assert!(page_stays || kept_bytes::get() - alone.1 > limit);
+
+        kept_bytes::most_shared();
+        context_in_front.set_more_for_read_scripts(less);
+        assert!(kept_bytes::most_shared() <= before, "{less}, {page_stays}");
+        assert!(kept_bytes::get() <= less + before);
+        // What counted there still does, but for the rest of the last entry that went.
+        assert!(
+            kept_bytes::shared() + (16 << 10) > before,
+            "{less}, {page_stays}"
+        );
+        let left = context_in_front.read_before.wholes();
+        assert_eq!(
+            left == front.len(),
+            page_stays,
+            "{less}, {page_stays}: {left}"
+        );
+        other.tidy_read_scripts();
+        assert_eq!(other.read_before.wholes(), back.len());
+
+        // The page leaves, and its texts count.
+        drop(realm);
+        boa_gc::force_collect();
+        context_in_front.tidy_read_scripts();
+        other.tidy_read_scripts();
+        // What is too much then goes before the others see it.
+        let left = context_in_front.read_before.wholes();
+        assert!(
+            (1..front.len()).contains(&left),
+            "{less}, {page_stays}: {left}"
+        );
+        assert!(kept_bytes::get() - alone.1 <= less + half);
+        assert!(
+            kept_bytes::most_shared() <= alone.1 + half,
+            "{less}, {page_stays}"
+        );
+        assert_eq!(other.read_before.wholes(), back.len());
+        drop((context_in_front, other));
+        assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+    }
+}
+
+/// The same if the context kept more than its room, so that a part counted among what all share, and a page still
+/// holds some of the texts. The other one does not come to need more meanwhile, so that part stays, but for the rest
+/// of the last entry that goes.
+#[test]
+fn what_counted_beside_the_room_does_not_grow_when_it_is_taken_back() {
+    let (limit, more) = (400 << 10, 600 << 10);
+    let page = |name: &str, count: usize| -> Vec<_> {
+        (0..count)
+            .map(|n| script_of(&format!("{name}{n}"), 10))
+            .collect()
+    };
+    let (front, back) = (page("front", 90), page("back", 8));
+    for less in [0, 300 << 10] {
+        kept_bytes::set_limit(limit);
+        let mut other = context(true);
+        come_and_leave(&mut other, &back);
+        let (others, alone) = (other.read_before.wholes(), kept_bytes::get());
+        assert_eq!(others, back.len());
+
+        let mut context_in_front = context(true);
+        context_in_front.set_more_for_read_scripts(more);
+        come_and_leave(&mut context_in_front, &front);
+        let kept: Vec<_> = front
+            .iter()
+            .filter(|script| context_in_front.read_before.holds(script))
+            .collect();
+        assert!(kept.len() < front.len(), "the room is full");
+        let realm = new_realm(&mut context_in_front);
+        for script in &kept[..5] {
+            assert!(run(&mut context_in_front, &realm, script).1);
+        }
+        context_in_front.tidy_read_scripts();
+        let held = context_in_front.read_before.held_by_pages();
+        let before = kept_bytes::shared();
+        let part = before - alone;
+        assert!(held > 0 && part > held, "{held}, {part}");
+
+        kept_bytes::most_shared();
+        context_in_front.set_more_for_read_scripts(less);
+        assert!(kept_bytes::most_shared() <= before, "{less}");
+        assert!(kept_bytes::get() <= less + before, "{less}");
+        let after = kept_bytes::shared();
+        assert!(after + (16 << 10) > before, "{less}: {after}");
+        other.tidy_read_scripts();
+        assert_eq!(other.read_before.wholes(), others);
+
+        // The page leaves, and its texts count.
+        drop(realm);
+        boa_gc::force_collect();
+        context_in_front.tidy_read_scripts();
+        other.tidy_read_scripts();
+        assert!(kept_bytes::most_shared() <= before, "{less}");
+        assert!(kept_bytes::shared() > alone, "{less}");
+        assert_eq!(other.read_before.wholes(), others);
+        drop((context_in_front, other));
+        assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+    }
+}
+
+/// A context that keeps no more than it could without the room loses nothing when the room is taken back, also if
+/// a page still holds the texts, or has just left. The others notice nothing of it.
+#[test]
+fn a_context_that_keeps_little_loses_nothing_with_its_room() {
+    let (limit, more) = (400 << 10, 600 << 10);
+    let page = |name: &str, count: usize| -> Vec<_> {
+        (0..count)
+            .map(|n| script_of(&format!("{name}{n}"), 10))
+            .collect()
+    };
+    let (front, back) = (page("front", 8), page("back", 8));
+    // How many of the texts a page holds, and whether it leaves right before.
+    for (held, has_left) in [(0, false), (4, false), (8, false), (8, true)] {
+        kept_bytes::set_limit(limit);
+        let mut other = context(true);
+        come_and_leave(&mut other, &back);
+        assert_eq!(other.read_before.wholes(), back.len());
+
+        let mut small = context(true);
+        small.set_more_for_read_scripts(more);
+        come_and_leave(&mut small, &front);
+        let mut realm = Some(new_realm(&mut small));
+        for script in &front[..held] {
+            assert!(run(&mut small, realm.as_ref().unwrap(), script).1);
+        }
+        small.tidy_read_scripts();
+        assert_eq!(small.read_before.held_by_pages() > 0, held > 0);
+        assert_eq!(kept_bytes::shared(), kept_bytes::get(), "the room is empty");
+        if has_left {
+            realm = None;
+            boa_gc::force_collect();
+        }
+
+        let before = kept_bytes::shared();
+        kept_bytes::most_shared();
+        small.set_more_for_read_scripts(0);
+        assert_eq!(kept_bytes::most_shared(), before, "{held}, {has_left}");
+        assert_eq!(kept_bytes::shared(), before, "{held}, {has_left}");
+        assert_eq!(small.read_before.wholes(), front.len(), "{held}");
+
+        drop(realm);
+        boa_gc::force_collect();
+        small.tidy_read_scripts();
+        other.tidy_read_scripts();
+        assert_eq!(small.read_before.held_by_pages(), 0);
+        assert_eq!(small.read_before.wholes(), front.len(), "{held}");
+        assert_eq!(other.read_before.wholes(), back.len(), "{held}");
+        drop((small, other));
+        assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+    }
+}
+
+/// If another context comes to need more, what the one with the room keeps moves into the room, and none of it goes.
+#[test]
+fn what_others_need_moves_into_the_room() {
+    let (limit, more) = (400 << 10, 600 << 10);
+    let page = |name: &str, count: usize| -> Vec<_> {
+        (0..count)
+            .map(|n| script_of(&format!("{name}{n}"), 10))
+            .collect()
+    };
+    let front = page("front", 40);
+    kept_bytes::set_limit(limit);
+    let mut context_in_front = context(true);
+    context_in_front.set_more_for_read_scripts(more);
+    come_and_leave(&mut context_in_front, &front);
+    assert_eq!(kept_bytes::shared(), limit / 2);
+    let bytes = kept_bytes::get();
+
+    let mut other = context(true);
+    come_and_leave(&mut other, &page("back", 6));
+    let others = kept_bytes::get() - bytes;
+    assert!(others > 0);
+    context_in_front.tidy_read_scripts();
+    assert_eq!(kept_bytes::shared(), others + (limit - others) / 2);
+    assert_eq!(context_in_front.read_before.wholes(), front.len());
+
+    // It does not move back when the other one goes. Only what is new counts there.
+    let part = kept_bytes::shared() - others;
+    drop(other);
+    context_in_front.tidy_read_scripts();
+    assert_eq!(kept_bytes::shared(), part);
+    assert_eq!(kept_bytes::get(), bytes);
+    come_and_leave(&mut context_in_front, &page("new", 1));
+    let new = kept_bytes::get() - bytes;
+    assert!(new > 10 << 10);
+    assert_eq!(kept_bytes::shared(), part + new);
+    drop(context_in_front);
+    assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+}
+
+/// The room can be taken back before this context has seen that another one came to need more. What counts among
+/// what all share then only gets less, and nothing comes back from the room meanwhile.
+#[test]
+fn nothing_comes_back_from_the_room_while_it_is_taken_back() {
+    let (limit, more) = (400 << 10, 600 << 10);
+    let page = |name: &str, count: usize| -> Vec<_> {
+        (0..count)
+            .map(|n| script_of(&format!("{name}{n}"), 10))
+            .collect()
+    };
+    let (front, back) = (page("front", 40), page("back", 6));
+    for less in [0, 200 << 10] {
+        kept_bytes::set_limit(limit);
+        let mut context_in_front = context(true);
+        context_in_front.set_more_for_read_scripts(more);
+        come_and_leave(&mut context_in_front, &front);
+        let bytes = kept_bytes::get();
+        let mut other = context(true);
+        come_and_leave(&mut other, &back);
+        let others = kept_bytes::get() - bytes;
+        let before = kept_bytes::shared();
+        assert!(before > others + (limit - others) / 2, "it is not seen yet");
+
+        let times = kept_bytes::times_more_shared();
+        context_in_front.set_more_for_read_scripts(less);
+        assert_eq!(kept_bytes::times_more_shared(), times, "{less}");
+        let after = kept_bytes::shared();
+        assert!(after <= others + (limit - others) / 2, "{less}: {after}");
+        assert!(context_in_front.read_before.wholes() > 0);
+        other.tidy_read_scripts();
+        assert_eq!(other.read_before.wholes(), back.len());
+        drop((context_in_front, other));
+        assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+    }
+}
+
+/// The host can say the same again, or give more: nothing goes for that.
+#[test]
+fn nothing_goes_when_the_room_does_not_get_smaller() {
+    let scripts: Vec<_> = (0..5).map(|n| script_of(&format!("small{n}"), 8)).collect();
+    let mut context = context(true);
+    come_and_leave(&mut context, &scripts);
+    // The page that is there holds the texts.
+    let realm = new_realm(&mut context);
+    for script in &scripts {
+        assert!(run(&mut context, &realm, script).1);
+    }
+    context.tidy_read_scripts();
+    assert!(context.read_before.held_by_pages() > 0);
+    for more in [0, 1 << 10, 1 << 10, 1 << 20] {
+        context.set_more_for_read_scripts(more);
+        assert_eq!(context.read_before.wholes(), scripts.len(), "{more}");
+    }
+}
+
+/// The host sees whether what is kept is in use.
+#[test]
+fn a_reading_counts_as_a_use() {
+    let mut context = context(true);
+    let script = long("var f = () => { return 1; }; var again = () => { return f(); }; 1");
+    let realm = new_realm(&mut context);
+    let mut last = context.read_scripts_uses();
+    run(&mut context, &realm, &script);
+    assert!(context.read_scripts_uses() > last);
+    last = context.read_scripts_uses();
+    run(&mut context, &realm, "again()");
+    assert!(context.read_scripts_uses() > last);
+    last = context.read_scripts_uses();
+    run(&mut context, &realm, "again()");
+    context.tidy_read_scripts();
+    assert_eq!(context.read_scripts_uses(), last);
+}
+
 /// What does not fit when the texts count is not kept: it would only push out what the page needs first.
 #[test]
 fn what_a_page_needs_first_is_kept_when_it_leaves() {
@@ -710,4 +1193,30 @@ fn what_a_page_needs_first_is_kept_when_it_leaves() {
         context.forget_read_scripts();
         assert!(taken.iter().all(|taken| !taken));
     }
+}
+
+/// The text of a script has room if what the pages before left goes, but not with its code. Then nothing goes.
+#[test]
+fn nothing_goes_for_a_text_whose_code_has_no_room() {
+    let limit = 400 << 10;
+    let small: Vec<_> = (0..5).map(|n| script_of(&format!("small{n}"), 8)).collect();
+    let script = long(&format!(
+        "[{}]; /*{}*/",
+        "0.5,".repeat(12_000),
+        "-".repeat(120 << 10)
+    ));
+    assert!(script.len() + 1024 < limit / 2);
+    let mut context = context(true);
+    kept_bytes::set_limit(limit);
+    come_and_leave(&mut context, &small);
+    assert_eq!(context.read_before.wholes(), small.len());
+    let before = kept_bytes::get();
+    assert!(before + script.len() > limit / 2);
+    come_and_leave(&mut context, std::slice::from_ref(&script));
+    let left = small
+        .iter()
+        .filter(|script| context.read_before.holds(script))
+        .count();
+    assert!(!context.read_before.holds(&script));
+    assert_eq!(left, small.len());
 }

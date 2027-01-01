@@ -53,7 +53,7 @@ pub use {
     source_info::{NativeSourceInfo, SourcePath},
 };
 
-pub(crate) use code_block::{GlobalFunctionBinding, GlobalLexicalBinding};
+pub(crate) use code_block::{GlobalFunctionBinding, GlobalLexicalBinding, Globals};
 
 mod call_frame;
 mod code_block;

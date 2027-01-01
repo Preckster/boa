@@ -4,6 +4,7 @@ use boa_macros::js_str;
 use indoc::indoc;
 
 mod added_properties;
+mod appended_text;
 mod appends;
 mod arrays_in_registers;
 mod async_generator;
@@ -39,6 +40,7 @@ mod kept_from_new_properties;
 mod keyed_cache;
 mod kinds_in_caches;
 mod known_constants;
+mod language_faults;
 #[cfg(feature = "annex-b")]
 mod late;
 mod late_prototype;

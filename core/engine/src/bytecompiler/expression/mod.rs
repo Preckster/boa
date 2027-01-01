@@ -322,10 +322,7 @@ impl ByteCompiler<'_> {
                     Expression::Optional(opt) => {
                         self.compile_optional_preserve_this(opt, &this, &function);
                     }
-                    expr => {
-                        self.bytecode.emit_store_undefined(this.variable());
-                        self.compile_expr(expr, &function);
-                    }
+                    expr => self.compile_callee(expr, &this, &function),
                 }
 
                 self.push_from_register(&this);

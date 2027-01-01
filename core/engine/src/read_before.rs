@@ -23,6 +23,13 @@
 //! What was not used for the longest time goes first. A name that several entries hold counts once
 //! (`read_before/names.rs`).
 //!
+//! The host can give one context more room
+//! ([`Context::set_more_for_read_scripts`](crate::Context::set_more_for_read_scripts)), as a browser does for the
+//! tab in front. What such a context keeps counts among what all share as it would without the room, and only what
+//! has no place there fills the room. If the others come to need more, some of it moves into the room. So a context
+//! that keeps little loses nothing when the room is taken back. What filled the room goes then, and never counts
+//! among what all share: no other context has to drop anything because the room is taken back.
+//!
 //! A page that has more functions than there is room for reads them in the same order each time. If each new one
 //! took the place of the oldest, every one would go right before it is needed. So a script or a function takes a
 //! place only from one that was not used since it was itself wanted the time before.
@@ -114,7 +121,7 @@ pub(crate) enum ReaderGroup {
 pub(crate) mod kept_bytes {
     pub(crate) use counts::*;
 
-    /// How many bytes all contexts of the process keep together.
+    /// How many bytes all contexts of the process keep together, beside what the host gave single ones.
     const LIMIT: usize = 32 << 20;
 
     #[cfg(not(test))]
@@ -122,6 +129,7 @@ pub(crate) mod kept_bytes {
         use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 
         static BYTES: AtomicUsize = AtomicUsize::new(0);
+        static SHARED: AtomicUsize = AtomicUsize::new(0);
         static FORGOTTEN: AtomicU64 = AtomicU64::new(0);
 
         pub(crate) fn add(bytes: usize) {
@@ -134,6 +142,18 @@ pub(crate) mod kept_bytes {
 
         pub(crate) fn get() -> usize {
             BYTES.load(Ordering::Relaxed)
+        }
+
+        pub(crate) fn add_shared(bytes: usize) {
+            SHARED.fetch_add(bytes, Ordering::Relaxed);
+        }
+
+        pub(crate) fn remove_shared(bytes: usize) {
+            SHARED.fetch_sub(bytes, Ordering::Relaxed);
+        }
+
+        pub(crate) fn shared() -> usize {
+            SHARED.load(Ordering::Relaxed)
         }
 
         pub(crate) fn forget() {
@@ -155,8 +175,11 @@ pub(crate) mod kept_bytes {
 
         thread_local! {
             static BYTES: Cell<usize> = const { Cell::new(0) };
+            static SHARED: Cell<usize> = const { Cell::new(0) };
             static FORGOTTEN: Cell<u64> = const { Cell::new(0) };
             static MAX: Cell<usize> = const { Cell::new(super::LIMIT) };
+            static MOST_SHARED: Cell<usize> = const { Cell::new(0) };
+            static TIMES_MORE_SHARED: Cell<usize> = const { Cell::new(0) };
         }
 
         pub(crate) fn add(bytes: usize) {
@@ -169,6 +192,30 @@ pub(crate) mod kept_bytes {
 
         pub(crate) fn get() -> usize {
             BYTES.get()
+        }
+
+        pub(crate) fn add_shared(bytes: usize) {
+            SHARED.set(SHARED.get() + bytes);
+            MOST_SHARED.set(MOST_SHARED.get().max(SHARED.get()));
+            TIMES_MORE_SHARED.set(TIMES_MORE_SHARED.get() + 1);
+        }
+
+        /// How often [`shared`] went up.
+        pub(crate) fn times_more_shared() -> usize {
+            TIMES_MORE_SHARED.get()
+        }
+
+        pub(crate) fn remove_shared(bytes: usize) {
+            SHARED.set(SHARED.get().checked_sub(bytes).expect("it was added"));
+        }
+
+        pub(crate) fn shared() -> usize {
+            SHARED.get()
+        }
+
+        /// The most that [`shared`] was since this was last asked.
+        pub(crate) fn most_shared() -> usize {
+            MOST_SHARED.replace(SHARED.get())
         }
 
         pub(crate) fn forget() {
@@ -190,33 +237,103 @@ pub(crate) mod kept_bytes {
 }
 
 /// How many bytes one context keeps. They count for the process too.
-#[derive(Clone, Debug, Default)]
-pub(crate) struct OwnBytes(Rc<Cell<usize>>);
+#[derive(Debug, Default)]
+struct OwnBytes {
+    bytes: Cell<usize>,
+    /// How many of them count among what all contexts share. The others fill the room of this context.
+    shared: Cell<usize>,
+    /// How large that room is, which the host gave this context beside what all share.
+    more: Cell<usize>,
+    /// Bytes that have just come and are not shared out yet: [`Self::arrive`].
+    arriving: Cell<usize>,
+}
 
 impl OwnBytes {
-    pub(crate) fn add(&self, bytes: usize) {
-        self.0.set(self.0.get() + bytes);
+    fn add(&self, bytes: usize) {
         kept_bytes::add(bytes);
+        self.bytes.set(self.bytes.get() + bytes);
+        self.share(self.shared.get() + bytes);
     }
 
-    pub(crate) fn remove(&self, bytes: usize) {
-        self.0.set(self.0.get() - bytes);
+    /// Adds bytes that the others do not see before [`Self::have_arrived`], so that what is too much can go first.
+    fn arrive(&self, bytes: usize) {
+        kept_bytes::add(bytes);
+        self.bytes.set(self.bytes.get() + bytes);
+        self.arriving.set(self.arriving.get() + bytes);
+    }
+
+    /// Lets the others see them, as far as they do not fill the room. Moves into it what the others need now.
+    fn have_arrived(&self) {
+        self.share(self.shared.get() + self.arriving.take());
+    }
+
+    fn remove(&self, bytes: usize) {
         kept_bytes::remove(bytes);
+        self.bytes.set(self.bytes.get() - bytes);
+        self.settle();
+    }
+
+    fn set_more(&self, more: usize) {
+        self.more.set(more);
+        self.settle();
+    }
+
+    /// Moves what the others need now into the room. Nothing ever comes back from there, or the others would have
+    /// less room without anything new: only new bytes make the shared part larger.
+    fn settle(&self) {
+        self.share(self.shared.get());
+    }
+
+    /// Counts `at_most` so many bytes among what all share: no more than this context would get without its room,
+    /// but always what the room does not hold.
+    fn share(&self, at_most: usize) {
+        let bytes = self.bytes.get();
+        let free = kept_bytes::limit().saturating_sub(self.others()) / 2;
+        let now = at_most
+            .min(bytes)
+            .min(free)
+            .max(bytes.saturating_sub(self.more.get() + self.arriving.get()));
+        let before = self.shared.replace(now);
+        if now > before {
+            kept_bytes::add_shared(now - before);
+        } else {
+            kept_bytes::remove_shared(before - now);
+        }
     }
 
     fn get(&self) -> usize {
-        self.0.get()
+        self.bytes.get()
     }
 
-    /// Whether the context keeps more than is free. If one context is alone, it gets half of all there is; of
-    /// several that all read much, each gets as much as is left over for the next.
+    /// How many of them count among what all share.
+    fn shared(&self) -> usize {
+        self.shared.get()
+    }
+
+    /// What the other contexts count for among what all share.
+    fn others(&self) -> usize {
+        kept_bytes::shared().saturating_sub(self.shared.get())
+    }
+
+    /// Whether the context may keep so many bytes in all. If one context is alone, it gets half of what all share;
+    /// of several that all read much, each gets as much as is left over for the next.
+    fn may_be(&self, bytes: usize) -> bool {
+        2 * bytes.saturating_sub(self.more.get()) + self.others() <= kept_bytes::limit()
+    }
+
+    /// Whether the context keeps more than is free.
     fn is_too_much(&self) -> bool {
-        self.0.get() + kept_bytes::get() > kept_bytes::limit()
+        !self.may_be(self.bytes.get())
     }
 
-    /// Whether it would not be too much with so many bytes more, which count here and for the process.
+    /// Whether it would not be too much with so many bytes more.
     fn has_room_for(&self, bytes: usize) -> bool {
-        self.0.get() + kept_bytes::get() + 2 * bytes <= kept_bytes::limit()
+        self.may_be(self.bytes.get() + bytes)
+    }
+
+    /// The most that the context can ever keep, if it is alone.
+    fn most(&self) -> usize {
+        kept_bytes::limit() / 2 + self.more.get()
     }
 }
 
@@ -346,6 +463,15 @@ impl<T: Trace> Holders<T> {
             self.first = first;
         }
     }
+}
+
+/// The page that leaves, for [`ReadBefore::make_room`].
+#[derive(Clone, Copy, Debug)]
+struct Leaving {
+    /// When it first wanted something that is not kept yet. What was last used before gives way to it.
+    first: u64,
+    /// What the entries without a place take that do not give way, at least.
+    stays: usize,
 }
 
 /// Where the text and the table of a script are that was read once.
@@ -660,6 +786,28 @@ impl ReadBefore {
         self.tidy();
     }
 
+    /// Gives this context room for so many bytes that do not count among what all contexts share.
+    ///
+    /// If it gets less than before, what filled the rest goes first, while it still has that room. So this context
+    /// never counts for more among what all share than it did, and the others keep what they have.
+    ///
+    /// The texts that pages hold count once those pages have left, as for any context: [`Self::tidy`] sees to that,
+    /// also for pages that have left since it last looked.
+    pub(crate) fn set_more(&mut self, bytes: usize) {
+        if bytes < self.own.more.get() {
+            // What counts there can get less meanwhile, if the others came to need more. It must not come back.
+            self.drop_oldest_while(|kept| kept.own.get() > bytes + kept.own.shared());
+        }
+        self.own.set_more(bytes);
+        self.give_up_places();
+        self.drop_oldest_while(|kept| kept.own.is_too_much());
+    }
+
+    /// Goes up when a script or function is wanted that could be kept.
+    pub(crate) const fn last_use(&self) -> u64 {
+        self.last_use
+    }
+
     /// Whether what was read once is kept while there is room.
     pub(crate) const fn set_keeps_once(&mut self, keeps_once: bool) {
         self.keeps_once = keeps_once;
@@ -758,10 +906,17 @@ impl ReadBefore {
         let Some(&(first, _)) = left.first() else {
             return;
         };
+        let stays = self.uses.range((false, first)..(true, 0));
+        let mut leaving = Leaving {
+            first,
+            stays: stays
+                .map(|(_, which)| self.bytes_without_names(*which))
+                .sum(),
+        };
         for (_, which) in left {
             let is_kept = match which {
-                Used::Script(key) => self.keep_script_of_a_page(key, first),
-                Used::Code(key) => self.keep_code_of_a_page(key, first),
+                Used::Script(key) => self.keep_script_of_a_page(key, &mut leaving),
+                Used::Code(key) => self.keep_code_of_a_page(key, &mut leaving),
             };
             if is_kept == Some(false) {
                 break;
@@ -771,7 +926,7 @@ impl ReadBefore {
 
     /// Keeps the code of a script that a page still has. `Some(false)` if there is no room for it beside its text,
     /// `None` if there is none for the text either, or if the code cannot be had.
-    fn keep_script_of_a_page(&mut self, key: Key, first: u64) -> Option<bool> {
+    fn keep_script_of_a_page(&mut self, key: Key, leaving: &mut Leaving) -> Option<bool> {
         let note = self.script_notes.get(&key)?;
         let (text, table) = (note.text.upgrade()?, note.table.upgrade()?);
         if let Some(script) = self.scripts.get(&key)
@@ -779,29 +934,31 @@ impl ReadBefore {
         {
             return None;
         }
-        if !self.make_room(&text, &table, &Held::default(), first) {
+        if !self.can_have_room(&text, &table, &Held::default(), leaving) {
             return None;
         }
         let whole = self.whole_of_a_page(&key, &text, &table)?;
-        if !self.make_room(&text, &table, whole.held(), first) {
+        if !self.make_room(&text, &table, whole.held(), leaving) {
             return Some(false);
         }
         let whole = Rc::new(whole);
         if self.scripts.contains_key(&key) {
             self.put_whole(key, whole);
         } else {
+            let of_text = self.text_needed(&text, &table);
             self.add_script(key, table, &text, Some(whole), false);
+            leaving.stays += of_text + self.bytes_without_names(Used::Script(key));
         }
         Some(true)
     }
 
     /// [`Self::keep_script_of_a_page`] for a function.
-    fn keep_code_of_a_page(&mut self, key: CodeKey, first: u64) -> Option<bool> {
+    fn keep_code_of_a_page(&mut self, key: CodeKey, leaving: &mut Leaving) -> Option<bool> {
         let once = self.code_notes.get(&key)?.code.get()?.value()?;
         let (text, table) = (once.source(), once.table().clone());
         drop(once);
         if !self.sources.contains_key(&text.id())
-            && !self.make_room(&text, &table, &Held::default(), first)
+            && !self.can_have_room(&text, &table, &Held::default(), leaving)
         {
             return None;
         }
@@ -809,33 +966,64 @@ impl ReadBefore {
         let (once, code) = (holder.value()?, holder.key()?);
         let kept = KeptCode::new(&code, &once)?;
         drop(once);
-        if !self.make_room(&text, &table, kept.held(), first) {
+        if !self.make_room(&text, &table, kept.held(), leaving) {
             return Some(false);
         }
+        let of_text = self.text_needed(&text, &table);
         self.keep_code(key, kept, false);
+        leaving.stays += of_text + self.bytes_without_names(Used::Code(key));
         Some(true)
     }
 
     /// Whether there is room for `held` and the text beside all that is kept, when no page holds any of the texts.
     fn has_room_later(&self, text: &SourceText, table: &FunctionTable, bytes: usize) -> bool {
-        let text = if self.sources.contains_key(&text.id()) {
+        let text = self.text_needed(text, table);
+        self.own
+            .may_be(self.own.get() + self.held_by_pages + text + bytes + ENTRY)
+    }
+
+    /// What the text and the table of its functions take once no page holds them, if nothing here holds them yet.
+    fn text_needed(&self, text: &SourceText, table: &FunctionTable) -> usize {
+        if self.sources.contains_key(&text.id()) {
             0
         } else {
             text.bytes() + table.heap_size()
-        };
-        let own = self.own.get() + self.held_by_pages + text + bytes + ENTRY;
-        let others = kept_bytes::get().saturating_sub(self.own.get());
-        2 * own + others <= kept_bytes::limit()
+        }
     }
 
-    /// Makes that room, if it helps that entries go which have no place and were last used before `first`.
+    /// What an entry takes beside its text and the strings of its names.
+    fn bytes_without_names(&self, which: Used) -> usize {
+        let held = match which {
+            Used::Script(key) => self.scripts.get(&key).map(|entry| &entry.held),
+            Used::Code(key) => self.codes.get(&key).map(|entry| &entry.held),
+        };
+        held.map_or(0, |held| held.bytes() + ENTRY)
+    }
+
+    /// Whether there is room for `held` and the text if all goes that gives way to the page.
+    fn can_have_room(
+        &self,
+        text: &SourceText,
+        table: &FunctionTable,
+        held: &Held,
+        leaving: &Leaving,
+    ) -> bool {
+        let needed = self.text_needed(text, table) + self.names.placed_by(held) + ENTRY;
+        !self.places_are_too_much(leaving.stays + needed)
+    }
+
+    /// Makes that room, if it helps that entries go which have no place and were last used before the page came.
+    /// If all of them were not enough, none goes.
     fn make_room(
         &mut self,
         text: &SourceText,
         table: &FunctionTable,
         held: &Held,
-        first: u64,
+        leaving: &Leaving,
     ) -> bool {
+        if !self.can_have_room(text, table, held, leaving) {
+            return false;
+        }
         // Meanwhile `held` counts as one that has its names: what goes gives back only the others.
         let names = self.names.hold(held);
         let has_room = loop {
@@ -843,7 +1031,7 @@ impl ReadBefore {
                 break true;
             }
             match self.uses.first_key_value() {
-                Some((&(false, oldest), &which)) if oldest < first => self.remove(which),
+                Some((&(false, oldest), &which)) if oldest < leaving.first => self.remove(which),
                 _ => break false,
             }
         };
@@ -977,9 +1165,7 @@ impl ReadBefore {
 
     /// Whether the entries with a place would take more than is free with so many bytes more.
     fn places_are_too_much(&self, more: usize) -> bool {
-        let own = self.placed + self.notes() * NOTE + more;
-        let others = kept_bytes::get().saturating_sub(self.own.get());
-        2 * own + others > kept_bytes::limit()
+        !self.own.may_be(self.placed + self.notes() * NOTE + more)
     }
 
     /// What `source` and its `table` add to what is counted.
@@ -1122,7 +1308,7 @@ impl ReadBefore {
             source.entries += 1;
         } else {
             let of_source = text.bytes() + table.heap_size();
-            if of_source + self.names.added_by(held) + ENTRY > kept_bytes::limit() / 2 {
+            if of_source + self.names.added_by(held) + ENTRY > self.own.most() {
                 return None;
             }
             let counts = !text.is_held_by_a_page();
@@ -1197,7 +1383,7 @@ impl ReadBefore {
             for source in self.sources.values_mut() {
                 let counts = !source.text.is_held_by_a_page();
                 if counts && !source.counts {
-                    self.own.add(source.bytes);
+                    self.own.arrive(source.bytes);
                     self.held_by_pages -= source.bytes;
                 } else if source.counts && !counts {
                     self.own.remove(source.bytes);
@@ -1211,7 +1397,13 @@ impl ReadBefore {
             self.scripts.len() + self.codes.len(),
             "each entry has a use of its own, or it would never go"
         );
-        while self.own.is_too_much() {
+        self.drop_oldest_while(|kept| kept.own.is_too_much());
+        self.own.have_arrived();
+    }
+
+    /// Drops the entries that were not used for the longest time, and the notes, while `is_too_much` says so.
+    fn drop_oldest_while(&mut self, is_too_much: impl Fn(&Self) -> bool) {
+        while is_too_much(self) {
             // The notes get no more than half of the room.
             if let Some((_, oldest)) = self.uses.first_key_value()
                 && 2 * NOTE * self.notes() <= self.own.get()
@@ -1293,5 +1485,31 @@ impl ReadBefore {
 impl Drop for ReadBefore {
     fn drop(&mut self) {
         self.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{OwnBytes, kept_bytes};
+
+    /// A context that has more than is free, since another one came, counts for all of it until it drops something.
+    /// Else some of it would count for nobody once the other one has gone.
+    #[test]
+    fn what_the_room_does_not_hold_always_counts() {
+        kept_bytes::set_limit(400);
+        let (one, other) = (OwnBytes::default(), OwnBytes::default());
+        for (more, shared) in [(0, 200), (50, 150)] {
+            one.set_more(more);
+            one.add(200);
+            other.add(180);
+            assert!(one.is_too_much());
+            one.settle();
+            assert_eq!(kept_bytes::shared(), shared + 180, "{more}");
+            other.remove(180);
+            one.settle();
+            assert_eq!(kept_bytes::shared(), shared, "{more}");
+            one.remove(200);
+            assert_eq!((kept_bytes::get(), kept_bytes::shared()), (0, 0));
+        }
     }
 }

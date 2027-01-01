@@ -1,8 +1,11 @@
 use arrayvec::ArrayVec;
 use itertools::Itertools;
-use std::{cell::Cell, fmt};
+use std::{
+    cell::{Cell, OnceCell},
+    fmt,
+};
 
-use boa_gc::GcRefCell;
+use boa_gc::{GcRefCell, GcRefMut};
 use boa_macros::{Finalize, Trace};
 
 use crate::{
@@ -19,8 +22,11 @@ use crate::{
     property::PropertyKey,
 };
 
+mod entries;
 #[cfg(test)]
 mod tests;
+
+use entries::Entries;
 
 #[cfg(test)]
 thread_local! {
@@ -204,30 +210,43 @@ pub(crate) struct CacheEntry {
     pub(crate) slot: Slot,
 }
 
-/// An inline cache entry for a property access.
+/// The inline cache of one place in the code that reads or writes a property by name.
+///
+/// Every function has one for each such place from the moment it is compiled or copied for another realm, and many
+/// places never run. So until the first entry comes this is the name and one word.
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) struct InlineCache {
     /// The property that is accessed.
     pub(crate) name: JsString,
 
-    /// Multiple cached shape-to-slot entries.
-    pub(crate) entries: GcRefCell<ArrayVec<CacheEntry, PIC_CAPACITY>>,
+    /// What the place has seen. Made with the first entry.
+    seen: OnceCell<Box<Seen>>,
+}
 
-    /// Whether this access site has seen too many shapes and should no longer be cached.
+const _: () = assert!(size_of::<OnceCell<Box<Seen>>>() == size_of::<usize>());
+
+/// What a place in the code has seen.
+#[derive(Clone, Debug, Default, Trace, Finalize)]
+struct Seen {
+    /// Multiple cached shape-to-slot entries.
+    entries: GcRefCell<Entries>,
+
+    /// Whether this access site has seen too many shapes and should no longer be cached. It has no entries then.
     #[unsafe_ignore_trace]
-    pub(crate) megamorphic: Cell<bool>,
+    megamorphic: Cell<bool>,
 }
 
 impl fmt::Display for InlineCache {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "(name:{} entries:", self.name.display_escaped())?;
 
-        if self.megamorphic.get() {
+        if self.is_megamorphic() {
             return write!(f, "(megamorphic))");
         }
 
-        let entries = self.entries.borrow();
-        let entries = entries.iter().map(|e| e.shape.to_addr_usize()).format(", ");
+        let entries = self.seen.get().map(|seen| seen.entries.borrow());
+        let entries = entries.iter().flat_map(|entries| entries.iter());
+        let entries = entries.map(|e| e.shape.to_addr_usize()).format(", ");
 
         write!(f, "({entries:#x}))")
     }
@@ -237,15 +256,34 @@ impl InlineCache {
     pub(crate) fn new(name: JsString) -> Self {
         Self {
             name,
-            entries: GcRefCell::new(ArrayVec::new()),
-            megamorphic: Cell::new(false),
+            seen: OnceCell::new(),
         }
+    }
+
+    /// Whether this place has seen too many shapes and takes no entry any more.
+    pub(crate) fn is_megamorphic(&self) -> bool {
+        self.seen.get().is_some_and(|seen| seen.megamorphic.get())
+    }
+
+    /// The entries, to add one.
+    fn entries_mut(&self) -> GcRefMut<'_, Entries> {
+        self.seen.get_or_init(Box::default).entries.borrow_mut()
+    }
+
+    /// The entries as they are now.
+    #[cfg(test)]
+    pub(crate) fn entries(&self) -> Vec<CacheEntry> {
+        let entries = self.seen.get().map(|seen| seen.entries.borrow());
+        entries
+            .iter()
+            .flat_map(|entries| entries.iter().cloned())
+            .collect()
     }
 
     /// What `set` needs from before a read or write at `object`, at which the lookup starts.
     /// `None` if this cache takes no entry any more.
     pub(crate) fn before<T: ?Sized>(&self, object: &Object<T>) -> Option<Before> {
-        if self.megamorphic.get() {
+        if self.is_megamorphic() {
             return None;
         }
         let shape = object.shape();
@@ -273,7 +311,7 @@ impl InlineCache {
             return;
         };
         // A getter or setter may have come to this site often enough to fill it.
-        if self.megamorphic.get() {
+        if self.is_megamorphic() {
             return;
         }
         if slot.attributes.is_accessor_descriptor() && !before.unchanged(object, slot) {
@@ -298,36 +336,38 @@ impl InlineCache {
             Holder::Object
         };
 
-        let mut entries = self.entries.borrow_mut();
+        let mut entries = self.entries_mut();
 
         // A shape that was replaced is never looked up again: its entry does not count towards
         // the shapes that are too many for this site.
         entries.retain(|entry| entry.shape.upgrade().is_some_and(|s| !s.is_retired()));
 
         // A write that adds a property gives its place to one that does not: a full cache is given up for good.
-        if entries.is_full()
-            && let Some(place) = entries
+        if entries.is_full() {
+            let place = entries
                 .iter()
-                .position(|entry| matches!(entry.holder, Holder::Added { .. }))
-        {
-            entries.swap_remove(place);
+                .position(|entry| matches!(entry.holder, Holder::Added { .. }));
+            if let Some(place) = place {
+                entries.swap_remove(place);
+            }
         }
 
         // Add a new entry if there's space.
-        if entries
-            .try_push(CacheEntry {
-                shape: shape.into(),
-                shape_addr: shape.to_addr_usize(),
-                methods,
-                holder,
-                holder_addr,
-                slot,
-            })
-            .is_err()
-        {
+        let added = entries.push(CacheEntry {
+            shape: shape.into(),
+            shape_addr: shape.to_addr_usize(),
+            methods,
+            holder,
+            holder_addr,
+            slot,
+        });
+        if !added {
             // Polymorphic cache is full, transition to megamorphic.
-            self.megamorphic.set(true);
-            entries.clear();
+            *entries = Entries::default();
+            drop(entries);
+            if let Some(seen) = self.seen.get() {
+                seen.megamorphic.set(true);
+            }
         }
     }
 
@@ -338,7 +378,7 @@ impl InlineCache {
         let Some(before) = before else {
             return;
         };
-        if self.megamorphic.get() || !adds_by_shape(object) {
+        if self.is_megamorphic() || !adds_by_shape(object) {
             return;
         }
         let next = object.borrow().shape().clone();
@@ -347,23 +387,28 @@ impl InlineCache {
             return;
         }
 
-        let mut entries = self.entries.borrow_mut();
         let methods = object.vtable();
         let address = before.shape.to_addr_usize();
-        entries.retain(|entry| {
-            entry.shape.upgrade().is_some_and(|shape| {
-                // An entry for the same objects is of no use any more, or this write had not come here.
-                let same = shape.to_addr_usize() == address
-                    && std::ptr::eq(entry.methods, methods)
-                    && matches!(entry.holder, Holder::Added { .. });
-                !shape.is_retired() && !same
-            })
-        });
-        // A place where many kinds of objects get the property goes on without a new entry.
-        if entries.is_full() || !chain_lets_add(before.shape.prototype(), &key) {
+        if let Some(seen) = self.seen.get() {
+            let mut entries = seen.entries.borrow_mut();
+            entries.retain(|entry| {
+                entry.shape.upgrade().is_some_and(|shape| {
+                    // An entry for the same objects is of no use any more, or this write had not come here.
+                    let same = shape.to_addr_usize() == address
+                        && std::ptr::eq(entry.methods, methods)
+                        && matches!(entry.holder, Holder::Added { .. });
+                    !shape.is_retired() && !same
+                })
+            });
+            // A place where many kinds of objects get the property goes on without a new entry.
+            if entries.is_full() {
+                return;
+            }
+        }
+        if !chain_lets_add(before.shape.prototype(), &key) {
             return;
         }
-        entries.push(CacheEntry {
+        self.entries_mut().push(CacheEntry {
             shape: WeakShape::from(&before.shape),
             shape_addr: before.shape.to_addr_usize(),
             holder_addr: 0,
@@ -379,9 +424,7 @@ impl InlineCache {
     /// What a write to `object`, which is the receiver too, does. `None` if the cache does not know it, or if it
     /// calls a setter.
     pub(crate) fn write(&self, object: &JsObject) -> Option<CachedWrite> {
-        if self.megamorphic.get() {
-            return None;
-        }
+        let seen = self.seen.get()?;
 
         #[cfg(test)]
         if SWITCHED_OFF.get() {
@@ -391,10 +434,9 @@ impl InlineCache {
         let target = object.borrow();
         let address = target.shape().to_addr_usize();
         let methods = object.vtable();
-        let mut entries = self.entries.borrow_mut();
+        let mut entries = seen.entries.borrow_mut();
         let mut i = 0;
-        while i < entries.len() {
-            let entry = &mut entries[i];
+        while let Some(entry) = entries.at_mut(i) {
             if entry.shape_addr != address || !std::ptr::eq(entry.methods, methods) {
                 i += 1;
                 continue;
@@ -439,9 +481,7 @@ impl InlineCache {
         methods: &'static InternalObjectMethods,
         shape: &Shape,
     ) -> Option<(Option<JsObject>, Slot)> {
-        if self.megamorphic.get() {
-            return None;
-        }
+        let seen = self.seen.get()?;
 
         #[cfg(test)]
         if SWITCHED_OFF.get() {
@@ -449,15 +489,17 @@ impl InlineCache {
         }
 
         let shape_addr = shape.to_addr_usize();
-        let entries = self.entries.borrow();
-        for (i, entry) in entries.iter().enumerate() {
+        let entries = seen.entries.borrow();
+        let mut i = 0;
+        while let Some(entry) = entries.at(i) {
             if entry.shape_addr != shape_addr || !std::ptr::eq(entry.methods, methods) {
+                i += 1;
                 continue;
             }
             // The shape of the entry can be gone and its address be that of `shape` now.
             if !entry.shape.is_upgradable() {
                 drop(entries);
-                self.remove(i);
+                seen.remove(i);
                 break;
             }
 
@@ -472,17 +514,22 @@ impl InlineCache {
                         return Some((Some(prototype), slot));
                     }
                 }
-                Holder::Added { .. } => continue,
+                Holder::Added { .. } => {
+                    i += 1;
+                    continue;
+                }
             }
             // The prototype has changed since.
             drop(entries);
-            self.remove(i);
+            seen.remove(i);
             break;
         }
 
         None
     }
+}
 
+impl Seen {
     /// Takes out an entry that no longer holds.
     #[cold]
     #[inline(never)]
