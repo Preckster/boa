@@ -261,7 +261,9 @@ fn nothing_below_a_resumed_generator_is_given() -> JsResult<()> {
             return [it.next().value, it.next().value, it.next().value].join();
         }
         function g() { return outer(); }
-        g()";
+        // So many arguments that the frames above `g` lie beyond the end of the generator's own
+        // stack: to read one of them from there would stop the engine.
+        g.apply(null, new Array(1000))";
     assert_eq!(string(context, source)?, "null,null,null null");
     // After the generator, and in an async function after it waited, calls are found again.
     let source = "

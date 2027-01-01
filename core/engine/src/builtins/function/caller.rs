@@ -89,7 +89,12 @@ fn caller_of(
         .objects()
         .throw_type_error()
         .into();
-    let getter = prototype.borrow().properties().get(key)?.get()?.as_object()?;
+    let getter = prototype
+        .borrow()
+        .properties()
+        .get(key)?
+        .get()?
+        .as_object()?;
     if !JsObject::equals(&getter, &throw_type_error) {
         return None;
     }
