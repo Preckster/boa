@@ -227,6 +227,22 @@ impl JsRegExp {
         })
     }
 
+    /// [`Self::exec`] for a search of the host's own, which the page must not see: `RegExp.$1`,
+    /// `RegExp.lastMatch` and the other legacy statics of the current realm stay as they were.
+    pub fn exec_without_statics<S>(
+        &self,
+        search_string: S,
+        context: &mut Context,
+    ) -> JsResult<Option<JsArray>>
+    where
+        S: Into<JsValue>,
+    {
+        let statics = context.realm().legacy_regexp().borrow().clone();
+        let found = self.exec(search_string, context);
+        *context.realm().legacy_regexp().borrow_mut() = statics;
+        found
+    }
+
     /// Executes a search for a match in a specified string
     ///
     /// Returns a `JsArray` containing matched value and updates the `lastIndex` property, or `None`
