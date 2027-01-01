@@ -404,7 +404,7 @@ fn this_in_arrow_functions_nested_in_arrow_functions() {
 
 /// `caller` and `arguments` of a function that is not strict (and is not an arrow function, a method,
 /// a class, a generator or an async function) read as `null` and do not throw, as on SpiderMonkey
-/// when nothing calls it.
+/// when nothing calls it. What a running function gives: `core/engine/tests/running_caller.rs`.
 #[test]
 fn caller_and_arguments_of_a_function_that_is_not_strict() {
     run_test_actions([
@@ -420,7 +420,7 @@ fn caller_and_arguments_of_a_function_that_is_not_strict() {
         TestAction::assert("expressed.caller === null && expressed.arguments === null"),
         TestAction::assert("made.caller === null && made.arguments === null"),
         TestAction::assert("new Constructed().c === null"),
-        TestAction::assert("outer() === null"),
+        TestAction::assert("outer().name === 'outer'"),
         // Writing does nothing and does not throw, also from strict code.
         TestAction::assert(indoc! {r#"
             (function () {

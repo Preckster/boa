@@ -99,7 +99,9 @@ impl IntrinsicObject for ThrowTypeError {
             obj.f = NativeFunction::from_fn_ptr(|this, _, _| {
                 // This function is also the getter and the setter of `caller` and `arguments` of
                 // `Function.prototype`. For a function that is not strict SpiderMonkey and V8 do not
-                // throw: a read gives `null` here (nothing tracks the caller) and a write does nothing.
+                // throw: a read gives `null` and a write does nothing. A read of `caller` while the
+                // function runs is answered before it comes here, by `Function.prototype`
+                // (`builtins::function::caller`).
                 if this.as_object().is_some_and(|object| {
                     object
                         .downcast_ref::<OrdinaryFunction>()
