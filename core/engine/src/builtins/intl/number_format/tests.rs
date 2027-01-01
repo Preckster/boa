@@ -1,7 +1,7 @@
 use crate::builtins::intl::number_format::RoundingIncrement;
-use crate::{TestAction, run_test_actions};
 #[cfg(feature = "intl_bundled")]
 use crate::{Context, js_string, run_test_actions_with};
+use crate::{TestAction, run_test_actions};
 use fixed_decimal::RoundingIncrement::*;
 #[cfg(feature = "intl_bundled")]
 use indoc::indoc;
@@ -429,8 +429,8 @@ fn nf_numbering_system_plain_compact_and_unit() {
     }
 }
 
-// Only the digits and separators: the sign of percent is that of the locale's own numbering system in
-// the data of ICU4X.
+// Only the digits and separators: the marks of direction around a symbol and a sign are not in the same
+// order as in ICU for every style.
 #[cfg(feature = "intl_bundled")]
 #[test]
 fn nf_numbering_system_digits_of_every_style() {
@@ -482,12 +482,7 @@ fn nf_numbering_system_digits_of_every_style() {
 #[test]
 fn nf_numbering_system_nan_and_infinity() {
     let cases = [
-        (
-            "ar-EG",
-            "latn",
-            "",
-            "ليس\u{a0}رقمًا|∞|\u{200e}-∞",
-        ),
+        ("ar-EG", "latn", "", "ليس\u{a0}رقمًا|∞|\u{200e}-∞"),
         (
             "ar-EG",
             "latn",

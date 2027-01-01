@@ -197,9 +197,7 @@ fn compact_parts(text: &str, decimal: &Decimal) -> Vec<NumberPart> {
         let mut next = text[at..].chars();
         match (next.next(), next.next()) {
             (Some(separator), Some(digit))
-                if is_digit(digit)
-                    && !separator.is_alphabetic()
-                    && !separator.is_whitespace() =>
+                if is_digit(digit) && !separator.is_alphabetic() && !separator.is_whitespace() =>
             {
                 let end = at + separator.len_utf8();
                 parts.push(part(
