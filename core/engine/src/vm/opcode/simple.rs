@@ -155,7 +155,8 @@ impl Context {
         }
 
         loop {
-            let opcode = Opcode::decode(*code.get(pc)?);
+            // SAFETY: trial only; the code of a function ends with an opcode that leaves this loop.
+            let opcode = Opcode::decode(unsafe { *code.get_unchecked(pc) });
             match opcode {
                 Opcode::Move => {
                     let ([dst, src], next) = read::<[u32; 2]>(code, pc + 1);
