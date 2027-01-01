@@ -46,6 +46,7 @@ mod late;
 mod late_prototype;
 mod loop_close;
 mod made_in_with;
+mod moved_arguments;
 mod narrow_text;
 mod odd_prototypes;
 mod open_environments;

@@ -1185,6 +1185,15 @@ pub(crate) fn function_call(
             .with_flags(flags)
     });
 
+    // A trace shows every opcode that the code has.
+    #[cfg(feature = "trace")]
+    let traced = context.vm.trace || context.vm.frame().code_block.traceable();
+    #[cfg(not(feature = "trace"))]
+    let traced = false;
+    if !traced {
+        CodeBlock::copy_arguments(&mut context.vm);
+    }
+
     let context = context.context();
 
     // `OrdinaryCallBindThis`: in sloppy code `this` is always an object. Most often it is one already.

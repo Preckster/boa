@@ -315,6 +315,7 @@ impl FunctionCompiler {
         {
             code.set_operator_body(body);
         }
+        code.note_moved_arguments();
 
         Gc::new(code)
     }

@@ -24,6 +24,10 @@ use super::{
     opcode::{Address, Bytecode, Instruction, InstructionIterator},
     source_info::{SourceInfo, SourceMap, SourcePath},
 };
+use super::{CallFrame, Vm, opcode::{Argument, RegisterOperand}};
+
+/// The bytes of one `GetArgument`: the opcode and two operands.
+const GET_ARGUMENT_BYTES: usize = 9;
 
 bitflags! {
     /// Flags for [`CodeBlock`].
@@ -57,6 +61,9 @@ bitflags! {
         /// compiler did not see.
         const BELOW_DIRECT_EVAL = 0b10_0000_0000;
 
+        /// Four bits: how many arguments a call copies itself (see [`CodeBlock::moved_arguments`]).
+        const MOVED_ARGUMENTS = 0b0011_1100_0000_0000;
+
         /// Trace instruction execution to `stdout`.
         #[cfg(feature = "trace")]
         const TRACEABLE = 0b1000_0000_0000_0000;
@@ -64,6 +71,9 @@ bitflags! {
 }
 
 impl CodeBlockFlags {
+    const MOVED_SHIFT: u32 = Self::MOVED_ARGUMENTS.bits().trailing_zeros();
+    const MOST_MOVED: u16 = Self::MOVED_ARGUMENTS.bits() >> Self::MOVED_SHIFT;
+
     /// Check if the [`CodeBlock`] has a function scope.
     #[must_use]
     pub(crate) fn has_function_scope(self) -> bool {
@@ -288,6 +298,68 @@ impl CodeBlock {
             late: None,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
+        }
+    }
+
+    /// Works out once, when a function has been compiled, how many arguments a call can copy itself.
+    ///
+    /// Only a plain function: not a class constructor, not `async`, not a generator.
+    pub(crate) fn note_moved_arguments(&mut self) {
+        let mut flags = self.flags.get();
+        if flags.intersects(
+            CodeBlockFlags::IS_ASYNC
+                | CodeBlockFlags::IS_GENERATOR
+                | CodeBlockFlags::IS_CLASS_CONSTRUCTOR,
+        ) {
+            return;
+        }
+
+        let mut moved = 0;
+        let mut first = 0;
+        for (pc, _, instruction) in InstructionIterator::new(&self.bytecode) {
+            let Instruction::GetArgument { index, dst } = instruction else {
+                break;
+            };
+            if u32::from(index) != u32::from(moved)
+                || (moved > 0 && u32::from(dst) != first + u32::from(moved))
+                || moved == CodeBlockFlags::MOST_MOVED
+            {
+                break;
+            }
+            debug_assert_eq!(pc, usize::from(moved) * GET_ARGUMENT_BYTES);
+            if moved == 0 {
+                first = u32::from(dst);
+            }
+            moved += 1;
+        }
+        flags |= CodeBlockFlags::from_bits_retain(moved << CodeBlockFlags::MOVED_SHIFT);
+        self.flags.set(flags);
+    }
+
+    /// The code begins with this many `GetArgument`, of the arguments from the first on, into registers in a
+    /// row: a call of the function by [`function_call`](crate::builtins::function) copies them and starts
+    /// after these.
+    #[inline]
+    pub(crate) fn moved_arguments(&self) -> u16 {
+        (self.flags.get() & CodeBlockFlags::MOVED_ARGUMENTS).bits() >> CodeBlockFlags::MOVED_SHIFT
+    }
+
+    /// Does what the first `moved_arguments` opcodes of the frame on top would do, and goes on after them.
+    /// The registers hold `undefined`, which is what an argument that was not given reads as.
+    #[inline]
+    pub(crate) fn copy_arguments(vm: &mut Vm) {
+        let frame = vm.frames.last_mut().expect("frame must exist");
+        let moved = frame.code_block.moved_arguments();
+        if moved == 0 {
+            return;
+        }
+        // The operands of the first `GetArgument` are the index of the argument and then the register.
+        let (first, _) = RegisterOperand::decode(&frame.code_block.bytecode.bytes, 5);
+        let from = (frame.fp + CallFrame::FUNCTION_PROLOGUE) as usize;
+        let to = frame.rp as usize + usize::from(first);
+        frame.pc = (usize::from(moved) * GET_ARGUMENT_BYTES) as u32;
+        for i in 0..(frame.argument_count as usize).min(usize::from(moved)) {
+            vm.stack.stack[to + i] = vm.stack.stack[from + i].clone();
         }
     }
 
