@@ -128,10 +128,17 @@ impl ForInIterator {
                 if !iterator.unrecorded && iterator.visited_keys.contains(&r) {
                     continue;
                 }
-                let Some(desc) = object.__get_own_property__(
-                    &PropertyKey::from(r.clone()),
-                    &mut InternalMethodPropertyContext::new(context),
-                )?
+                let key = PropertyKey::from(r.clone());
+                // A property that is not made yet is not enumerable. It hides one
+                // of a prototype all the same.
+                if object.is_late_name(&key) {
+                    if !iterator.unrecorded {
+                        iterator.visited_keys.insert(r);
+                    }
+                    continue;
+                }
+                let Some(desc) = object
+                    .__get_own_property__(&key, &mut InternalMethodPropertyContext::new(context))?
                 else {
                     if iterator.unrecorded {
                         iterator.gone.push(place);

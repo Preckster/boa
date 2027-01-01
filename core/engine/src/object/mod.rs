@@ -32,6 +32,7 @@ mod tests;
 pub mod host;
 pub(crate) mod internal_methods;
 pub mod late;
+pub mod late_names;
 
 pub mod builtins;
 mod datatypes;
