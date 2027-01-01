@@ -346,11 +346,12 @@ fn nothing_below_array_from_async_after_it_waited() -> JsResult<()> {
         Promise.resolve().then(Array.fromAsync.bind(Array, [1, 2, 3], m))
             .catch(e => out('rejected ' + e));";
     assert_eq!(lines_after_jobs(source)?, "null,null,null");
-    // The same with no script function above the copy.
+    // The same with no script function above the copy. The mapper gets each value as its third
+    // argument, which `Reflect.get` takes for the receiver: the values have to be `f`.
     let source = "
         function f() {}
         Promise.resolve()
-            .then(Array.fromAsync.bind(Array, [1, 2, 3], Reflect.get.bind(null, f, 'caller')))
+            .then(Array.fromAsync.bind(Array, [f, f, f], Reflect.get.bind(null, f, 'caller')))
             .then(v => out(v.map(who).join('/')), e => out('rejected ' + e));";
     assert_eq!(lines_after_jobs(source)?, "null/null/null");
     // The function that called `Array.fromAsync` has returned.
