@@ -1,7 +1,7 @@
 //! Intl.DateTimeFormat options module
 
 use crate::{
-    Context, JsError, JsNativeError, JsObject, JsResult, JsValue,
+    Context, JsNativeError, JsObject, JsResult, JsValue,
     builtins::{
         intl::{
             ServicePreferences,
@@ -29,7 +29,7 @@ use icu_datetime::{
     scaffold::CldrCalendar,
 };
 
-use icu_decimal::provider::DecimalSymbolsV1;
+use icu_decimal::provider::DecimalDigitsV1;
 use icu_locale::extensions::unicode::Value;
 use icu_provider::{
     DataMarker, DataMarkerAttributes, DryDataProvider,
@@ -38,6 +38,7 @@ use icu_provider::{
     },
 };
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum HourCycle {
     H11,
     H12,
@@ -57,16 +58,14 @@ impl OptionType for HourCycle {
     }
 }
 
-impl TryFrom<HourCycle> for IcuHourCycle {
-    type Error = JsError;
-    fn try_from(hc: HourCycle) -> Result<Self, Self::Error> {
+impl From<HourCycle> for IcuHourCycle {
+    fn from(hc: HourCycle) -> Self {
         match hc {
-            HourCycle::H11 => Ok(IcuHourCycle::H11),
-            HourCycle::H12 => Ok(IcuHourCycle::H12),
-            HourCycle::H23 => Ok(IcuHourCycle::H23),
-            // TODO: Work on support for H24, potentially remove depending on fate
-            // of H24 option.
-            HourCycle::H24 => Err(js_error!(RangeError: "h24 not currently supported.")),
+            HourCycle::H11 => IcuHourCycle::H11,
+            HourCycle::H12 => IcuHourCycle::H12,
+            // ICU4X has no `h24`. It differs from `h23` in the hour of midnight only, which
+            // `DateTimeFormat` writes itself.
+            HourCycle::H23 | HourCycle::H24 => IcuHourCycle::H23,
         }
     }
 }
@@ -662,7 +661,8 @@ impl ServicePreferences for DateTimeFormatterPreferences {
         // Handle LDML unicode key "nu", Numbering system
         self.numbering_system = self.numbering_system.take().filter(|nu| {
             let attr = DataMarkerAttributes::from_str_or_panic(nu.as_str());
-            validate_extension::<DecimalSymbolsV1>(id, attr, provider)
+            // As for `Intl.NumberFormat`: the digits are enough, the symbols may be the locale's.
+            validate_extension::<DecimalDigitsV1>(id, attr, provider)
         });
 
         // Handle LDML unicode key "ca", Calendar algorithm

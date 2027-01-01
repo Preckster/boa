@@ -298,4 +298,10 @@ trait Service {
 
     /// The set of preferences used to resolve the provided locale.
     type Preferences: ServicePreferences;
+
+    /// Whether a locale that has no data of its own, only a parent's, is one of the service's
+    /// available locales: it is if CLDR has it.
+    fn has_locale(id: &LanguageIdentifier) -> bool {
+        locale::is_cldr_locale(id)
+    }
 }
