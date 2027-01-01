@@ -167,6 +167,47 @@ impl Globals {
     }
 }
 
+/// What only a few functions have: one in 30 of those that the recorded pages of #2577 held. In the code block
+/// itself these would be 32 bytes of every one.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Rare {
+    /// Used for constructing a `MappedArguments` object.
+    mapped_arguments: ThinVec<Option<u32>>,
+
+    /// Exception [`Handler`]s.
+    pub(crate) handlers: ThinVec<Handler>,
+
+    /// What a script declares. `None` for a function, which declares nothing there.
+    globals: Option<Box<Globals>>,
+
+    /// Set if a call with Numbers needs no frame.
+    operator_body: Option<Box<OperatorBody>>,
+}
+
+impl Rare {
+    /// `None` if there is nothing to keep.
+    pub(crate) fn new(
+        mapped_arguments: ThinVec<Option<u32>>,
+        mut handlers: ThinVec<Handler>,
+        globals: Option<Box<Globals>>,
+        operator_body: Option<Box<OperatorBody>>,
+    ) -> Option<Box<Self>> {
+        let nothing = mapped_arguments.is_empty()
+            && handlers.is_empty()
+            && globals.is_none()
+            && operator_body.is_none();
+        (!nothing).then(|| {
+            handlers.shrink_to_fit();
+            Box::new(Self {
+                mapped_arguments,
+                handlers,
+                globals,
+                operator_body,
+            })
+        })
+    }
+}
+
 /// The internal representation of a JavaScript function.
 ///
 /// A `CodeBlock` is generated for each function compiled by the
@@ -187,10 +228,6 @@ pub struct CodeBlock {
     /// `[[ThisMode]]`
     pub(crate) this_mode: ThisMode,
 
-    /// Used for constructing a `MappedArguments` object.
-    #[unsafe_ignore_trace]
-    pub(crate) mapped_arguments_binding_indices: ThinVec<Option<u32>>,
-
     /// Bytecode
     #[unsafe_ignore_trace]
     pub(crate) bytecode: Bytecode,
@@ -205,30 +242,19 @@ pub struct CodeBlock {
     #[unsafe_ignore_trace]
     pub(crate) global_names: Box<[GlobalNameCache]>,
 
-    /// Exception [`Handler`]s.
-    #[unsafe_ignore_trace]
-    pub(crate) handlers: ThinVec<Handler>,
-
     /// inline caching
     pub(crate) ic: Box<[InlineCache]>,
 
     /// Bytecode to source code mapping.
     pub(crate) source_info: SourceInfo,
 
-    /// What a script declares. `None` for a function, which declares nothing there: four lists in the code
-    /// block itself would put it into the next larger size of the allocator.
+    /// What only a few functions have.
+    // Safety: nothing in it is traced.
     #[unsafe_ignore_trace]
-    pub(crate) globals: Option<Box<Globals>>,
-
-    // Used for identifying anonymous functions in compiled output and call frames.
-    pub(crate) debug_id: u64,
+    pub(crate) rare: Option<Box<Rare>>,
 
     /// Set if the function was not parsed yet: then there are no instructions here.
     pub(crate) late: Option<Box<LateFunction>>,
-
-    /// Set if a call with Numbers needs no frame.
-    #[unsafe_ignore_trace]
-    pub(crate) operator_body: Option<Box<OperatorBody>>,
 
     #[cfg(feature = "trace")]
     #[unsafe_ignore_trace]
@@ -251,42 +277,66 @@ impl CodeBlock {
             length,
             register_count: 0,
             this_mode: ThisMode::Global,
-            mapped_arguments_binding_indices: ThinVec::new(),
             parameter_length: 0,
-            handlers: ThinVec::default(),
             ic: Box::default(),
             source_info: SourceInfo::new(
                 SourceMap::new([], SourcePath::None),
                 name,
                 SpannedSourceText::new_empty(),
             ),
-            globals: None,
-            debug_id: CodeBlock::get_next_codeblock_id(),
+            rare: None,
             late: None,
-            operator_body: None,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }
     }
 
+    /// What a script declares.
+    pub(crate) fn globals(&self) -> Option<&Globals> {
+        self.rare.as_ref()?.globals.as_deref()
+    }
+
+    /// The indices of the bindings of the arguments, for a mapped `arguments` object.
+    pub(crate) fn mapped_arguments(&self) -> &[Option<u32>] {
+        self.rare
+            .as_ref()
+            .map_or(&[], |rare| &rare.mapped_arguments)
+    }
+
+    /// The exception [`Handler`]s.
+    pub(crate) fn handlers(&self) -> &[Handler] {
+        self.rare.as_ref().map_or(&[], |rare| &rare.handlers)
+    }
+
+    /// Set if a call with Numbers needs no frame.
+    #[inline]
+    pub(crate) fn operator_body(&self) -> Option<&OperatorBody> {
+        self.rare.as_ref()?.operator_body.as_deref()
+    }
+
+    /// Keeps that a call with Numbers needs no frame.
+    pub(crate) fn set_operator_body(&mut self, body: Box<OperatorBody>) {
+        self.rare.get_or_insert_default().operator_body = Some(body);
+    }
+
     /// The `let`, `const` and `class` of a script.
     pub(crate) fn global_lexs(&self) -> &[GlobalLexicalBinding] {
-        self.globals.as_ref().map_or(&[], |all| &all.lexs)
+        self.globals().map_or(&[], |all| &all.lexs)
     }
 
     /// The functions of a script.
     pub(crate) fn global_fns(&self) -> &[GlobalFunctionBinding] {
-        self.globals.as_ref().map_or(&[], |all| &all.fns)
+        self.globals().map_or(&[], |all| &all.fns)
     }
 
     /// The names of the `var` of a script.
     pub(crate) fn global_vars(&self) -> &[u32] {
-        self.globals.as_ref().map_or(&[], |all| &all.vars)
+        self.globals().map_or(&[], |all| &all.vars)
     }
 
     /// The names in [`Globals::block_fns`].
     pub(crate) fn global_block_fns(&self) -> &[u32] {
-        self.globals.as_ref().map_or(&[], |all| &all.block_fns)
+        self.globals().map_or(&[], |all| &all.block_fns)
     }
 
     /// Retrieves the name associated with this code block.
@@ -391,7 +441,7 @@ impl CodeBlock {
     /// Find exception [`Handler`] in the code block given the current program counter (`pc`).
     #[inline]
     pub(crate) fn find_handler(&self, pc: u32) -> Option<(usize, &Handler)> {
-        self.handlers
+        self.handlers()
             .iter()
             .enumerate()
             .rev()
@@ -458,16 +508,9 @@ impl CodeBlock {
         &self.source_info
     }
 
-    pub(crate) fn get_next_codeblock_id() -> u64 {
-        thread_local! {
-            static CODEBLOCK_ID_COUNTER: Cell<u64> = const { Cell::new(0) };
-        }
-
-        CODEBLOCK_ID_COUNTER.with(|c| {
-            let id = c.get();
-            c.set(id + 1);
-            id
-        })
+    /// What tells one function without a name from another in compiled output and call frames.
+    pub(crate) fn anonymous_name(&self) -> String {
+        format!("[anon#{:x}]", std::ptr::from_ref(self) as usize)
     }
 }
 
@@ -1086,7 +1129,7 @@ impl Display for CodeBlock {
             format!(
                 " Compiled Output: {} ",
                 if name.is_empty() {
-                    format!("[anon#{}]", self.debug_id)
+                    self.anonymous_name()
                 } else {
                     format!("'{}'", name.to_std_string_escaped())
                 }
@@ -1174,11 +1217,11 @@ impl Display for CodeBlock {
             }
         }
         f.write_str("Handlers:")?;
-        if self.handlers.is_empty() {
+        if self.handlers().is_empty() {
             f.write_str(" <empty>\n")?;
         } else {
             f.write_char('\n')?;
-            for (i, handler) in self.handlers.iter().enumerate() {
+            for (i, handler) in self.handlers().iter().enumerate() {
                 writeln!(
                     f,
                     "    {i:04}: Range: [{:04}, {:04}): Handler: {:04}, Environment: {:02}",

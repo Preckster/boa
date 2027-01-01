@@ -53,7 +53,7 @@ pub use {
     source_info::{NativeSourceInfo, SourcePath},
 };
 
-pub(crate) use code_block::{GlobalFunctionBinding, GlobalLexicalBinding, Globals};
+pub(crate) use code_block::{GlobalFunctionBinding, GlobalLexicalBinding, Globals, Rare};
 
 mod call_frame;
 mod code_block;
@@ -863,7 +863,7 @@ impl Context {
                 " Call Frame '{}'{} ",
                 frame.code_block().name().to_std_string_escaped(),
                 if frame.code_block().name().is_empty() {
-                    format!(" [anon#{}]", frame.code_block().debug_id)
+                    format!(" {}", frame.code_block().anonymous_name())
                 } else {
                     String::new()
                 }

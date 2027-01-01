@@ -192,6 +192,18 @@ pub(crate) struct Bytecode {
     pub(crate) bytes: Rc<[u8]>,
 }
 
+impl Bytecode {
+    /// No instructions, for a function that was not parsed yet. All of them share one allocation.
+    pub(crate) fn of_unread() -> Self {
+        thread_local! {
+            static NONE: Rc<[u8]> = Rc::default();
+        }
+        Self {
+            bytes: NONE.with(Rc::clone),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 /// An address is a bytecode offset, displayed as hexadecimal.
 pub(crate) struct Address(u32);

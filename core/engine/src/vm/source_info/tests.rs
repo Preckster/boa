@@ -295,10 +295,19 @@ fn near_entries_take_few_bytes() {
 }
 
 /// The table and the record around it lie in the code block. With the 16 bytes that the collector puts before
-/// it, it has to stay within the 256 bytes that are a size of the allocator; the next size is 320.
+/// it, it has to stay within 200 bytes: the most that takes 208 of glibc's allocator. Pages hold hundreds of
+/// thousands of them.
 #[test]
 #[cfg(target_pointer_width = "64")]
 fn a_code_block_stays_small() {
     let size = size_of::<crate::vm::CodeBlock>();
-    assert!(size <= 240, "a code block is {size} bytes");
+    assert!(size <= 184, "a code block is {size} bytes");
+}
+
+/// A function that waits for its first call has one of these beside its code block.
+#[test]
+#[cfg(target_pointer_width = "64")]
+fn what_waits_for_a_call_stays_small() {
+    let size = size_of::<crate::bytecompiler::LateFunction>();
+    assert!(size <= 184, "a late function is {size} bytes");
 }

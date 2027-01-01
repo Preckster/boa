@@ -4,7 +4,7 @@ use crate::{
     builtins::function::ThisMode,
     bytecompiler::ByteCompiler,
     js_string,
-    vm::{CodeBlock, CodeBlockFlags, OperatorBody, source_info::SourcePath},
+    vm::{CodeBlock, CodeBlockFlags, OperatorBody, opcode::Bytecode, source_info::SourcePath},
 };
 use boa_ast::stack::DeepTree;
 use boa_ast::{
@@ -225,6 +225,8 @@ impl FunctionCompiler {
         if late.is_some() {
             let mut code = compiler.finish();
             code.late = late;
+            // Never run: one list for all of them.
+            code.bytecode = Bytecode::of_unread();
             return Gc::new(code);
         }
 
@@ -307,8 +309,11 @@ impl FunctionCompiler {
         compiler.parameter_length = parameters.as_ref().len() as u32;
 
         let mut code = compiler.finish();
-        if !self.r#async && !self.generator {
-            code.operator_body = OperatorBody::of(parameters, body);
+        if !self.r#async
+            && !self.generator
+            && let Some(body) = OperatorBody::of(parameters, body)
+        {
+            code.set_operator_body(body);
         }
 
         Gc::new(code)

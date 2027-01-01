@@ -31,7 +31,7 @@ impl CreateMappedArgumentsObject {
         let args = context.vm.stack.get_arguments(context.vm.frame());
         let arguments = MappedArguments::new(
             &function_object,
-            &code.mapped_arguments_binding_indices,
+            code.mapped_arguments(),
             args,
             &env,
             context,

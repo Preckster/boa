@@ -251,11 +251,20 @@ pub(crate) struct SourceId(Option<*const Inner>);
 #[derive(Default, Clone)]
 pub struct SpannedSourceText {
     source_text: SourceText,
-    span: Option<LinearSpan>,
+    /// The two ends of the part, in 4 bytes each: every code block has one of these, and no source that fits into
+    /// memory has 4 Gi code units.
+    span: Option<[u32; 2]>,
+}
+
+/// `None` for a span that does not fit, whose function then has no text.
+fn narrow(span: LinearSpan) -> Option<[u32; 2]> {
+    let end = |position: LinearPosition| u32::try_from(position.pos()).ok();
+    Some([end(span.start())?, end(span.end())?])
 }
 
 impl SpannedSourceText {
     pub(crate) fn new(source_text: SourceText, span: Option<LinearSpan>) -> Self {
+        let span = span.and_then(narrow);
         Self { source_text, span }
     }
 
@@ -285,7 +294,7 @@ impl SpannedSourceText {
     pub(crate) fn with_span(&self, span: LinearSpan) -> Self {
         Self {
             source_text: self.source_text.clone(),
-            span: Some(span),
+            span: narrow(span),
         }
     }
 
@@ -305,7 +314,9 @@ impl SpannedSourceText {
 
     /// The part of the source that this is, if it is not all of it.
     pub(crate) fn span(&self) -> Option<LinearSpan> {
+        let position = |end: u32| LinearPosition::new(end as usize);
         self.span
+            .map(|[start, end]| LinearSpan::new(position(start), position(end)))
     }
 
     /// Whether both are of one source.
@@ -318,7 +329,7 @@ impl SpannedSourceText {
     #[inline]
     #[must_use]
     pub fn is_empty(&self) -> bool {
-        let span_is_empty = if let Some(x) = self.span {
+        let span_is_empty = if let Some(x) = self.span() {
             x.is_empty()
         } else {
             true
@@ -329,7 +340,7 @@ impl SpannedSourceText {
     /// Gets inner code points.
     #[must_use]
     pub fn to_code_points(&self) -> Option<JsStr<'_>> {
-        if let (Some(source_text), Some(span)) = (self.source_text.inner(), self.span) {
+        if let (Some(source_text), Some(span)) = (self.source_text.inner(), self.span()) {
             let place = |position: LinearPosition| position.pos();
             let text = source_text.as_str();
             Some(
