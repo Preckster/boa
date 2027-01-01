@@ -6,9 +6,12 @@
 //! from it to script, need no handler. Everything else goes to the handler, which finds nothing changed: so it
 //! is also the handler that throws at the limits and for the interrupt, at the same place as before.
 
+use super::opcode::{Argument, RegisterOperand};
 use crate::{
-    Context, builtins::function::OrdinaryFunction, builtins::function::enter_function,
+    Context, JsObject,
+    builtins::function::{OrdinaryFunction, enter_function},
 };
+use boa_gc::GcRef;
 
 /// The bytes of one `GetArgument`: the opcode and two operands.
 pub(crate) const GET_ARGUMENT_BYTES: u32 = 9;
@@ -17,16 +20,16 @@ impl Context {
     #[cfg(plain_run)]
     #[inline]
     pub(crate) fn plain_step(&mut self, opcode: super::Opcode, pc: usize) -> bool {
-        use super::{Opcode, opcode::args::read};
+        use super::{Opcode, opcode::IndexOperand};
         let code = &self.vm.frame().code_block.bytecode.bytes;
         match opcode {
             Opcode::Call => {
-                let ([count], next) = read::<[u32; 1]>(code, pc + 1);
-                self.plain_call(count as usize, next)
+                let (count, next) = IndexOperand::decode(code, pc + 1);
+                self.plain_call(count.into(), next)
             }
             Opcode::ReturnFrom => {
-                let ([src], _) = read::<[u32; 1]>(code, pc + 1);
-                self.plain_return(Some(src as usize))
+                let (src, _) = RegisterOperand::decode(code, pc + 1);
+                self.plain_return(Some(src.into()))
             }
             Opcode::Return => self.plain_return(None),
             _ => false,
@@ -35,7 +38,8 @@ impl Context {
 
     /// Makes the call that is on top of the stack, if it is of a plain function. `next` is the place after the
     /// call. `false`: it needs the handler, and nothing was done.
-    #[inline(never)]
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
     pub(crate) fn plain_call(&mut self, argument_count: usize, next: usize) -> bool {
         let Some(object) = self
             .vm
@@ -48,24 +52,43 @@ impl Context {
         let Some(function) = object.downcast_ref::<OrdinaryFunction>() else {
             return false;
         };
-        let code = &function.code;
-        if !code.is_plain()
-            || self.check_interrupt().is_err()
-            || self.check_runtime_limits().is_err()
-        {
+        // Only this much is paid by a call of anything else, before its handler does it all.
+        if !function.code.is_plain() {
+            return false;
+        }
+        self.enter_plain(&object, function, argument_count, next)
+    }
+
+    #[inline(never)]
+    fn enter_plain(
+        &mut self,
+        object: &JsObject,
+        function: GcRef<'_, OrdinaryFunction>,
+        argument_count: usize,
+        next: usize,
+    ) -> bool {
+        if self.check_interrupt().is_err() || self.check_runtime_limits().is_err() {
             return false;
         }
 
-        let code = code.clone();
+        let code = function.code.clone();
         let realm = function.realm().clone();
         let environments = function.environments.clone();
         let script_or_module = function.script_or_module.clone();
         drop(function);
 
-        let (moved, first_moved) = (code.moved_arguments, code.first_moved);
+        let moved = code.moved_arguments();
+        // The register that the first `GetArgument` writes; the next ones write the registers after it.
+        let first_moved = if moved == 0 {
+            0
+        } else {
+            // Its operands: the index of the argument, then the register.
+            let (dst, _) = RegisterOperand::decode(&code.bytecode.bytes, 5);
+            usize::from(dst) as u32
+        };
         self.vm.frame_mut().pc = next as u32;
         enter_function(
-            &object,
+            object,
             argument_count,
             code,
             realm,

@@ -61,6 +61,10 @@ bitflags! {
         /// A plain function: a call by script takes the short way (see `vm/plain_call.rs`).
         const PLAIN = 0b100_0000_0000;
 
+        /// Four bits: of a plain function, how many arguments a call moves itself (see
+        /// [`CodeBlock::moved_arguments`]).
+        const MOVED_ARGUMENTS = 0b0111_1000_0000_0000;
+
         /// Trace instruction execution to `stdout`.
         #[cfg(feature = "trace")]
         const TRACEABLE = 0b1000_0000_0000_0000;
@@ -68,6 +72,9 @@ bitflags! {
 }
 
 impl CodeBlockFlags {
+    const MOVED_SHIFT: u32 = Self::MOVED_ARGUMENTS.bits().trailing_zeros();
+    const MOST_MOVED: u16 = Self::MOVED_ARGUMENTS.bits() >> Self::MOVED_SHIFT;
+
     /// Check if the [`CodeBlock`] has a function scope.
     #[must_use]
     pub(crate) fn has_function_scope(self) -> bool {
@@ -229,11 +236,6 @@ pub struct CodeBlock {
 
     pub(crate) register_count: u32,
 
-    /// A plain function whose code begins with this many `GetArgument`, of the arguments from the first on,
-    /// into registers in a row from `first_moved` on: a call moves them and starts after these.
-    pub(crate) moved_arguments: u16,
-    pub(crate) first_moved: u32,
-
     /// `[[ThisMode]]`
     pub(crate) this_mode: ThisMode,
 
@@ -286,8 +288,6 @@ impl CodeBlock {
             length,
             register_count: 0,
             this_mode: ThisMode::Global,
-            moved_arguments: 0,
-            first_moved: 0,
             parameter_length: 0,
             ic: Box::default(),
             source_info: SourceInfo::new(
@@ -326,7 +326,7 @@ impl CodeBlock {
                     if leading
                         && u32::from(index) == u32::from(moved)
                         && (moved == 0 || u32::from(dst) == first + u32::from(moved))
-                        && moved < u16::MAX =>
+                        && moved < CodeBlockFlags::MOST_MOVED =>
                 {
                     debug_assert_eq!(pc as u32, u32::from(moved) * GET_ARGUMENT_BYTES);
                     if moved == 0 {
@@ -344,8 +344,15 @@ impl CodeBlock {
                 _ => leading = false,
             }
         }
-        self.moved_arguments = moved;
-        self.first_moved = first;
+        flags |= CodeBlockFlags::from_bits_retain(moved << CodeBlockFlags::MOVED_SHIFT);
+        self.flags.set(flags);
+    }
+
+    /// A plain function's code begins with this many `GetArgument`, of the arguments from the first on, into
+    /// registers in a row: a call moves them and starts after these.
+    #[inline]
+    pub(crate) fn moved_arguments(&self) -> u16 {
+        (self.flags.get() & CodeBlockFlags::MOVED_ARGUMENTS).bits() >> CodeBlockFlags::MOVED_SHIFT
     }
 
     /// Whether a call by script takes the short way.

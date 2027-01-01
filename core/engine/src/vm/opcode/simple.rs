@@ -48,26 +48,11 @@ impl Context {
     pub(crate) fn run_simple(&mut self) -> Option<(Opcode, usize)> {
         let frame = self.vm.frame();
         let mut pc = frame.pc as usize;
-        #[allow(unused_mut)]
-        let mut rp = frame.rp as usize;
+        let rp = frame.rp as usize;
         let code: *const [u8] = &raw const *frame.code_block.bytecode.bytes;
         // SAFETY: The frame holds its code block, whose code does not change, and no opcode below changes the
         // frames.
-        #[allow(unused_mut)]
-        let mut code: &[u8] = unsafe { &*code };
-
-        // After a call or a return: the frame on top is another one.
-        #[cfg(plain_loop)]
-        macro_rules! other_frame {
-            () => {{
-                let frame = self.vm.frame();
-                pc = frame.pc as usize;
-                rp = frame.rp as usize;
-                let bytes: *const [u8] = &raw const *frame.code_block.bytecode.bytes;
-                // SAFETY: As above, until the next call or return comes by here.
-                code = unsafe { &*bytes };
-            }};
-        }
+        let code: &[u8] = unsafe { &*code };
 
         macro_rules! register {
             ($index:expr) => {{
@@ -310,30 +295,6 @@ impl Context {
                         return Some((opcode, pc));
                     }
                     pc += 1;
-                }
-
-                #[cfg(plain_loop)]
-                Opcode::Call => {
-                    let ([count], next) = read::<[u32; 1]>(code, pc + 1);
-                    if !self.plain_call(count as usize, next) {
-                        return Some((opcode, pc));
-                    }
-                    other_frame!();
-                }
-                #[cfg(plain_loop)]
-                Opcode::ReturnFrom => {
-                    let ([src], _) = read::<[u32; 1]>(code, pc + 1);
-                    if !self.plain_return(Some(src as usize)) {
-                        return Some((opcode, pc));
-                    }
-                    other_frame!();
-                }
-                #[cfg(plain_loop)]
-                Opcode::Return => {
-                    if !self.plain_return(None) {
-                        return Some((opcode, pc));
-                    }
-                    other_frame!();
                 }
 
                 Opcode::StoreUndefined => store!(JsValue::undefined()),

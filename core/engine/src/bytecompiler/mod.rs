@@ -2937,8 +2937,6 @@ impl<'ctx> ByteCompiler<'ctx> {
             length: self.length,
             register_count,
             this_mode: self.this_mode,
-            moved_arguments: 0,
-            first_moved: 0,
             parameter_length: self.parameter_length,
             bytecode: self.bytecode.into_bytecode(),
             constants: self.constants,
