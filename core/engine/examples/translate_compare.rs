@@ -280,7 +280,8 @@ impl Maker {
             13..17 if self.loops < 2 => self.a_loop(depth),
             17 if depth < 4 => {
                 let value = self.number(2);
-                self.line(&format!("switch (({value}) & {}) {{", self.random.pick(&["3", "7"])));
+                let most = self.random.pick(&["3", "7"]);
+                self.line(&format!("switch (({value}) & {most}) {{"));
                 for case in 0..2 + self.random.below(5) {
                     self.line(&format!("case {case}:"));
                     self.line("{");
