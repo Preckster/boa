@@ -67,6 +67,8 @@ pub(crate) use inline_cache::{Holder, SWITCHED_OFF};
 pub(crate) use keyed_cache::{KeyedCache, Place};
 #[cfg(not(any(feature = "trace", feature = "fuzz")))]
 mod bare_call;
+#[cfg(not(any(feature = "trace", feature = "fuzz")))]
+mod safe_call;
 mod runtime_limits;
 
 pub(crate) mod opcode;
@@ -1236,6 +1238,10 @@ impl Context {
 
     pub(crate) fn run(&mut self) -> CompletionRecord {
         while let Some((opcode, pc)) = self.next_opcode() {
+            #[cfg(bare_outside)]
+            if self.step_outside(opcode, pc) {
+                continue;
+            }
             match self.execute_one(
                 |context, opcode| OPCODE_HANDLERS[opcode as usize](context, pc),
                 opcode,

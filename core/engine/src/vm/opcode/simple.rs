@@ -308,6 +308,7 @@ impl Context {
                     pc += 1;
                 }
 
+                #[cfg(not(bare_outside))]
                 Opcode::Call => {
                     let ([count], next) = read::<[u32; 1]>(code, pc + 1);
                     if !self.bare_call(count as usize, next) {
@@ -315,6 +316,11 @@ impl Context {
                     }
                     other_frame!();
                 }
+                #[cfg(not(bare_registers))]
+                Opcode::CallRegisters => return Some((opcode, pc)),
+                #[cfg(bare_outside)]
+                Opcode::Call | Opcode::ReturnFrom | Opcode::Return => return Some((opcode, pc)),
+                #[cfg(bare_registers)]
                 Opcode::CallRegisters => {
                     let ([this, function, first, second], at) = read::<[u32; 4]>(code, pc + 1);
                     let ([count], next) = read::<[u32; 1]>(code, at);
@@ -325,6 +331,7 @@ impl Context {
                     }
                     other_frame!();
                 }
+                #[cfg(not(bare_outside))]
                 Opcode::ReturnFrom => {
                     let ([src], _) = read::<[u32; 1]>(code, pc + 1);
                     if !self.bare_return(Some(rp + src as usize)) {
@@ -332,6 +339,7 @@ impl Context {
                     }
                     other_frame!();
                 }
+                #[cfg(not(bare_outside))]
                 Opcode::Return => {
                     if !self.bare_return(None) {
                         return Some((opcode, pc));

@@ -35,6 +35,15 @@ impl Context {
     #[cfg_attr(bare_inline, inline(always))]
     #[cfg_attr(not(bare_inline), inline(never))]
     pub(super) fn bare_call(&mut self, argument_count: usize, next: usize) -> bool {
+        #[cfg(bare_safe)]
+        return self.safe_call(argument_count, next);
+        #[cfg(not(bare_safe))]
+        self.raw_call(argument_count, next)
+    }
+
+    #[cfg(not(bare_safe))]
+    #[inline(always)]
+    fn raw_call(&mut self, argument_count: usize, next: usize) -> bool {
         let vm = &mut self.vm;
         let height = vm.stack.stack.len();
         let first_argument = height - argument_count;
@@ -42,17 +51,30 @@ impl Context {
         // SAFETY: The compiler pushed `this`, the function and the arguments.
         let (this, function_value) =
             unsafe { (slots.add(first_argument - 2), &*slots.add(first_argument - 1)) };
-        let Some(Some(function)) = function_value.with_object(ordinary_function) else {
+        // PART 4: finding the function without counting a handle and a borrow.
+        #[cfg(not(bare_no_find))]
+        let function = {
+            let Some(Some(function)) = function_value.with_object(ordinary_function) else {
+                return false;
+            };
+            // SAFETY: The object is on the stack, and its data is not borrowed for a change while script runs.
+            unsafe { &*function }
+        };
+        #[cfg(bare_no_find)]
+        let object = function_value.as_object();
+        #[cfg(bare_no_find)]
+        let Some(function) = object.as_ref().and_then(|object| object.downcast_ref::<OrdinaryFunction>()) else {
             return false;
         };
-        // SAFETY: The object is on the stack, and its data is not borrowed for a change while script runs.
-        let function = unsafe { &*function };
         let code = &function.code;
         let code_flags = code.flags.get();
         if !code_flags.contains(CodeBlockFlags::PLAIN) {
-            return match &code.operator_body {
-                Some(body) => self.bare_operator(body, argument_count, next),
-                None => false,
+            // PART 1: bodies of one operator answered here.
+            return match code.operator_body() {
+                Some(body) if cfg!(not(bare_no_operator)) => {
+                    self.bare_operator(body, argument_count, next)
+                }
+                _ => false,
             };
         }
         let depth = vm.frames.len();
@@ -61,8 +83,8 @@ impl Context {
         if vm.interrupt.load(Ordering::Relaxed)
             || depth - 1 + vm.host_call_depth >= vm.runtime_limits.recursion_limit()
             || height >= vm.runtime_limits.stack_size_limit()
-            || depth == vm.frames.capacity()
-            || height + registers > vm.stack.stack.capacity()
+            || (cfg!(not(bare_no_place))
+                && (depth == vm.frames.capacity() || height + registers > vm.stack.stack.capacity()))
             || function.script_or_module.is_none()
         {
             return false;
@@ -97,10 +119,19 @@ impl Context {
             }
         }
 
+        let moved = code.moved_arguments as usize;
+        // PART 3 left out: the frame and the registers as `function_call` writes them.
+        #[cfg(bare_no_place)]
+        {
+            let first_moved = code.first_moved as usize;
+            vm.frame_mut().pc = next as u32;
+            vm.push_plain(&function, argument_count, flags, moved, first_moved);
+        }
+        #[cfg(not(bare_no_place))]
+        {
         // Each function call starts with an implicit `undefined` return value.
         vm.return_value = JsValue::undefined();
 
-        let moved = code.moved_arguments as usize;
         // SAFETY: There is room for the registers, the compiler gives registers below their number, and the
         // arguments that move leave `undefined` behind.
         unsafe {
@@ -149,7 +180,10 @@ impl Context {
             (&raw mut (*frame).flags).write(flags);
             vm.frames.set_len(depth + 1);
         }
+        }
 
+        #[cfg(bare_no_find)]
+        drop(function);
         if code_flags.has_function_scope() {
             self.bare_scope(lexical_this);
         }
@@ -158,7 +192,7 @@ impl Context {
 
     /// A call of a function that only applies one operator: its value, without a frame.
     #[inline(never)]
-    fn bare_operator(&mut self, body: &OperatorBody, argument_count: usize, next: usize) -> bool {
+    pub(super) fn bare_operator(&mut self, body: &OperatorBody, argument_count: usize, next: usize) -> bool {
         if self.vm.interrupt.load(Ordering::Relaxed) || self.check_runtime_limits().is_err() {
             return false;
         }
@@ -174,7 +208,7 @@ impl Context {
 
     /// Hands the result of a call to the frame on top: its next opcode most often takes it.
     #[inline(always)]
-    fn give(&mut self, result: JsValue) {
+    pub(super) fn give(&mut self, result: JsValue) {
         let vm = &mut self.vm;
         let caller = vm.frame_mut();
         let bytes = &caller.code_block.bytecode.bytes;
@@ -183,6 +217,8 @@ impl Context {
             Some(byte) if byte == Opcode::PopIntoRegister as u8 => {
                 let (register, next) = RegisterOperand::decode(bytes, pc + 1);
                 caller.pc = next as u32;
+                #[cfg(test)]
+                super::RESULTS_AT_ONCE.set(super::RESULTS_AT_ONCE.get() + 1);
                 vm.set_register(register.into(), result);
             }
             Some(byte) if byte == Opcode::Pop as u8 => caller.pc += 1,
@@ -192,7 +228,7 @@ impl Context {
 
     /// The scope of the function whose frame was just made.
     #[inline(never)]
-    fn bare_scope(&mut self, lexical_this: bool) {
+    pub(super) fn bare_scope(&mut self, lexical_this: bool) {
         let vm = &mut self.vm;
         let frame = vm.frames.last_mut().expect("frame must exist");
         let this = if lexical_this {
@@ -218,6 +254,11 @@ impl Context {
         const ASKED: CallFrameFlags = CallFrameFlags::LENT
             .union(CallFrameFlags::CONSTRUCT)
             .union(CallFrameFlags::EXIT_EARLY);
+        #[cfg(bare_safe)]
+        return self.safe_return(from);
+        // PART 2 left out: the result goes through the accumulator and `handle_return`.
+        #[cfg(all(bare_no_return, not(bare_safe)))]
+        return self.old_return(from);
         if cfg!(bare_counted) {
             return self.counted_return(from);
         }
@@ -248,6 +289,27 @@ impl Context {
 
         self.give(result);
         true
+    }
+
+    /// For comparison: the short way out of the frame, and then all that a return does today.
+    #[cfg(bare_no_return)]
+    #[inline(always)]
+    fn old_return(&mut self, from: Option<usize>) -> bool {
+        let vm = &mut self.vm;
+        if vm.frames.len() < 3
+            || vm
+                .frame()
+                .flags
+                .intersects(CallFrameFlags::CONSTRUCT | CallFrameFlags::EXIT_EARLY)
+        {
+            return false;
+        }
+        if let Some(place) = from {
+            // SAFETY: A register of the frame.
+            let value = unsafe { std::mem::take(vm.stack.stack.get_unchecked_mut(place)) };
+            vm.set_return_value(value);
+        }
+        self.handle_return().is_continue()
     }
 
     /// For comparison: [`Self::bare_return`] from a frame whose pointers are counted, which is dropped as before.
