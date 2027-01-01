@@ -77,6 +77,9 @@ struct Made {
     layout: Layout,
     reasons: Vec<String>,
     texts: Vec<JsString>,
+    /// How many frames and how much of the stack the interpreter would use at most.
+    frames: usize,
+    stack: usize,
     this: Kind,
     arguments: Vec<Kind>,
     store: Store<()>,
@@ -271,6 +274,11 @@ impl Translator {
             let Some(made) = &mut hot.made else {
                 break None;
             };
+            if !context.has_room_for(made.frames, made.stack) {
+                self.statistics.unfit += 1;
+                self.note("near the limit of calls".into());
+                break None;
+            }
             match made.run(&entry, &mut hot.learned, &mut self.statistics) {
                 Ok(value) => {
                     hot.runs += 1;
@@ -357,6 +365,13 @@ impl Translator {
             class_of(entry.this).kind()
         };
         Ok(Made {
+            // One more for a built-in function.
+            frames: flow.deepest + 1,
+            stack: flow
+                .instances
+                .iter()
+                .map(|instance| instance.size() + 64)
+                .sum(),
             this,
             arguments: flow.instances[0].argument_kinds().to_vec(),
             heap: flow.heap,

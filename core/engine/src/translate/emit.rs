@@ -929,7 +929,13 @@ impl Writer<'_, '_> {
                 at: register,
                 kind: kinds[register].clone(),
             };
-            self.push(&value, *form)?;
+            if now[register] == Form::Low && *form == Form::I32 {
+                // A condition says that the number fits, so its low bits are all of it.
+                let from = self.kept(register, Form::Low)?;
+                self.code.get(from);
+            } else {
+                self.push(&value, *form)?;
+            }
             let local = self.kept(register, *form)?;
             self.code.set(local);
         }

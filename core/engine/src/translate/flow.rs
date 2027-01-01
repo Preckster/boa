@@ -219,6 +219,8 @@ pub(super) struct Flow<'a> {
     /// Something outside the block that is looked at has become wider.
     changed: bool,
     steps: usize,
+    /// How many calls lie in each other at most.
+    pub(super) deepest: usize,
 }
 
 /// What an instruction does next.
@@ -245,6 +247,7 @@ impl<'a> Flow<'a> {
             learned,
             changed: true,
             steps: 0,
+            deepest: 0,
         };
         let callee = Live::Object(entry.callee.clone());
         let function = flow.heap.node(
@@ -290,10 +293,32 @@ impl<'a> Flow<'a> {
         if flow.changed {
             return Err("the kinds do not come to rest".into());
         }
+        flow.deepest = flow.depth_from(0, &mut Vec::new())?;
         if flow.heap.is_written_behind(&flow.reached) {
             return Err("a property is written on a prototype".into());
         }
         Ok(flow)
+    }
+
+    /// How many calls lie in each other at most. The interpreter has a limit for it, so a function that calls itself is
+    /// not translated.
+    fn depth_from(&self, index: usize, above: &mut Vec<usize>) -> Result<usize, Refused> {
+        if above.contains(&index) {
+            return Err("a function that calls itself".into());
+        }
+        above.push(index);
+        let mut deepest = 0;
+        let mut seen = Vec::new();
+        for op in self.instances[index].blocks.iter().flat_map(|block| &block.ops) {
+            if let Op::Call(_, _, called, _) = op
+                && !seen.contains(called)
+            {
+                seen.push(*called);
+                deepest = deepest.max(self.depth_from(*called, above)?);
+            }
+        }
+        above.pop();
+        Ok(deepest + 1)
     }
 
     /// The instance of a function for these arguments. Its arguments get at least these kinds.
@@ -460,6 +485,8 @@ impl<'a> Flow<'a> {
                         return Err("the kinds do not come to rest".into());
                     }
                     dirty[target] = true;
+                    // Another way into the block can say something new now, so everything is looked at once more.
+                    self.changed = true;
                 }
             }
             if write {

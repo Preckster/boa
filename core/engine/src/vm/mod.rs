@@ -1240,6 +1240,15 @@ impl Context {
         CompletionRecord::Throw(JsError::from_native(JsNativeError::error()))
     }
 
+    /// Whether so many more frames and values stay below the limits.
+    #[cfg(feature = "translate")]
+    pub(crate) fn has_room_for(&self, frames: usize, values: usize) -> bool {
+        let depth = (self.vm.frames.len() - 1).saturating_add(self.vm.host_call_depth);
+        depth.saturating_add(frames) < self.vm.runtime_limits.recursion_limit()
+            && self.vm.stack.stack.len().saturating_add(values)
+                < self.vm.runtime_limits.stack_size_limit()
+    }
+
     /// Checks if we haven't exceeded the defined runtime limits.
     pub(crate) fn check_runtime_limits(&self) -> JsResult<()> {
         // Must throw if the number of recursive calls exceeds the defined limit.
