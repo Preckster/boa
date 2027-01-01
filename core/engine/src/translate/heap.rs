@@ -229,6 +229,8 @@ pub(super) struct Learned {
     pub(super) absent: FxHashSet<String>,
     /// How many more elements than now each array gets room for.
     pub(super) room: u32,
+    /// How many elements an array had for which there was no room.
+    pub(super) counts: FxHashMap<String, u32>,
 }
 
 #[derive(Clone, Copy, Debug)]

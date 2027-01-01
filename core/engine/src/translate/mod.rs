@@ -287,6 +287,7 @@ impl Translator {
                 }
                 Err(Not::Again) => hot.made = None,
                 Err(Not::Room) => {
+                    hot.made = None;
                     hot.learned.room = (hot.learned.room * 4).max(256);
                     if hot.learned.room > 1 << 22 {
                         self.refuse(code, NO_ROOM.into(), settings);
@@ -329,12 +330,25 @@ impl Translator {
             return Err(reason.clone());
         }
         let needs = Needs::of(&mut flow);
+        let counts = flow
+            .heap
+            .elements
+            .iter()
+            .map(|elements| {
+                let Live::Object(array) = &flow.reached.nodes[elements.node] else {
+                    return Err("no array".to_owned());
+                };
+                let (_, count) = heap::elements_of(array).ok_or("holes")?;
+                let known = learned.counts.get(&elements.label).copied().unwrap_or(0);
+                Ok((count as u32).max(known) + learned.room.max(64))
+            })
+            .collect::<Result<Vec<u32>, Refused>>()?;
         let Module {
             bytes,
             layout,
             reasons,
             texts,
-        } = emit::module(&flow, &needs)?;
+        } = emit::module(&flow, &needs, &counts)?;
         let looked = Instant::now();
         let wrong = |error: wasmtime::Error| format!("WRONG MODULE: {error:?}");
         let module = wasmtime::Module::new(engine, &bytes).map_err(wrong)?;
@@ -561,23 +575,29 @@ impl Made {
         &mut self,
         entry: &Entry<'_>,
         reached: &Reached,
-        learned: &Learned,
+        learned: &mut Learned,
         statistics: &mut Statistics,
     ) -> Result<Vec<(u32, u32)>, Not> {
         let layout = &self.layout;
-        let room = learned.room.max(64) as usize;
         let mut end = layout.end as usize;
         let mut starts = Vec::with_capacity(self.heap.elements.len());
         let mut headers = Vec::with_capacity(self.heap.elements.len());
-        for (elements, form) in self.heap.elements.iter().zip(&layout.element_forms) {
+        for (i, elements) in self.heap.elements.iter().enumerate() {
             let Live::Object(array) = &reached.nodes[elements.node] else {
                 return Err(Not::Refused("no array".into()));
             };
             let (_, count) = heap::elements_of(array).ok_or("holes".to_owned())?;
-            let all = if elements.written { count + room } else { count };
-            starts.push((end as u32, count as u32));
-            headers.push([end as u32, count as u32, all as u32]);
-            end = (end + (all << emit::size(*form))).next_multiple_of(16);
+            if count > layout.capacities[i] as usize {
+                if count > 1 << 24 {
+                    return Err(Not::Refused("too much to copy".into()));
+                }
+                learned
+                    .counts
+                    .insert(elements.label.clone(), 4 * count as u32);
+                return Err(Not::Again);
+            }
+            starts.push((layout.starts[i], count as u32));
+            headers.push([layout.starts[i], count as u32]);
         }
         let mut texts = Vec::with_capacity(layout.text_nodes.len());
         for node in &layout.text_nodes {

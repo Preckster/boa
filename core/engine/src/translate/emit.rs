@@ -47,6 +47,9 @@ pub(super) struct Layout {
     pub(super) place_forms: Vec<Form>,
     pub(super) elements: u32,
     pub(super) element_forms: Vec<Form>,
+    /// Where the elements of each array start, and for how many there is room.
+    pub(super) starts: Vec<u32>,
+    pub(super) capacities: Vec<u32>,
     pub(super) texts: u32,
     /// The nodes whose text is read.
     pub(super) text_nodes: Vec<usize>,
@@ -59,7 +62,7 @@ impl Layout {
         self.places + 16 * index as u32
     }
 
-    /// The address of the array, its length, and for how many elements there is room.
+    /// How long an array is.
     pub(super) fn elements(&self, index: usize) -> u32 {
         self.elements + 16 * index as u32
     }
@@ -325,8 +328,14 @@ struct Writer<'a, 'b> {
     locals: Vec<u8>,
     parameters: usize,
     kept: FxHashMap<(usize, u8), u32>,
-    /// The start and the length of each array and text that the function uses.
-    arrays: FxHashMap<usize, (u32, u32)>,
+    /// How long each array has to be at the start so that no index that is surely below it is checked.
+    sure: FxHashMap<usize, u32>,
+    /// The function with these checks left out: itself, or the one to go to if the arrays are long enough.
+    quick: Option<u32>,
+    is_quick: bool,
+    /// The length of each array that the function uses.
+    arrays: FxHashMap<usize, u32>,
+    /// The start and the length of each text.
     strings: FxHashMap<usize, (u32, u32)>,
     scratch: [u32; 3],
     /// In which form each register is now.
@@ -537,7 +546,17 @@ impl Writer<'_, '_> {
 
     /// Leaves the address of an element without the offset on the stack. It is there, or is added if `grow` says so.
     fn element(&mut self, elements: usize, index: &Use, grow: bool) -> Written {
-        let (start, length) = self.arrays[&elements];
+        let length = self.arrays[&elements];
+        let shift = size(self.layout.element_forms[elements]);
+        if self.is_quick
+            && let Some(bound) = bound(index)
+            && self.sure.get(&elements).is_some_and(|sure| bound <= *sure)
+        {
+            // No array gets shorter in a module.
+            self.push(index, Form::I32)?;
+            self.code.i32(shift as i32).op(0x74);
+            return Ok(());
+        }
         let label = self.flow.heap.elements[elements].label.clone();
         let [at, wide, double] = self.scratch;
         let reason = format!("{label}: outside");
@@ -572,17 +591,16 @@ impl Writer<'_, '_> {
         } else {
             self.give_up_if(&reason);
         }
-        let shift = size(self.layout.element_forms[elements]);
-        self.code.get(at).i32(shift as i32).op(0x74).get(start).op(0x6A);
+        self.code.get(at).i32(shift as i32).op(0x74);
         Ok(())
     }
 
     /// Makes an array one element longer.
     fn longer(&mut self, elements: usize) {
-        let (_, length) = self.arrays[&elements];
+        let length = self.arrays[&elements];
         let header = self.layout.elements(elements);
-        self.code.get(length).i32(0).load(Form::I32, header + 8);
-        self.code.op(0x4F);
+        let capacity = self.layout.capacities[elements];
+        self.code.get(length).i32(capacity as i32).op(0x4F);
         self.give_up_if(NO_ROOM);
         self.code.i32(0).get(length).i32(1).op(0x6A).tee(length);
         self.code.store(Form::I32, header + 4);
@@ -592,11 +610,8 @@ impl Writer<'_, '_> {
     fn lengths(&mut self, all: bool) {
         let mut arrays: Vec<_> = self.arrays.iter().map(|(i, at)| (*i, *at)).collect();
         arrays.sort_unstable();
-        for (index, (start, length)) in arrays {
+        for (index, length) in arrays {
             let header = self.layout.elements(index);
-            if all {
-                self.code.i32(0).load(Form::I32, header).set(start);
-            }
             if all || self.flow.heap.elements[index].written {
                 self.code.i32(0).load(Form::I32, header + 4).set(length);
             }
@@ -745,7 +760,7 @@ impl Writer<'_, '_> {
                 }
             }
             Op::Length(to, kind, node) => {
-                let (_, length) = self.arrays[&self.array_of(*node)?];
+                let length = self.arrays[&self.array_of(*node)?];
                 self.code.get(length);
                 self.keep(*to, kind, Form::I32, after[*to])?;
             }
@@ -782,7 +797,7 @@ impl Writer<'_, '_> {
                     self.code.op(0x1A);
                 } else {
                     let from = self.layout.element_forms[*elements];
-                    self.code.load(from, 0);
+                    self.code.load(from, self.layout.starts[*elements]);
                     self.keep(*to, kind, from, after[*to])?;
                 }
             }
@@ -793,18 +808,18 @@ impl Writer<'_, '_> {
                     self.code.op(0x1A);
                 } else {
                     self.push(value, form)?;
-                    self.code.store(form, 0);
+                    self.code.store(form, self.layout.starts[*elements]);
                 }
             }
             Op::Push(to, kind, elements, value) => {
-                let (start, length) = self.arrays[elements];
+                let length = self.arrays[elements];
                 let form = self.layout.element_forms[*elements];
                 self.longer(*elements);
                 if form != Form::None {
                     self.code.get(length).i32(1).op(0x6B);
-                    self.code.i32(size(form) as i32).op(0x74).get(start).op(0x6A);
+                    self.code.i32(size(form) as i32).op(0x74);
                     self.push(value, form)?;
-                    self.code.store(form, 0);
+                    self.code.store(form, self.layout.starts[*elements]);
                 }
                 self.code.get(length);
                 self.keep(*to, kind, Form::I32, after[*to])?;
@@ -1153,11 +1168,25 @@ impl Writer<'_, '_> {
         }
         for elements in arrays {
             if !self.arrays.contains_key(&elements) {
-                let pair = (self.local(I32), self.local(I32));
-                self.arrays.insert(elements, pair);
+                let length = self.local(I32);
+                self.arrays.insert(elements, length);
             }
         }
         self.lengths(true);
+        if let Some(quick) = self.quick.filter(|_| !self.is_quick) {
+            let mut sure: Vec<_> = self.sure.iter().map(|(i, bound)| (*i, *bound)).collect();
+            sure.sort_unstable();
+            self.code.i32(0);
+            for (elements, bound) in sure {
+                let length = self.arrays[&elements];
+                self.code.get(length).i32(bound as i32).op(0x49).op(0x72);
+            }
+            self.code.op(0x45).op(0x04).op(0x40);
+            for parameter in 0..self.parameters {
+                self.code.get(parameter as u32);
+            }
+            self.code.call(quick).op(0x0F).end();
+        }
         for node in strings {
             if !self.strings.contains_key(&node) {
                 let pair = (self.local(I32), self.local(I32));
@@ -1179,6 +1208,16 @@ impl Writer<'_, '_> {
         }
         body.extend_from_slice(&self.code.0);
         Ok(body)
+    }
+}
+
+/// How long an array has to be for this index to be in it, if the kind says so and it is not much.
+fn bound(index: &Use) -> Option<u32> {
+    match &index.kind {
+        Kind::Int(range) if range.lo >= 0 && range.hi < 1 << 20 && !range.minus_zero => {
+            Some(range.hi as u32 + 1)
+        }
+        _ => None,
     }
 }
 
@@ -1226,7 +1265,11 @@ fn low_bits() -> Vec<u8> {
 }
 
 /// Writes the module for all functions that were looked at.
-pub(super) fn module(flow: &Flow<'_>, needs: &Needs) -> Result<Module, Refused> {
+pub(super) fn module(
+    flow: &Flow<'_>,
+    needs: &Needs,
+    counts: &[u32],
+) -> Result<Module, Refused> {
     let count = flow.instances[0].argument_kinds().len() as u32;
     let first = needs.forms(flow, 0, 0);
     let argument_forms: Vec<Form> = (0..count as usize)
@@ -1245,6 +1288,21 @@ pub(super) fn module(flow: &Flow<'_>, needs: &Needs) -> Result<Module, Refused> 
                 .any(|op| matches!(op, Op::CharCode(_, _, at, _) | Op::TextLength(_, _, at) if at == node))
         })
         .collect();
+    let element_forms: Vec<Form> = flow
+        .heap
+        .elements
+        .iter()
+        .map(|elements| Form::of(&elements.class.kind(), elements.need))
+        .collect();
+    let mut end = u64::from((texts + 8 * text_nodes.len() as u32).next_multiple_of(16));
+    let mut starts = Vec::new();
+    for (count, form) in counts.iter().zip(&element_forms) {
+        starts.push(end as u32);
+        end = (end + (u64::from(*count) << size(*form))).next_multiple_of(16);
+        if end > 1 << 30 {
+            return Err("too much to copy".into());
+        }
+    }
     let layout = Layout {
         places,
         place_forms: flow
@@ -1257,14 +1315,11 @@ pub(super) fn module(flow: &Flow<'_>, needs: &Needs) -> Result<Module, Refused> 
             })
             .collect(),
         elements,
-        element_forms: flow
-            .heap
-            .elements
-            .iter()
-            .map(|elements| Form::of(&elements.class.kind(), elements.need))
-            .collect(),
+        element_forms,
+        starts,
+        capacities: counts.to_vec(),
         texts,
-        end: (texts + 8 * text_nodes.len() as u32).next_multiple_of(16),
+        end: end as u32,
         text_nodes,
         argument_forms,
     };
@@ -1280,7 +1335,33 @@ pub(super) fn module(flow: &Flow<'_>, needs: &Needs) -> Result<Module, Refused> 
     give_up.i32(0).get(0).store(Form::I32, REASON).end();
     let mut bodies = vec![low_bits(), [vec![0], give_up.0].concat()];
     let (mut reasons, mut constants) = (Vec::new(), Vec::new());
-    for index in 0..flow.instances.len() {
+    // Functions whose indexes are mostly known to be small get a second body without the checks for them.
+    let mut sure: Vec<FxHashMap<usize, u32>> = Vec::new();
+    let mut all: Vec<(usize, bool)> = (0..flow.instances.len()).map(|i| (i, false)).collect();
+    let mut quick = vec![None; flow.instances.len()];
+    for (index, instance) in flow.instances.iter().enumerate() {
+        let mut bounds = FxHashMap::default();
+        let mut count = 0;
+        for op in instance.blocks().iter().flat_map(|block| &block.ops) {
+            if let Op::LoadElement(_, _, elements, at) | Op::StoreElement(elements, at, _) = op
+                && let Some(bound) = bound(at)
+                && bound <= layout.capacities[*elements]
+            {
+                let most = bounds.entry(*elements).or_insert(0);
+                *most = bound.max(*most);
+                count += 1;
+            }
+        }
+        if count >= 4 {
+            // Behind the way in.
+            quick[index] = Some(FIRST + all.len() as u32 + 1);
+            all.push((index, true));
+        }
+        sure.push(bounds);
+    }
+    let mut bodies_quick = Vec::new();
+    let mut functions_quick = Vec::new();
+    for (index, is_quick) in all {
         let instance = &flow.instances[index];
         let forms = needs.forms(flow, index, 0);
         let mut locals = Vec::new();
@@ -1297,7 +1378,11 @@ pub(super) fn module(flow: &Flow<'_>, needs: &Needs) -> Result<Module, Refused> 
         types.push(function_type(&locals, result.as_slice()));
         let mut number = Vec::new();
         unsigned(&mut number, types.len() as u64 - 1);
-        functions.push(number);
+        if is_quick {
+            functions_quick.push(number);
+        } else {
+            functions.push(number);
+        }
 
         let parameters = locals.len();
         let at = locals.len() as u32;
@@ -1319,6 +1404,9 @@ pub(super) fn module(flow: &Flow<'_>, needs: &Needs) -> Result<Module, Refused> 
             locals,
             parameters,
             kept,
+            sure: sure[index].clone(),
+            quick: quick[index],
+            is_quick,
             arrays: FxHashMap::default(),
             strings: FxHashMap::default(),
             scratch: [at, at + 1, at + 2],
@@ -1328,7 +1416,11 @@ pub(super) fn module(flow: &Flow<'_>, needs: &Needs) -> Result<Module, Refused> 
         let body = writer
             .function()
             .map_err(|reason| format!("{}: {reason}", instance.name()))?;
-        bodies.push(body);
+        if is_quick {
+            bodies_quick.push(body);
+        } else {
+            bodies.push(body);
+        }
     }
     // The way in takes the arguments from the memory.
     functions.push(vec![3]);
@@ -1345,6 +1437,8 @@ pub(super) fn module(flow: &Flow<'_>, needs: &Needs) -> Result<Module, Refused> 
     }
     main.end();
     bodies.push([vec![0], main.0].concat());
+    functions.extend(functions_quick);
+    bodies.extend(bodies_quick);
 
     let name = |text: &str| {
         let mut out = Vec::new();
