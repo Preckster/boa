@@ -1083,7 +1083,10 @@ fn default_calendar(locale: &Locale, context: &mut Context) -> JsResult<&'static
 }
 
 /// The numbering system of a locale that names none, which is the one that ICU4X takes for it.
-pub(in crate::builtins::intl) fn default_numbering_system(locale: &Locale, provider: &IntlProvider) -> Option<NumberingSystem> {
+pub(in crate::builtins::intl) fn default_numbering_system(
+    locale: &Locale,
+    provider: &IntlProvider,
+) -> Option<NumberingSystem> {
     let locale = DecimalSymbolsV1::INFO.make_locale(LocalePreferences::from(&locale.id));
     let symbols = DataProvider::<DecimalSymbolsV1>::load(
         provider,

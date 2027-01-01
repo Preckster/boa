@@ -32,12 +32,19 @@ pub(super) fn first_day_keyword(option: &JsString) -> JsResult<Value> {
     let option = option.to_std_string_escaped();
     let day = match option.as_str() {
         "0" => "sun",
-        "1" | "2" | "3" | "4" | "5" | "6" | "7" => WEEKDAYS[usize::from(option.as_bytes()[0] - b'1')],
+        "1" | "2" | "3" | "4" | "5" | "6" | "7" => {
+            WEEKDAYS[usize::from(option.as_bytes()[0] - b'1')]
+        }
         day => day,
     };
+    // A `type` is one or more parts of three to eight letters and digits. `Value` takes shorter
+    // ones too.
+    let is_type = day.split('-').all(|part| {
+        (3..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+    });
     Value::try_from_str(day)
         .ok()
-        .filter(|_| !day.is_empty())
+        .filter(|_| is_type)
         .ok_or_else(|| {
             JsNativeError::range()
                 .with_message("`firstDayOfWeek` is not a day of the week")
@@ -66,7 +73,12 @@ fn this_locale(this: &JsValue) -> JsResult<IcuLocale> {
 }
 
 fn keyword(locale: &IcuLocale, key: Key) -> Option<JsString> {
-    locale.extensions.unicode.keywords.get(&key).map(keyword_text)
+    locale
+        .extensions
+        .unicode
+        .keywords
+        .get(&key)
+        .map(keyword_text)
 }
 
 fn array(values: impl IntoIterator<Item = JsString>, context: &mut Context) -> JsValue {
@@ -111,7 +123,7 @@ fn region_of(locale: &IcuLocale, context: &mut Context) -> JsResult<Region> {
     }
     Ok(maximized(locale, context)?
         .region
-        .unwrap_or_else(|| icu_locale::subtags::region!("001")))
+        .unwrap_or(icu_locale::subtags::region!("001")))
 }
 
 /// The value of `key` in the pairs sorted by their first parts.
@@ -216,6 +228,7 @@ impl Locale {
         context: &mut Context,
     ) -> JsResult<JsValue> {
         let locale = this_locale(this)?;
+        let id = maximized(&locale, context)?;
         // `Zzzz` is the unknown script: the likely one of the language does not stand in for it.
         let direction = if locale.id.script.is_some_and(|s| s.as_str() == "Zzzz") {
             None
@@ -224,7 +237,8 @@ impl Locale {
                 context.intl_provider().erased_provider(),
             )
             .map_err(|_| JsNativeError::typ().with_message("no data for the direction of text"))?
-            .get(&locale.id)
+            // The direction is that of the likely script, as `maximize` gives it.
+            .get(&id)
         };
         let direction = match direction {
             Some(Direction::LeftToRight) => js_string!("ltr").into(),

@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Makes `core/engine/src/builtins/intl/lists.rs`.
 
-Usage: gen-intl-lists.py <cldr-json checkout> <zone.tab> > lists.rs
+Usage: gen-intl-lists.py <cldr-json checkout> <zone.tab> > lists.rs, then `cargo fmt`.
 
 The inputs are the CLDR JSON release that ICU4X 2.1 has its data from (CLDR 48: tag 48.0.0 of
 https://github.com/unicode-org/cldr-json) and `zone.tab` of the tzdata release that `timezone_provider` is

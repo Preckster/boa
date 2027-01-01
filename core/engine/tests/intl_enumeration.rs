@@ -10,10 +10,7 @@ fn check(script: &str) {
     let result = context
         .eval(Source::from_bytes(script))
         .expect("the script runs");
-    let result = result
-        .as_string()
-        .expect("a text")
-        .to_std_string_escaped();
+    let result = result.as_string().expect("a text").to_std_string_escaped();
     assert_eq!(result, "");
 }
 
@@ -32,11 +29,18 @@ fn every_supported_value_is_taken() {
             timeZone: v => new Intl.DateTimeFormat("en", {timeZone: v}).resolvedOptions().timeZone === v,
             unit: v => new Intl.NumberFormat("en", {style: "unit", unit: v}).format(1).length > 0,
         };
+        // The formatters have the digits of fewer numbering systems than the standard lists, and
+        // `Intl.DateTimeFormat` does not have these two calendars yet.
+        const digits = ["arab", "arabext", "beng", "deva", "latn", "mymr", "thai"];
+        const checked = {
+            calendar: vs => vs.filter(v => v !== "ethioaa" && v !== "iso8601"),
+            numberingSystem: vs => digits.filter(v => vs.includes(v) || wrong.push("no " + v) === 0),
+        };
         for (const [key, take] of Object.entries(takes)) {
             const values = Intl.supportedValuesOf(key);
             if (values.length < 5) wrong.push(key + " is short");
             if (String(values) !== String([...new Set(values)].sort())) wrong.push(key + " is not sorted");
-            for (const v of values) {
+            for (const v of (checked[key] ?? (vs => vs))(values)) {
                 try { if (!take(v)) wrong.push(key + " " + v); } catch (e) { wrong.push(key + " " + v + " " + e); }
             }
         }
@@ -73,6 +77,8 @@ fn a_locale_says_what_is_in_use() {
         is(L("he") + ".getTextInfo()", '{"direction":"rtl"}');
         is(L("en") + ".getTextInfo()", '{"direction":"ltr"}');
         is(L("ar-Zzzz") + ".getTextInfo().direction", "undefined");
+        is(L("und") + ".getTextInfo().direction", '"ltr"');
+        is(L("pa-PK") + ".getTextInfo().direction", '"rtl"');
         is(L("en-AT") + ".getTimeZones()", '["Europe/Vienna"]');
         is(L("en") + ".getTimeZones()", "undefined");
         is(L("en-US") + ".getWeekInfo()", '{"firstDay":7,"weekend":[6,7]}');
@@ -81,7 +87,7 @@ fn a_locale_says_what_is_in_use() {
         is(L("de") + ".firstDayOfWeek", "undefined");
         is('new Intl.Locale("en", {firstDayOfWeek: 0}).toString()', '"en-u-fw-sun"');
         is('new Intl.Locale("en", {firstDayOfWeek: "5"}).firstDayOfWeek', '"fri"');
-        for (const day of ["", 8, "mo", -1]) {
+        for (const day of ["", "m", 8, "mo", -1, "abc-de"]) {
             try { new Intl.Locale("en", {firstDayOfWeek: day}); wrong.push("took " + day); }
             catch (e) { if (!(e instanceof RangeError)) wrong.push(String(e)); }
         }

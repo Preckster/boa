@@ -297,8 +297,7 @@ impl Intl {
 
 /// The collation types that a locale of the data can have, without `standard` and `search`; sorted.
 const COLLATIONS: &[&str] = &[
-    "compat", "dict", "emoji", "eor", "phonebk", "phonetic", "pinyin", "stroke", "trad", "unihan",
-    "zhuyin",
+    "compat", "dict", "emoji", "eor", "phonebk", "pinyin", "stroke", "trad", "unihan", "zhuyin",
 ];
 
 fn get_kv_from_pref<T: icu_locale::preferences::PreferenceKey>(
