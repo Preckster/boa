@@ -381,3 +381,170 @@ fn nf_scientific_and_engineering_notation() {
         )]);
     }
 }
+
+// The `numberingSystem` option: every part of a number is in the digits that the script asked for.
+// The texts are what node 22 (ICU 78, CLDR 48) gives.
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_numbering_system_plain_compact_and_unit() {
+    let cases = [
+        ("ar-EG", "latn", "", "1,234.5|\u{200e}-1,234.5"),
+        ("ar-EG", "arab", "", "١٬٢٣٤٫٥|\u{61c}-١٬٢٣٤٫٥"),
+        ("fa-IR", "latn", "", "1,234.5|\u{200e}−1,234.5"),
+        ("en-US", "hanidec", "", "一,二三四.五|-一,二三四.五"),
+        (
+            "ar-EG",
+            "latn",
+            "notation: 'compact'",
+            "1.2\u{a0}ألف|\u{200e}-1.2\u{a0}ألف",
+        ),
+        (
+            "ar-EG",
+            "latn",
+            "notation: 'scientific'",
+            "1.235E3|\u{200e}-1.235E3",
+        ),
+        (
+            "ar-EG",
+            "latn",
+            "notation: 'engineering'",
+            "1.235E3|\u{200e}-1.235E3",
+        ),
+        (
+            "ar-EG",
+            "latn",
+            "style: 'unit', unit: 'kilometer'",
+            "1,234.5 كم|\u{200e}-1,234.5 كم",
+        ),
+    ];
+    for (locale, system, options, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "[1234.5, -1234.5].map(v => new Intl.NumberFormat('{locale}',\
+                 {{ numberingSystem: '{system}', {options} }}).format(v)).join('|')"
+            ),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+// Only the digits and separators: the sign of percent is that of the locale's own numbering system in
+// the data of ICU4X.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_numbering_system_digits_of_every_style() {
+    let cases = [
+        ("style: 'percent'", "123,450"),
+        ("style: 'currency', currency: 'EUR'", "1,234.50"),
+        (
+            "style: 'currency', currency: 'EUR', currencyDisplay: 'code'",
+            "1,234.50",
+        ),
+        (
+            "style: 'currency', currency: 'EUR', currencyDisplay: 'name'",
+            "1,234.50",
+        ),
+        (
+            "style: 'currency', currency: 'EUR', notation: 'compact'",
+            "1.2",
+        ),
+        ("style: 'unit', unit: 'kilometer'", "1,234.5"),
+        (
+            "style: 'unit', unit: 'kilometer', unitDisplay: 'long'",
+            "1,234.5",
+        ),
+        ("style: 'unit', unit: 'kilometer-per-hour'", "1,234.5"),
+        // Not in the data, so it is put together from two units.
+        ("style: 'unit', unit: 'liter-per-second'", "1,234.5"),
+        ("notation: 'compact', compactDisplay: 'long'", "1.2"),
+    ];
+    for (options, expected) in cases {
+        run_test_actions([
+            TestAction::run(format!(
+                "const nf = new Intl.NumberFormat('ar-EG', {{ numberingSystem: 'latn', {options} }});\
+                 const digits = v => nf.format(v).replace(/[^\\d.,\u{660}-\u{669}\u{66b}\u{66c}]/g, '');"
+            )),
+            TestAction::assert_eq("digits(1234.5)", crate::JsString::from(expected)),
+            TestAction::assert_eq("digits(-1234.5)", crate::JsString::from(expected)),
+            // The number in the text was found, so that it has its parts.
+            TestAction::assert("nf.formatToParts(-1234.5).some(p => p.type === 'integer')"),
+            TestAction::assert("nf.formatToParts(-1234.5).some(p => p.type === 'minusSign')"),
+            TestAction::assert_eq(
+                "[NaN, Infinity, -Infinity].map(digits).join('|')",
+                crate::JsString::from("||"),
+            ),
+        ]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_numbering_system_nan_and_infinity() {
+    let cases = [
+        (
+            "ar-EG",
+            "latn",
+            "",
+            "ليس\u{a0}رقمًا|∞|\u{200e}-∞",
+        ),
+        (
+            "ar-EG",
+            "latn",
+            "notation: 'compact'",
+            "ليس\u{a0}رقمًا|∞|\u{200e}-∞",
+        ),
+        (
+            "ar-EG",
+            "latn",
+            "style: 'unit', unit: 'kilometer'",
+            "ليس\u{a0}رقمًا كم|∞ كم|\u{200e}-∞ كم",
+        ),
+        // The digits of `hanidec` are letters to Unicode.
+        ("en-US", "hanidec", "notation: 'compact'", "NaN|∞|-∞"),
+        ("en-US", "hanidec", "style: 'percent'", "NaN%|∞%|-∞%"),
+    ];
+    for (locale, system, options, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "[NaN, Infinity, -Infinity].map(v => new Intl.NumberFormat('{locale}',\
+                 {{ numberingSystem: '{system}', {options} }}).format(v)).join('|')"
+            ),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_numbering_system_parts_and_resolved_options() {
+    let cases = [
+        (
+            "new Intl.NumberFormat('en-US', { numberingSystem: 'hanidec', notation: 'compact' })\
+             .formatToParts(-1234.5).map(p => p.type + ':' + p.value).join('|')",
+            "minusSign:-|integer:一|decimal:.|fraction:二|compact:K",
+        ),
+        (
+            "(1234.5).toLocaleString('ar-EG', { numberingSystem: 'latn' })",
+            "1,234.5",
+        ),
+        // The option is not part of the locale; the extension is, unless the option differs.
+        (
+            "['ar-EG', 'ar-EG-u-nu-latn', 'ar-EG-u-nu-arab'].map(l => {\
+                const o = new Intl.NumberFormat(l, { numberingSystem: 'latn' }).resolvedOptions();\
+                return o.locale + ' ' + o.numberingSystem; }).join('|')",
+            "ar-EG latn|ar-EG-u-nu-latn latn|ar-EG latn",
+        ),
+        // A system without digits of its own is not used.
+        (
+            "new Intl.NumberFormat('ar-EG', { numberingSystem: 'roman' }).format(5)",
+            "٥",
+        ),
+    ];
+    for (script, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            script,
+            crate::JsString::from(expected),
+        )]);
+    }
+}
