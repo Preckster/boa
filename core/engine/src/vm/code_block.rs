@@ -20,11 +20,14 @@ use std::{cell::Cell, fmt::Display, fmt::Write as _};
 use thin_vec::ThinVec;
 
 use super::{
+    CallFrame, Vm,
+    opcode::{Argument, RegisterOperand},
+};
+use super::{
     InlineCache, LiteralKeys, OperatorBody,
     opcode::{Address, Bytecode, Instruction, InstructionIterator},
     source_info::{SourceInfo, SourceMap, SourcePath},
 };
-use super::{CallFrame, Vm, opcode::{Argument, RegisterOperand}};
 
 /// The bytes of one `GetArgument`: the opcode and two operands.
 const GET_ARGUMENT_BYTES: usize = 9;
