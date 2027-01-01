@@ -815,6 +815,10 @@ impl JsObject {
             };
 
             if let Some(key_str) = key_str {
+                // A property that is not made yet is not enumerable.
+                if self.is_late_name(&key) {
+                    continue;
+                }
                 // i. Let desc be ? O.[[GetOwnProperty]](key).
                 let desc = self
                     .__get_own_property__(&key, &mut InternalMethodPropertyContext::new(context))?;
@@ -1004,7 +1008,8 @@ impl JsObject {
                 }
             }
             // c. If excluded is false, then
-            if !excluded {
+            // A property that is not made yet is not enumerable.
+            if !excluded && !from.is_late_name(&key) {
                 // i. Let desc be ? from.[[GetOwnProperty]](nextKey).
                 let desc = from.__get_own_property__(&key, context)?;
 
