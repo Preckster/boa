@@ -892,8 +892,9 @@ impl<'a> Flow<'a> {
             if matches!(kind, Kind::Double) {
                 return Err("a constant without a value".to_owned());
             }
+            // It comes from no register: the old value of this one is not read.
             let value = Use {
-                at: to,
+                at: usize::MAX,
                 kind: kind.clone(),
             };
             ops.push(Op::Copy(to, kind.clone(), value));
@@ -1774,8 +1775,18 @@ fn branch(
     (yes, yes_facts): (usize, Option<Facts>),
     (no, no_facts): (usize, Option<Facts>),
 ) -> Next {
-    let yes_state = yes_facts.and_then(|facts| state.with(&facts));
-    let no_state = no_facts.and_then(|facts| state.with(&facts));
+    // Behind the branch the condition itself is known too, which `&&` and `||` go on with.
+    let known = |state: Option<State>, is: bool| {
+        let mut state = state?;
+        if let Test::Truth(value) = &test
+            && let Some(Kind::Bool(known, ..)) = state.kinds.get_mut(value.at)
+        {
+            *known = Some(is);
+        }
+        Some(state)
+    };
+    let yes_state = known(yes_facts.and_then(|facts| state.with(&facts)), true);
+    let no_state = known(no_facts.and_then(|facts| state.with(&facts)), false);
     match (yes_state, no_state) {
         (Some(a), Some(b)) => Next::End(End::If(test, yes, no), vec![(yes, a), (no, b)]),
         (Some(a), None) => Next::End(End::Jump(yes), vec![(yes, a)]),
