@@ -119,6 +119,12 @@ fn running_caller(context: &Context, callee: &JsObject) -> Option<JsObject> {
     let mut frames = vm.frames.iter().skip(1).rev();
     loop {
         let frame = frames.next()?;
+        // A resumed frame (a generator, an async function, or the copy of a frame that
+        // `Array.fromAsync` goes on with) is on a stack of its own. The function of that copy is
+        // not running any more, its stack may be empty, and the frames below cannot be read.
+        if frame.registers_already_pushed() {
+            return None;
+        }
         if vm
             .stack
             .get_function(frame)
@@ -126,15 +132,12 @@ fn running_caller(context: &Context, callee: &JsObject) -> Option<JsObject> {
         {
             break;
         }
-        // A resumed generator or async function runs on a stack of its own: the functions of
-        // the frames below it cannot be read now.
+    }
+    for frame in frames {
         if frame.registers_already_pushed() {
             return None;
         }
-    }
-    for frame in frames {
-        // Asked before the function is read: it is the generator's frame itself that counts here,
-        // and it is on the stack that is in use.
+        // Asked before the function is read, as above: a resumed frame is never a caller.
         if let Some(function) = vm.stack.get_function(frame) {
             return Some(function);
         }

@@ -326,3 +326,83 @@ fn a_read_by_name_asks_again_each_time() -> JsResult<()> {
     assert_eq!(string(context, source)?, "null,function n,null,function n");
     Ok(())
 }
+
+/// Runs `source` and its jobs, and gives the lines that it wrote.
+fn lines_after_jobs(source: &str) -> JsResult<String> {
+    let context = &mut context();
+    run(context, source);
+    context.run_jobs()?;
+    string(context, "lines.join()")
+}
+
+/// After it waited, `Array.fromAsync` goes on with a copy of the frame that was on top when it was
+/// called. The function of that frame is not running any more, so it is nobody's caller. What is
+/// expected here was worked out by hand, not printed by SpiderMonkey.
+#[test]
+fn nothing_below_array_from_async_after_it_waited() -> JsResult<()> {
+    // Called from a job: the copy is of the frame that is always there, and its stack is empty.
+    let source = "
+        function m() { out(get(m)); return 1; }
+        Promise.resolve().then(Array.fromAsync.bind(Array, [1, 2, 3], m))
+            .catch(e => out('rejected ' + e));";
+    assert_eq!(lines_after_jobs(source)?, "null,null,null");
+    // The same with no script function above the copy.
+    let source = "
+        function f() {}
+        Promise.resolve()
+            .then(Array.fromAsync.bind(Array, [1, 2, 3], Reflect.get.bind(null, f, 'caller')))
+            .then(v => out(v.map(who).join('/')), e => out('rejected ' + e));";
+    assert_eq!(lines_after_jobs(source)?, "null/null/null");
+    // The function that called `Array.fromAsync` has returned.
+    let source = "
+        function m() { out(get(m)); return 1; }
+        function g() { Array.fromAsync([1, 2, 3], m).catch(e => out('rejected ' + e)); }
+        Promise.resolve().then(function then() { g(); out('g returned'); });";
+    assert_eq!(lines_after_jobs(source)?, "g returned,null,null,null");
+    let source = "
+        function m() { out(get(m)); return 1; }
+        function g() { var p = Array.fromAsync([1, 2, 3], m); return p; }
+        g(); out('g returned');";
+    assert_eq!(lines_after_jobs(source)?, "g returned,null,null,null");
+    // Nor is a caller of that function found by way of the copy.
+    let source = "
+        function m() { out(get(g)); return 1; }
+        function g() { var p = Array.fromAsync([1, 2], m); return p; }
+        function h() { var p = g(); return p; }
+        h(); out('h returned');";
+    assert_eq!(lines_after_jobs(source)?, "h returned,null,null");
+    Ok(())
+}
+
+/// Calls and `new` through proxies and bound functions: the frame holds the function that runs.
+/// What is expected here was worked out by hand, not printed by SpiderMonkey.
+#[test]
+fn proxies_and_bound_functions() -> JsResult<()> {
+    let source = r"
+        function B() { this.c = arguments.callee === B; this.n = new.target; this.r = get(B); this.a = [].join.call(arguments, '+'); }
+        function g() {
+            var p = new Proxy(new Proxy(B, {}).bind(null, 1), {});
+            var o = new p(2, 3);
+            out([o.c, o.n === B, o.r, o.a].join('|'));
+            var q = new Proxy(B, {});
+            o = new q(4); out([o.c, o.n === q, o.r, o.a].join('|'));
+            class D extends q { constructor() { super(5); } }
+            o = new D(); out([o.c, o.n === D, o.r, o.a].join('|'));
+            o = Reflect.construct(q.bind(null, 6), [7], Map); out([o.c, o.n === Map, o.r, o.a].join('|'));
+            out(new Proxy(Math.max, {})(1, 9) + '|' + new Proxy(Math.max.bind(null, 20), {})(1, 9));
+            out(new (new Proxy(Array, {}))(1, 2, 3).join('+'));
+        }
+        g();
+        out(typeof Function.prototype + '|' + Function.prototype() + '|' + Function.prototype.name + '|' + Object.prototype.toString.call(Function.prototype));
+        try { new Function.prototype(); } catch (e) { out(e.constructor.name); }
+        function s() { var r = eval(\"'use strict'; (function () { return 1; })(); k()\"); return r; }
+        function k() { return get(k); }
+        out(s());";
+    assert_eq!(
+        lines_after_jobs(source)?,
+        "true|false|function g|1+2+3,true|true|function g|4,true|true|null|5,\
+         true|true|function g|6+7,9|20,1+2+3,function|undefined||[object Function],\
+         TypeError,function s"
+    );
+    Ok(())
+}
