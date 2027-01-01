@@ -1131,7 +1131,7 @@ pub(crate) fn function_call(
             .into());
     }
 
-    if let Some(body) = &function.code.operator_body
+    if let Some(body) = function.code.operator_body()
         && call_without_frame(body, argument_count, context)?
     {
         return Ok(CallValue::Complete);
@@ -1147,7 +1147,7 @@ pub(crate) fn function_call(
     let code = if code.late.is_some() {
         let code = finished_code(function_object, &code, &realm, context)?;
         // Only now it is known what the body is.
-        if let Some(body) = &code.operator_body
+        if let Some(body) = code.operator_body()
             && call_without_frame(body, argument_count, context)?
         {
             return Ok(CallValue::Complete);

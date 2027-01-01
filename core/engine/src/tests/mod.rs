@@ -67,6 +67,7 @@ mod shape_attributes;
 mod shorter_arrays;
 mod simple_opcodes;
 mod small_arrays;
+mod smaller_blocks;
 mod spread;
 mod square_nan_tag;
 mod stack_height;

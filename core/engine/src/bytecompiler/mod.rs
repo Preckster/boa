@@ -53,7 +53,7 @@ use crate::{
     js_string,
     vm::{
         CallFrame, CodeBlock, CodeBlockFlags, Constant, GeneratorResumeKind, GlobalFunctionBinding,
-        GlobalLexicalBinding, Globals, Handler, InlineCache,
+        GlobalLexicalBinding, Globals, Handler, InlineCache, Rare,
         opcode::{Address, BindingOpcode, BytecodeEmitter, RegisterOperand},
         source_info::{SourceInfo, SourceMap, SourceMapBuilder, SourcePath},
     },
@@ -2930,18 +2930,18 @@ impl<'ctx> ByteCompiler<'ctx> {
             .rposition(BindingLocator::is_global)
             .map_or(0, |last| last + 1);
 
+        // The list grew in steps.
+        self.constants.shrink_to_fit();
+
         CodeBlock {
-            operator_body: None,
             length: self.length,
             register_count,
             this_mode: self.this_mode,
             parameter_length: self.parameter_length,
-            mapped_arguments_binding_indices: self.mapped_arguments_binding_indices,
             bytecode: self.bytecode.into_bytecode(),
             constants: self.constants,
             bindings: self.bindings.into_boxed_slice(),
             global_names: vec![GlobalNameCache::default(); global_names].into_boxed_slice(),
-            handlers: self.handlers,
             flags: Cell::new(self.code_block_flags),
             ic: self.ic.into_boxed_slice(),
             source_info: SourceInfo::new(
@@ -2949,13 +2949,17 @@ impl<'ctx> ByteCompiler<'ctx> {
                 self.function_name,
                 self.spanned_source_text,
             ),
-            globals: Globals::new(
-                self.global_lexs,
-                self.global_fns,
-                self.global_vars,
-                self.global_block_fns,
+            rare: Rare::new(
+                self.mapped_arguments_binding_indices,
+                self.handlers,
+                Globals::new(
+                    self.global_lexs,
+                    self.global_fns,
+                    self.global_vars,
+                    self.global_block_fns,
+                ),
+                None,
             ),
-            debug_id: CodeBlock::get_next_codeblock_id(),
             late: None,
             #[cfg(feature = "trace")]
             traced: Cell::new(false),

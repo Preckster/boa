@@ -31,7 +31,7 @@ use crate::{
     spanned_source_text::SourceText,
     vm::{
         CodeBlock, CodeBlockFlags, Constant, Globals, Handler, InlineCache, LiteralKeys,
-        OperatorBody,
+        OperatorBody, Rare,
         opcode::Bytecode,
         source_info::{Entries, Entry, SourceInfo, SourceMap, SourcePath},
     },
@@ -405,7 +405,7 @@ impl Copier<'_> {
 
     fn keep_unchecked(&mut self, code: &CodeBlock) -> Option<Block> {
         debug_assert!(
-            code.globals.is_none() || matches!(self.place, Place::Whole(_)),
+            code.globals().is_none() || matches!(self.place, Place::Whole(_)),
             "only a script declares names of the global object"
         );
         let constants = code
@@ -431,19 +431,19 @@ impl Copier<'_> {
             parameter_length: code.parameter_length,
             register_count: code.register_count,
             this_mode: code.this_mode.clone(),
-            mapped_arguments: code.mapped_arguments_binding_indices.clone(),
+            mapped_arguments: code.mapped_arguments().into(),
             bytecode: code.bytecode.clone(),
             constants,
             bindings: code.bindings.clone(),
             global_names: code.global_names.len(),
-            handlers: code.handlers.clone(),
+            handlers: code.handlers().into(),
             caches: code.ic.iter().map(|cache| cache.name.clone()).collect(),
             places: code.source_info.map().shared_entries(),
             name: code.name().clone(),
             span: code.source_info.text_spanned().span(),
             late,
-            operator_body: code.operator_body.clone(),
-            globals: code.globals.clone(),
+            operator_body: code.operator_body().cloned().map(Box::new),
+            globals: code.globals().cloned().map(Box::new),
         })
     }
 
@@ -470,7 +470,12 @@ impl Copier<'_> {
                     }
                 })
             })
-            .collect::<Option<_>>()?;
+            .collect::<Option<ThinVec<_>>>()
+            // The length was not known, so the list grew in steps.
+            .map(|mut constants| {
+                constants.shrink_to_fit();
+                constants
+            })?;
         let late = match &code.late {
             Some(late) => Some(Box::new(self.late(late)?)),
             None => None,
@@ -486,18 +491,19 @@ impl Copier<'_> {
             parameter_length: code.parameter_length,
             register_count: code.register_count,
             this_mode: code.this_mode.clone(),
-            mapped_arguments_binding_indices: code.mapped_arguments.clone(),
             bytecode: code.bytecode.clone(),
             constants,
             bindings,
             global_names: vec![GlobalNameCache::default(); code.global_names].into_boxed_slice(),
-            handlers: code.handlers.clone(),
             ic: code.caches.iter().cloned().map(InlineCache::new).collect(),
             source_info: SourceInfo::new(self.places(code)?, name.clone(), self.text(code.span)),
-            globals: code.globals.clone(),
-            debug_id: CodeBlock::get_next_codeblock_id(),
+            rare: Rare::new(
+                code.mapped_arguments.clone(),
+                code.handlers.clone(),
+                code.globals.clone(),
+                code.operator_body.clone(),
+            ),
             late,
-            operator_body: code.operator_body.clone(),
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }))
@@ -568,7 +574,7 @@ impl Block {
     /// whole: that code can go at any time.
     pub(super) fn bytes<'a>(&'a self, strings: &mut Vec<&'a JsString>) -> usize {
         /// What the counts and the lengths of the parts take.
-        const HEADS: usize = 128;
+        const HEADS: usize = 112;
         /// A tree of parameters that are more than names takes up to this for each code unit of their text.
         const TREE: usize = 64;
 
@@ -661,7 +667,7 @@ fn difference(a: &CodeBlock, b: &CodeBlock) -> Option<&'static str> {
             .collect()
     };
     let handlers = |code: &CodeBlock| -> Vec<_> {
-        code.handlers
+        code.handlers()
             .iter()
             .map(|handler| (handler.start, handler.end, handler.environment_count))
             .collect()
@@ -699,10 +705,7 @@ fn difference(a: &CodeBlock, b: &CodeBlock) -> Option<&'static str> {
         ("global names", globals(a) != globals(b)),
         ("numbers", numbers(a) != numbers(b)),
         ("`this`", a.this_mode != b.this_mode),
-        (
-            "arguments",
-            a.mapped_arguments_binding_indices != b.mapped_arguments_binding_indices,
-        ),
+        ("arguments", a.mapped_arguments() != b.mapped_arguments()),
         ("instructions", a.bytecode.bytes != b.bytecode.bytes),
         ("bindings", locators(a) != locators(b)),
         ("handlers", handlers(a) != handlers(b)),
@@ -727,7 +730,7 @@ fn difference(a: &CodeBlock, b: &CodeBlock) -> Option<&'static str> {
         ),
         (
             "operator",
-            format!("{:?}", a.operator_body) != format!("{:?}", b.operator_body),
+            format!("{:?}", a.operator_body()) != format!("{:?}", b.operator_body()),
         ),
         ("constants", a.constants.len() != b.constants.len()),
     ];
