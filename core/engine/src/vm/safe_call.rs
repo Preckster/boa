@@ -11,6 +11,7 @@ use crate::{
     builtins::function::{OrdinaryFunction, ThisMode},
 };
 
+#[cfg(not(bare_tuned))]
 enum Found {
     Plain { scope: bool, lexical_this: bool },
     Operator(boa_gc::Gc<super::CodeBlock>),
@@ -51,6 +52,124 @@ impl Vm {
 }
 
 impl Context {
+    #[cfg(bare_tuned)]
+    #[inline(always)]
+    pub(super) fn safe_call(&mut self, argument_count: usize, next: usize) -> bool {
+        struct Plain {
+            registers: usize,
+            moved: usize,
+            first_moved: usize,
+            global_this: bool,
+            scope: bool,
+            lexical_this: bool,
+        }
+        enum Found {
+            Plain(Plain),
+            Operator(boa_gc::Gc<super::CodeBlock>),
+            Other,
+        }
+
+        let vm = &mut self.vm;
+        let height = vm.stack.stack.len();
+        let first_argument = height - argument_count;
+        if vm.interrupt.load(Ordering::Relaxed)
+            || vm.frames.len() - 1 + vm.host_call_depth >= vm.runtime_limits.recursion_limit()
+            || height >= vm.runtime_limits.stack_size_limit()
+        {
+            return false;
+        }
+        let [this, function_value] = &vm.stack.stack[first_argument - 2..first_argument] else {
+            return false;
+        };
+        let frames = &mut vm.frames;
+        let found = function_value.with_object(|object| {
+            let Some(function) = object.downcast_ref::<OrdinaryFunction>() else {
+                return Found::Other;
+            };
+            let code = &function.code;
+            let code_flags = code.flags.get();
+            if !code_flags.contains(CodeBlockFlags::PLAIN) {
+                return match code.operator_body() {
+                    Some(_) => Found::Operator(code.clone()),
+                    None => Found::Other,
+                };
+            }
+            if function.script_or_module.is_none() {
+                return Found::Other;
+            }
+            let lexical_this = code.this_mode == ThisMode::Lexical;
+            let global_this =
+                !lexical_this && !code_flags.contains(CodeBlockFlags::STRICT) && !this.is_object();
+            if global_this && !this.is_null_or_undefined() {
+                return Found::Other;
+            }
+            let plain = Plain {
+                registers: code.register_count as usize,
+                moved: code.moved_arguments as usize,
+                first_moved: code.first_moved as usize,
+                global_this,
+                scope: code_flags.has_function_scope(),
+                lexical_this,
+            };
+            if let Some(caller) = frames.last_mut() {
+                caller.pc = next as u32;
+            }
+            frames.extend(std::iter::once_with(|| CallFrame {
+                code_block: code.clone(),
+                // One `GetArgument` is an opcode and two operands of four bytes.
+                pc: 9 * code.moved_arguments,
+                fp: first_argument as u32 - CallFrame::FUNCTION_PROLOGUE,
+                argument_count: argument_count as u32,
+                env_fp: function.environments.len() as u32,
+                rp: height as u32,
+                iterators: thin_vec::ThinVec::new(),
+                binding_stack: thin_vec::ThinVec::new(),
+                loop_iteration_count: 0,
+                active_runnable: function.script_or_module.clone(),
+                environments: function.environments.clone().into(),
+                realm: function.realm.clone(),
+                own_realm: None,
+                flags: if lexical_this {
+                    CallFrameFlags::empty()
+                } else {
+                    CallFrameFlags::THIS_VALUE_CACHED
+                },
+            }));
+            Found::Plain(plain)
+        });
+        let plain = match found {
+            Some(Found::Plain(plain)) => plain,
+            Some(Found::Operator(code)) => {
+                return code
+                    .operator_body()
+                    .is_some_and(|body| self.bare_operator(body, argument_count, next));
+            }
+            Some(Found::Other) | None => return false,
+        };
+        if plain.global_this {
+            let this = vm.frame().realm.global_this().clone();
+            vm.stack.stack[first_argument - 2] = this.into();
+        }
+        vm.return_value = crate::JsValue::undefined();
+        vm.stack
+            .stack
+            .extend(std::iter::repeat_with(crate::JsValue::undefined).take(plain.registers));
+        if plain.moved != 0 {
+            let (before, registers) = vm.stack.stack.split_at_mut(height);
+            for (from, to) in before[first_argument..]
+                .iter_mut()
+                .zip(&mut registers[plain.first_moved..][..plain.moved])
+            {
+                std::mem::swap(from, to);
+            }
+        }
+        if plain.scope {
+            self.bare_scope(plain.lexical_this);
+        }
+        true
+    }
+
+    #[cfg(not(bare_tuned))]
     #[inline(always)]
     pub(super) fn safe_call(&mut self, argument_count: usize, next: usize) -> bool {
         let vm = &mut self.vm;
