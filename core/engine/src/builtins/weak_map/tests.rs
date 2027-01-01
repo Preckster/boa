@@ -34,7 +34,7 @@ fn get_or_insert_requires_object_key() {
     run_test_actions([TestAction::assert_native_error(
         "new WeakMap().getOrInsert('x', 1)",
         JsNativeErrorKind::Type,
-        "WeakMap.getOrInsert: expected target argument of type `object`, got target of type `string`",
+        "WeakMap.getOrInsert: the key must be an object or a symbol that is not registered, got `string`",
     )]);
 }
 
@@ -43,7 +43,7 @@ fn get_or_insert_computed_requires_object_key() {
     run_test_actions([TestAction::assert_native_error(
         "new WeakMap().getOrInsertComputed('x', () => 1)",
         JsNativeErrorKind::Type,
-        "WeakMap.getOrInsertComputed: expected target argument of type `object`, got target of type `string`",
+        "WeakMap.getOrInsertComputed: the key must be an object or a symbol that is not registered, got `string`",
     )]);
 }
 
@@ -235,7 +235,7 @@ fn weakmap_set_rejects_number() {
         TestAction::assert_native_error(
             "wm.set(42, 'value')",
             JsNativeErrorKind::Type,
-            "WeakMap.set: expected target argument of type `object`, got target of type `number`",
+            "WeakMap.set: the key must be an object or a symbol that is not registered, got `number`",
         ),
     ]);
 }
@@ -247,7 +247,7 @@ fn weakmap_set_rejects_string() {
         TestAction::assert_native_error(
             "wm.set('string', 'value')",
             JsNativeErrorKind::Type,
-            "WeakMap.set: expected target argument of type `object`, got target of type `string`",
+            "WeakMap.set: the key must be an object or a symbol that is not registered, got `string`",
         ),
     ]);
 }
@@ -259,7 +259,7 @@ fn weakmap_set_rejects_boolean() {
         TestAction::assert_native_error(
             "wm.set(true, 'value')",
             JsNativeErrorKind::Type,
-            "WeakMap.set: expected target argument of type `object`, got target of type `boolean`",
+            "WeakMap.set: the key must be an object or a symbol that is not registered, got `boolean`",
         ),
     ]);
 }
@@ -271,7 +271,7 @@ fn weakmap_set_rejects_null() {
         TestAction::assert_native_error(
             "wm.set(null, 'value')",
             JsNativeErrorKind::Type,
-            "WeakMap.set: expected target argument of type `object`, got target of type `object`",
+            "WeakMap.set: the key must be an object or a symbol that is not registered, got `object`",
         ),
     ]);
 }
@@ -283,7 +283,7 @@ fn weakmap_set_rejects_undefined() {
         TestAction::assert_native_error(
             "wm.set(undefined, 'value')",
             JsNativeErrorKind::Type,
-            "WeakMap.set: expected target argument of type `object`, got target of type `undefined`",
+            "WeakMap.set: the key must be an object or a symbol that is not registered, got `undefined`",
         ),
     ]);
 }
@@ -293,9 +293,9 @@ fn weakmap_set_rejects_symbol() {
     run_test_actions([
         TestAction::run("const wm = new WeakMap();"),
         TestAction::assert_native_error(
-            "wm.set(Symbol('sim'), 'value')",
+            "wm.set(Symbol.for('sim'), 'value')",
             JsNativeErrorKind::Type,
-            "WeakMap.set: expected target argument of type `object`, got target of type `symbol`",
+            "WeakMap.set: the key must be an object or a symbol that is not registered, got `symbol`",
         ),
     ]);
 }
