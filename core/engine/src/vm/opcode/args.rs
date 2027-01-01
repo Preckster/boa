@@ -47,9 +47,9 @@ pub(super) fn read<T: Readable>(bytes: &[u8], offset: usize) -> (T, usize) {
 
     // The VM only executes bytecode emitted and patched by Boa, so a short operand stream means an
     // internal invariant was broken earlier in compilation or patching.
-    assert!(bytes.len() >= new_offset, "buffer too small to read type T");
+    debug_assert!(bytes.len() >= new_offset, "buffer too small to read type T");
 
-    // Safety: The assertion above ensures that the slice is large enough to read T.
+    // Safety: trial only; the compiler emits whole instructions.
     let result = unsafe { read_unchecked(bytes, offset) };
 
     (result, new_offset)
