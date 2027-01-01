@@ -79,6 +79,16 @@ compile_error!("Boa requires a lock free `AtomicUsize` in order to work properly
 
 pub use boa_ast as ast;
 pub use boa_gc as gc;
+
+/// Probe only: a function that nothing calls, so that the code of a second build lies elsewhere.
+#[unsafe(no_mangle)]
+pub extern "C" fn probe_2653_moves_the_code(mut x: u64) -> u64 {
+    for i in 0..64u64 {
+        x = x.rotate_left(7).wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ i;
+        std::hint::black_box(&mut x);
+    }
+    x
+}
 pub use boa_interner as interner;
 pub use boa_parser as parser;
 
