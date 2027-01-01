@@ -709,10 +709,7 @@ fn a_back_reference_to_a_long_capture() {
 /// `Array.fromAsync` takes each step in a job of its own, with no script between them.
 #[test]
 fn from_async_notices() {
-    for items in [
-        "{ length: 100000 }",
-        "new Array(100000).fill(0)",
-    ] {
+    for items in ["{ length: 100000 }", "new Array(100000).fill(0)"] {
         let mut context = with_stop("");
         let script = format!("Array.fromAsync({items}, stop)");
         let error = run(&mut context, &script)
