@@ -234,6 +234,11 @@ impl BuiltInConstructor for Symbol {
 }
 
 impl Symbol {
+    /// Whether `Symbol.for` gave out the symbol.
+    pub(crate) fn is_registered(symbol: &JsSymbol) -> bool {
+        GLOBAL_SYMBOL_REGISTRY.get_key(symbol).is_some()
+    }
+
     fn this_symbol_value(value: &JsValue) -> JsResult<JsSymbol> {
         value
             .as_symbol()
