@@ -29,6 +29,7 @@ mod filled_holes;
 mod folded_parentheses;
 mod for_in_names;
 mod for_in_short;
+mod from_async;
 mod function;
 mod function_patterns;
 mod generators;
@@ -77,6 +78,7 @@ mod string_length;
 mod super_write;
 mod switch_table;
 mod to_string;
+mod ungated;
 mod using_in_for;
 mod whole_scripts;
 
