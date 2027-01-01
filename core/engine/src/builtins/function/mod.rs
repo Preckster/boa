@@ -1308,10 +1308,13 @@ fn function_construct(
     let script_or_module = function.script_or_module.clone();
     drop(function);
 
-    let code = if code.late.is_some() {
-        finished_code(&code, &realm, context)?
-    } else {
-        code
+    // A late function has its code beside its own block.
+    let code = match &code.late {
+        Some(late) => match late.code_to_run() {
+            Some(compiled) => compiled,
+            None => finished_code(&code, &realm, context)?,
+        },
+        None => code,
     };
 
     let env_fp = environments.len() as u32;
