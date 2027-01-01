@@ -1766,7 +1766,7 @@ fn join(before: &State, now: &State, visits: u32, is_back: bool) -> State {
         };
         let mut yes = facts(*a == Some(false), a_yes, *b == Some(false), b_yes);
         let mut no = facts(*a == Some(true), a_no, *b == Some(true), b_no);
-        if visits > 6 {
+        if visits > 6 && is_back {
             // They come to rest: only what was said before, and a bound that moves is given up.
             let rest = |facts: Vec<(usize, i64, i64)>, old: &Facts| {
                 facts
