@@ -1,7 +1,8 @@
 //! TRIAL (issue 2678 of the browser): makes random programs that calculate, runs each one with and without the
 //! translator, and compares everything that the two can show.
 //!
-//! `translate_compare run FIRST_SEED SECONDS [THREADS]`, `translate_compare show SEED`, `translate_compare one SEED`.
+//! `translate_compare run FIRST_SEED SECONDS [THREADS]`, `translate_compare show SEED`, `translate_compare one SEED`,
+//! `translate_compare faults FIRST_SEED PROGRAMS MISTAKE`.
 //! The exit code is 1 if two runs differed.
 
 use std::{
@@ -669,25 +670,41 @@ fn main() {
             }
             println!("the same, {} lines", plain.lines().count());
         }
-        // Builds in each of the mistakes in turn and says after how many programs it is found.
+        // `faults FIRST_SEED PROGRAMS MISTAKE`: builds in one of the mistakes and says in which program it is found.
         "faults" => {
             std::panic::set_hook(Box::new(|_| {}));
             let most = number(2).expect("how many programs at most");
-            for fault in 0..=9 {
-                FAULT.store(fault, Ordering::Relaxed);
-                let mut sum = Sum::default();
-                for seed in seed..seed + most {
-                    compare(seed, &mut sum);
-                    if !sum.wrong.is_empty() {
-                        break;
-                    }
+            let fault = number(3).expect("which mistake") as u32;
+            FAULT.store(fault, Ordering::Relaxed);
+            let (next, done) = (AtomicU64::new(seed), AtomicU64::new(0));
+            let found = Mutex::new(Vec::new());
+            std::thread::scope(|scope| {
+                for _ in 0..std::thread::available_parallelism().map_or(1, usize::from) {
+                    let work = || {
+                        let mut sum = Sum::default();
+                        loop {
+                            let seed = next.fetch_add(1, Ordering::Relaxed);
+                            let is_found = !found.lock().expect("no thread has panicked").is_empty();
+                            if seed >= arguments[1].parse::<u64>().unwrap_or(0) + most || is_found {
+                                break;
+                            }
+                            compare(seed, &mut sum);
+                            done.fetch_add(1, Ordering::Relaxed);
+                            if !sum.wrong.is_empty() {
+                                found.lock().expect("no thread has panicked").append(&mut sum.wrong);
+                            }
+                        }
+                    };
+                    std::thread::Builder::new()
+                        .stack_size(64 << 20)
+                        .spawn_scoped(scope, work)
+                        .expect("a thread");
                 }
-                match sum.wrong.first() {
-                    Some((seed, what)) => {
-                        println!("mistake {fault}: found in program {} ({seed}: {what})", sum.programs);
-                    }
-                    None => println!("mistake {fault}: not found in {} programs", sum.programs),
-                }
+            });
+            let done = done.into_inner();
+            match found.into_inner().expect("no thread has panicked").iter().min() {
+                Some((seed, what)) => println!("mistake {fault}: found within {done} programs ({seed}: {what})"),
+                None => println!("mistake {fault}: not found in {done} programs"),
             }
         }
         "run" => {
