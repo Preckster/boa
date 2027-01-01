@@ -2961,6 +2961,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 None,
             ),
             late: None,
+            hot: Cell::new(0),
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }
