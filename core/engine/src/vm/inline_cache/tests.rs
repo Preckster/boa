@@ -525,9 +525,16 @@ fn an_entry_of_a_shape_that_is_gone_is_not_one_for_the_shape_at_its_address() ->
         {
             let mut entries = code.ic[0].entries_mut();
             let entry = entries.at_mut(0).expect("the call made an entry");
-            assert_eq!(matches!(entry.holder, Holder::Prototype(_)), holder);
+            let of_prototype = matches!(
+                entry.holder,
+                Holder::SharedPrototype(_) | Holder::UniquePrototype(_)
+            );
+            assert_eq!(of_prototype, holder);
             if holder {
-                entry.holder = Holder::Prototype(gone);
+                entry.holder = match gone {
+                    WeakShape::Shared(shape) => Holder::SharedPrototype(shape),
+                    WeakShape::Unique(shape) => Holder::UniquePrototype(shape),
+                };
             } else {
                 entry.shape = gone;
             }
@@ -627,6 +634,27 @@ fn a_write_that_is_not_cached_makes_no_room() {
     assert!(code.ic[0].seen.get().is_none());
 }
 
+/// A place that is given up takes no entry and stays given up.
+#[test]
+fn a_megamorphic_list_stays_empty() {
+    let object = JsObject::with_null_proto();
+    let shape = object.borrow().shape().clone();
+    let mut entries = Entries::megamorphic();
+    let added = entries.push(CacheEntry {
+        shape: WeakShape::from(&shape),
+        shape_addr: shape.to_addr_usize(),
+        methods: object.vtable(),
+        holder: Holder::Object,
+        holder_word: 0,
+        slot: Slot::new(),
+    });
+    assert!(!added);
+    entries.retain(|_| false);
+    assert!(entries.is_megamorphic());
+    assert!(entries.at(0).is_none() && entries.at_mut(0).is_none());
+    assert_eq!(entries.iter().count(), 0);
+}
+
 /// The entries stay in the order that a plain list of four gives them.
 #[test]
 fn entries_are_kept_as_in_a_list() {
@@ -637,7 +665,7 @@ fn entries_are_kept_as_in_a_list() {
         shape_addr: shape.to_addr_usize(),
         methods: object.vtable(),
         holder: Holder::Object,
-        holder_addr: 0,
+        holder_word: 0,
         slot: Slot {
             index,
             attributes: SlotAttributes::empty(),

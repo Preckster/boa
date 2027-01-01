@@ -1,7 +1,7 @@
 use arrayvec::ArrayVec;
 use itertools::Itertools;
 use std::{
-    cell::{Cell, OnceCell},
+    cell::OnceCell,
     fmt,
 };
 
@@ -15,8 +15,9 @@ use crate::{
         internal_methods::{InternalObjectMethods, adds_by_shape, looks_up_by_shape},
         shape::{
             Shape, WeakShape,
+            shared_shape::WeakSharedShape,
             slot::{Slot, SlotAttributes},
-            unique_shape::chains_epoch,
+            unique_shape::{WeakUniqueShape, chains_epoch},
         },
     },
     property::PropertyKey,
@@ -27,6 +28,9 @@ mod entries;
 mod tests;
 
 use entries::Entries;
+
+#[cfg(test)]
+use std::cell::Cell;
 
 #[cfg(test)]
 thread_local! {
@@ -54,7 +58,7 @@ const MAX_DEPTH: usize = 8;
 //
 // * An entry for an own property is valid while the object has the shape of the entry.
 // * An entry for a property of the prototype also needs the prototype to still have the shape it
-//   had when the entry was made (`CacheEntry::holder`). The shape of the object says which
+//   had when the entry was made (`CacheEntry::holder`, `CacheEntry::holder_word`). The shape of the object says which
 //   object the prototype is, and that the object has no property of this name; it says nothing
 //   about what was done to the prototype since.
 //
@@ -88,7 +92,7 @@ const MAX_DEPTH: usize = 8;
 // # A write that adds a property
 //
 // `Holder::Added` says: an object with the shape of the entry gets the property as its last one, writable,
-// enumerable and configurable, and has the shape `next` then. Only shapes that are shared have such an entry: a
+// enumerable and configurable, and has the shape of the holder then. Only shapes that are shared have such an entry: a
 // unique shape stays the same when a property is added, so it does not say that the property is missing.
 //
 // The shape says that the object does not have the property, and which prototype it has. The rest is:
@@ -130,19 +134,43 @@ impl Before {
 
 /// Which object has the property of an entry. The shapes are the ones that the objects had when the entry was
 /// made.
+///
+/// The two kinds of shape are told apart here and not by a [`WeakShape`] inside, which has a tag of its own: so a
+/// holder is two words, not three.
 #[derive(Clone, Debug, Trace, Finalize)]
 pub(crate) enum Holder {
     /// The object at which the lookup starts.
     Object,
-    /// Its prototype.
-    Prototype(WeakShape),
-    /// None: a write adds the property to the object. No read is answered from such an entry.
-    Added {
-        /// The shape of the object with the property.
-        next: WeakShape,
-        /// The count of changes (`chains_epoch`) when the chain of prototypes was last looked at.
-        epoch: u64,
-    },
+    /// Its prototype, which has a shared shape.
+    SharedPrototype(WeakSharedShape),
+    /// Its prototype, which has a unique shape.
+    UniquePrototype(WeakUniqueShape),
+    /// None: a write adds the property to the object, which has this shape then. Only shared shapes have such an
+    /// entry. No read is answered from it.
+    Added(WeakSharedShape),
+}
+
+const _: () = assert!(size_of::<Holder>() == 2 * size_of::<usize>());
+
+impl Holder {
+    /// The holder that is a prototype with this shape.
+    fn prototype(shape: &Shape) -> Self {
+        match WeakShape::from(shape) {
+            WeakShape::Shared(shape) => Self::SharedPrototype(shape),
+            WeakShape::Unique(shape) => Self::UniquePrototype(shape),
+        }
+    }
+
+    /// Whether this is a prototype whose shape is still there.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    fn prototype_is_there(&self) -> bool {
+        match self {
+            Self::SharedPrototype(shape) => shape.is_upgradable(),
+            Self::UniquePrototype(shape) => shape.is_upgradable(),
+            Self::Object | Self::Added(_) => false,
+        }
+    }
 }
 
 /// What a write to an object does, by the entries of a cache.
@@ -204,11 +232,20 @@ pub(crate) struct CacheEntry {
     pub(crate) methods: &'static InternalObjectMethods,
     /// Which object has the property.
     pub(crate) holder: Holder,
-    /// Where the shape of `holder` is, as `shape_addr`. 0 without one.
-    pub(crate) holder_addr: usize,
+    /// One word that says more of `holder`, as no kind of holder needs both.
+    ///
+    /// * A prototype: where its shape is, as `shape_addr`.
+    /// * `Added`: the count of changes (`chains_epoch`) when the chain of prototypes was last looked at.
+    /// * `Object`: 0.
+    pub(crate) holder_word: u64,
     #[unsafe_ignore_trace]
     pub(crate) slot: Slot,
 }
+
+// Most of the memory of the inline caches is one box of `Seen` for each place that ran. Allocators round its size
+// up to steps of 16 bytes.
+#[cfg(target_pointer_width = "64")]
+const _: () = assert!(size_of::<CacheEntry>() == 64 && size_of::<Seen>() == 80);
 
 /// The inline cache of one place in the code that reads or writes a property by name.
 ///
@@ -228,12 +265,8 @@ const _: () = assert!(size_of::<OnceCell<Box<Seen>>>() == size_of::<usize>());
 /// What a place in the code has seen.
 #[derive(Clone, Debug, Default, Trace, Finalize)]
 struct Seen {
-    /// Multiple cached shape-to-slot entries.
+    /// Multiple cached shape-to-slot entries, or that there were too many shapes for this place.
     entries: GcRefCell<Entries>,
-
-    /// Whether this access site has seen too many shapes and should no longer be cached. It has no entries then.
-    #[unsafe_ignore_trace]
-    megamorphic: Cell<bool>,
 }
 
 impl fmt::Display for InlineCache {
@@ -262,7 +295,10 @@ impl InlineCache {
 
     /// Whether this place has seen too many shapes and takes no entry any more.
     pub(crate) fn is_megamorphic(&self) -> bool {
-        self.seen.get().is_some_and(|seen| seen.megamorphic.get())
+        self
+            .seen
+            .get()
+            .is_some_and(|seen| seen.entries.borrow().is_megamorphic())
     }
 
     /// The entries, to add one.
@@ -319,7 +355,7 @@ impl InlineCache {
         }
 
         let shape = object.shape();
-        let mut holder_addr = 0;
+        let mut holder_word = 0;
         let holder = if slot.attributes.contains(SlotAttributes::PROTOTYPE) {
             let key = PropertyKey::from(self.name.clone());
             if shape.lookup(&key).is_some() {
@@ -330,8 +366,8 @@ impl InlineCache {
             };
             shape.set_inherited_cached();
             let prototype = prototype.borrow();
-            holder_addr = prototype.shape().to_addr_usize();
-            Holder::Prototype(WeakShape::from(prototype.shape()))
+            holder_word = prototype.shape().to_addr_usize() as u64;
+            Holder::prototype(prototype.shape())
         } else {
             Holder::Object
         };
@@ -346,7 +382,7 @@ impl InlineCache {
         if entries.is_full() {
             let place = entries
                 .iter()
-                .position(|entry| matches!(entry.holder, Holder::Added { .. }));
+                .position(|entry| matches!(entry.holder, Holder::Added(_)));
             if let Some(place) = place {
                 entries.swap_remove(place);
             }
@@ -358,16 +394,12 @@ impl InlineCache {
             shape_addr: shape.to_addr_usize(),
             methods,
             holder,
-            holder_addr,
+            holder_word,
             slot,
         });
         if !added {
             // Polymorphic cache is full, transition to megamorphic.
-            *entries = Entries::default();
-            drop(entries);
-            if let Some(seen) = self.seen.get() {
-                seen.megamorphic.set(true);
-            }
+            *entries = Entries::megamorphic();
         }
     }
 
@@ -396,7 +428,7 @@ impl InlineCache {
                     // An entry for the same objects is of no use any more, or this write had not come here.
                     let same = shape.to_addr_usize() == address
                         && std::ptr::eq(entry.methods, methods)
-                        && matches!(entry.holder, Holder::Added { .. });
+                        && matches!(entry.holder, Holder::Added(_));
                     !shape.is_retired() && !same
                 })
             });
@@ -408,15 +440,16 @@ impl InlineCache {
         if !chain_lets_add(before.shape.prototype(), &key) {
             return;
         }
+        // It is shared: `is_one_more_than` says so.
+        let WeakShape::Shared(next) = WeakShape::from(&next) else {
+            return;
+        };
         self.entries_mut().push(CacheEntry {
             shape: WeakShape::from(&before.shape),
             shape_addr: before.shape.to_addr_usize(),
-            holder_addr: 0,
             methods,
-            holder: Holder::Added {
-                next: WeakShape::from(&next),
-                epoch: chains_epoch(),
-            },
+            holder: Holder::Added(next),
+            holder_word: chains_epoch(),
             slot: Slot::new(),
         });
     }
@@ -445,23 +478,25 @@ impl InlineCache {
                 entries.swap_remove(i);
                 continue;
             }
-            match &mut entry.holder {
+            match &entry.holder {
                 Holder::Object if !entry.slot.attributes.is_accessor_descriptor() => {
                     return Some(CachedWrite::Own(entry.slot.index as usize));
                 }
-                Holder::Object | Holder::Prototype(_) => return None,
-                Holder::Added { next, epoch } => {
+                Holder::Object | Holder::SharedPrototype(_) | Holder::UniquePrototype(_) => {
+                    return None;
+                }
+                Holder::Added(next) => {
                     if !target.extensible {
                         i += 1;
                         continue;
                     }
                     if let Some(next) = next.upgrade()
                         && let Some(shape) = entry.shape.upgrade()
-                        && (*epoch == chains_epoch()
+                        && (entry.holder_word == chains_epoch()
                             || chain_lets_add(shape.prototype(), &self.name.clone().into()))
                     {
-                        *epoch = chains_epoch();
-                        return Some(CachedWrite::Added(next));
+                        entry.holder_word = chains_epoch();
+                        return Some(CachedWrite::Added(next.into()));
                     }
                     entries.swap_remove(i);
                 }
@@ -506,15 +541,15 @@ impl InlineCache {
             let slot = entry.slot;
             match &entry.holder {
                 Holder::Object => return Some((None, slot)),
-                Holder::Prototype(holder) => {
+                Holder::SharedPrototype(_) | Holder::UniquePrototype(_) => {
                     if let Some(prototype) = shape.prototype()
-                        && entry.holder_addr == prototype.borrow().shape().to_addr_usize()
-                        && holder.is_upgradable()
+                        && entry.holder_word == prototype.borrow().shape().to_addr_usize() as u64
+                        && entry.holder.prototype_is_there()
                     {
                         return Some((Some(prototype), slot));
                     }
                 }
-                Holder::Added { .. } => {
+                Holder::Added(_) => {
                     i += 1;
                     continue;
                 }
