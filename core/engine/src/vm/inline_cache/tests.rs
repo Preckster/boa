@@ -11,6 +11,7 @@ use crate::{
         shape::{
             WeakShape,
             slot::{Slot, SlotAttributes},
+            unique_shape::chains_epoch,
         },
     },
     property::{Attribute, PropertyDescriptor, PropertyKey},
@@ -706,4 +707,64 @@ fn entries_are_kept_as_in_a_list() {
         full += usize::from(list.is_full());
     }
     assert!(full > 100, "{full}");
+}
+
+/// An entry for a property of the prototype answers, whatever kind of shape the prototype has.
+#[test]
+fn an_entry_of_a_prototype_answers() -> JsResult<()> {
+    for (source, unique) in [
+        ("({ __proto__: { test: 1 } })", false),
+        ("Math.test = 1; ({ __proto__: Math })", true),
+    ] {
+        let context = &mut Context::default();
+        let function = context.eval(Source::from_bytes("(function (o) { return o.test; })"))?;
+        let (function, code) = get_codeblock(&function).unwrap();
+        let o = context.eval(Source::from_bytes(source))?;
+        function.call(&JsValue::undefined(), std::slice::from_ref(&o), context)?;
+
+        let entries = code.ic[0].entries();
+        assert_eq!(entries.len(), 1);
+        assert_eq!(
+            matches!(entries[0].holder, Holder::UniquePrototype(_)),
+            unique
+        );
+        assert_eq!(
+            matches!(entries[0].holder, Holder::SharedPrototype(_)),
+            !unique
+        );
+        let object = o.as_object().expect("an object");
+        let object_borrowed = object.borrow();
+        let found = code.ic[0].get(object.vtable(), object_borrowed.shape());
+        assert!(matches!(found, Some((Some(_), _))), "{source}");
+    }
+    Ok(())
+}
+
+/// After a change on some chain, a write that adds a property looks at its own chain once and keeps the count.
+#[test]
+fn an_added_entry_keeps_the_count_of_changes_of_the_last_look() {
+    let context = &mut Context::default();
+    let function = context
+        .eval(Source::from_bytes(
+            "var proto = { a: 1 }, below = Object.create(proto);
+             var f = function (o) { o.test = 1; };
+             f(Object.create(below));
+             f",
+        ))
+        .expect("it does not throw");
+    let (_, code) = get_codeblock(&function).expect("a function");
+    let count = || {
+        let entries = code.ic[0].entries();
+        assert_eq!(entries.len(), 1);
+        assert!(matches!(entries[0].holder, Holder::Added(_)));
+        entries[0].holder_word
+    };
+    let first = count();
+    assert_eq!(first, chains_epoch());
+
+    context
+        .eval(Source::from_bytes("proto.other = 2; f(Object.create(below));"))
+        .expect("it does not throw");
+    assert_ne!(chains_epoch(), first);
+    assert_eq!(count(), chains_epoch());
 }
