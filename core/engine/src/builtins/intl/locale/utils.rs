@@ -23,6 +23,8 @@ use indexmap::IndexSet;
 
 use tap::TapOptional;
 
+use super::available::LOCALES;
+
 /// Abstract operation `DefaultLocale ( )`
 ///
 /// Returns a String value representing the structurally valid and canonicalized
@@ -171,6 +173,45 @@ pub(crate) fn canonicalize_locale_list(
     Ok(seen.into_iter().collect())
 }
 
+/// Whether CLDR has the locale, also one with the data of its parent, such as `de-DE`.
+pub(in crate::builtins::intl) fn is_cldr_locale(id: &LanguageIdentifier) -> bool {
+    LOCALES
+        .binary_search_by(|name| id.strict_cmp(name.as_bytes()).reverse())
+        .is_ok()
+}
+
+/// Whether `id` is one of the service's available locales.
+///
+/// The data has an entry only where a locale differs from its parent, and the fallback of the provider says
+/// which entry it takes: for `de-DE` and for `de-US` that of `de`. So a locale is available if the data has
+/// something for it, its own or a parent's, and the service names it ([`Service::has_locale`]); an entry
+/// of its own is enough, for a host with data for locales that CLDR does not have.
+fn is_available<S: Service>(id: &LanguageIdentifier, provider: &IntlProvider) -> bool
+where
+    IntlProvider: DryDataProvider<S::LangMarker>,
+{
+    let locale = DataLocale::from(id);
+    let response = DryDataProvider::dry_load(
+        provider,
+        DataRequest {
+            id: DataIdentifierBorrowed::for_marker_attributes_and_locale(S::ATTRIBUTES, &locale),
+            metadata: {
+                let mut metadata = DataRequestMetadata::default();
+                metadata.silent = true;
+                metadata
+            },
+        },
+    );
+    match response.map(|metadata| metadata.locale) {
+        Err(_) => false,
+        // A provider without a fallback has the locale itself.
+        Ok(None) => true,
+        // The root of the data is no locale that a script can ask for.
+        Ok(Some(found)) if found.is_unknown() => false,
+        Ok(Some(found)) => found.into_locale().id == *id || S::has_locale(id),
+    }
+}
+
 /// Abstract operation [`LookupMatchingLocaleByPrefix ( availableLocales, requestedLocales )`][prefix]
 /// and [`LookupMatchingLocaleByBestFit ( availableLocales, requestedLocales )`][best]
 ///
@@ -178,17 +219,15 @@ pub(crate) fn canonicalize_locale_list(
 /// against the locales in `availableLocales` and determines the best available language to
 /// meet the request.
 ///
-/// # Notes
+/// The best fit is the same lookup, as in SpiderMonkey and V8.
 ///
-/// - This differs a bit from the spec, since we don't have an `[[AvailableLocales]]`
-///   list to compare with. However, we can do data requests to a [`DryDataProvider`]
-///   in order to see if a certain [`Locale`] is supported.
+/// # Note
 ///
-/// - Calling this function with a singleton [`DataMarker`] will always return `None`.
+/// Calling this function with a singleton [`DataMarker`] will always return `None`.
 ///
 /// [prefix]: https://tc39.es/ecma402/#sec-lookupmatchinglocalebyprefix
 /// [best]: https://tc39.es/ecma402/#sec-lookupmatchinglocalebybestfit
-fn lookup_matching_locale_by_prefix<S: Service>(
+fn lookup_matching_locale<S: Service>(
     requested_locales: impl IntoIterator<Item = Locale>,
     provider: &IntlProvider,
 ) -> Option<Locale>
@@ -196,58 +235,21 @@ where
     IntlProvider: DryDataProvider<S::LangMarker>,
 {
     // 1. For each element locale of requestedLocales, do
-    for locale in requested_locales {
+    for mut locale in requested_locales {
         // a. Let extension be empty.
         // b. If locale contains a Unicode locale extension sequence, then
         //     i. Set extension to the Unicode locale extension sequence of locale.
         //     ii. Set locale to the String value that is locale with any Unicode locale extension sequences removed.
-        let mut locale = locale.clone();
-        let id = std::mem::replace(&mut locale.id, LanguageIdentifier::UNKNOWN);
+        // The Unicode extensions stay in `locale`, and only `locale.id` is compared.
         locale.extensions.transform.clear();
         locale.extensions.private.clear();
 
         // c. Let prefix be locale.
-        let mut prefix = id.into();
-
         // d. Repeat, while prefix is not the empty String,
-        // We don't use a `while !prefix.is_und()` because it could be that prefix is und at the start,
-        // so we need to make the request at least once.
         loop {
             // i. If availableLocales contains prefix, return the Record { [[locale]]: prefix, [[extension]]: extension }.
-            // ICU4X requires doing data requests in order to check if a locale
-            // is part of the set of supported locales.
-            let response = DryDataProvider::dry_load(
-                provider,
-                DataRequest {
-                    id: DataIdentifierBorrowed::for_marker_attributes_and_locale(
-                        S::ATTRIBUTES,
-                        &prefix,
-                    ),
-                    metadata: {
-                        let mut metadata = DataRequestMetadata::default();
-                        metadata.silent = true;
-                        metadata
-                    },
-                },
-            );
-
-            if let Ok(metadata) = response {
-                // `metadata.locale` returns None when the provider doesn't have a fallback mechanism,
-                // but supports the required locale. However, if the provider has a fallback mechanism,
-                // this will return `Some(locale)`, where the locale is the used locale after applying
-                // the fallback algorithm, even if the used locale is exactly the same as the required
-                // locale.
-                match metadata.locale {
-                    Some(loc) if loc.into_locale().id == prefix.into_locale().id => {
-                        locale.id = prefix.into_locale().id;
-                        return Some(locale);
-                    }
-                    None => {
-                        locale.id = prefix.into_locale().id;
-                        return Some(locale);
-                    }
-                    _ => {}
-                }
+            if is_available::<S>(&locale.id, provider) {
+                return Some(locale);
             }
 
             // ii. If prefix contains "-" (code unit 0x002D HYPHEN-MINUS), let pos be the index into prefix of the last occurrence of "-"; else let pos be 0.
@@ -257,72 +259,15 @@ where
             // Since the definition of `LanguageIdentifier` allows us to manipulate it
             // without using strings, we can replace these steps by a simpler
             // algorithm.
-            if prefix.variant.take().is_none()
-                && prefix.region.take().is_none()
-                && prefix.script.take().is_none()
-            {
+            if !locale.id.variants.is_empty() {
+                locale.id.variants.clear();
+            } else if locale.id.region.take().is_none() && locale.id.script.take().is_none() {
                 break;
             }
         }
     }
 
     // 2. Return undefined.
-    None
-}
-
-/// Abstract operation [`LookupMatchingLocaleByBestFit ( availableLocales, requestedLocales )`][spec]
-///
-/// Compares `requestedLocales`, which must be a `List` as returned by `CanonicalizeLocaleList`,
-/// against the locales in `availableLocales` and determines the best available language to
-/// meet the request. The algorithm is implementation dependent, but should produce results
-/// that a typical user of the requested locales would perceive as at least as good as those
-/// produced by the `LookupMatcher` abstract operation.
-///
-/// [spec]: https://tc39.es/ecma402/#sec-bestfitmatcher
-fn lookup_matching_locale_by_best_fit<S: Service>(
-    requested_locales: impl IntoIterator<Item = Locale>,
-    provider: &IntlProvider,
-) -> Option<Locale>
-where
-    IntlProvider: DryDataProvider<S::LangMarker>,
-{
-    for mut locale in requested_locales {
-        let id = std::mem::replace(&mut locale.id, LanguageIdentifier::UNKNOWN);
-
-        // Only leave unicode extensions when returning the locale.
-        locale.extensions.transform.clear();
-        locale.extensions.private.clear();
-
-        let dl = &DataLocale::from(&id);
-
-        let Ok(response) = DryDataProvider::dry_load(
-            provider,
-            DataRequest {
-                id: DataIdentifierBorrowed::for_marker_attributes_and_locale(S::ATTRIBUTES, dl),
-                metadata: {
-                    let mut md = DataRequestMetadata::default();
-                    md.silent = true;
-                    md
-                },
-            },
-        ) else {
-            continue;
-        };
-
-        if id == LanguageIdentifier::UNKNOWN {
-            return Some(locale);
-        }
-
-        if let Some(id) = response
-            .locale
-            .map(|dl| dl.into_locale().id)
-            .or(Some(id))
-            .filter(|loc| loc != &LanguageIdentifier::UNKNOWN)
-        {
-            locale.id = id;
-            return Some(locale);
-        }
-    }
     None
 }
 
@@ -352,17 +297,17 @@ where
     // 3. Else,
     //     a. Let r be LookupMatchingLocaleByBestFit(availableLocales, requestedLocales).
     // 4. If r is undefined, set r to the Record { [[locale]]: DefaultLocale(), [[extension]]: empty }.
-    let found_locale = if options.matcher == LocaleMatcher::Lookup {
-        lookup_matching_locale_by_prefix::<S>(requested_locales, provider)
-    } else {
-        lookup_matching_locale_by_best_fit::<S>(requested_locales, provider)
+    let found_locale = match options.matcher {
+        LocaleMatcher::Lookup | LocaleMatcher::BestFit => {
+            lookup_matching_locale::<S>(requested_locales, provider)
+        }
     };
 
     let mut found_locale = if let Some(loc) = found_locale {
         loc
     } else {
         let default = provider.default_locale()?;
-        lookup_matching_locale_by_best_fit::<S>([default], provider).ok_or_else(|| {
+        lookup_matching_locale::<S>([default], provider).ok_or_else(|| {
             JsNativeError::typ().with_message("could not find i18n data for Intl service")
         })?
     };
@@ -479,13 +424,10 @@ where
         let loc_match = match matcher {
             // b. If matcher is "lookup", then
             //     i. Let match be LookupMatchingLocaleByPrefix(availableLocales, noExtensionsLocale).
-            LocaleMatcher::Lookup => {
-                lookup_matching_locale_by_prefix::<S>([no_ext_loc], context.intl_provider())
-            }
             // c. Else,
             //     i. Let match be LookupMatchingLocaleByBestFit(availableLocales, noExtensionsLocale).
-            LocaleMatcher::BestFit => {
-                lookup_matching_locale_by_best_fit::<S>([no_ext_loc], context.intl_provider())
+            LocaleMatcher::Lookup | LocaleMatcher::BestFit => {
+                lookup_matching_locale::<S>([no_ext_loc], context.intl_provider())
             }
         };
 
@@ -530,7 +472,7 @@ pub(in crate::builtins::intl) fn validate_extension<M: DataMarker>(
 
 #[cfg(all(test, feature = "intl_bundled"))]
 mod tests {
-    use icu_locale::{Locale, langid, locale};
+    use icu_locale::Locale;
     use icu_plurals::provider::PluralsCardinalV1;
 
     struct TestService;
@@ -542,54 +484,59 @@ mod tests {
 
     use crate::{
         builtins::intl::{
-            Service,
-            locale::utils::{lookup_matching_locale_by_best_fit, lookup_matching_locale_by_prefix},
-            options::EmptyPreferences,
+            Service, locale::utils::lookup_matching_locale, options::EmptyPreferences,
         },
         context::icu::IntlProvider,
     };
 
-    #[test]
-    fn best_fit() {
+    fn found(requested: &[&str]) -> Option<String> {
         let icu = &IntlProvider::try_new_buffer(boa_icu_provider::buffer());
-
-        assert_eq!(
-            lookup_matching_locale_by_best_fit::<TestService>([locale!("en")], icu),
-            Some(locale!("en"))
-        );
-
-        assert_eq!(
-            lookup_matching_locale_by_best_fit::<TestService>([locale!("es-ES")], icu),
-            Some(locale!("es"))
-        );
-
-        assert_eq!(
-            lookup_matching_locale_by_best_fit::<TestService>([locale!("kr")], icu),
-            None
-        );
+        let requested = requested
+            .iter()
+            .map(|locale| locale.parse::<Locale>().unwrap());
+        lookup_matching_locale::<TestService>(requested, icu).map(|locale| locale.to_string())
     }
 
     #[test]
     fn lookup_match() {
-        let icu = &IntlProvider::try_new_buffer(boa_icu_provider::buffer());
+        for (requested, expected) in [
+            ("en", Some("en")),
+            // A locale whose data is its parent's.
+            ("es-ES", Some("es-ES")),
+            ("ar-001", Some("ar-001")),
+            ("zh-TW", Some("zh-TW")),
+            ("zh-Hant-TW", Some("zh-Hant-TW")),
+            // No locale: the longest prefix that is one.
+            ("es-DE", Some("es")),
+            ("zh-US", Some("zh")),
+            ("zh-Hant-US", Some("zh-Hant")),
+            ("bn-Arab", Some("bn")),
+            ("de-DE-1996", Some("de-DE")),
+            // The Unicode extension stays, the others go.
+            ("fr-FR-u-hc-h12", Some("fr-FR-u-hc-h12")),
+            ("fr-FR-t-en-u-hc-h12-x-4a", Some("fr-FR-u-hc-h12")),
+            // No data, and the root of the data.
+            ("kr", None),
+            ("kr-KR", None),
+            // A locale of CLDR that the data does not have.
+            ("za-CN", None),
+            ("und", None),
+        ] {
+            assert_eq!(found(&[requested]).as_deref(), expected, "{requested}");
+        }
+    }
 
-        // requested: [fr-FR-u-hc-h12]
-        let requested: Locale = "fr-FR-u-hc-h12".parse().unwrap();
-
-        let result =
-            lookup_matching_locale_by_prefix::<TestService>([requested.clone()], icu).unwrap();
-        assert_eq!(result.id, langid!("fr"));
-        assert_eq!(result.extensions, requested.extensions);
-
-        // requested: [kr-KR-u-hc-h12, gr-GR-u-hc-h24-x-4a, es-ES-valencia-u-ca-gregory, uz-Cyrl]
-        let kr = "kr-KR-u-hc-h12".parse().unwrap();
-        let gr = "gr-GR-u-hc-h24-x-4a".parse().unwrap();
-        let es: Locale = "es-ES-valencia-u-ca-gregory".parse().unwrap();
-        let uz = locale!("uz-Cyrl");
-        let requested = vec![kr, gr, es.clone(), uz];
-
-        let res = lookup_matching_locale_by_best_fit::<TestService>(requested, icu).unwrap();
-        assert_eq!(res.id, langid!("es"));
-        assert_eq!(res.extensions, es.extensions);
+    #[test]
+    fn lookup_match_in_order() {
+        assert_eq!(
+            found(&[
+                "kr-KR-u-hc-h12",
+                "gr-GR-u-hc-h24-x-4a",
+                "es-ES-valencia-u-ca-gregory",
+                "uz-Cyrl",
+            ])
+            .as_deref(),
+            Some("es-ES-u-ca-gregory")
+        );
     }
 }

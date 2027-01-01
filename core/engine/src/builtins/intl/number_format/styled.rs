@@ -125,6 +125,8 @@ pub(super) enum StyleFormatter {
     Percent {
         formatter: PercentFormatter<DecimalFormatter>,
         plain: DecimalFormatter,
+        /// The sign that stands for `%` beside Arabic digits.
+        sign: Option<&'static str>,
     },
     Currency {
         formatter: CurrencyFormatter,
@@ -178,14 +180,18 @@ impl StyleFormatter {
         };
         Ok(match style {
             UnitFormatOptions::Decimal => Self::Decimal,
-            UnitFormatOptions::Percent => Self::Percent {
-                formatter: PercentFormatter::try_new_with_buffer_provider(
-                    provider,
-                    locale.into(),
-                    PercentFormatterOptions::default(),
-                )?,
-                plain: plain()?,
-            },
+            UnitFormatOptions::Percent => {
+                let plain = plain()?;
+                Self::Percent {
+                    formatter: PercentFormatter::try_new_with_buffer_provider(
+                        provider,
+                        locale.into(),
+                        PercentFormatterOptions::default(),
+                    )?,
+                    sign: arabic_percent_sign(locale, &plain),
+                    plain,
+                }
+            }
             UnitFormatOptions::Currency {
                 currency, display, ..
             } => {
@@ -264,9 +270,9 @@ impl StyleFormatter {
         abs.set_sign(Sign::None);
         let (plain, icu_text) = match self {
             Self::Decimal => return number,
-            Self::Percent { formatter, plain } => {
-                (plain, formatter.format(&abs).write_to_string().into_owned())
-            }
+            Self::Percent {
+                formatter, plain, ..
+            } => (plain, formatter.format(&abs).write_to_string().into_owned()),
             Self::Currency {
                 formatter,
                 plain,
@@ -354,6 +360,13 @@ impl StyleFormatter {
         {
             (prefix, suffix) = with_code(&prefix, &suffix, code.0.as_str());
         }
+        if let Self::Percent {
+            sign: Some(sign), ..
+        } = self
+        {
+            prefix = with_percent_sign(&prefix, sign);
+            suffix = with_percent_sign(&suffix, sign);
+        }
         affix(&mut result, &prefix, kind);
         result.extend(&number);
         affix(&mut result, &suffix, kind);
@@ -368,6 +381,35 @@ pub(super) fn currency_digits(code: &str) -> u8 {
     super::currency_digits::CURRENCY_DIGITS
         .binary_search_by_key(&code, |(currency, _)| currency)
         .map_or(2, |index| super::currency_digits::CURRENCY_DIGITS[index].1)
+}
+
+/// The `percentSign` of CLDR 48 for the two kinds of Arabic digits, which the data of ICU4X does not
+/// have; `None` where it is `%`. `plain` is asked which digits the number is written in.
+fn arabic_percent_sign(locale: &Locale, plain: &DecimalFormatter) -> Option<&'static str> {
+    let zero = plain
+        .format(&Decimal::from(0))
+        .write_to_string()
+        .into_owned();
+    match (zero.as_str(), locale.id.language.as_str()) {
+        ("\u{660}", "fa") => Some("\u{66a}"),
+        ("\u{660}", _) => Some("\u{66a}\u{61c}"),
+        ("\u{6f0}", "ur") => None,
+        ("\u{6f0}", _) => Some("\u{66a}"),
+        _ => None,
+    }
+}
+
+/// The affix with `sign` in the place of `%` and of the marks of direction that belong to it.
+fn with_percent_sign(affix: &str, sign: &str) -> String {
+    let is_mark = |c| matches!(c, '\u{200e}' | '\u{200f}' | '\u{061c}');
+    match affix.split_once('%') {
+        None => affix.to_owned(),
+        Some((before, after)) => format!(
+            "{}{sign}{}",
+            before.trim_end_matches(is_mark),
+            after.trim_start_matches(is_mark)
+        ),
+    }
 }
 
 /// Whether the character is only space or a mark of direction around a symbol.

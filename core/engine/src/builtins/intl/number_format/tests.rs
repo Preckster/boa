@@ -543,3 +543,33 @@ fn nf_numbering_system_parts_and_resolved_options() {
         )]);
     }
 }
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_percent_sign_of_arabic_digits() {
+    for (locale, system, expected) in [
+        (
+            "ar-EG",
+            "undefined",
+            "integer:٢٥ percentSign:٪ literal:\u{61c}",
+        ),
+        (
+            "ar-EG",
+            "'latn'",
+            "integer:25 literal:\u{200e} percentSign:% literal:\u{200e}",
+        ),
+        ("fa-IR", "undefined", "integer:۲۵ percentSign:٪"),
+        ("fa-IR", "'arab'", "integer:٢٥ percentSign:٪"),
+        ("ur-IN", "undefined", "integer:۲۵ percentSign:%"),
+        ("bn-BD", "undefined", "integer:২৫ percentSign:%"),
+        ("en-US", "undefined", "integer:25 percentSign:%"),
+    ] {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "new Intl.NumberFormat('{locale}', {{ style: 'percent', numberingSystem: {system} }})\
+                 .formatToParts(0.25).map(part => part.type + ':' + part.value).join(' ')"
+            ),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
