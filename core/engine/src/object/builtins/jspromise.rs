@@ -1220,9 +1220,7 @@ impl JsPromise {
         context: &mut Context,
     ) {
         use crate::{
-            builtins::generator::GeneratorContext,
-            js_string,
-            object::FunctionObjectBuilder,
+            builtins::generator::GeneratorContext, js_string, object::FunctionObjectBuilder,
             vm::CompletionRecord,
         };
         use std::cell::Cell;
@@ -1267,7 +1265,6 @@ impl JsPromise {
                     let continuation = &captures.0;
                     let mut r#gen = captures.1.take().js_expect("should only run once")?;
 
-
                     std::mem::swap(&mut context.vm.stack, &mut r#gen.stack);
                     let frame = r#gen
                         .call_frame
@@ -1279,7 +1276,11 @@ impl JsPromise {
                     context.vm.frame_mut().fp = fp;
                     context.vm.frame_mut().rp = rp;
 
-                    let result = step(continuation, CompletionRecord::Normal(args.get_or_undefined(0).clone()), context);
+                    let result = step(
+                        continuation,
+                        CompletionRecord::Normal(args.get_or_undefined(0).clone()),
+                        context,
+                    );
 
                     std::mem::swap(&mut context.vm.stack, &mut r#gen.stack);
                     r#gen.call_frame = context.vm.pop_frame();
@@ -1318,7 +1319,6 @@ impl JsPromise {
                     let continuation = &captures.0;
                     let mut r#gen = captures.1.take().js_expect("should only run once")?;
 
-
                     std::mem::swap(&mut context.vm.stack, &mut r#gen.stack);
                     let frame = r#gen
                         .call_frame
@@ -1330,7 +1330,13 @@ impl JsPromise {
                     context.vm.frame_mut().fp = fp;
                     context.vm.frame_mut().rp = rp;
 
-                    let result = step(continuation, CompletionRecord::Throw(JsError::from_opaque(args.get_or_undefined(0).clone())), context);
+                    let result = step(
+                        continuation,
+                        CompletionRecord::Throw(JsError::from_opaque(
+                            args.get_or_undefined(0).clone(),
+                        )),
+                        context,
+                    );
 
                     std::mem::swap(&mut context.vm.stack, &mut r#gen.stack);
                     r#gen.call_frame = context.vm.pop_frame();

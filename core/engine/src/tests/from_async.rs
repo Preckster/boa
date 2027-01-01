@@ -32,7 +32,11 @@ fn case(script: &str, said: &str) {
     let left = (context.vm.frames.len(), context.vm.stack.height());
     eval(&mut context, script);
     context.run_jobs().unwrap();
-    assert_eq!(eval(&mut context, "out"), js_string!(said).into(), "{script}");
+    assert_eq!(
+        eval(&mut context, "out"),
+        js_string!(said).into(),
+        "{script}"
+    );
     assert_eq!(
         left,
         (context.vm.frames.len(), context.vm.stack.height()),
