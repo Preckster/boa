@@ -1,9 +1,6 @@
 use arrayvec::ArrayVec;
 use itertools::Itertools;
-use std::{
-    cell::OnceCell,
-    fmt,
-};
+use std::{cell::OnceCell, fmt};
 
 use boa_gc::{GcRefCell, GcRefMut};
 use boa_macros::{Finalize, Trace};
@@ -295,8 +292,7 @@ impl InlineCache {
 
     /// Whether this place has seen too many shapes and takes no entry any more.
     pub(crate) fn is_megamorphic(&self) -> bool {
-        self
-            .seen
+        self.seen
             .get()
             .is_some_and(|seen| seen.entries.borrow().is_megamorphic())
     }
