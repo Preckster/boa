@@ -5,32 +5,32 @@ input_file: tests/insta-bytecode/scripts/double-loop-function.js
 ---
 -------------------------- Compiled Output: '<main>' ---------------------------
 Location     Handler      Opcode                            Operands
-  000000                    StoreZero                         dst:r02
-  000005                    StoreInt8                         value:20, dst:r03
+  000000                    StoreZero                         dst:r01
+  000005                    StoreInt8                         value:20, dst:r02
   00000b                    Jump                              address:00001a
   000010                    IncrementLoopIteration            
-  000011                    Inc                               src:r02, dst:r02
-  00001a                    JumpIfNotLessThan                 lhs:r02, rhs:r03, address:00007a
-  000027                    StoreZero                         dst:r05
-  00002c                    StoreInt8                         value:50, dst:r06
+  000011                    Inc                               src:r01, dst:r01
+  00001a                    JumpIfNotLessThan                 lhs:r01, rhs:r02, address:00007a
+  000027                    StoreZero                         dst:r03
+  00002c                    StoreInt8                         value:50, dst:r04
   000032                    Jump                              address:000041
   000037                    IncrementLoopIteration            
-  000038                    Inc                               src:r05, dst:r05
-  000041                    JumpIfNotLessThan                 lhs:r05, rhs:r06, address:000075
+  000038                    Inc                               src:r03, dst:r03
+  000041                    JumpIfNotLessThan                 lhs:r03, rhs:r04, address:000075
   00004e                    PushFromRegister                  src:r00
-  000053                    GetNameGlobal                     dst:r07, binding_index:0, ic_index:0
-  000060                    PushTemporary                     src:r07
-  000065                    PushFromRegister                  src:r05
+  000053                    GetNameGlobal                     dst:r05, binding_index:0, ic_index:0
+  000060                    PushTemporary                     src:r05
+  000065                    PushFromRegister                  src:r03
   00006a                    Call                              argument_count:1
   00006f                    Pop                               
   000070                    Jump                              address:000037
   000075                    Jump                              address:000010
-  00007a                    GetNameGlobal                     dst:r03, binding_index:1, ic_index:1
-  000087                    SetAccumulator                    src:r03
+  00007a                    GetNameGlobal                     dst:r02, binding_index:1, ic_index:1
+  000087                    SetAccumulator                    src:r02
   00008c                    CheckReturn                       
   00008d                    Return                            
 
-Register Count: 8, Flags: CodeBlockFlags(HAS_PROTOTYPE_PROPERTY)
+Register Count: 6, Flags: CodeBlockFlags(HAS_PROTOTYPE_PROPERTY)
 Constants:
     0000: [STRING] "f"
     0001: [FUNCTION] name: 'f' (length: 1)

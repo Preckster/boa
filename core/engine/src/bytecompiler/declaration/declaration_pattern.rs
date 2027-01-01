@@ -1,11 +1,14 @@
 use crate::{
-    bytecompiler::{Access, ByteCompiler, Literal, Register, ToJsString},
+    bytecompiler::{
+        Access, ByteCompiler, Literal, Register, ToJsString, constant_text::may_be_number,
+    },
     vm::opcode::BindingOpcode,
 };
 use boa_ast::{
     pattern::{ArrayPatternElement, ObjectPatternElement, Pattern},
     property::PropertyName,
 };
+use boa_interner::Sym;
 use thin_vec::ThinVec;
 
 impl ByteCompiler<'_> {
@@ -137,9 +140,8 @@ impl ByteCompiler<'_> {
                                 |compiler: &mut ByteCompiler<'_>| {
                                     match name {
                                         PropertyName::Literal(ident) => {
-                                            compiler.emit_get_property_by_name(
+                                            compiler.emit_get_pattern_name(
                                                 &dst,
-                                                None,
                                                 object,
                                                 ident.sym(),
                                             );
@@ -244,6 +246,27 @@ impl ByteCompiler<'_> {
         }
     }
 
+    /// Reads the property of `object` that a pattern names without brackets: `{ name: v }` or `{ "1": v }`.
+    ///
+    /// A text that may be a number is read as a computed key: a read by name starts at the prototype of a
+    /// primitive string, which does not have its characters.
+    fn emit_get_pattern_name(&mut self, dst: &Register, object: &Register, name: Sym) {
+        if !may_be_number(self.interner().resolve_expect(name).utf16()) {
+            self.emit_get_property_by_name(dst, None, object, name);
+            return;
+        }
+        let key = self.register_allocator.alloc();
+        let text = name.to_js_string(self.interner());
+        self.emit_store_literal(Literal::String(text), &key);
+        self.bytecode.emit_get_property_by_value(
+            dst.variable(),
+            key.variable(),
+            object.variable(),
+            object.variable(),
+        );
+        self.register_allocator.dealloc(key);
+    }
+
     fn emit_get_pattern_property(
         &mut self,
         name: &PropertyName,
@@ -253,7 +276,7 @@ impl ByteCompiler<'_> {
     ) {
         match name {
             PropertyName::Literal(ident) => {
-                self.emit_get_property_by_name(dst, None, object, ident.sym());
+                self.emit_get_pattern_name(dst, object, ident.sym());
                 if let Some(excluded_keys) = excluded_keys {
                     let key = self.register_allocator.alloc();
                     self.emit_store_literal(
