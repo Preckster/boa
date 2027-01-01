@@ -8,7 +8,9 @@ use super::{
     same_text::{self, CompiledOnce},
 };
 use crate::{
-    Context, JsNativeError, JsResult, optimizer::Optimizer, realm::Realm,
+    Context, JsNativeError, JsResult,
+    optimizer::Optimizer,
+    realm::Realm,
     spanned_source_text::{SpannedSourceText, wide},
     vm::{CodeBlock, CodeBlockFlags},
 };

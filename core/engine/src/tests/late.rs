@@ -936,7 +936,10 @@ fn code_that_did_not_run_is_made_again() {
 #[test]
 fn a_full_collection_and_new_code_drop_what_did_not_run() {
     let context = &mut late_context();
-    run_in(context, "function one() { return 1 } function two() { return 2 } function three() { return 3 }");
+    run_in(
+        context,
+        "function one() { return 1 } function two() { return 2 } function three() { return 3 }",
+    );
     assert_eq!(run_in(context, "one()"), ("1".into(), 1));
     boa_gc::force_collect();
     // Compiling `two` looks: `one` ran since it was made.
@@ -1020,4 +1023,14 @@ fn code_inside_with_or_below_eval_stays() {
     );
     drop_twice(context);
     assert_eq!(run_in(context, "f() + g()"), ("3".into(), 0));
+
+    // A strict `eval` adds no variables, so a function beside it waits for its first call.
+    let (_, compiled) = run_in(
+        context,
+        "var h; (function () { 'use strict'; var w = 4; eval(''); h = function () { return w } })(); h();",
+    );
+    // The outer function has the `eval` and does not wait; `h` does.
+    assert_eq!(compiled, 1);
+    drop_twice(context);
+    assert_eq!(run_in(context, "h()"), ("4".into(), 0));
 }
