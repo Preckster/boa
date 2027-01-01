@@ -80,19 +80,11 @@ pub(super) fn set_input(this: &JsValue, args: &[JsValue], cx: &mut Context) -> J
     Ok(JsValue::undefined())
 }
 
-pub(super) fn get_last_match(
-    this: &JsValue,
-    _: &[JsValue],
-    cx: &mut Context,
-) -> JsResult<JsValue> {
+pub(super) fn get_last_match(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     read(this, cx, |statics| statics.slice(&statics.matched))
 }
 
-pub(super) fn get_last_paren(
-    this: &JsValue,
-    _: &[JsValue],
-    cx: &mut Context,
-) -> JsResult<JsValue> {
+pub(super) fn get_last_paren(this: &JsValue, _: &[JsValue], cx: &mut Context) -> JsResult<JsValue> {
     read(this, cx, |statics| statics.slice(&statics.last_paren))
 }
 

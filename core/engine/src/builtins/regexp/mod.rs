@@ -117,9 +117,7 @@ impl IntrinsicObject for RegExp {
             .name(js_string!("get source"))
             .build();
         let getter = |function: NativeFunctionPointer, name: JsString| {
-            BuiltInBuilder::callable(realm, function)
-                .name(name)
-                .build()
+            BuiltInBuilder::callable(realm, function).name(name).build()
         };
         let setter = BuiltInBuilder::callable(realm, legacy::set_input)
             .name(js_string!("set input"))
@@ -144,18 +142,53 @@ impl IntrinsicObject for RegExp {
             (js_string!("$'"), right_context, None),
         ];
         let parens: [(JsString, NativeFunctionPointer, JsString); 9] = [
-            (js_string!("$1"), legacy::get_paren::<0>, js_string!("get $1")),
-            (js_string!("$2"), legacy::get_paren::<1>, js_string!("get $2")),
-            (js_string!("$3"), legacy::get_paren::<2>, js_string!("get $3")),
-            (js_string!("$4"), legacy::get_paren::<3>, js_string!("get $4")),
-            (js_string!("$5"), legacy::get_paren::<4>, js_string!("get $5")),
-            (js_string!("$6"), legacy::get_paren::<5>, js_string!("get $6")),
-            (js_string!("$7"), legacy::get_paren::<6>, js_string!("get $7")),
-            (js_string!("$8"), legacy::get_paren::<7>, js_string!("get $8")),
-            (js_string!("$9"), legacy::get_paren::<8>, js_string!("get $9")),
+            (
+                js_string!("$1"),
+                legacy::get_paren::<0>,
+                js_string!("get $1"),
+            ),
+            (
+                js_string!("$2"),
+                legacy::get_paren::<1>,
+                js_string!("get $2"),
+            ),
+            (
+                js_string!("$3"),
+                legacy::get_paren::<2>,
+                js_string!("get $3"),
+            ),
+            (
+                js_string!("$4"),
+                legacy::get_paren::<3>,
+                js_string!("get $4"),
+            ),
+            (
+                js_string!("$5"),
+                legacy::get_paren::<4>,
+                js_string!("get $5"),
+            ),
+            (
+                js_string!("$6"),
+                legacy::get_paren::<5>,
+                js_string!("get $6"),
+            ),
+            (
+                js_string!("$7"),
+                legacy::get_paren::<6>,
+                js_string!("get $7"),
+            ),
+            (
+                js_string!("$8"),
+                legacy::get_paren::<7>,
+                js_string!("get $8"),
+            ),
+            (
+                js_string!("$9"),
+                legacy::get_paren::<8>,
+                js_string!("get $9"),
+            ),
         ];
-        let parens = parens
-            .map(|(key, function, name)| (key, getter(function, name), None));
+        let parens = parens.map(|(key, function, name)| (key, getter(function, name), None));
 
         let mut regexp = BuiltInBuilder::from_standard_constructor::<Self>(realm);
         for (key, get, set) in legacy_properties.into_iter().chain(parens) {
