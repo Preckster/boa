@@ -8,13 +8,14 @@
 
 use std::{
     any::TypeId,
-    cell::Cell,
+    cell::{Cell, RefCell},
     num::NonZeroU64,
     sync::atomic::{AtomicU64, Ordering},
 };
 
 use crate::{
     Context, HostDefined, JsNativeError, JsObject, JsResult, JsString,
+    builtins::regexp::LegacyStatics,
     class::Class,
     context::{
         HostHooks,
@@ -84,6 +85,11 @@ struct Inner {
 
     host_defined: GcRefCell<HostDefined>,
 
+    /// The last match, for `RegExp.$1` and its like.
+    // Safety: Nothing in `LegacyStatics` needs tracing.
+    #[unsafe_ignore_trace]
+    legacy_regexp: RefCell<LegacyStatics>,
+
     /// Which other realms may take what is kept of the scripts that this one reads.
     #[unsafe_ignore_trace]
     reader_group: Cell<ReaderGroup>,
@@ -119,6 +125,7 @@ impl Realm {
                 loaded_modules: GcRefCell::default(),
                 host_classes: GcRefCell::default(),
                 host_defined: GcRefCell::default(),
+                legacy_regexp: RefCell::default(),
                 reader_group: Cell::new(ReaderGroup::OneRealm(
                     NEXT.fetch_add(1, Ordering::Relaxed),
                 )),
@@ -128,6 +135,10 @@ impl Realm {
         realm.initialize();
 
         Ok(realm)
+    }
+
+    pub(crate) fn legacy_regexp(&self) -> &RefCell<LegacyStatics> {
+        &self.inner.legacy_regexp
     }
 
     /// Gets the intrinsics of this `Realm`.

@@ -15,6 +15,7 @@ use crate::{
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     error::JsNativeError,
     js_string,
+    native_function::NativeFunctionPointer,
     object::{CONSTRUCTOR, JsObject, internal_methods::get_prototype_from_constructor},
     property::Attribute,
     realm::Realm,
@@ -31,8 +32,10 @@ use std::{rc::Rc, str::FromStr};
 use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
 
 mod cache;
+mod legacy;
 mod regexp_string_iterator;
 pub(crate) use cache::RegExpCache;
+pub(crate) use legacy::LegacyStatics;
 pub(crate) use regexp_string_iterator::RegExpStringIterator;
 #[cfg(test)]
 mod tests;
@@ -113,7 +116,52 @@ impl IntrinsicObject for RegExp {
         let get_source = BuiltInBuilder::callable(realm, Self::get_source)
             .name(js_string!("get source"))
             .build();
-        let regexp = BuiltInBuilder::from_standard_constructor::<Self>(realm)
+        let getter = |function: NativeFunctionPointer, name: JsString| {
+            BuiltInBuilder::callable(realm, function)
+                .name(name)
+                .build()
+        };
+        let setter = BuiltInBuilder::callable(realm, legacy::set_input)
+            .name(js_string!("set input"))
+            .length(1)
+            .build();
+        let input = getter(legacy::get_input, js_string!("get input"));
+        let last_match = getter(legacy::get_last_match, js_string!("get lastMatch"));
+        let last_paren = getter(legacy::get_last_paren, js_string!("get lastParen"));
+        let left_context = getter(legacy::get_left_context, js_string!("get leftContext"));
+        let right_context = getter(legacy::get_right_context, js_string!("get rightContext"));
+        // Each has two names, which share the functions.
+        let legacy_properties = [
+            (js_string!("input"), input.clone(), Some(setter.clone())),
+            (js_string!("$_"), input, Some(setter)),
+            (js_string!("lastMatch"), last_match.clone(), None),
+            (js_string!("$&"), last_match, None),
+            (js_string!("lastParen"), last_paren.clone(), None),
+            (js_string!("$+"), last_paren, None),
+            (js_string!("leftContext"), left_context.clone(), None),
+            (js_string!("$`"), left_context, None),
+            (js_string!("rightContext"), right_context.clone(), None),
+            (js_string!("$'"), right_context, None),
+        ];
+        let parens: [(JsString, NativeFunctionPointer, JsString); 9] = [
+            (js_string!("$1"), legacy::get_paren::<0>, js_string!("get $1")),
+            (js_string!("$2"), legacy::get_paren::<1>, js_string!("get $2")),
+            (js_string!("$3"), legacy::get_paren::<2>, js_string!("get $3")),
+            (js_string!("$4"), legacy::get_paren::<3>, js_string!("get $4")),
+            (js_string!("$5"), legacy::get_paren::<4>, js_string!("get $5")),
+            (js_string!("$6"), legacy::get_paren::<5>, js_string!("get $6")),
+            (js_string!("$7"), legacy::get_paren::<6>, js_string!("get $7")),
+            (js_string!("$8"), legacy::get_paren::<7>, js_string!("get $8")),
+            (js_string!("$9"), legacy::get_paren::<8>, js_string!("get $9")),
+        ];
+        let parens = parens
+            .map(|(key, function, name)| (key, getter(function, name), None));
+
+        let mut regexp = BuiltInBuilder::from_standard_constructor::<Self>(realm);
+        for (key, get, set) in legacy_properties.into_iter().chain(parens) {
+            regexp = regexp.static_accessor(key, Some(get), set, flag_attributes);
+        }
+        let regexp = regexp
             .static_method(Self::escape, js_string!("escape"), 1)
             .static_accessor(
                 JsSymbol::species(),
@@ -204,7 +252,8 @@ impl BuiltInObject for RegExp {
 impl BuiltInConstructor for RegExp {
     const CONSTRUCTOR_ARGUMENTS: usize = 2;
     const PROTOTYPE_STORAGE_SLOTS: usize = 30;
-    const CONSTRUCTOR_STORAGE_SLOTS: usize = 3;
+    // `escape`, `[Symbol.species]` and the 19 legacy accessors, which take two each.
+    const CONSTRUCTOR_STORAGE_SLOTS: usize = 3 + 19 * 2;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
         StandardConstructors::regexp;
@@ -1283,6 +1332,13 @@ impl RegExp {
             // a. Perform ? Set(R, "lastIndex", 𝔽(e), true).
             this.set(js_string!("lastIndex"), e, true, context)?;
         }
+
+        // For `RegExp.$1` and its like.
+        context.realm().legacy_regexp().borrow_mut().update(
+            input,
+            match_value.start()..e,
+            &match_value.captures,
+        );
 
         // 17. Let n be the number of elements in r's captures List.
         let n = match_value.captures.len() as u64;
