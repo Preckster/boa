@@ -2,9 +2,7 @@ use boa_gc::{Finalize, Trace, WeakGc};
 
 use crate::{
     Context, JsArgs, JsData, JsNativeError, JsResult, JsString, JsValue,
-    builtins::{
-        BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject, weak::WeakKey,
-    },
+    builtins::{BuiltInBuilder, BuiltInConstructor, BuiltInObject, IntrinsicObject, weak::WeakKey},
     context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
     js_string,
     object::{ErasedVTableObject, JsObject, internal_methods::get_prototype_from_constructor},
@@ -201,32 +199,32 @@ mod tests {
             TestAction::assert_native_error(
                 "new WeakRef(42)",
                 JsNativeErrorKind::Type,
-                "WeakRef: expected target argument of type `object`, got target of type `number`",
+                "WeakRef: the target must be an object or a symbol that is not registered, got `number`",
             ),
             TestAction::assert_native_error(
                 "new WeakRef('str')",
                 JsNativeErrorKind::Type,
-                "WeakRef: expected target argument of type `object`, got target of type `string`",
+                "WeakRef: the target must be an object or a symbol that is not registered, got `string`",
             ),
             TestAction::assert_native_error(
                 "new WeakRef(true)",
                 JsNativeErrorKind::Type,
-                "WeakRef: expected target argument of type `object`, got target of type `boolean`",
+                "WeakRef: the target must be an object or a symbol that is not registered, got `boolean`",
             ),
             TestAction::assert_native_error(
                 "new WeakRef(null)",
                 JsNativeErrorKind::Type,
-                "WeakRef: expected target argument of type `object`, got target of type `object`",
+                "WeakRef: the target must be an object or a symbol that is not registered, got `object`",
             ),
             TestAction::assert_native_error(
                 "new WeakRef(undefined)",
                 JsNativeErrorKind::Type,
-                "WeakRef: expected target argument of type `object`, got target of type `undefined`",
+                "WeakRef: the target must be an object or a symbol that is not registered, got `undefined`",
             ),
             TestAction::assert_native_error(
-                "new WeakRef(Symbol())",
+                "new WeakRef(Symbol.for('a'))",
                 JsNativeErrorKind::Type,
-                "WeakRef: expected target argument of type `object`, got target of type `symbol`",
+                "WeakRef: the target must be an object or a symbol that is not registered, got `symbol`",
             ),
         ]);
     }

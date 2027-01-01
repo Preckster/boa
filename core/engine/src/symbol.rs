@@ -272,8 +272,7 @@ impl JsSymbol {
             UnwrappedTagged::Ptr(ptr) => {
                 // SAFETY: the pointer came from `Arc::into_raw`, and `ManuallyDrop` keeps the
                 // count of `self` as it is.
-                let arc =
-                    ManuallyDrop::new(unsafe { Arc::from_raw(ptr.as_ptr().cast_const()) });
+                let arc = ManuallyDrop::new(unsafe { Arc::from_raw(ptr.as_ptr().cast_const()) });
                 Arc::strong_count(&arc) == 1
             }
             UnwrappedTagged::Tag(_) => false,

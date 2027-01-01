@@ -323,9 +323,7 @@ impl WeakMap {
 
         // 5-6. Insert the new record with provided value and return it.
         let value = args.get_or_undefined(1).clone();
-        map.borrow_mut()
-            .data_mut()
-            .insert(&key, value.clone());
+        map.borrow_mut().data_mut().insert(&key, value.clone());
         Ok(value)
     }
 
@@ -387,9 +385,7 @@ impl WeakMap {
         )?;
 
         // 8-10. Insert or update the entry and return value.
-        map.borrow_mut()
-            .data_mut()
-            .insert(&key_obj, value.clone());
+        map.borrow_mut().data_mut().insert(&key_obj, value.clone());
         Ok(value)
     }
 }
