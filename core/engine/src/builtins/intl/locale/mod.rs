@@ -8,6 +8,8 @@ use icu_locale::{
 #[cfg(all(test, feature = "intl_bundled"))]
 mod tests;
 
+mod available;
+
 mod utils;
 pub(crate) use utils::*;
 

@@ -996,3 +996,114 @@ fn dtf_hour_12_drops_the_hour_cycle_of_the_locale() {
         crate::js_string!("en-US"),
     )]);
 }
+
+// Each line: the text, the calendar, the numbering system and the hour cycle that `resolvedOptions` gives.
+#[cfg(feature = "intl_bundled")]
+fn assert_resolved(cases: &[(&str, &str, &str)]) {
+    for (locale, options, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "var f = new Intl.DateTimeFormat('{locale}', {{ ...{options}, timeZone: 'UTC' }});\
+                 var o = f.resolvedOptions();\
+                 [f.format(Date.UTC(2026, 2, 5, 0, 4, 9)), o.calendar, o.numberingSystem, o.hourCycle].join(' ')"
+            ),
+            crate::JsString::from(*expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_numbering_system() {
+    assert_resolved(&[
+        // The locale's own.
+        ("ar-EG", "{}", "٥\u{200f}/٣\u{200f}/٢٠٢٦ gregory arab "),
+        ("ar-AE", "{}", "5\u{200f}/3\u{200f}/2026 gregory latn "),
+        ("fa-IR", "{}", "۱۴۰۴/۱۲/۱۴ persian arabext "),
+        // The option's, also where the locale has no symbols for it.
+        (
+            "ar-EG",
+            "{ numberingSystem: 'latn' }",
+            "5\u{200f}/3\u{200f}/2026 gregory latn ",
+        ),
+        (
+            "en-US",
+            "{ numberingSystem: 'arab' }",
+            "٣/٥/٢٠٢٦ gregory arab ",
+        ),
+        ("en-US-u-nu-arab", "{}", "٣/٥/٢٠٢٦ gregory arab "),
+        // A well-formed name of none.
+        (
+            "ar-EG",
+            "{ numberingSystem: 'nonsense' }",
+            "٥\u{200f}/٣\u{200f}/٢٠٢٦ gregory arab ",
+        ),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_unknown_calendar_is_the_locales() {
+    assert_resolved(&[
+        (
+            "en-US",
+            "{ calendar: 'nonsense' }",
+            "3/5/2026 gregory latn ",
+        ),
+        (
+            "th-TH",
+            "{ calendar: 'nonsense' }",
+            "5/3/2569 buddhist latn ",
+        ),
+    ]);
+    run_test_actions([TestAction::assert_eq(
+        "try { new Intl.DateTimeFormat('en-US', { calendar: 'a' }) } catch (error) { error.name }",
+        crate::js_string!("RangeError"),
+    )]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_hour_cycle_h24() {
+    assert_resolved(&[
+        (
+            "en-US",
+            "{ hour: 'numeric', minute: '2-digit', hourCycle: 'h24' }",
+            "24:04 gregory latn h24",
+        ),
+        (
+            "ar-EG",
+            "{ timeStyle: 'short', hourCycle: 'h24' }",
+            "٢٤:٠٤ gregory arab h24",
+        ),
+        (
+            "zh-CN",
+            "{ timeStyle: 'short', hourCycle: 'h24', numberingSystem: 'hanidec' }",
+            "二四:〇四 gregory hanidec h24",
+        ),
+        (
+            "de-DE",
+            "{ timeStyle: 'short', hourCycle: 'h23' }",
+            "00:04 gregory latn h23",
+        ),
+        // `hour12` overrides it, and a text without an hour has no cycle.
+        (
+            "en-US",
+            "{ timeStyle: 'short', hourCycle: 'h24', hour12: true }",
+            "12:04 AM gregory latn h12",
+        ),
+        ("en-US", "{ hourCycle: 'h24' }", "3/5/2026 gregory latn "),
+    ]);
+    run_test_actions([
+        TestAction::assert_eq(
+            "new Intl.DateTimeFormat('en-US', { hour: 'numeric', hourCycle: 'h24', timeZone: 'UTC' })\
+             .format(Date.UTC(2026, 2, 5, 15))",
+            crate::js_string!("15"),
+        ),
+        TestAction::assert_eq(
+            "new Intl.DateTimeFormat('en-US', { timeStyle: 'short', hourCycle: 'h24', timeZone: 'UTC' })\
+             .formatToParts(0).map(part => part.type + part.value).join(' ')",
+            crate::js_string!("hour24 literal: minute00"),
+        ),
+    ]);
+}
