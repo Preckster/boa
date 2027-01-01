@@ -260,8 +260,6 @@ fn from_async_iterator(
                     k,
                     iterator_record,
                 } => {
-                    context.check_interrupt_every(k).branch()?;
-
                     // Inverted conditional makes for a simpler code.
                     if k < 2u64.pow(53) - 1 {
                         // 2. Let Pk be ! ToString(𝔽(k)).
@@ -542,8 +540,6 @@ fn from_array_like(
                     len,
                     k,
                 } => {
-                    context.check_interrupt_every(k).branch()?;
-
                     // vii. Repeat, while k < len,
                     if k >= len {
                         // viii. Perform ? Set(A, "length", 𝔽(len), true).
