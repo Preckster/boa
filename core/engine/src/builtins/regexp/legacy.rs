@@ -12,7 +12,7 @@ use crate::{Context, JsArgs, JsResult, JsString, JsValue, error::JsNativeError};
 
 /// What a realm keeps of its last successful match. It holds positions and no substrings, so that
 /// a match that nobody asks about costs no copy.
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub(crate) struct LegacyStatics {
     /// `RegExp.input`: a script can set it, which changes nothing else.
     input: JsString,

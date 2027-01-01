@@ -1,6 +1,6 @@
 use crate::{
     JsNativeErrorKind, JsValue, TestAction, js_string, native_function::NativeFunctionObject,
-    run_test_actions,
+    object::builtins::JsRegExp, run_test_actions,
 };
 use boa_macros::js_str;
 use indoc::indoc;
@@ -619,6 +619,22 @@ fn legacy_static_properties() {
             "(class extends RegExp {}).input = ''",
             JsNativeErrorKind::Type,
             "this is a property of the RegExp constructor alone",
+        ),
+    ]);
+}
+
+#[test]
+fn a_match_of_the_host_leaves_the_legacy_statics() {
+    run_test_actions([
+        TestAction::run("/(x)/.exec('ax')"),
+        TestAction::inspect_context(|context| {
+            let regexp = JsRegExp::new(js_string!("(y)"), js_string!(""), context).unwrap();
+            let found = regexp.exec_without_statics(js_string!("by"), context);
+            assert!(found.unwrap().is_some());
+        }),
+        TestAction::assert_eq(
+            "[RegExp.$1, RegExp.leftContext, RegExp.input].join('|')",
+            js_str!("x|a|ax"),
         ),
     ]);
 }
