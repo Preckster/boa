@@ -198,6 +198,8 @@ pub(crate) struct RelativeTimeFormat {
     style: Style,
     numeric: NumericOption,
     numbering_system: String,
+    /// The locale with the numbering system that came from the options, which `locale` leaves out.
+    preferences: RelativeTimeFormatterPreferences,
 }
 
 impl Service for RelativeTimeFormat {
@@ -293,18 +295,22 @@ impl BuiltInConstructor for RelativeTimeFormat {
             get_option::<NumberingSystem>(&options, js_string!("numberingSystem"), context)?;
 
         // 11. Let r be ResolveLocale(%Intl.RelativeTimeFormat%.[[AvailableLocales]], requestedLocales, opt, %Intl.RelativeTimeFormat%.[[RelevantExtensionKeys]], localeData).
+        let mut intl_options = IntlOptions {
+            matcher,
+            preferences: {
+                let mut prefs = DecimalFormatterPreferences::default();
+                prefs.numbering_system = numbering_system;
+                prefs
+            },
+        };
         let locale = resolve_locale::<Self>(
             requested_locales,
-            &mut IntlOptions {
-                matcher,
-                preferences: {
-                    let mut prefs = DecimalFormatterPreferences::default();
-                    prefs.numbering_system = numbering_system;
-                    prefs
-                },
-            },
+            &mut intl_options,
             context.intl_provider(),
         )?;
+        let mut preferences = RelativeTimeFormatterPreferences::default();
+        preferences.locale_preferences = intl_options.preferences.locale_preferences;
+        preferences.numbering_system = intl_options.preferences.numbering_system;
 
         // 15. Let style be ? GetOption(options, "style", string, « "long", "short", "narrow" », "long").
         let style = get_option(&options, js_string!("style"), context)?.unwrap_or_default();
@@ -320,7 +326,7 @@ impl BuiltInConstructor for RelativeTimeFormat {
         };
         DecimalFormatter::try_new_with_buffer_provider(
             &inspector,
-            (&locale).into(),
+            intl_options.preferences,
             DecimalFormatterOptions::default(),
         )
         .map_err(|err| JsNativeError::typ().with_message(err.to_string()))?;
@@ -343,6 +349,7 @@ impl BuiltInConstructor for RelativeTimeFormat {
                 style,
                 numeric,
                 numbering_system,
+                preferences,
             },
         );
 
@@ -416,7 +423,7 @@ impl RelativeTimeFormat {
         let decimal = Decimal::try_from_str(&rounded)
             .map_err(|err| JsNativeError::range().with_message(err.to_string()))?;
 
-        let prefs = RelativeTimeFormatterPreferences::from(&rtf.locale);
+        let prefs = rtf.preferences;
         let provider = context.intl_provider().erased_provider();
         let formatter = formatter(
             unit,

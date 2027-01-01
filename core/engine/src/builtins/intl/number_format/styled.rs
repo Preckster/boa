@@ -162,7 +162,8 @@ pub(super) enum UnitKind {
 }
 
 impl StyleFormatter {
-    /// The formatter of the style; `Decimal` for `style: "decimal"`.
+    /// The formatter of the style; `Decimal` for `style: "decimal"`. `locale` has the numbering
+    /// system that the number is written in, also when it came from the options.
     pub(super) fn try_new(
         locale: &Locale,
         style: &UnitFormatOptions,

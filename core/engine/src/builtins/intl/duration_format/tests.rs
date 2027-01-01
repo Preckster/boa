@@ -169,3 +169,14 @@ fn duration_format_to_parts_may_write_to_its_object() {
         ),
     ]);
 }
+
+#[test]
+fn duration_format_numbering_system_option() {
+    run_test_actions([
+        TestAction::run(
+            "const df = new Intl.DurationFormat('en', { numberingSystem: 'arab', style: 'long' });",
+        ),
+        text("df.resolvedOptions().numberingSystem", "arab"),
+        text("df.format({ hours: 3 })", "٣ hours"),
+    ]);
+}

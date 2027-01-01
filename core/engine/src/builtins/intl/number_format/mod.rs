@@ -9,7 +9,9 @@ use icu_decimal::{
     provider::{DecimalDigitsV1, DecimalSymbolsV1},
 };
 
-use icu_experimental::compactdecimal::CompactDecimalFormatter;
+use icu_experimental::compactdecimal::{
+    CompactDecimalFormatter, CompactDecimalFormatterPreferences,
+};
 use icu_locale::{Locale, extensions::unicode::Value};
 use icu_provider::{DataMarker, DataMarkerAttributes, DynamicDataProvider, buf::BufferMarker};
 use num_bigint::BigInt;
@@ -17,7 +19,7 @@ use num_traits::Num;
 use writeable::Writeable;
 
 use super::{
-    Service,
+    Service, ServicePreferences,
     locale::{canonicalize_locale_list, filter_locales, resolve_locale},
     options::{IntlOptions, coerce_options_to_object},
     parts::{ArrayPart, PartsBuffer, parts_to_array},
@@ -161,13 +163,18 @@ impl Formatter {
     }
 }
 
+/// Whether the character is a digit of a numbering system. Those of `hanidec` are letters to Unicode.
+fn is_digit(c: char) -> bool {
+    c.is_numeric() || "一二三四五六七八九".contains(c)
+}
+
 /// The parts of a number in the compact notation, `-1.2K`: the sign, the digits (the first separator
 /// that has a digit after it is the decimal separator), and the rest, which is the compact name
 /// (`K`, ` thousand`).
 fn compact_parts(text: &str, decimal: &Decimal) -> Vec<NumberPart> {
     let part = |start, end, kind| NumberPart { start, end, kind };
     let mut parts = Vec::new();
-    let first_digit = text.find(char::is_numeric).unwrap_or(text.len());
+    let first_digit = text.find(is_digit).unwrap_or(text.len());
     if first_digit > 0 {
         let sign = if decimal.sign() == Sign::Positive {
             "plusSign"
@@ -180,7 +187,7 @@ fn compact_parts(text: &str, decimal: &Decimal) -> Vec<NumberPart> {
     let mut kind = "integer";
     while at < text.len() {
         let run = text[at..]
-            .find(|c: char| !c.is_numeric())
+            .find(|c: char| !is_digit(c))
             .unwrap_or(text.len() - at);
         if run == 0 {
             break;
@@ -190,9 +197,7 @@ fn compact_parts(text: &str, decimal: &Decimal) -> Vec<NumberPart> {
         let mut next = text[at..].chars();
         match (next.next(), next.next()) {
             (Some(separator), Some(digit))
-                if digit.is_numeric()
-                    && !separator.is_alphabetic()
-                    && !separator.is_whitespace() =>
+                if is_digit(digit) && !separator.is_alphabetic() && !separator.is_whitespace() =>
             {
                 let end = at + separator.len_utf8();
                 parts.push(part(
@@ -635,11 +640,15 @@ impl NumberFormat {
                 nu: Cell::new(None),
             };
 
+            let mut compact_prefs = CompactDecimalFormatterPreferences::default();
+            compact_prefs.locale_preferences = intl_options.preferences.locale_preferences;
+            compact_prefs.numbering_system = intl_options.preferences.numbering_system;
+
             let formatter = match (notation, compact_display) {
                 (NotationKind::Standard, _) => Formatter::Standard(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        intl_options.preferences,
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -647,7 +656,7 @@ impl NumberFormat {
                 (NotationKind::Scientific, _) => Formatter::Scientific(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        intl_options.preferences,
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -655,7 +664,7 @@ impl NumberFormat {
                 (NotationKind::Engineering, _) => Formatter::Engineering(
                     DecimalFormatter::try_new_with_buffer_provider(
                         &inspector,
-                        (&locale).into(),
+                        intl_options.preferences,
                         options,
                     )
                     .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -664,7 +673,7 @@ impl NumberFormat {
                     inner: Box::new(
                         CompactDecimalFormatter::try_new_long_with_buffer_provider(
                             &inspector,
-                            (&locale).into(),
+                            compact_prefs,
                             options.into(),
                         )
                         .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -675,7 +684,7 @@ impl NumberFormat {
                     inner: Box::new(
                         CompactDecimalFormatter::try_new_short_with_buffer_provider(
                             &inspector,
-                            (&locale).into(),
+                            compact_prefs,
                             options.into(),
                         )
                         .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?,
@@ -684,7 +693,11 @@ impl NumberFormat {
                 },
             };
 
-            let style = StyleFormatter::try_new(&locale, &unit_options, &inspector)
+            // `locale` leaves out a numbering system that came from the options. The formatters of
+            // the styles get one that has it: the sign is theirs, and it belongs to the digits.
+            let mut digits_locale = locale.clone();
+            digits_locale.extensions.unicode = intl_options.preferences.as_unicode();
+            let style = StyleFormatter::try_new(&digits_locale, &unit_options, &inspector)
                 .map_err(|err| js_error!(TypeError: "{}", err.to_string()))?;
 
             let stand_in = non_finite::stand_in(&locale, &inspector)
