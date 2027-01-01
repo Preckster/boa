@@ -572,3 +572,53 @@ fn source_has_no_line_terminators() {
         TestAction::assert("new RegExp(new RegExp('\\\\\\n').source).test('\\n')"),
     ]);
 }
+
+#[test]
+fn legacy_static_properties() {
+    run_test_actions([
+        // Before any match they are all empty.
+        TestAction::assert("RegExp.$1 === '' && RegExp.lastMatch === '' && RegExp.input === ''"),
+        TestAction::run("/(\\d+)-(\\d+)?x/.exec('ab 12-x cd')"),
+        TestAction::assert_eq(
+            "[RegExp.$1, RegExp.$2, RegExp.$3, RegExp.lastParen].join('|')",
+            js_str!("12|||"),
+        ),
+        TestAction::assert_eq(
+            "[RegExp.lastMatch, RegExp['$&'], RegExp.leftContext, RegExp['$`']].join('|')",
+            js_str!("12-x|12-x|ab |ab "),
+        ),
+        TestAction::assert_eq(
+            "[RegExp.rightContext, RegExp[\"$'\"], RegExp.input, RegExp.$_].join('|')",
+            js_str!(" cd| cd|ab 12-x cd|ab 12-x cd"),
+        ),
+        // A search that finds nothing leaves them.
+        TestAction::run("/z/.test('abc')"),
+        TestAction::assert_eq("RegExp.$1", js_str!("12")),
+        // `input` can be set, and only it changes.
+        TestAction::run("RegExp.$_ = 5"),
+        TestAction::assert_eq(
+            "[RegExp.input, RegExp.lastMatch, RegExp.rightContext].join('|')",
+            js_str!("5|12-x| cd"),
+        ),
+        // The last group is not one of the nine; the methods of strings count too.
+        TestAction::run("'abcdefghijk'.replace(/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/, '')"),
+        TestAction::assert_eq(
+            "[RegExp.$9, RegExp.lastParen, RegExp['$+']].join('|')",
+            js_str!("i|j|j"),
+        ),
+        // A match by an object of a subclass counts, as in other browsers.
+        TestAction::run("new (class extends RegExp {})('q(r)').exec('pqr')"),
+        TestAction::assert_eq("RegExp.$1", js_str!("r")),
+        // Only `RegExp` itself may be asked.
+        TestAction::assert_native_error(
+            "Object.getOwnPropertyDescriptor(RegExp, '$1').get.call({})",
+            JsNativeErrorKind::Type,
+            "this is a property of the RegExp constructor alone",
+        ),
+        TestAction::assert_native_error(
+            "(class extends RegExp {}).input = ''",
+            JsNativeErrorKind::Type,
+            "this is a property of the RegExp constructor alone",
+        ),
+    ]);
+}
