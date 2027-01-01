@@ -14,7 +14,7 @@
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Intl
 
 use crate::{
-    Context, JsArgs, JsData, JsResult, JsString, JsValue,
+    Context, JsArgs, JsData, JsNativeError, JsResult, JsString, JsValue,
     builtins::{Array, BuiltInBuilder, BuiltInObject, IntrinsicObject},
     context::{icu::IntlProvider, intrinsics::Intrinsics},
     js_string,
@@ -87,6 +87,7 @@ pub(crate) mod date_time_format;
 pub(crate) mod display_names;
 pub(crate) mod duration_format;
 pub(crate) mod list_format;
+mod lists;
 pub(crate) mod locale;
 pub(crate) mod number_format;
 pub(crate) mod parts;
@@ -219,6 +220,11 @@ impl IntrinsicObject for Intl {
                 js_string!("getCanonicalLocales"),
                 1,
             )
+            .static_method(
+                Self::supported_values_of,
+                js_string!("supportedValuesOf"),
+                1,
+            )
             .build();
     }
 
@@ -258,7 +264,42 @@ impl Intl {
             context,
         )))
     }
+
+    /// [`Intl.supportedValuesOf ( key )`][spec].
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-intl.supportedvaluesof
+    fn supported_values_of(
+        _: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        let key = args.get_or_undefined(0).to_string(context)?;
+        let values: &[&str] = match key.to_std_string_escaped().as_str() {
+            "calendar" => lists::CALENDARS,
+            "collation" => COLLATIONS,
+            "currency" => lists::CURRENCIES,
+            "numberingSystem" => lists::NUMBERING_SYSTEMS,
+            "timeZone" => lists::TIME_ZONES,
+            "unit" => &number_format::SANCTIONED_UNITS,
+            _ => {
+                return Err(JsNativeError::range()
+                    .with_message("`Intl.supportedValuesOf` got an unknown key")
+                    .into());
+            }
+        };
+        Ok(Array::create_array_from_list(
+            values.iter().map(|&value| js_string!(value).into()),
+            context,
+        )
+        .into())
+    }
 }
+
+/// The collation types that a locale of the data can have, without `standard` and `search`; sorted.
+const COLLATIONS: &[&str] = &[
+    "compat", "dict", "emoji", "eor", "phonebk", "phonetic", "pinyin", "stroke", "trad", "unihan",
+    "zhuyin",
+];
 
 fn get_kv_from_pref<T: icu_locale::preferences::PreferenceKey>(
     pref: &T,
