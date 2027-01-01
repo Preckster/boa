@@ -2,7 +2,7 @@
 //! translator, and compares everything that the two can show.
 //!
 //! `translate_compare run FIRST_SEED SECONDS [THREADS]`, `translate_compare show SEED`, `translate_compare one SEED`,
-//! `translate_compare faults FIRST_SEED PROGRAMS MISTAKE`.
+//! `translate_compare faults FIRST_SEED PROGRAMS MISTAKE`, `translate_compare scribble FIRST_SEED PROGRAMS [MISTAKE]`.
 //! The exit code is 1 if two runs differed.
 
 use std::{
@@ -544,6 +544,10 @@ fn run(text: &str, settings: Option<translate::Settings>) -> (String, translate:
     translate::switch(settings);
     {
         let mut context = Context::default();
+        // Nonsense can make a loop endless.
+        if settings.is_some_and(|settings| settings.scribble != 0) {
+            context.runtime_limits_mut().set_loop_iteration_limit(1_000_000);
+        }
         let print = NativeFunction::from_fn_ptr(|_, arguments, context| {
             for argument in arguments {
                 let text = argument.to_string(context)?.to_std_string_escaped();
@@ -572,9 +576,10 @@ fn settings(seed: u64) -> translate::Settings {
     translate::Settings {
         after: 1 + (seed % 3) as u32,
         loops_only: false,
-        native: seed.is_multiple_of(5),
-        print: false,
+        // As the browser would run them: Pulley, without optimisations.
+        check: seed.is_multiple_of(32),
         fault: FAULT.load(Ordering::Relaxed),
+        ..translate::Settings::default()
     }
 }
 
@@ -590,6 +595,7 @@ struct Sum {
     quick: u64,
     unfit: u64,
     refused: u64,
+    collections: u64,
     reasons: BTreeMap<String, u64>,
 }
 
@@ -633,6 +639,13 @@ fn compare(seed: u64, sum: &mut Sum) {
             .unwrap_or(usize::MAX);
         sum.wrong.push((seed, format!("line {line}")));
     }
+    if statistics.not_clear > 0 {
+        sum.wrong.push((seed, "the memory was not clear".into()));
+    }
+    if statistics.nonsense > 0 {
+        sum.wrong.push((seed, "nonsense from the module".into()));
+    }
+    sum.collections += statistics.collections;
     sum.translations += statistics.translations;
     sum.runs += statistics.runs;
     sum.given_back += statistics.given_back;
@@ -669,6 +682,27 @@ fn main() {
                 }
             }
             println!("the same, {} lines", plain.lines().count());
+        }
+        // `scribble FIRST_SEED PROGRAMS [MISTAKE]`: what the modules give back is changed at random. The results are wrong
+        // then, but nothing may panic.
+        "scribble" => {
+            std::panic::set_hook(Box::new(|information| eprintln!("PANIC {information}")));
+            FAULT.store(number(3).unwrap_or(0) as u32, Ordering::Relaxed);
+            let (mut panics, mut runs, mut nonsense) = (0, 0, 0);
+            for seed in seed..seed + number(2).expect("how many programs") {
+                let text = Maker::program(seed);
+                let mut settings = settings(seed);
+                settings.scribble = seed | 1 << 40;
+                match catch_unwind(AssertUnwindSafe(|| run(&text, Some(settings)))) {
+                    Ok((_, statistics)) => {
+                        runs += statistics.runs;
+                        nonsense += statistics.nonsense;
+                    }
+                    Err(_) => panics += 1,
+                }
+            }
+            println!("scribbled: runs {runs} refused as nonsense {nonsense} panics {panics}");
+            std::process::exit(i32::from(panics > 0));
         }
         // `faults FIRST_SEED PROGRAMS MISTAKE`: builds in one of the mistakes and says in which program it is found.
         "faults" => {
@@ -734,6 +768,7 @@ fn main() {
                         all.quick += sum.quick;
                         all.unfit += sum.unfit;
                         all.refused += sum.refused;
+                        all.collections += sum.collections;
                         for (reason, count) in sum.reasons {
                             *all.reasons.entry(reason).or_default() += count;
                         }
@@ -746,7 +781,7 @@ fn main() {
             });
             let all = all.into_inner().expect("no thread has panicked");
             println!(
-                "programs {} wrong {} translations {} runs {} given-back {} quick {} unfit {} refused {}",
+                "programs {} wrong {} translations {} runs {} given-back {} quick {} unfit {} refused {} collections {}",
                 all.programs,
                 all.wrong.len(),
                 all.translations,
@@ -754,7 +789,8 @@ fn main() {
                 all.given_back,
                 all.quick,
                 all.unfit,
-                all.refused
+                all.refused,
+                all.collections
             );
             let mut reasons: Vec<_> = all.reasons.into_iter().collect();
             reasons.sort_by_key(|(_, count)| std::cmp::Reverse(*count));
@@ -765,6 +801,6 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        _ => panic!("run, show, one or faults"),
+        _ => panic!("run, show, one, faults or scribble"),
     }
 }

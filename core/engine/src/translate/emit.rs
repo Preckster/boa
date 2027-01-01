@@ -1476,7 +1476,10 @@ pub(super) fn module(
     let import = [name("e"), name("remainder"), vec![0, 0]].concat();
     section(&mut bytes, 2, &[import]);
     section(&mut bytes, 3, &functions);
-    section(&mut bytes, 5, &[vec![0, 1]]);
+    // All of the arrays is there from the start; only texts make the memory larger.
+    let mut pages = vec![0];
+    unsigned(&mut pages, u64::from(layout.end.div_ceil(65536).max(1)));
+    section(&mut bytes, 5, &[pages]);
     let mut run = [name("run"), vec![0]].concat();
     unsigned(&mut run, u64::from(FIRST) + flow.instances.len() as u64);
     section(

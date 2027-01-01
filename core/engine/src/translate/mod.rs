@@ -14,7 +14,7 @@ use std::{
 
 use boa_gc::Gc;
 use thin_vec::ThinVec;
-use wasmtime::{Config, Engine, Linker, Memory, OptLevel, Store, TypedFunc};
+use wasmtime::{Engine, Linker, Memory, OptLevel, Store, TypedFunc};
 
 use self::{
     emit::{Layout, Module, NO_ROOM},
@@ -27,6 +27,7 @@ use crate::{
     Context, JsObject, JsResult, JsString, JsValue,
     builtins::function::OrdinaryFunction,
     object::IndexedProperties,
+    realm::Realm,
     vm::{CodeBlock, Instruction, InstructionIterator},
 };
 
@@ -35,9 +36,10 @@ mod flow;
 mod heap;
 mod kind;
 mod need;
+mod settings;
 
 /// How the translator is used.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Settings {
     /// From which call on a function is translated.
     pub after: u32,
@@ -45,9 +47,15 @@ pub struct Settings {
     pub loops_only: bool,
     /// Machine code in place of Pulley. For comparing only.
     pub native: bool,
+    /// With Cranelift's optimisations, which the browser leaves off. For comparing only.
+    pub optimised: bool,
+    /// Look before each run whether the memory is clear, and collect at each way in and out and at each call out.
+    pub check: bool,
+    /// Write nonsense over the memory of the module after each run, from this seed on. 0: no.
+    pub scribble: u64,
     /// Say what is translated and why not.
     pub print: bool,
-    /// One of the mistakes that are built in to see whether a comparison finds it, 1 to 9. 0: none.
+    /// One of the mistakes that are built in to see whether a comparison finds it, 1 to 11. 0: none.
     pub fault: u32,
 }
 
@@ -72,11 +80,19 @@ pub struct Statistics {
     pub compiling: Duration,
     /// Bytes that were copied in and out.
     pub copied: u64,
+    /// How often something was left in the memory by an earlier call. Only with `check`.
+    pub not_clear: u64,
+    /// Runs whose results were not such as the module may give.
+    pub nonsense: u64,
+    /// Collections that `check` has made.
+    pub collections: u64,
     /// Why calls were given back or functions refused.
     pub reasons: BTreeMap<String, u64>,
 }
 
 struct Made {
+    /// The only realm whose calls may use the memory.
+    realm: Realm,
     heap: Heap,
     layout: Layout,
     reasons: Vec<String>,
@@ -112,10 +128,24 @@ thread_local! {
     static TRANSLATOR: RefCell<Translator> = RefCell::default();
     static ON: Cell<bool> = const { Cell::new(false) };
     static FAULT: Cell<u32> = const { Cell::new(0) };
+    static CHECK: Cell<bool> = const { Cell::new(false) };
+    static COLLECTIONS: Cell<u64> = const { Cell::new(0) };
+    static SCRIBBLE: Cell<u64> = const { Cell::new(0) };
 }
 
 fn fault() -> u32 {
     FAULT.get()
+}
+
+/// Everything that nobody holds is freed here, if `check` is on. After many times only now and then.
+fn collect() {
+    if CHECK.get() {
+        let count = COLLECTIONS.get();
+        COLLECTIONS.set(count + 1);
+        if count < 2000 || count.is_multiple_of(1000) {
+            boa_gc::force_collect();
+        }
+    }
 }
 
 /// For [`CodeBlock::hot`]: the function stays with the interpreter.
@@ -130,6 +160,9 @@ const KNOWN: u32 = 1 << 31;
 pub fn switch(settings: Option<Settings>) {
     ON.set(settings.is_some());
     FAULT.set(settings.map_or(0, |settings| settings.fault));
+    CHECK.set(settings.is_some_and(|settings| settings.check));
+    SCRIBBLE.set(settings.map_or(0, |settings| settings.scribble));
+    COLLECTIONS.set(0);
     TRANSLATOR.with_borrow_mut(|all| {
         *all = Translator {
             settings,
@@ -142,22 +175,27 @@ pub fn switch(settings: Option<Settings>) {
 /// What was done since the last [`switch`].
 #[must_use]
 pub fn statistics() -> Statistics {
-    TRANSLATOR.with_borrow(|all| all.statistics.clone())
+    let mut statistics = TRANSLATOR.with_borrow(|all| all.statistics.clone());
+    statistics.collections = COLLECTIONS.get();
+    statistics
 }
 
-/// The settings of the browser's compiler for WebAssembly, but with the optimisations.
+/// Whether the compiler takes this as a module: it checks the bytes as it does those of a page.
+#[must_use]
+pub fn takes(bytes: &[u8]) -> bool {
+    wasmtime::Module::new(&engine(Settings::default()), bytes).is_ok()
+}
+
+/// The settings of the browser's compiler for WebAssembly, unless something else is asked for as a comparison.
 fn engine(settings: Settings) -> Engine {
-    let mut config = Config::new();
-    if !settings.native {
-        config.target("pulley64").expect("Pulley is built in");
+    let mut config = settings::config();
+    if settings.native {
+        let triple = format!("{}-unknown-linux-gnu", std::env::consts::ARCH);
+        config.target(&triple).expect("this machine's own code");
     }
-    config.signals_based_traps(false);
-    config.epoch_interruption(true);
-    config.memory_reservation(1 << 32);
-    config.memory_may_move(false);
-    config.memory_guard_size(0);
-    config.max_wasm_stack(512 * 1024);
-    config.cranelift_opt_level(OptLevel::Speed);
+    if settings.optimised {
+        config.cranelift_opt_level(OptLevel::Speed);
+    }
     Engine::new(&config).expect("the settings are those of the browser")
 }
 
@@ -368,6 +406,7 @@ impl Translator {
         // As `JsValue::rem` does it.
         linker
             .func_wrap("e", "remainder", |a: f64, b: f64| -> f64 {
+                collect();
                 (a % b).copysign(a)
             })
             .map_err(wrong)?;
@@ -389,6 +428,7 @@ impl Translator {
             class_of(entry.this).kind()
         };
         Ok(Made {
+            realm: entry.realm.clone(),
             // One more for a built-in function.
             frames: flow.deepest + 1,
             stack: flow
@@ -532,12 +572,37 @@ impl Made {
         learned: &mut Learned,
         statistics: &mut Statistics,
     ) -> Result<JsValue, Not> {
+        if self.realm != *entry.realm {
+            // The same code in another realm gets a module and a memory of its own.
+            return Err(Not::Again);
+        }
         let reached = self.check(entry, learned).inspect_err(|not| {
             if matches!(not, Not::Refused(_)) {
                 statistics.unfit += 1;
             }
         })?;
-        let starts = self.copy_in(entry, &reached, learned, statistics)?;
+        if CHECK.get() && self.memory.data(&self.store).iter().any(|byte| *byte != 0) {
+            statistics.not_clear += 1;
+        }
+        let (starts, end) = self.copy_in(entry, &reached, learned, statistics)?;
+        collect();
+        let result = self.run_copied(entry, &reached, &starts, statistics);
+        collect();
+        if fault() != 10 {
+            // Nothing that this call has copied is there for the next one. The module writes nowhere else.
+            self.memory.data_mut(&mut self.store)[..end].fill(0);
+        }
+        result
+    }
+
+    /// Runs the module on the copies and takes over what it has made.
+    fn run_copied(
+        &mut self,
+        entry: &Entry<'_>,
+        reached: &Reached,
+        starts: &[(u32, u32)],
+        statistics: &mut Statistics,
+    ) -> Result<JsValue, Not> {
         if self.run.call(&mut self.store, ()).is_err() {
             let reason = take_i32(self.memory.data(&self.store), emit::REASON);
             let reason = match reason {
@@ -552,8 +617,78 @@ impl Made {
         }
         let quick = take_i32(self.memory.data(&self.store), emit::QUICK);
         statistics.quick += u64::from(quick as u32);
-        self.copy_out(&reached, &starts, entry, statistics);
-        Ok(self.returned(&reached))
+        self.scribble();
+        if fault() != 11
+            && let Err(what) = self.examine(reached, starts)
+        {
+            statistics.nonsense += 1;
+            return Err(Not::Refused(format!("nonsense from the module: {what}")));
+        }
+        self.copy_out(reached, starts, entry, statistics);
+        Ok(self.returned(reached))
+    }
+
+    /// For a test: some words of the memory become others, as if the module had been wrong.
+    fn scribble(&mut self) {
+        let mut state = SCRIBBLE.get();
+        if state == 0 {
+            return;
+        }
+        let mut next = || {
+            state ^= state << 13;
+            state ^= state >> 7;
+            state ^= state << 17;
+            state
+        };
+        let most = self.layout.end as usize / 4;
+        let memory = self.memory.data_mut(&mut self.store);
+        for _ in 0..1 + next() % 3 {
+            // Mostly where the numbers of things and the lengths are.
+            let words = if next() % 4 == 0 { most } else { most.min(64) };
+            let at = 4 * (next() as usize % words);
+            let word = match next() % 3 {
+                0 => next() as u32,
+                1 => (next() % 64) as u32,
+                _ => ((next() % 8) as u32).wrapping_neg(),
+            };
+            memory[at..at + 4].copy_from_slice(&word.to_le_bytes());
+        }
+        SCRIBBLE.set(state);
+    }
+
+    /// Whether everything that names or counts something is in its bounds, before anything outside is changed. The
+    /// numbers themselves need no check: each one, whatever its bits are, makes an ordinary value.
+    fn examine(&self, reached: &Reached, starts: &[(u32, u32)]) -> Result<(), &'static str> {
+        let memory = self.memory.data(&self.store);
+        let layout = &self.layout;
+        for (i, place) in self.heap.places.iter().enumerate().filter(|(_, place)| place.written) {
+            let order = take_i32(memory, layout.place(i) + 8);
+            let fits = if reached.values[i].is_some() {
+                order == -1
+            } else {
+                place.may_be_absent && (0..=self.heap.places.len() as i32).contains(&order)
+            };
+            if !fits {
+                return Err("the order of a property");
+            }
+        }
+        for (i, _) in self.heap.elements.iter().enumerate().filter(|(_, all)| all.written) {
+            let count = take_i32(memory, layout.elements(i) + 4) as u32;
+            if count < starts[i].1 || count > layout.capacities[i] {
+                return Err("the length of an array");
+            }
+        }
+        let index = take_i32(memory, emit::RETURNED) as u32 as usize;
+        match take_i32(memory, emit::RETURNED_KIND) {
+            emit::UNDEFINED | emit::NULL | emit::BOOL | emit::WHOLE | emit::DOUBLE => Ok(()),
+            emit::NODE => match reached.nodes.get(index) {
+                Some(Live::Object(_) | Live::Text(_)) => Ok(()),
+                _ => Err("the number of an object"),
+            },
+            emit::TEXT if index < self.texts.len() => Ok(()),
+            emit::TEXT => Err("the number of a text"),
+            _ => Err("the kind of the result"),
+        }
     }
 
     fn check(&self, entry: &Entry<'_>, learned: &mut Learned) -> Result<Reached, Not> {
@@ -582,14 +717,15 @@ impl Made {
         Ok(self.heap.reach(entry, learned)?)
     }
 
-    /// Copies everything that the module reads. Returns where each array starts and how long it was.
+    /// Copies everything that the module reads. Returns where each array starts and how long it was, and how much of
+    /// the memory is in use.
     fn copy_in(
         &mut self,
         entry: &Entry<'_>,
         reached: &Reached,
         learned: &mut Learned,
         statistics: &mut Statistics,
-    ) -> Result<Vec<(u32, u32)>, Not> {
+    ) -> Result<(Vec<(u32, u32)>, usize), Not> {
         let layout = &self.layout;
         let mut end = layout.end as usize;
         let mut starts = Vec::with_capacity(self.heap.elements.len());
@@ -630,7 +766,6 @@ impl Made {
                 .map_err(|error| error.to_string())?;
         }
         let memory = self.memory.data_mut(&mut self.store);
-        memory[..emit::ARGUMENTS as usize].fill(0);
         for (i, (value, form)) in entry.arguments.iter().zip(&layout.argument_forms).enumerate() {
             put_value(memory, emit::ARGUMENTS + 8 * i as u32, value, *form);
         }
@@ -697,7 +832,7 @@ impl Made {
             copied += 2 * text.len();
         }
         statistics.copied += copied as u64;
-        Ok(starts)
+        Ok((starts, end))
     }
 
     fn copy_out(
