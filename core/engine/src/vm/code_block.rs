@@ -21,6 +21,7 @@ use thin_vec::ThinVec;
 
 use super::{
     InlineCache, LiteralKeys, OperatorBody,
+    plain_call::GET_ARGUMENT_BYTES,
     opcode::{Address, Bytecode, Instruction, InstructionIterator},
     source_info::{SourceInfo, SourceMap, SourcePath},
 };
@@ -56,6 +57,9 @@ bitflags! {
         /// The code is inside a function with a direct `eval`, which can add variables that the
         /// compiler did not see.
         const BELOW_DIRECT_EVAL = 0b10_0000_0000;
+
+        /// A plain function: a call by script takes the short way (see `vm/plain_call.rs`).
+        const PLAIN = 0b100_0000_0000;
 
         /// Trace instruction execution to `stdout`.
         #[cfg(feature = "trace")]
@@ -225,6 +229,11 @@ pub struct CodeBlock {
 
     pub(crate) register_count: u32,
 
+    /// A plain function whose code begins with this many `GetArgument`, of the arguments from the first on,
+    /// into registers in a row from `first_moved` on: a call moves them and starts after these.
+    pub(crate) moved_arguments: u16,
+    pub(crate) first_moved: u32,
+
     /// `[[ThisMode]]`
     pub(crate) this_mode: ThisMode,
 
@@ -277,6 +286,8 @@ impl CodeBlock {
             length,
             register_count: 0,
             this_mode: ThisMode::Global,
+            moved_arguments: 0,
+            first_moved: 0,
             parameter_length: 0,
             ic: Box::default(),
             source_info: SourceInfo::new(
@@ -289,6 +300,58 @@ impl CodeBlock {
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }
+    }
+
+    /// Works out once, when the function has been compiled, what a call would ask each time.
+    pub(crate) fn note_plain(&mut self) {
+        let mut flags = self.flags.get();
+        let plain = !flags.intersects(
+            CodeBlockFlags::IS_ASYNC
+                | CodeBlockFlags::IS_GENERATOR
+                | CodeBlockFlags::IS_CLASS_CONSTRUCTOR,
+        ) && self.operator_body().is_none()
+            && self.late.is_none();
+        flags.set(CodeBlockFlags::PLAIN, plain);
+        self.flags.set(flags);
+        if !plain {
+            return;
+        }
+
+        let mut moved = 0;
+        let mut first = 0;
+        let mut leading = true;
+        for (pc, _, instruction) in InstructionIterator::new(&self.bytecode) {
+            match instruction {
+                Instruction::GetArgument { index, dst }
+                    if leading
+                        && u32::from(index) == u32::from(moved)
+                        && (moved == 0 || u32::from(dst) == first + u32::from(moved))
+                        && moved < u16::MAX =>
+                {
+                    debug_assert_eq!(pc as u32, u32::from(moved) * GET_ARGUMENT_BYTES);
+                    if moved == 0 {
+                        first = u32::from(dst);
+                    }
+                    moved += 1;
+                }
+                // These read the arguments where they were pushed, and a second `GetArgument` would too.
+                Instruction::CreateMappedArgumentsObject { .. }
+                | Instruction::CreateUnmappedArgumentsObject { .. }
+                | Instruction::RestParameterInit { .. } => return,
+                Instruction::GetArgument { index, .. } if u32::from(index) < u32::from(moved) => {
+                    return;
+                }
+                _ => leading = false,
+            }
+        }
+        self.moved_arguments = moved;
+        self.first_moved = first;
+    }
+
+    /// Whether a call by script takes the short way.
+    #[inline]
+    pub(crate) fn is_plain(&self) -> bool {
+        self.flags.get().contains(CodeBlockFlags::PLAIN)
     }
 
     /// What a script declares.

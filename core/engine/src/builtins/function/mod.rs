@@ -1157,16 +1157,6 @@ pub(crate) fn function_call(
         code
     };
 
-    let env_fp = environments.len() as u32;
-    let lexical_this = code.this_mode == ThisMode::Lexical;
-    let strict = code.strict();
-    let has_binding_identifier = code.has_binding_identifier();
-    let has_function_scope = code.has_function_scope();
-
-    // The `this` value on the stack is made the right one below.
-    let mut flags = CallFrameFlags::empty();
-    flags.set(CallFrameFlags::THIS_VALUE_CACHED, !lexical_this);
-
     #[cfg(feature = "native-backtrace")]
     {
         let native_source_info = context.native_source_info();
@@ -1177,6 +1167,42 @@ pub(crate) fn function_call(
             .patch_last_native(frames, native_source_info);
     }
 
+    enter_function(
+        function_object,
+        argument_count,
+        code,
+        realm,
+        environments,
+        script_or_module,
+        context,
+    );
+
+    Ok(CallValue::Ready)
+}
+
+/// Pushes the frame of an ordinary function whose call is on top of the stack, binds `this` and makes the
+/// scopes that the function has from its start.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn enter_function(
+    function_object: &JsObject,
+    argument_count: usize,
+    code: Gc<CodeBlock>,
+    realm: Realm,
+    environments: ClosedEnvironments,
+    script_or_module: Option<ActiveRunnable>,
+    context: &mut Context,
+) {
+    let env_fp = environments.len() as u32;
+    let lexical_this = code.this_mode == ThisMode::Lexical;
+    let strict = code.strict();
+    let has_binding_identifier = code.has_binding_identifier();
+    let has_function_scope = code.has_function_scope();
+
+    // The `this` value on the stack is made the right one below.
+    let mut flags = CallFrameFlags::empty();
+    flags.set(CallFrameFlags::THIS_VALUE_CACHED, !lexical_this);
+
     // Made where it stays: see `Vm::push_frame_with`.
     context.vm.push_frame_with(move || {
         CallFrame::new(code, script_or_module, environments.into(), realm)
@@ -1184,8 +1210,6 @@ pub(crate) fn function_call(
             .with_env_fp(env_fp)
             .with_flags(flags)
     });
-
-    let context = context.context();
 
     // `OrdinaryCallBindThis`: in sloppy code `this` is always an object. Most often it is one already.
     if !lexical_this && !strict && !context.vm.stack.this_ref(context.vm.frame()).is_object() {
@@ -1195,20 +1219,20 @@ pub(crate) fn function_call(
             context.realm().global_this().clone()
         } else {
             this.to_object(context)
-                .js_expect("conversion cannot fail")?
+                .expect("conversion cannot fail")
         };
         context.vm.stack.set_this(
-            context.vm.frames.last().js_expect("frame must exist")?,
+            context.vm.frames.last().expect("frame must exist"),
             this.into(),
         );
     }
 
     if !has_binding_identifier && !has_function_scope {
-        return Ok(CallValue::Ready);
+        return;
     }
 
     let vm = &mut context.vm;
-    let frame = vm.frames.last_mut().js_expect("frame must exist")?;
+    let frame = vm.frames.last_mut().expect("frame must exist");
     let spare = &mut vm.spare_environments;
     let global = frame.realm.environment();
     let mut last_env = 0;
@@ -1238,8 +1262,6 @@ pub(crate) fn function_call(
             spare,
         );
     }
-
-    Ok(CallValue::Ready)
 }
 
 /// Replaces the call on top of the stack with its value, if `body` can give it without a frame.

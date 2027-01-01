@@ -186,6 +186,10 @@ pub(crate) struct Call;
 impl Call {
     #[inline(always)]
     pub(super) fn operation(argument_count: IndexOperand, context: &mut Context) -> JsResult<()> {
+        #[cfg(plain_handler)]
+        if context.plain_call(argument_count.into(), context.vm.frame().pc as usize) {
+            return Ok(());
+        }
         let func = context
             .vm
             .stack

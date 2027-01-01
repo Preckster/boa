@@ -65,6 +65,7 @@ mod operator_call;
 #[cfg(test)]
 pub(crate) use inline_cache::{Holder, SWITCHED_OFF};
 pub(crate) use keyed_cache::{KeyedCache, Place};
+mod plain_call;
 mod runtime_limits;
 
 pub(crate) mod opcode;
@@ -1228,6 +1229,10 @@ impl Context {
 
     pub(crate) fn run(&mut self) -> CompletionRecord {
         while let Some((opcode, pc)) = self.next_opcode() {
+            #[cfg(plain_run)]
+            if self.plain_step(opcode, pc) {
+                continue;
+            }
             match self.execute_one(
                 |context, opcode| OPCODE_HANDLERS[opcode as usize](context, pc),
                 opcode,
