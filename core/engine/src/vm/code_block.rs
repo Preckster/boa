@@ -531,6 +531,9 @@ impl CodeBlock {
             | Instruction::UnsignedShiftRightInt { lhs, rhs, dst } => {
                 format!("lhs:{lhs}, rhs:{}, dst:{dst}", rhs.cast_signed())
             }
+            Instruction::RotateRightInt { lhs, turn, dst } => {
+                format!("lhs:{lhs}, turn:{}, dst:{dst}", turn & 31)
+            }
             Instruction::InPrivate { dst, index, rhs } => {
                 format!("rhs:{rhs}, index:{index}, dst:{dst}")
             }
@@ -1034,8 +1037,7 @@ impl CodeBlock {
             | Instruction::PopLocator
             | Instruction::Generator
             | Instruction::AsyncGenerator => String::new(),
-            Instruction::Reserved18
-            | Instruction::Reserved19
+            Instruction::Reserved19
             | Instruction::Reserved20
             | Instruction::Reserved21
             | Instruction::Reserved22

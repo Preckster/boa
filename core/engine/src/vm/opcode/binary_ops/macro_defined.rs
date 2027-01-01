@@ -136,3 +136,45 @@ implement_int_bin_ops!(
     "Binary `>>>` with a whole number.",
     ushr_fast
 );
+
+/// TRIAL (#561): `RotateRightInt` implements the `OpCode` Operation for `Opcode::RotateRightInt`
+///
+/// Operation:
+///  - `lhs >>> n | lhs << 32 - n` with a whole number `n` that the instruction holds.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct RotateRightInt;
+
+impl RotateRightInt {
+    #[inline]
+    pub(crate) fn operation(
+        (dst, lhs, turn): (RegisterOperand, RegisterOperand, u32),
+        context: &mut Context,
+    ) -> JsResult<()> {
+        let lhs = context.vm.get_register(lhs.into());
+        if let Some(bits) = lhs.as_int32_cheap() {
+            let value = JsValue::new(bits.rotate_right(turn & 31));
+            context.vm.set_register(dst.into(), value);
+            return Ok(());
+        }
+        // Everything else goes the three steps as they are written: `valueOf` runs twice, a BigInt throws.
+        let lhs = lhs.clone();
+        let right = JsValue::new((turn & 31).cast_signed());
+        let left = JsValue::new(((32 - (turn & 31)) & 31).cast_signed());
+        let (first, second) = if turn & 256 == 0 {
+            let first = lhs.ushr(&right, context)?;
+            (first, lhs.shl(&left, context)?)
+        } else {
+            let first = lhs.shl(&left, context)?;
+            (first, lhs.ushr(&right, context)?)
+        };
+        let value = JsValue::from(first).bitor(&JsValue::from(second), context)?;
+        context.vm.set_register(dst.into(), value.into());
+        Ok(())
+    }
+}
+
+impl Operation for RotateRightInt {
+    const NAME: &'static str = "RotateRightInt";
+    const INSTRUCTION: &'static str = "INST - RotateRightInt";
+    const COST: u8 = 2;
+}

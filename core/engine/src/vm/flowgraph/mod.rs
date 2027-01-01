@@ -59,6 +59,7 @@ impl CodeBlock {
                 | Instruction::SubInt { .. }
                 | Instruction::BitAndInt { .. }
                 | Instruction::ShiftLeftInt { .. }
+                | Instruction::RotateRightInt { .. }
                 | Instruction::ShiftRightInt { .. }
                 | Instruction::UnsignedShiftRightInt { .. }
                 | Instruction::UnsignedShiftRight { .. }
@@ -405,8 +406,7 @@ impl CodeBlock {
                 Instruction::Return | Instruction::ReturnFrom { .. } => {
                     graph.add_node(previous_pc, NodeShape::Diamond, label.into(), Color::Red);
                 }
-                Instruction::Reserved18
-                | Instruction::Reserved19
+                Instruction::Reserved19
                 | Instruction::Reserved20
                 | Instruction::Reserved21
                 | Instruction::Reserved22

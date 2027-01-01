@@ -2314,8 +2314,14 @@ generate_opcodes! {
     ///
     /// `rhs` is the bits of an `i32`.
     UnsignedShiftRightInt { dst: RegisterOperand, lhs: RegisterOperand, rhs: u32 },
-    /// Reserved [`Opcode`].
-    Reserved18 => Reserved,
+    /// TRIAL (#561): `lhs >>> n | lhs << 32 - n`, the bits of a number turned to the right.
+    ///
+    /// - Registers:
+    ///   - Input: lhs
+    ///   - Output: dst
+    ///
+    /// The low five bits of `turn` are `n`; 256 is added if the shift to the left was written first.
+    RotateRightInt { dst: RegisterOperand, lhs: RegisterOperand, turn: u32 },
     /// Reserved [`Opcode`].
     Reserved19 => Reserved,
     /// Reserved [`Opcode`].

@@ -1,5 +1,5 @@
 use crate::{
-    bytecompiler::{ByteCompiler, Label, Register},
+    bytecompiler::{BindingKind, ByteCompiler, Label, Register},
     vm::opcode::RegisterOperand,
 };
 use boa_ast::{
@@ -7,6 +7,7 @@ use boa_ast::{
     expression::literal::LiteralKind,
     expression::operator::{
         Assign, Binary, BinaryInPrivate, Update,
+        assign::AssignTarget,
         binary::{ArithmeticOp, BinaryOp, BitwiseOp, LogicalOp, RelationalOp},
     },
     visitor::{VisitWith, Visitor},
@@ -70,7 +71,66 @@ impl ByteCompiler<'_> {
         }
     }
 
+    /// TRIAL (#561): `x >>> n | x << 32 - n`, in either order, as one instruction, if `x` lives in a register. The first
+    /// `x` may be an assignment to it, `(x = ...) >>> n | x << 32 - n`. `false` if it is something else: nothing was done.
+    fn compile_rotation(&mut self, binary: &Binary, dst: &Register) -> bool {
+        let BinaryOp::Bitwise(BitwiseOp::Or) = binary.op() else {
+            return false;
+        };
+        let (Expression::Binary(first), Expression::Binary(second)) =
+            (binary.lhs().flatten(), binary.rhs().flatten())
+        else {
+            return false;
+        };
+        let (right, left, written) = match (first.op(), second.op()) {
+            (BinaryOp::Bitwise(BitwiseOp::UShr), BinaryOp::Bitwise(BitwiseOp::Shl)) => {
+                (first, second, 0)
+            }
+            (BinaryOp::Bitwise(BitwiseOp::Shl), BinaryOp::Bitwise(BitwiseOp::UShr)) => {
+                (second, first, 256)
+            }
+            _ => return false,
+        };
+        let (Some(right), Some(left)) = (whole_number(right.rhs()), whole_number(left.rhs()))
+        else {
+            return false;
+        };
+        if right.wrapping_add(left) & 31 != 0 {
+            return false;
+        }
+        let Expression::Identifier(name) = second.lhs().flatten() else {
+            return false;
+        };
+        let assigned = match first.lhs().flatten() {
+            Expression::Identifier(same) if same.sym() == name.sym() => None,
+            Expression::Assign(assign) => match assign.lhs() {
+                AssignTarget::Identifier(same) if same.sym() == name.sym() => Some(assign),
+                _ => return false,
+            },
+            _ => return false,
+        };
+        let resolved = self.resolve_identifier_expect(*name);
+        let binding = self.lexical_scope.get_identifier_reference(resolved);
+        if !matches!(self.get_binding(&binding), BindingKind::Local(Some(_))) {
+            return false;
+        }
+        if assigned.is_some() {
+            self.compile_expr_for_side_effects(first.lhs().flatten());
+        }
+        self.compile_expr_operand(second.lhs().flatten(), |self_, value| {
+            self_.bytecode.emit_rotate_right_int(
+                dst.variable(),
+                value,
+                (right & 31) | written,
+            );
+        });
+        true
+    }
+
     pub(crate) fn compile_binary(&mut self, binary: &Binary, dst: &Register) {
+        if self.compile_rotation(binary, dst) {
+            return;
+        }
         match binary.op() {
             BinaryOp::Arithmetic(op) => {
                 self.compile_expr_operand_before(binary.lhs(), binary.rhs(), |self_, lhs| {

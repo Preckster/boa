@@ -330,6 +330,14 @@ impl Context {
                 Opcode::ShiftLeftInt => binary_int!(opcode, shl_fast),
                 Opcode::ShiftRightInt => binary_int!(opcode, shr_fast),
                 Opcode::UnsignedShiftRightInt => binary_int!(opcode, ushr_fast),
+                Opcode::RotateRightInt => {
+                    let ([dst, lhs, turn], next) = read::<[u32; 3]>(code, pc + 1);
+                    let Some(bits) = register!(lhs).as_int32_cheap() else {
+                        return Some((opcode, pc));
+                    };
+                    set!(dst, JsValue::new(bits.rotate_right(turn & 31)));
+                    pc = next;
+                }
                 Opcode::LessThan => compare!(opcode, lt_fast),
                 Opcode::LessThanOrEq => compare!(opcode, le_fast),
                 Opcode::GreaterThan => compare!(opcode, gt_fast),
@@ -433,7 +441,7 @@ impl Context {
                 | Opcode::AddDisposableResource | Opcode::CreateSuppressedError | Opcode::IteratorNextKeep
                 | Opcode::IteratorValueKeep | Opcode::SetVarName | Opcode::SwitchTable
                 | Opcode::StoreSmallArray | Opcode::IteratorCallNext | Opcode::ReturnFrom
-                | Opcode::Reserved18 | Opcode::Reserved19 | Opcode::Reserved20 | Opcode::Reserved21
+                | Opcode::Reserved19 | Opcode::Reserved20 | Opcode::Reserved21
                 | Opcode::Reserved22 | Opcode::Reserved23 | Opcode::Reserved24 | Opcode::Reserved25
                 | Opcode::Reserved26 | Opcode::Reserved27 | Opcode::Reserved28 | Opcode::Reserved29
                 | Opcode::Reserved30 | Opcode::Reserved31 | Opcode::Reserved32 | Opcode::Reserved33
