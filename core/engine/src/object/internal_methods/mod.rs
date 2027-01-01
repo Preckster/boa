@@ -14,7 +14,9 @@ use super::{
 };
 use crate::{
     Context, JsNativeError, JsResult, JsString,
-    builtins::{function::caller::FUNCTION_PROTOTYPE_METHODS, typed_array::typed_array_length_at_once},
+    builtins::{
+        function::caller::FUNCTION_PROTOTYPE_METHODS, typed_array::typed_array_length_at_once,
+    },
     context::intrinsics::{StandardConstructor, StandardConstructors},
     object::{ErasedObject, JsObject},
     property::{PropertyDescriptor, PropertyKey},

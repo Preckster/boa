@@ -1279,6 +1279,12 @@ fn proxy_exotic_call_unchecked(
     let Some(trap) = handler.get_method(js_string!("apply"), context)? else {
         // 6. If trap is undefined, then
         // a. Return ? Call(target, thisArgument, argumentsList).
+        // The frame of the call has to hold the target, not the proxy: `arguments.callee` and
+        // `caller` read it there.
+        context
+            .vm
+            .stack
+            .calling_convention_set_function(argument_count, target.clone().into());
         return Ok(target.__call__(argument_count));
     };
 
@@ -1336,6 +1342,11 @@ fn proxy_exotic_construct_unchecked(
     let Some(trap) = handler.get_method(js_string!("construct"), context)? else {
         // 7. If trap is undefined, then
         // a. Return ? Construct(target, argumentsList, newTarget).
+        // As for a call, the frame holds the target. `newTarget` is above the arguments.
+        context
+            .vm
+            .stack
+            .calling_convention_set_function(argument_count + 1, target.clone().into());
         return Ok(target.__construct__(argument_count));
     };
 

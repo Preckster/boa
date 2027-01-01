@@ -57,6 +57,13 @@ out('map at top level direct: ' + [1].map(t)[0]);
 row('through sort', function () { var r; function g() { [2, 1].sort(function () { r = t(); return 0; }); return r; } return g(); });
 row('through proxy', function () { var p = new Proxy(t, {}); function g() { var r = p(); return r; } return g(); });
 row('through proxy trap', function () { var p = new Proxy(function () {}, { apply: function trap() { var r = t(); return r; } }); function g() { return p(); } return g(); });
+row('constructed bound asks', function () { function a() { this.r = get(a); } var b = a.bind(null); function g() { return new b().r; } return g(); });
+row('constructed proxy asks', function () { function a() { this.r = get(a); } var p = new Proxy(a, {}); function g() { return new p().r; } return g(); });
+row('from constructed bound', function () { function C() { this.r = t(); } var B = C.bind(null); return new B().r; });
+row('from constructed proxy', function () { var P = new Proxy(function C() { this.r = t(); }, {}); return new P().r; });
+row('callee through proxy', function () { function a() { return arguments.callee === a; } return new Proxy(a, {})(); });
+row('callee constructed bound', function () { function a() { this.r = arguments.callee === a; } return new (a.bind(null))().r; });
+row('callee constructed proxy', function () { function a() { this.r = arguments.callee === a; } return new (new Proxy(a, {}))().r; });
 row('through direct eval', function () { function g() { return eval('t()'); } return g(); });
 row('through indirect eval', function () { function g() { globalThis.tt = t; return (0, eval)('tt()'); } return g(); });
 row('through two evals', function () { function g() { return eval('eval("t()")'); } return g(); });
@@ -108,6 +115,13 @@ map at top level direct: null
 through sort: function (anonymous)
 through proxy: function g
 through proxy trap: function trap
+constructed bound asks: function g
+constructed proxy asks: function g
+from constructed bound: function C
+from constructed proxy: function C
+callee through proxy: true
+callee constructed bound: true
+callee constructed proxy: true
 through direct eval: function g
 through indirect eval: function g
 through two evals: function g

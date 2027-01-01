@@ -89,20 +89,20 @@ fn caller_of(
         .objects()
         .throw_type_error()
         .into();
-    let getter = prototype.borrow().properties().get(key)?.get().cloned()?;
+    let getter = prototype.borrow().properties().get(key)?.get()?.as_object()?;
     if !JsObject::equals(&getter, &throw_type_error) {
         return None;
     }
 
-    let caller = running_caller(context, &callee)?;
-    let function = caller.downcast_ref::<OrdinaryFunction>()?;
+    let found = running_caller(context, &callee)?;
+    let function = found.downcast_ref::<OrdinaryFunction>()?;
     // A function of another realm is never given, so none of another origin.
     let given = *function.realm() == realm
         && !function.code.strict()
         && !function.code.is_async()
         && !function.code.is_generator();
     drop(function);
-    given.then(|| caller.into())
+    given.then(|| found.into())
 }
 
 /// The function whose call made the newest call of `callee` that is running. Built-in functions
