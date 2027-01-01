@@ -261,6 +261,17 @@ pub trait HostHooks {
     fn max_buffer_size(&self, _context: &mut Context) -> u64 {
         1_610_612_736 // 1.5 GiB
     }
+
+    /// Whether an object that is not one of Boa's errors has an `[[ErrorData]]` internal slot, for
+    /// [`Error.isError`][spec]. Web IDL gives one to a `DOMException` and to every interface that
+    /// inherits from it.
+    ///
+    /// It must not run script.
+    ///
+    /// [spec]: https://webidl.spec.whatwg.org/#js-DOMException-specialness
+    fn has_error_data(&self, _object: &JsObject) -> bool {
+        false
+    }
 }
 
 /// Default implementation of [`HostHooks`], which doesn't carry any state.

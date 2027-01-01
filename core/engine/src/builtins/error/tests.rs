@@ -1,6 +1,10 @@
-use crate::{TestAction, run_test_actions};
+use crate::{
+    JsObject, TestAction, context::ContextBuilder, context::HostHooks, run_test_actions,
+    run_test_actions_with,
+};
 use boa_macros::js_str;
 use indoc::indoc;
+use std::rc::Rc;
 
 #[test]
 fn error_to_string() {
@@ -39,6 +43,33 @@ fn error_to_string() {
             js_str!("message"),
         ),
     ]);
+}
+
+#[test]
+fn is_error_asks_the_host() {
+    struct Hooks;
+
+    impl HostHooks for Hooks {
+        // Stands for a host whose `DOMException`s are told apart by something Boa cannot see.
+        fn has_error_data(&self, object: &JsObject) -> bool {
+            object.is_callable()
+        }
+    }
+
+    let context = &mut ContextBuilder::new()
+        .host_hooks(Rc::new(Hooks))
+        .build()
+        .expect("a context");
+    run_test_actions_with(
+        [
+            TestAction::assert("Error.isError(new Error())"),
+            TestAction::assert("Error.isError(function () {})"),
+            TestAction::assert("!Error.isError({})"),
+            TestAction::assert("!Error.isError(1)"),
+        ],
+        context,
+    );
+    run_test_actions([TestAction::assert("!Error.isError(function () {})")]);
 }
 
 #[test]
