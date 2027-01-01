@@ -14,7 +14,9 @@ use super::{
 };
 use crate::{
     Context, JsNativeError, JsResult, JsString,
-    builtins::typed_array::typed_array_length_at_once,
+    builtins::{
+        function::caller::FUNCTION_PROTOTYPE_METHODS, typed_array::typed_array_length_at_once,
+    },
     context::intrinsics::{StandardConstructor, StandardConstructors},
     object::{ErasedObject, JsObject},
     property::{PropertyDescriptor, PropertyKey},
@@ -852,7 +854,10 @@ pub(crate) fn get_at_once(obj: &JsObject, key: &PropertyKey) -> Option<JsValue> 
 #[inline(always)]
 pub(crate) fn reads_by_shape(obj: &JsObject) -> bool {
     let methods = obj.vtable();
-    methods.__get__ as usize == ordinary_get as *const () as usize
+    // `Function.prototype` differs only in what its accessor `caller` gives, and a read by shape
+    // leaves accessors to `__get__`.
+    (methods.__get__ as usize == ordinary_get as *const () as usize
+        || std::ptr::eq(methods, &raw const FUNCTION_PROTOTYPE_METHODS))
         && methods.__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
         && methods.__get_prototype_of__ as usize == ordinary_get_prototype_of as *const () as usize
 }
