@@ -426,7 +426,7 @@ impl Error {
     ///
     /// [spec]: https://tc39.es/proposal-is-error/#sec-error.iserror
     #[allow(clippy::unnecessary_wraps)]
-    fn is_error(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    fn is_error(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         // 1. Return IsError(arg).
 
         // https://tc39.es/proposal-is-error/#sec-iserror
@@ -437,7 +437,7 @@ impl Error {
         Ok(args
             .get_or_undefined(0)
             .as_object()
-            .is_some_and(|o| o.is::<Error>())
+            .is_some_and(|o| o.is::<Error>() || context.host_hooks().has_error_data(&o))
             .into())
     }
 
