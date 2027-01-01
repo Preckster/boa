@@ -438,16 +438,17 @@ impl BuiltInConstructor for DurationFormat {
             get_option(&options, js_string!("localeMatcher"), context)?.unwrap_or_default();
         let numbering_system =
             get_option::<NumberingSystem>(&options, js_string!("numberingSystem"), context)?;
+        let mut intl_options = IntlOptions {
+            matcher,
+            preferences: {
+                let mut prefs = DecimalFormatterPreferences::default();
+                prefs.numbering_system = numbering_system;
+                prefs
+            },
+        };
         let locale = resolve_locale::<Self>(
             requested_locales,
-            &mut IntlOptions {
-                matcher,
-                preferences: {
-                    let mut prefs = DecimalFormatterPreferences::default();
-                    prefs.numbering_system = numbering_system;
-                    prefs
-                },
-            },
+            &mut intl_options,
             context.intl_provider(),
         )?;
         // The numbering system that the locale resolved to.
@@ -457,7 +458,7 @@ impl BuiltInConstructor for DurationFormat {
         };
         DecimalFormatter::try_new_with_buffer_provider(
             &inspector,
-            (&locale).into(),
+            intl_options.preferences,
             DecimalFormatterOptions::default(),
         )
         .map_err(|err| JsNativeError::typ().with_message(err.to_string()))?;

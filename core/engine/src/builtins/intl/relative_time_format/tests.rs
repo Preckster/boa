@@ -102,3 +102,35 @@ fn rtf_options_and_errors() {
         ),
     ]);
 }
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn rtf_numbering_system_option() {
+    let cases = [
+        (
+            "new Intl.RelativeTimeFormat('ar-EG', { numberingSystem: 'latn' }).format(-1234.5, 'day')",
+            "قبل 1,234.5 يوم",
+        ),
+        (
+            "new Intl.RelativeTimeFormat('en-US', { numberingSystem: 'arab' }).format(3, 'hour')",
+            "in ٣ hours",
+        ),
+        (
+            "new Intl.RelativeTimeFormat('en-US', { numberingSystem: 'arab' }).formatToParts(3, 'hour')\
+             .map(p => p.type + ':' + p.value).join('|')",
+            "literal:in |integer:٣|literal: hours",
+        ),
+        (
+            "const o = new Intl.RelativeTimeFormat('ar-EG', { numberingSystem: 'latn' })\
+             .resolvedOptions(); o.locale + ' ' + o.numberingSystem",
+            "ar-EG latn",
+        ),
+        (
+            "new Intl.RelativeTimeFormat('ar-EG').format(3, 'hour')",
+            "خلال ٣ ساعات",
+        ),
+    ];
+    for (script, expected) in cases {
+        run_test_actions([TestAction::assert_eq(script, JsString::from(expected))]);
+    }
+}
