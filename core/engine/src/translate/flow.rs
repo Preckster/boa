@@ -162,6 +162,8 @@ pub(super) struct State {
 #[derive(Clone, Default)]
 pub(super) struct Block {
     pub(super) before: Option<State>,
+    /// A way leads back to it. Only there bounds are widened: every loop has such a block.
+    is_back: bool,
     visits: u32,
     pub(super) ops: Vec<Op>,
     pub(super) end: Option<End>,
@@ -487,7 +489,7 @@ impl<'a> Flow<'a> {
     fn look_at(&mut self, index: usize, write: bool) -> Result<(), Refused> {
         let count = self.instances[index].blocks.len();
         let first = self.first_state(index);
-        self.enter(index, 0, first);
+        self.enter(index, 0, first, false);
         // What is outside of the function may have changed, so each block is looked at once at least.
         let mut dirty = vec![true; count];
         while let Some(block) = dirty.iter().position(|dirty| *dirty) {
@@ -504,7 +506,7 @@ impl<'a> Flow<'a> {
                 let target = self.instances[index]
                     .block_at(target)
                     .ok_or("a jump into an instruction")?;
-                if self.enter(index, target, state) {
+                if self.enter(index, target, state, target <= block) {
                     if write {
                         return Err("the kinds do not come to rest".into());
                     }
@@ -523,13 +525,14 @@ impl<'a> Flow<'a> {
     }
 
     /// Adds a way into a block. Whether that made its state wider.
-    fn enter(&mut self, index: usize, block: usize, state: State) -> bool {
+    fn enter(&mut self, index: usize, block: usize, state: State, back: bool) -> bool {
         let block = &mut self.instances[index].blocks[block];
+        block.is_back |= back;
         let Some(before) = &block.before else {
             block.before = Some(state);
             return true;
         };
-        let joined = join(before, &state, block.visits);
+        let joined = join(before, &state, block.visits, block.is_back);
         if joined == *before {
             return false;
         }
@@ -1136,6 +1139,7 @@ impl<'a> Flow<'a> {
                 let from = state.get(r(value));
                 let kind = match from.kind.number().ok_or("- of something else")? {
                     Kind::Int(range) => Kind::Int(Range {
+                        step: range.step,
                         lo: -range.hi,
                         hi: -range.lo,
                         minus_zero: range.lo <= 0 && range.hi >= 0,
@@ -1697,11 +1701,7 @@ impl State {
         let mut state = self.clone();
         for &(at, lo, hi) in facts.iter() {
             if let Kind::Int(range) = &mut state.kinds[at] {
-                range.lo = range.lo.max(lo);
-                range.hi = range.hi.min(hi);
-                if range.lo > range.hi {
-                    return None;
-                }
+                *range = range.within(lo, hi)?;
             }
         }
         Some(state)
@@ -1709,7 +1709,7 @@ impl State {
 }
 
 /// What holds if the one state or the other one does.
-fn join(before: &State, now: &State, visits: u32) -> State {
+fn join(before: &State, now: &State, visits: u32, is_back: bool) -> State {
     let mut joined = before.clone();
     if before.stack != now.stack || before.depth != now.depth || before.locators != now.locators {
         // No compiler writes this. Nothing can be read then.
@@ -1721,7 +1721,12 @@ fn join(before: &State, now: &State, visits: u32) -> State {
             continue;
         }
         let both = old.join(new);
-        *old = if visits > 3 { both.widened(old) } else { both };
+        // The first block has no way back, but what it starts with has its own end: see `instance`.
+        *old = if visits > 3 && is_back {
+            both.widened(old)
+        } else {
+            both
+        };
     }
     // A condition of two parts: where it is true, the state is that of the way on which it can be.
     for at in 0..joined.kinds.len() {
@@ -1894,17 +1899,19 @@ fn arith(op: Arith, a: &Kind, b: &Kind) -> Result<Kind, Refused> {
     };
     // No bound is above 2^53, so sums fit.
     Ok(match op {
-        Arith::Add => Kind::range(Range {
-            lo: a.lo + b.lo,
-            hi: a.hi + b.hi,
-            minus_zero: a.minus_zero && b.minus_zero,
-        }),
-        Arith::Sub => Kind::range(Range {
-            lo: a.lo - b.hi,
-            hi: a.hi - b.lo,
+        Arith::Add => Kind::range(Range::stepped(
+            a.lo + b.lo,
+            a.hi + b.hi,
+            a.common_step(b),
+            a.minus_zero && b.minus_zero,
+        )),
+        Arith::Sub => Kind::range(Range::stepped(
+            a.lo - b.hi,
+            a.hi - b.lo,
+            a.common_step(b),
             // -0 - 0 is -0.
-            minus_zero: a.minus_zero && b.lo <= 0 && b.hi >= 0,
-        }),
+            a.minus_zero && b.lo <= 0 && b.hi >= 0,
+        )),
         Arith::Mul => {
             let corners = [
                 a.lo.checked_mul(b.lo),
@@ -1920,6 +1927,7 @@ fn arith(op: Arith, a: &Kind, b: &Kind) -> Result<Kind, Refused> {
             Kind::range(Range {
                 lo: corners.iter().copied().min().unwrap_or(0),
                 hi: corners.iter().copied().max().unwrap_or(0),
+                step: i64::from(corners.iter().any(|corner| *corner != corners[0])),
                 minus_zero: super::fault() != 3
                     && ((zero(a) && below(b))
                         || (zero(b) && below(a))
@@ -1933,11 +1941,12 @@ fn arith(op: Arith, a: &Kind, b: &Kind) -> Result<Kind, Refused> {
                 return Ok(Kind::Double);
             }
             let most = b.lo.abs().max(b.hi.abs()) - 1;
-            Kind::range(Range {
-                lo: if a.lo < 0 { -most.min(-a.lo) } else { 0 },
-                hi: if a.hi > 0 { most.min(a.hi) } else { 0 },
-                minus_zero: a.lo < 0 || a.minus_zero,
-            })
+            Kind::range(Range::stepped(
+                if a.lo < 0 { -most.min(-a.lo) } else { 0 },
+                if a.hi > 0 { most.min(a.hi) } else { 0 },
+                1,
+                a.lo < 0 || a.minus_zero,
+            ))
         }
     })
 }

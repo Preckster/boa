@@ -673,7 +673,7 @@ fn main() {
         "faults" => {
             std::panic::set_hook(Box::new(|_| {}));
             let most = number(2).expect("how many programs at most");
-            for fault in 0..=8 {
+            for fault in 0..=9 {
                 FAULT.store(fault, Ordering::Relaxed);
                 let mut sum = Sum::default();
                 for seed in seed..seed + most {

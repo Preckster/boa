@@ -10,11 +10,20 @@ pub(super) const I32_MIN: i64 = i32::MIN as i64;
 pub(super) const I32_MAX: i64 = i32::MAX as i64;
 pub(super) const U32_MAX: i64 = u32::MAX as i64;
 
-/// A whole number between two bounds.
+fn gcd(mut a: i64, mut b: i64) -> i64 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a.abs()
+}
+
+/// A whole number between two bounds, both of which it can have.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) struct Range {
     pub(super) lo: i64,
     pub(super) hi: i64,
+    /// It is `lo` and a multiple of this. 0 if the bounds are the same.
+    pub(super) step: i64,
     /// Whether the number can be -0. It is kept as 0 where nobody can tell the difference.
     pub(super) minus_zero: bool,
 }
@@ -24,8 +33,36 @@ impl Range {
         Self {
             lo,
             hi,
+            step: if lo == hi { 0 } else { 1 },
             minus_zero: false,
         }
+    }
+
+    /// With a step: `lo` is one of the numbers, and the upper bound is taken down to the last one.
+    pub(super) fn stepped(lo: i64, hi: i64, step: i64, minus_zero: bool) -> Self {
+        let hi = if step > 1 { lo + (hi - lo) / step * step } else { hi };
+        Self {
+            lo,
+            hi,
+            step: if lo == hi { 0 } else { step.max(1) },
+            minus_zero,
+        }
+    }
+
+    /// Only the numbers between two other bounds, if there are any.
+    pub(super) fn within(self, lo: i64, hi: i64) -> Option<Self> {
+        let hi = hi.min(self.hi);
+        let mut from = lo.max(self.lo);
+        if self.step > 1 {
+            from = self.lo + (from - self.lo + self.step - 1) / self.step * self.step;
+        }
+        (from <= hi).then(|| Self::stepped(from, hi, self.step, self.minus_zero))
+    }
+
+    /// The step of sums and differences of two such numbers.
+    pub(super) fn common_step(self, other: Self) -> i64 {
+        let step = gcd(self.step, other.step);
+        if super::fault() == 9 { step * 2 } else { step }
     }
 
     pub(super) const fn fits_i32(self) -> bool {
@@ -113,11 +150,12 @@ impl Kind {
     /// What is known if the value is one of the two.
     pub(super) fn join(&self, other: &Self) -> Self {
         match (self, other) {
-            (Self::Int(a), Self::Int(b)) => Self::Int(Range {
-                lo: a.lo.min(b.lo),
-                hi: a.hi.max(b.hi),
-                minus_zero: a.minus_zero || b.minus_zero,
-            }),
+            (Self::Int(a), Self::Int(b)) => Self::Int(Range::stepped(
+                a.lo.min(b.lo),
+                a.hi.max(b.hi),
+                gcd(a.common_step(*b), a.lo - b.lo),
+                a.minus_zero || b.minus_zero,
+            )),
             (Self::Int(_) | Self::Double, Self::Int(_) | Self::Double) => Self::Double,
             (Self::Bool(a, a_true, a_false), Self::Bool(b, b_true, b_false)) => {
                 // One that is never true says everything of the case that it is true.
@@ -146,7 +184,7 @@ impl Kind {
         let (Self::Int(now), Self::Int(before)) = (self, before) else {
             return self.clone();
         };
-        let mut now = *now;
+        let (mut now, was) = (*now, *now);
         if now.lo < before.lo {
             now.lo = [0, I32_MIN, -U32_MAX, -EXACT]
                 .into_iter()
@@ -159,7 +197,8 @@ impl Kind {
                 .find(|step| *step >= now.hi)
                 .unwrap_or(EXACT);
         }
-        Self::Int(now)
+        let step = gcd(now.step, was.lo - now.lo);
+        Self::Int(Range::stepped(now.lo, now.hi, step, now.minus_zero))
     }
 }
 

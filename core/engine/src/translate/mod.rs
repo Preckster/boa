@@ -47,7 +47,7 @@ pub struct Settings {
     pub native: bool,
     /// Say what is translated and why not.
     pub print: bool,
-    /// One of the mistakes that are built in to see whether a comparison finds it, 1 to 8. 0: none.
+    /// One of the mistakes that are built in to see whether a comparison finds it, 1 to 9. 0: none.
     pub fault: u32,
 }
 
