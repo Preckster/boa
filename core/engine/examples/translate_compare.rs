@@ -344,7 +344,8 @@ impl Maker {
         };
         let by = self.random.pick(&["NAME++", "++NAME", "NAME += 2", "NAME += 1", "NAME += 4"]);
         // Arrays grow in loops, so the bound of a loop is never theirs alone.
-        let limit = "NAME < 50 && ";
+        // With long arrays, loops in loops and calls in them would go on for hours otherwise.
+        let limit = self.random.pick(&["NAME < 12 && ", "NAME < 5 && ", "NAME < 12 && ", "NAME < 30 && "]);
         let kind = self.random.below(4);
         let limit = if most.ends_with("length") { limit } else { "" };
         let text = match kind {
@@ -609,12 +610,16 @@ fn short(reason: &str) -> String {
 
 fn compare(seed: u64, sum: &mut Sum) {
     let text = Maker::program(seed);
+    let began = Instant::now();
     let result = catch_unwind(AssertUnwindSafe(|| {
         let (plain, _) = run(&text, None);
         let (translated, statistics) = run(&text, Some(settings(seed)));
         (plain, translated, statistics)
     }));
     sum.programs += 1;
+    if began.elapsed() > Duration::from_secs(20) {
+        println!("SLOW {seed}: {:?}", began.elapsed());
+    }
     let Ok((plain, translated, statistics)) = result else {
         sum.wrong.push((seed, "a panic".into()));
         return;
