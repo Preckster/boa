@@ -108,3 +108,18 @@ fn the_arguments_arrive() {
         ),
     ]);
 }
+
+#[test]
+fn a_collection_at_every_allocation_finds_nothing() {
+    boa_gc::set_growth(false);
+    boa_gc::set_threshold(0);
+    run_test_actions([TestAction::assert_eq(
+        indoc! {r"
+            function join(a, b, c) { const made = { a, b, c }; return made.a.x + made.b.x + made.c; }
+            let all = '';
+            for (let i = 0; i < 20; i++) all = join({ x: 'a' + i }, { x: 'b' }, [i]);
+            all
+        "},
+        crate::js_str!("a19b19"),
+    )]);
+}
