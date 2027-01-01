@@ -94,6 +94,14 @@ thread_local! {
     pub(crate) static RESULTS_AT_ONCE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many calls on this thread took the short way for a plain function.
+    pub(crate) static PLAIN_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    /// A test turns the short way off, to compare with the long one.
+    pub(crate) static PLAIN_CALLS_OFF: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 /// Virtual Machine.
 #[derive(Debug)]
 pub struct Vm {

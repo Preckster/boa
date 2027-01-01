@@ -70,6 +70,12 @@ impl Context {
         if self.check_interrupt().is_err() || self.check_runtime_limits().is_err() {
             return false;
         }
+        #[cfg(test)]
+        if super::PLAIN_CALLS_OFF.get() {
+            return false;
+        }
+        #[cfg(test)]
+        super::PLAIN_CALLS.set(super::PLAIN_CALLS.get() + 1);
 
         let code = function.code.clone();
         let realm = function.realm().clone();

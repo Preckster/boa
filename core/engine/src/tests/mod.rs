@@ -11,6 +11,8 @@ mod async_generator;
 mod borrowed_keys;
 mod borrows;
 mod call_bytecode;
+#[cfg(any(plain_run, plain_handler))]
+mod plain_call;
 mod class;
 mod collections_while_walked;
 mod constant_operands;
