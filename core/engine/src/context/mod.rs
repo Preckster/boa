@@ -23,6 +23,8 @@ use timezone_provider::experimental_tzif::ZeroCompiledTzdbProvider;
 #[cfg(any(feature = "temporal", feature = "intl"))]
 use timezone_provider::provider::TimeZoneProvider;
 
+use boa_gc::WeakGc;
+
 use crate::error::RuntimeLimitError;
 use crate::job::Job;
 use crate::js_error;
@@ -148,6 +150,12 @@ pub struct Context {
 
     /// What is kept of the scripts that were read, for when one of them is read again.
     pub(crate) read_before: ReadBefore,
+
+    /// The late functions that were compiled and can be compiled again.
+    pub(crate) code_to_drop: Vec<WeakGc<CodeBlock>>,
+
+    /// How many full collections there had been when code was last dropped.
+    code_dropped_after: usize,
 
     /// The script or module of code that is made from a string while none is running.
     fallback_script_or_module: Option<ActiveRunnable>,
@@ -567,6 +575,26 @@ impl Context {
     #[inline]
     pub const fn set_late_functions(&mut self, late_functions: bool) {
         self.late_functions = late_functions;
+    }
+
+    /// Drops the compiled code of the functions that did not run since this was last done. Such a function
+    /// is compiled again from its text when it is next called, which no script can tell. The memory is free
+    /// after the next collection. Code that runs, and that of a suspended generator, stays until it is done.
+    ///
+    /// The engine also does this by itself, when it compiles a function after a full collection.
+    pub fn drop_unrun_code(&mut self) {
+        self.code_dropped_after = boa_gc::control::full_collections();
+        self.code_to_drop.retain(|stub| {
+            stub.upgrade()
+                .is_some_and(|stub| stub.late.as_ref().is_some_and(|late| late.keep_if_it_ran()))
+        });
+    }
+
+    /// [`Self::drop_unrun_code`], if there was a full collection since it was last done.
+    pub(crate) fn drop_unrun_code_after_a_collection(&mut self) {
+        if boa_gc::control::full_collections() != self.code_dropped_after {
+            self.drop_unrun_code();
+        }
     }
 
     /// Drops all that is kept of the scripts, modules and functions that were read, for when one of them is
@@ -1560,6 +1588,8 @@ impl ContextBuilder {
             optimizer_options: OptimizerOptions::OPTIMIZE_ALL,
             late_functions: true,
             read_before: ReadBefore::default(),
+            code_to_drop: Vec::new(),
+            code_dropped_after: 0,
             fallback_script_or_module: None,
             root_shape,
             parser_identifier: 0,

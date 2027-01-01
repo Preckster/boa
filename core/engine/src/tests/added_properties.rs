@@ -246,8 +246,7 @@ fn code_of(value: &JsValue) -> boa_gc::Gc<crate::vm::CodeBlock> {
         .expect("a function")
         .downcast_ref::<OrdinaryFunction>()
         .expect("an ordinary function")
-        .code
-        .clone()
+        .codeblock()
 }
 
 /// The entries are made, and answer: two objects from one place have one shape.

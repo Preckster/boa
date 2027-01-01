@@ -177,8 +177,7 @@ fn each_kind_has_an_entry() {
             let code = name
                 .downcast_ref::<crate::builtins::function::OrdinaryFunction>()
                 .expect("name is an ordinary function")
-                .code
-                .clone();
+                .codeblock();
             let entries = code.ic[0].entries();
             assert_eq!(entries.len(), 2);
             assert_eq!(

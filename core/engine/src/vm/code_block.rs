@@ -57,6 +57,10 @@ bitflags! {
         /// compiler did not see.
         const BELOW_DIRECT_EVAL = 0b10_0000_0000;
 
+        /// The code was called since [`Context::drop_unrun_code`] last looked. It is only set on the code of a
+        /// late function, and says nothing of what the code is.
+        const RAN = 0b100_0000_0000;
+
         /// Trace instruction execution to `stdout`.
         #[cfg(feature = "trace")]
         const TRACEABLE = 0b1000_0000_0000_0000;

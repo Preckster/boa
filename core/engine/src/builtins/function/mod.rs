@@ -228,10 +228,12 @@ impl OrdinaryFunction {
         }
     }
 
-    /// Returns the codeblock of the function.
+    /// Returns the codeblock of the function: that of its code, once it was compiled, until
+    /// [`Context::drop_unrun_code`] takes it away.
     #[must_use]
-    pub fn codeblock(&self) -> &CodeBlock {
-        &self.code
+    pub fn codeblock(&self) -> Gc<CodeBlock> {
+        let compiled = self.code.late.as_ref().and_then(|late| late.code());
+        compiled.unwrap_or_else(|| self.code.clone())
     }
 
     /// Push a private environment to the function.
@@ -1131,21 +1133,27 @@ pub(crate) fn function_call(
             .into());
     }
 
-    if let Some(body) = function.code.operator_body()
+    // A late function has its code beside its own block.
+    let compiled = function
+        .code
+        .late
+        .as_ref()
+        .and_then(|late| late.code_to_run());
+    if let Some(body) = compiled.as_ref().unwrap_or(&function.code).operator_body()
         && call_without_frame(body, argument_count, context)?
     {
         return Ok(CallValue::Complete);
     }
 
     let realm = function.realm().clone();
-    let code = function.code.clone();
+    let code = compiled.unwrap_or_else(|| function.code.clone());
     let environments = function.environments.clone();
     let script_or_module = function.script_or_module.clone();
 
     drop(function);
 
     let code = if code.late.is_some() {
-        let code = finished_code(function_object, &code, &realm, context)?;
+        let code = finished_code(&code, &realm, context)?;
         // Only now it is known what the body is.
         if let Some(body) = code.operator_body()
             && call_without_frame(body, argument_count, context)?
@@ -1257,11 +1265,10 @@ fn call_without_frame(
 }
 
 /// The code of a function whose code block is a late one: parsed and compiled now if this is its first
-/// call. The callers ask whether it is late, so that other calls do not pay for this.
+/// call, or the first since the code was dropped. The callers ask whether it is late, so that other calls do not pay for this.
 #[cold]
 #[inline(never)]
 fn finished_code(
-    function: &JsObject,
     code: &Gc<CodeBlock>,
     realm: &Realm,
     context: &mut Context,
@@ -1269,11 +1276,7 @@ fn finished_code(
     let Some(late) = &code.late else {
         return Ok(code.clone());
     };
-    let code = late.compiled(realm, context)?;
-    if let Some(mut function) = function.downcast_mut::<OrdinaryFunction>() {
-        function.code = code.clone();
-    }
-    Ok(code)
+    late.compiled_to_run(code, realm, context)
 }
 
 /// Construct an instance of this object with the specified arguments.
@@ -1306,7 +1309,7 @@ fn function_construct(
     drop(function);
 
     let code = if code.late.is_some() {
-        finished_code(this_function_object, &code, &realm, context)?
+        finished_code(&code, &realm, context)?
     } else {
         code
     };

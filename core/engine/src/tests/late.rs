@@ -1,7 +1,7 @@
 //! Functions that are parsed when they are first called (topic `late-parse`, see `PRECK.md`).
 
 use crate::{
-    Context, JsNativeErrorKind, JsValue, Module, Script, Source,
+    Context, JsNativeErrorKind, JsValue, Module, NativeFunction, Script, Source,
     builtins::promise::PromiseState,
     bytecompiler::COMPILED,
     js_string,
@@ -895,4 +895,129 @@ fn errors_come_when_the_string_is_compiled() {
             assert_eq!(value.as_boolean(), Some(true), "{make} {body}");
         }
     }
+}
+
+/// Drops what did not run since the last call of this, which the engine also does by itself.
+fn drop_twice(context: &mut Context) {
+    context.drop_unrun_code();
+    context.drop_unrun_code();
+}
+
+/// What `source` gives, and how many functions were compiled for it.
+fn run_in(context: &mut Context, source: &str) -> (String, usize) {
+    let before = COMPILED.get();
+    let value = context
+        .eval(Source::from_bytes(source))
+        .expect("the script runs");
+    (value.display().to_string(), COMPILED.get() - before)
+}
+
+#[test]
+fn code_that_did_not_run_is_made_again() {
+    let context = &mut late_context();
+    run_in(
+        context,
+        "function twice(a) { return a * 2 } function other() { return 1 }",
+    );
+    assert_eq!(run_in(context, "twice(4) + other()"), ("9".into(), 2));
+
+    // The first time only forgets that they ran.
+    context.drop_unrun_code();
+    assert_eq!(run_in(context, "twice(5)"), ("10".into(), 0));
+    // `twice` ran since, `other` did not.
+    context.drop_unrun_code();
+    assert_eq!(run_in(context, "twice(6)"), ("12".into(), 0));
+    assert_eq!(run_in(context, "other()"), ("1".into(), 1));
+
+    drop_twice(context);
+    assert_eq!(run_in(context, "twice(7) + other()"), ("15".into(), 2));
+}
+
+#[test]
+fn a_full_collection_and_new_code_drop_what_did_not_run() {
+    let context = &mut late_context();
+    run_in(context, "function one() { return 1 } function two() { return 2 } function three() { return 3 }");
+    assert_eq!(run_in(context, "one()"), ("1".into(), 1));
+    boa_gc::force_collect();
+    // Compiling `two` looks: `one` ran since it was made.
+    assert_eq!(run_in(context, "two()"), ("2".into(), 1));
+    boa_gc::force_collect();
+    assert_eq!(run_in(context, "three()"), ("3".into(), 1));
+    assert_eq!(run_in(context, "one()"), ("1".into(), 1));
+}
+
+#[test]
+fn closures_and_constructors_work_after_their_code_was_dropped() {
+    let context = &mut late_context();
+    run_in(
+        context,
+        "function outer(start) { let n = start; return { up() { n += 1; return n }, get() { return n } } }
+         function Made(x) { this.x = x }
+         var a = outer(10), b = outer(20);
+         a.up(); new Made(1);",
+    );
+    drop_twice(context);
+    let (value, compiled) = run_in(
+        context,
+        "[a.up(), b.up(), a.get(), outer(30).up(), new Made(2).x, Made.prototype.constructor === Made].join()",
+    );
+    assert_eq!(value, "\"12,21,12,31,2,true\"");
+    // The two functions in the new `outer` are new ones.
+    assert_eq!(compiled, 5);
+}
+
+#[test]
+fn code_that_runs_stays_until_it_is_done() {
+    let context = &mut late_context();
+    context
+        .register_global_callable(
+            js_string!("drop"),
+            0,
+            NativeFunction::from_fn_ptr(|_, _, context| {
+                drop_twice(context);
+                boa_gc::force_collect();
+                Ok(JsValue::undefined())
+            }),
+        )
+        .expect("the function is registered");
+    let (value, _) = run_in(
+        context,
+        "function running(a) { let b = a + 1; drop(); return [a, b, 'kept'].join() }
+         function* steps() { yield 1; yield 2 }
+         var s = steps();
+         var first = s.next().value;
+         var r = running(1);
+         drop();
+         [r, first, s.next().value, steps().next().value, running(5)].join(';')",
+    );
+    assert_eq!(value, "\"1,2,kept;1;2;1;5,6,kept\"");
+}
+
+#[test]
+fn code_with_a_template_stays() {
+    let context = &mut late_context();
+    run_in(
+        context,
+        "function tag(s) { return s }
+         function site() { return tag`x` }
+         function around() { function inner() { return tag`y` } return inner }
+         var first = site(), inner = around(), second = inner();",
+    );
+    drop_twice(context);
+    let (value, _) = run_in(context, "[site() === first, around()() === second].join()");
+    assert_eq!(value, "\"true,true\"");
+}
+
+#[test]
+fn code_inside_with_or_below_eval_stays() {
+    let context = &mut late_context();
+    run_in(
+        context,
+        "var o = { v: 1 }; var f, g;
+         with (o) { f = function () { return v } }
+         (function () { var w = 2; eval(''); g = function () { return w } })();
+         f(); g();",
+    );
+    drop_twice(context);
+    assert_eq!(run_in(context, "f() + g()"), ("3".into(), 0));
 }

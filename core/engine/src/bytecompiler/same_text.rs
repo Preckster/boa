@@ -426,7 +426,7 @@ impl Copier<'_> {
             None => None,
         };
         Some(Block {
-            flags: code.flags.get(),
+            flags: code.flags.get() - CodeBlockFlags::RAN,
             length: code.length,
             parameter_length: code.parameter_length,
             register_count: code.register_count,
@@ -679,7 +679,7 @@ fn difference(a: &CodeBlock, b: &CodeBlock) -> Option<&'static str> {
             code.register_count,
             code.global_names.len(),
             code.global_vars().len(),
-            code.flags.get().bits(),
+            (code.flags.get() - CodeBlockFlags::RAN).bits(),
         )
     };
     let globals = |code: &CodeBlock| {

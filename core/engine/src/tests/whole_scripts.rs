@@ -633,6 +633,9 @@ fn the_code_of_a_page_that_is_there_is_taken_from_it() {
             assert_eq!(context.read_before.wholes(), 0);
             assert_eq!(context.read_before.kept_codes(), 0);
             pages.push(realm);
+            // The pages here call their functions once. Without this the code of a page that stays would be
+            // dropped, which is tested in `late`.
+            context.code_to_drop.clear();
             // Only the last page has the code now, or only the first.
             drop(pages.remove(leaves));
             boa_gc::force_collect();
