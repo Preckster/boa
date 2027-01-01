@@ -77,6 +77,7 @@ mod string_length;
 mod super_write;
 mod switch_table;
 mod to_string;
+mod ungated;
 mod using_in_for;
 mod whole_scripts;
 

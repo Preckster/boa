@@ -705,3 +705,21 @@ fn a_back_reference_to_a_long_capture() {
     // Each start position compares the rest of the text with itself.
     stops("var a = 'a'.repeat(30000000);", "/(?=(a*))\\1b/.test(a)");
 }
+
+/// `Array.fromAsync` takes each step in a job of its own, with no script between them.
+#[test]
+fn from_async_notices() {
+    for items in [
+        "{ length: 100000 }",
+        "new Array(100000).fill(0)",
+    ] {
+        let mut context = with_stop("");
+        let script = format!("Array.fromAsync({items}, stop)");
+        let error = run(&mut context, &script)
+            .and_then(|_| context.run_jobs().map(|()| JsValue::undefined()))
+            .expect_err(&script);
+        assert!(interrupted(&error), "{script}: {error}");
+        context.interrupt_flag().store(false, Ordering::SeqCst);
+        run(&mut context, "for (let i = 0; i < 10; i++) {}").expect("runs");
+    }
+}
