@@ -17,6 +17,7 @@ fn main() {
             loops_only: !has("all"),
             native: has("native"),
             print: has("print"),
+            fault: 0,
         }));
     }
     let mut context = Context::default();

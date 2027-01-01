@@ -107,6 +107,30 @@ pub(super) enum End {
     Bail(String),
 }
 
+impl Op {
+    /// The register that gets the result.
+    pub(super) fn written(&self) -> Option<usize> {
+        match self {
+            Self::Double(to, _)
+            | Self::Copy(to, ..)
+            | Self::Arith(to, ..)
+            | Self::Bits(to, ..)
+            | Self::Compare(to, ..)
+            | Self::Truth(to, ..)
+            | Self::Neg(to, ..)
+            | Self::LoadPlace(to, ..)
+            | Self::Length(to, ..)
+            | Self::TextLength(to, ..)
+            | Self::CharCode(to, ..)
+            | Self::LoadElement(to, ..)
+            | Self::Push(to, ..)
+            | Self::Call(to, ..)
+            | Self::Math(to, ..) => Some(*to),
+            Self::StorePlace(..) | Self::StoreElement(..) | Self::Bail(_) => None,
+        }
+    }
+}
+
 impl End {
     pub(super) fn targets(&self) -> Vec<usize> {
         match self {
@@ -1817,7 +1841,10 @@ fn facts(op: Compare, a: &Use, b: &Use) -> (Option<Facts>, Option<Facts>) {
     };
     let less = |x: Range, y: Range| {
         (
-            (x.lo, x.hi.min(y.hi - 1)),
+            (
+                x.lo,
+                x.hi.min(y.hi - if super::fault() == 5 { 2 } else { 1 }),
+            ),
             (y.lo.max(x.lo + 1), y.hi),
         )
     };
@@ -1893,10 +1920,11 @@ fn arith(op: Arith, a: &Kind, b: &Kind) -> Result<Kind, Refused> {
             Kind::range(Range {
                 lo: corners.iter().copied().min().unwrap_or(0),
                 hi: corners.iter().copied().max().unwrap_or(0),
-                minus_zero: (zero(a) && below(b))
-                    || (zero(b) && below(a))
-                    || a.minus_zero
-                    || b.minus_zero,
+                minus_zero: super::fault() != 3
+                    && ((zero(a) && below(b))
+                        || (zero(b) && below(a))
+                        || a.minus_zero
+                        || b.minus_zero),
             })
         }
         Arith::Div => Kind::Double,

@@ -387,7 +387,12 @@ impl Maker {
     }
 
     fn list(&mut self) -> String {
-        let count = self.random.below(12);
+        // Long enough for every index that is written in a program, in one of three.
+        let count = if self.random.one_in(3) {
+            32 + self.random.below(34)
+        } else {
+            self.random.below(12)
+        };
         let kind = self.random.below(8);
         let mut values = Vec::new();
         for _ in 0..count {
@@ -567,8 +572,11 @@ fn settings(seed: u64) -> translate::Settings {
         loops_only: false,
         native: seed.is_multiple_of(5),
         print: false,
+        fault: FAULT.load(Ordering::Relaxed),
     }
 }
+
+static FAULT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
 #[derive(Default)]
 struct Sum {
@@ -577,6 +585,7 @@ struct Sum {
     translations: u64,
     runs: u64,
     given_back: u64,
+    quick: u64,
     unfit: u64,
     refused: u64,
     reasons: BTreeMap<String, u64>,
@@ -621,6 +630,7 @@ fn compare(seed: u64, sum: &mut Sum) {
     sum.translations += statistics.translations;
     sum.runs += statistics.runs;
     sum.given_back += statistics.given_back;
+    sum.quick += statistics.quick;
     sum.unfit += statistics.unfit;
     sum.refused += statistics.refused;
     for (reason, count) in statistics.reasons {
@@ -654,6 +664,27 @@ fn main() {
             }
             println!("the same, {} lines", plain.lines().count());
         }
+        // Builds in each of the mistakes in turn and says after how many programs it is found.
+        "faults" => {
+            std::panic::set_hook(Box::new(|_| {}));
+            let most = number(2).expect("how many programs at most");
+            for fault in 0..=8 {
+                FAULT.store(fault, Ordering::Relaxed);
+                let mut sum = Sum::default();
+                for seed in seed..seed + most {
+                    compare(seed, &mut sum);
+                    if !sum.wrong.is_empty() {
+                        break;
+                    }
+                }
+                match sum.wrong.first() {
+                    Some((seed, what)) => {
+                        println!("mistake {fault}: found in program {} ({seed}: {what})", sum.programs);
+                    }
+                    None => println!("mistake {fault}: not found in {} programs", sum.programs),
+                }
+            }
+        }
         "run" => {
             let end = Instant::now() + Duration::from_secs(number(2).expect("seconds"));
             let threads = number(3).unwrap_or(1);
@@ -678,6 +709,7 @@ fn main() {
                         all.translations += sum.translations;
                         all.runs += sum.runs;
                         all.given_back += sum.given_back;
+                        all.quick += sum.quick;
                         all.unfit += sum.unfit;
                         all.refused += sum.refused;
                         for (reason, count) in sum.reasons {
@@ -692,12 +724,13 @@ fn main() {
             });
             let all = all.into_inner().expect("no thread has panicked");
             println!(
-                "programs {} wrong {} translations {} runs {} given-back {} unfit {} refused {}",
+                "programs {} wrong {} translations {} runs {} given-back {} quick {} unfit {} refused {}",
                 all.programs,
                 all.wrong.len(),
                 all.translations,
                 all.runs,
                 all.given_back,
+                all.quick,
                 all.unfit,
                 all.refused
             );
@@ -710,6 +743,6 @@ fn main() {
                 std::process::exit(1);
             }
         }
-        _ => panic!("run, show or one"),
+        _ => panic!("run, show, one or faults"),
     }
 }

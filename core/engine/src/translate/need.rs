@@ -42,6 +42,7 @@ fn raise(needs: &mut [Need], value: &Use, need: Need) {
 fn passed(kind: &Kind, need: Need) -> Need {
     match (kind, need) {
         (_, Need::Nothing) => Need::Nothing,
+        (Kind::Int(_), _) if super::fault() == 2 => Need::Low,
         (Kind::Int(range), Need::All) if !range.minus_zero => Need::Number,
         (Kind::Int(_), need) => need,
         _ => Need::All,

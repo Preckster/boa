@@ -24,6 +24,8 @@ pub(super) const REASON: u32 = 0;
 pub(super) const ADDED: u32 = 4;
 /// What kind of value is returned, and the value.
 pub(super) const RETURNED_KIND: u32 = 8;
+/// How many times a function went to its second body.
+pub(super) const QUICK: u32 = 12;
 pub(super) const RETURNED: u32 = 16;
 pub(super) const ARGUMENTS: u32 = 32;
 
@@ -341,6 +343,8 @@ struct Writer<'a, 'b> {
     /// In which form each register is now.
     now: Vec<Form>,
     around: Vec<Around>,
+    /// Which registers, as an index, were surely inside of which array since the start of the block.
+    inside: Vec<(usize, usize)>,
 }
 
 type Written = Result<(), Refused>;
@@ -557,6 +561,11 @@ impl Writer<'_, '_> {
             self.code.i32(shift as i32).op(0x74);
             return Ok(());
         }
+        if self.inside.contains(&(elements, index.at)) {
+            self.push(index, Form::I32)?;
+            self.code.i32(shift as i32).op(0x74);
+            return Ok(());
+        }
         let label = self.flow.heap.elements[elements].label.clone();
         let [at, wide, double] = self.scratch;
         let reason = format!("{label}: outside");
@@ -693,6 +702,7 @@ impl Writer<'_, '_> {
                         Bits::Or => 0x72,
                         Bits::Xor => 0x73,
                         Bits::Shl => 0x74,
+                        Bits::Shr if super::fault() == 1 => 0x76,
                         Bits::Shr => 0x75,
                         Bits::Ushr => 0x76,
                     });
@@ -1031,6 +1041,7 @@ impl Writer<'_, '_> {
             return self.tree(*last);
         }
         self.now = self.needs.forms(self.flow, self.index, block);
+        self.inside.clear();
         let flow = self.flow;
         let this = &flow.instances[self.index].blocks()[block];
         // What is read after each step.
@@ -1045,6 +1056,17 @@ impl Writer<'_, '_> {
             self.step(op, &needs)?;
             if matches!(op, Op::Bail(_)) {
                 return Ok(());
+            }
+            if let Op::LoadElement(_, _, elements, index) | Op::StoreElement(elements, index, _) = op
+                && index.at != usize::MAX
+                && matches!(&index.kind, Kind::Int(range) if range.fits_i32())
+            {
+                self.inside.push((*elements, index.at));
+            }
+            if let Some(written) = op.written()
+                && super::fault() != 6
+            {
+                self.inside.retain(|(_, register)| *register != written);
             }
         }
         let Some(end) = &this.end else {
@@ -1182,6 +1204,8 @@ impl Writer<'_, '_> {
                 self.code.get(length).i32(bound as i32).op(0x49).op(0x72);
             }
             self.code.op(0x45).op(0x04).op(0x40);
+            self.code.i32(0).i32(0).load(Form::I32, QUICK);
+            self.code.i32(1).op(0x6A).store(Form::I32, QUICK);
             for parameter in 0..self.parameters {
                 self.code.get(parameter as u32);
             }
@@ -1215,7 +1239,7 @@ impl Writer<'_, '_> {
 fn bound(index: &Use) -> Option<u32> {
     match &index.kind {
         Kind::Int(range) if range.lo >= 0 && range.hi < 1 << 20 && !range.minus_zero => {
-            Some(range.hi as u32 + 1)
+            Some(range.hi as u32 + u32::from(super::fault() != 4))
         }
         _ => None,
     }
@@ -1412,6 +1436,7 @@ pub(super) fn module(
             scratch: [at, at + 1, at + 2],
             now: Vec::new(),
             around: Vec::new(),
+            inside: Vec::new(),
         };
         let body = writer
             .function()

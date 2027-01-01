@@ -47,6 +47,8 @@ pub struct Settings {
     pub native: bool,
     /// Say what is translated and why not.
     pub print: bool,
+    /// One of the mistakes that are built in to see whether a comparison finds it, 1 to 8. 0: none.
+    pub fault: u32,
 }
 
 /// What was done so far.
@@ -58,6 +60,8 @@ pub struct Statistics {
     pub runs: u64,
     /// Calls that the module gave back.
     pub given_back: u64,
+    /// How often a function went to its body without checks of indexes.
+    pub quick: u64,
     /// Calls for which a check before the run failed.
     pub unfit: u64,
     /// Functions that stay with the interpreter.
@@ -107,6 +111,11 @@ struct Translator {
 thread_local! {
     static TRANSLATOR: RefCell<Translator> = RefCell::default();
     static ON: Cell<bool> = const { Cell::new(false) };
+    static FAULT: Cell<u32> = const { Cell::new(0) };
+}
+
+fn fault() -> u32 {
+    FAULT.get()
 }
 
 /// For [`CodeBlock::hot`]: the function stays with the interpreter.
@@ -120,6 +129,7 @@ const KNOWN: u32 = 1 << 31;
 /// If Wasmtime refuses the settings.
 pub fn switch(settings: Option<Settings>) {
     ON.set(settings.is_some());
+    FAULT.set(settings.map_or(0, |settings| settings.fault));
     TRANSLATOR.with_borrow_mut(|all| {
         *all = Translator {
             settings,
@@ -274,7 +284,7 @@ impl Translator {
             let Some(made) = &mut hot.made else {
                 break None;
             };
-            if !context.has_room_for(made.frames, made.stack) {
+            if fault() != 8 && !context.has_room_for(made.frames, made.stack) {
                 self.statistics.unfit += 1;
                 self.note("near the limit of calls".into());
                 break None;
@@ -540,6 +550,8 @@ impl Made {
             statistics.given_back += 1;
             return Err(Not::Refused(reason.to_owned()));
         }
+        let quick = take_i32(self.memory.data(&self.store), emit::QUICK);
+        statistics.quick += u64::from(quick as u32);
         self.copy_out(&reached, &starts, entry, statistics);
         Ok(self.returned(&reached))
     }
@@ -721,7 +733,7 @@ impl Made {
                 _ => {}
             }
         }
-        added.sort_by_key(|(order, ..)| *order);
+        added.sort_by_key(|(order, ..)| if fault() == 7 { -*order } else { *order });
         for (_, object, name, value) in added {
             object
                 .borrow_mut()
