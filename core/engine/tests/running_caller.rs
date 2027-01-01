@@ -378,7 +378,7 @@ fn nothing_below_array_from_async_after_it_waited() -> JsResult<()> {
 /// What is expected here was worked out by hand, not printed by SpiderMonkey.
 #[test]
 fn proxies_and_bound_functions() -> JsResult<()> {
-    let source = r"
+    let source = r#"
         function B() { this.c = arguments.callee === B; this.n = new.target; this.r = get(B); this.a = [].join.call(arguments, '+'); }
         function g() {
             var p = new Proxy(new Proxy(B, {}).bind(null, 1), {});
@@ -395,9 +395,9 @@ fn proxies_and_bound_functions() -> JsResult<()> {
         g();
         out(typeof Function.prototype + '|' + Function.prototype() + '|' + Function.prototype.name + '|' + Object.prototype.toString.call(Function.prototype));
         try { new Function.prototype(); } catch (e) { out(e.constructor.name); }
-        function s() { var r = eval(\"'use strict'; (function () { return 1; })(); k()\"); return r; }
+        function s() { var r = eval("'use strict'; (function () { return 1; })(); k()"); return r; }
         function k() { return get(k); }
-        out(s());";
+        out(s());"#;
     assert_eq!(
         lines_after_jobs(source)?,
         "true|false|function g|1+2+3,true|true|function g|4,true|true|null|5,\
