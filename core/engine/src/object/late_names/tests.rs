@@ -92,12 +92,8 @@ impl LateNames for Names {
 fn late_object(context: &Context) -> JsObject {
     let prototype = context.intrinsics().constructors().object().prototype();
     // With a shape that the objects share as long as `defer` lets them.
-    JsObject::from_proto_and_data_with_shared_shape(
-        context.root_shape(),
-        prototype,
-        Names::new(),
-    )
-    .upcast()
+    JsObject::from_proto_and_data_with_shared_shape(context.root_shape(), prototype, Names::new())
+        .upcast()
 }
 
 /// A context with the globals `late`, whose names wait, `again`, which is one more, and `eager`, which has them all.
