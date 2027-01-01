@@ -152,9 +152,10 @@ const _: () = assert!(size_of::<Holder>() == 2 * size_of::<usize>());
 impl Holder {
     /// The holder that is a prototype with this shape.
     fn prototype(shape: &Shape) -> Self {
-        match WeakShape::from(shape) {
-            WeakShape::Shared(shape) => Self::SharedPrototype(shape),
-            WeakShape::Unique(shape) => Self::UniquePrototype(shape),
+        // `WeakShape` can not be taken apart by value, as it has a `Drop`.
+        match &WeakShape::from(shape) {
+            WeakShape::Shared(shape) => Self::SharedPrototype(shape.clone()),
+            WeakShape::Unique(shape) => Self::UniquePrototype(shape.clone()),
         }
     }
 
@@ -437,14 +438,14 @@ impl InlineCache {
             return;
         }
         // It is shared: `is_one_more_than` says so.
-        let WeakShape::Shared(next) = WeakShape::from(&next) else {
+        let WeakShape::Shared(next) = &WeakShape::from(&next) else {
             return;
         };
         self.entries_mut().push(CacheEntry {
             shape: WeakShape::from(&before.shape),
             shape_addr: before.shape.to_addr_usize(),
             methods,
-            holder: Holder::Added(next),
+            holder: Holder::Added(next.clone()),
             holder_word: chains_epoch(),
             slot: Slot::new(),
         });

@@ -531,9 +531,9 @@ fn an_entry_of_a_shape_that_is_gone_is_not_one_for_the_shape_at_its_address() ->
             );
             assert_eq!(of_prototype, holder);
             if holder {
-                entry.holder = match gone {
-                    WeakShape::Shared(shape) => Holder::SharedPrototype(shape),
-                    WeakShape::Unique(shape) => Holder::UniquePrototype(shape),
+                entry.holder = match &gone {
+                    WeakShape::Shared(shape) => Holder::SharedPrototype(shape.clone()),
+                    WeakShape::Unique(shape) => Holder::UniquePrototype(shape.clone()),
                 };
             } else {
                 entry.shape = gone;
