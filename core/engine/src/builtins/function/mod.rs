@@ -1157,6 +1157,11 @@ pub(crate) fn function_call(
         code
     };
 
+    #[cfg(feature = "translate")]
+    if crate::translate::instead(function_object, &code, argument_count, context)? {
+        return Ok(CallValue::Complete);
+    }
+
     let env_fp = environments.len() as u32;
     let lexical_this = code.this_mode == ThisMode::Lexical;
     let strict = code.strict();

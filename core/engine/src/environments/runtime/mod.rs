@@ -66,6 +66,28 @@ impl ClosedEnvironments {
         self.private_stack.push(environment);
     }
 
+    /// The environment at an index from the outermost one, if no `eval` and no `with` can come before it.
+    #[cfg(feature = "translate")]
+    pub(crate) fn unchanged_at(&self, index: usize) -> Option<Gc<DeclarativeEnvironment>> {
+        let mut depth = self.depth as usize;
+        let mut next = self.tip.as_ref();
+        let mut found = None;
+        while let Some(node) = next {
+            let Environment::Declarative(environment) = &node.env else {
+                return None;
+            };
+            if environment.poisoned() || environment.with() {
+                return None;
+            }
+            depth -= 1;
+            if depth == index {
+                found = Some(environment.clone());
+            }
+            next = node.parent.as_ref();
+        }
+        found
+    }
+
     /// Push an environment onto the chain.
     fn push(&mut self, env: Environment) {
         self.tip = Some(Gc::new(EnvironmentNode {

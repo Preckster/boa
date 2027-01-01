@@ -101,6 +101,9 @@ pub mod realm;
 pub mod script;
 pub mod string;
 pub mod symbol;
+#[cfg(feature = "translate")]
+#[allow(missing_docs, clippy::all, clippy::pedantic)]
+pub mod translate;
 pub mod value;
 pub mod vm;
 

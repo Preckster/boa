@@ -256,6 +256,11 @@ pub struct CodeBlock {
     /// Set if the function was not parsed yet: then there are no instructions here.
     pub(crate) late: Option<Box<LateFunction>>,
 
+    /// TRIAL: how often it was called, or its place in the list of `translate`.
+    #[cfg(feature = "translate")]
+    #[unsafe_ignore_trace]
+    pub(crate) hot: Cell<u32>,
+
     #[cfg(feature = "trace")]
     #[unsafe_ignore_trace]
     pub(crate) traced: Cell<bool>,
@@ -286,6 +291,8 @@ impl CodeBlock {
             ),
             rare: None,
             late: None,
+            #[cfg(feature = "translate")]
+            hot: Cell::new(0),
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }

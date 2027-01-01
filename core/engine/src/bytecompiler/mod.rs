@@ -2961,6 +2961,8 @@ impl<'ctx> ByteCompiler<'ctx> {
                 None,
             ),
             late: None,
+            #[cfg(feature = "translate")]
+            hot: std::cell::Cell::new(0),
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }

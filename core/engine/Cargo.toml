@@ -94,7 +94,11 @@ xsum = ["dep:xsum"]
 # Native Backtraces
 native-backtrace = []
 
+# TRIAL (issue 2678 of the browser): functions that only calculate run as WebAssembly. Not for merging.
+translate = ["dep:wasmtime"]
+
 [dependencies]
+wasmtime = { version = "=48.0.12", default-features = false, features = ["cranelift", "pulley", "runtime", "std"], optional = true }
 tag_ptr.workspace = true
 boa_interner.workspace = true
 boa_gc = { workspace = true, features = ["thin-vec", "boa_string", "arrayvec"] }
@@ -221,6 +225,14 @@ bench = false
 [[bench]]
 name = "full"
 harness = false
+
+[[example]]
+name = "translate_run"
+required-features = ["translate"]
+
+[[example]]
+name = "translate_compare"
+required-features = ["translate"]
 
 [lints]
 workspace = true

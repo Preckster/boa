@@ -166,6 +166,15 @@ impl std::fmt::Debug for NativeFunction {
 }
 
 impl NativeFunction {
+    /// The function pointer, if it is no closure.
+    #[cfg(feature = "translate")]
+    pub(crate) fn pointer(&self) -> Option<NativeFunctionPointer> {
+        match &self.inner {
+            Inner::PointerFn(pointer) => Some(*pointer),
+            Inner::Closure(_) => None,
+        }
+    }
+
     /// Creates a `NativeFunction` from a function pointer.
     #[inline]
     pub fn from_fn_ptr(function: NativeFunctionPointer) -> Self {

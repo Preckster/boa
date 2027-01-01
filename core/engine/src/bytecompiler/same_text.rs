@@ -504,6 +504,8 @@ impl Copier<'_> {
                 code.operator_body.clone(),
             ),
             late,
+            #[cfg(feature = "translate")]
+            hot: std::cell::Cell::new(0),
             #[cfg(feature = "trace")]
             traced: Cell::new(false),
         }))
