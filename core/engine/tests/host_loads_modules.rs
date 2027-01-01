@@ -119,6 +119,27 @@ fn a_cycle_that_fails_to_link_can_be_linked_again() {
     assert!(error.to_string().starts_with("SyntaxError"), "{error}");
 }
 
+/// The graph of three modules of `test_failed_link_in_import_cycle` in `module.rs`: `a` imports
+/// `b` and a name that `c` lacks, `b` imports `c`, and `c` imports `a`. No module of the cycle can
+/// be linked, whichever is asked for first and however often.
+#[test]
+fn a_cycle_of_three_that_fails_to_link_leaves_none_linked() {
+    for first in 0..3 {
+        let context = &mut Context::default();
+        let a = parse(context, "import 'b'; import { missing } from 'c';");
+        let b = parse(context, "import 'c';");
+        let c = parse(context, "import 'a'; export let value = 1;");
+        connect(&a, &[("b", &b), ("c", &c)]);
+        connect(&b, &[("c", &c)]);
+        connect(&c, &[("a", &a)]);
+
+        for module in [&a, &b, &c].into_iter().cycle().skip(first).take(6) {
+            let error = module.link(context).expect_err("the export is missing");
+            assert!(error.to_string().starts_with("SyntaxError"), "{error}");
+        }
+    }
+}
+
 #[test]
 fn a_dependency_that_waits_can_be_evaluated_itself() {
     let context = &mut Context::default();
