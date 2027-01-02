@@ -1121,16 +1121,20 @@ impl SourceTextModule {
                 // i. Assert: requiredModule.[[Status]] is one of linking, linked, evaluating-async, or evaluated.
                 // ii. Assert: requiredModule.[[Status]] is linking if and only if stack contains requiredModule.
                 debug_assert!(match &*required_module_src.status.borrow() {
-                    ModuleStatus::PreLinked { .. }
-                    | ModuleStatus::Linked { .. }
+                    ModuleStatus::Linked { .. }
                     | ModuleStatus::EvaluatingAsync { .. }
-                    | ModuleStatus::Evaluated { .. } => true,
-                    ModuleStatus::Linking { .. } if stack.contains(&required_module) => true,
+                    | ModuleStatus::Evaluated { .. } => !stack.contains(&required_module),
+                    ModuleStatus::Linking { .. } | ModuleStatus::PreLinked { .. } => {
+                        stack.contains(&required_module)
+                    }
                     _ => false,
                 });
 
                 // iii. If requiredModule.[[Status]] is linking, then
-                let required_index = if let ModuleStatus::Linking { ancestor_index, .. } =
+                // A `PreLinked` module is still linking: it stays on the stack until its
+                // whole cycle is linked.
+                let required_index = if let ModuleStatus::Linking { ancestor_index, .. }
+                | ModuleStatus::PreLinked { ancestor_index, .. } =
                     &*required_module_src.status.borrow()
                 {
                     Some(*ancestor_index)

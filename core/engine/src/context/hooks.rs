@@ -1,6 +1,6 @@
 use crate::{
     Context, JsResult, JsString, JsValue,
-    builtins::{Promise, promise::OperationType},
+    builtins::{Promise, error::StackTrace, promise::OperationType},
     context::intrinsics::Intrinsics,
     job::JobCallback,
     object::{JsFunction, JsObject},
@@ -271,6 +271,14 @@ pub trait HostHooks {
     /// [spec]: https://webidl.spec.whatwg.org/#js-DOMException-specialness
     fn has_error_data(&self, _object: &JsObject) -> bool {
         false
+    }
+
+    /// What `Error.prototype.stack` gives for an object that is not one of Boa's errors: the
+    /// stack of an object of the host that is an error, `None` for every other object.
+    ///
+    /// It must not run script.
+    fn error_stack(&self, _object: &JsObject) -> Option<StackTrace> {
+        None
     }
 }
 

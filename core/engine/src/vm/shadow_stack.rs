@@ -284,6 +284,14 @@ impl Vm {
         )
     }
 
+    /// The last `n` calls, without the innermost one if that is a function of the host: the
+    /// one that makes an object which is an error.
+    pub(crate) fn backtrace_of_host_object(&self, n: usize) -> Backtrace {
+        let mut calls = self.shadow_stack.calls(&self.frames).peekable();
+        calls.next_if(|call| matches!(call, ShadowEntry::Native { .. }));
+        Backtrace::new(self.calls_at_most(n), calls.take(n), self.thrown_by())
+    }
+
     /// The last `n` calls without the function that runs now.
     pub(crate) fn caller_backtrace(&self, n: usize) -> Backtrace {
         Backtrace::new(

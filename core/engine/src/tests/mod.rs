@@ -21,6 +21,7 @@ mod direct_iteration;
 mod downcast;
 mod early_write;
 mod env;
+mod error_stack_host;
 mod eval_names;
 mod few_arguments;
 mod fewer_blocks;
