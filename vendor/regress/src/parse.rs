@@ -1714,20 +1714,20 @@ where
                         }
                     }
                     _ => {
-                        // Unusual case of multiple groups sharing a name: the backref should try each in turn.
-                        // Lower to alternations of backreferences. Reverse to keep it right-associative: a | (b | (c | d))...
+                        // Several groups share the name. Only one of them can have taken
+                        // part, and a back reference to any other matches the empty string,
+                        // so one after the other is the back reference to that one. (An
+                        // alternation would take the empty string of the first for a match.)
                         let icase = self.flags.icase;
-                        let backrefs =
+                        ir::Node::Cat(
                             group_indices
                                 .iter()
-                                .rev()
                                 .map(|group_index| ir::Node::BackRef {
                                     group: *group_index + 1,
                                     icase,
-                                });
-                        backrefs
-                            .reduce(|right, left| ir::Node::Alt(Box::new(left), Box::new(right)))
-                            .unwrap()
+                                })
+                                .collect(),
+                        )
                     }
                 };
                 Ok(node)

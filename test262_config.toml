@@ -7,7 +7,6 @@ flags = []
 features = [
     ### Unimplemented features:
 
-    "regexp-duplicate-named-groups",
     "explicit-resource-management",
     "joint-iteration",
 
