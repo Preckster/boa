@@ -677,13 +677,9 @@ impl ToLocalTime {
         if x.is_nan() {
             return Err(js_error!(RangeError: "formattable time value cannot be NaN"));
         }
-        // NOTE: The switch to BigInt just for the value to be reverted to float
-        // during ToLocalTime calculations
-        // 11.5.6, 3. Let epochNanoseconds be ℤ(ℝ(x) × 10**6).
-        let epoch_nanoseconds = (x * 1_000_000f64) as i128;
-
-        // We convert back to milliseconds: 𝔽(floor(tz / 10**6))
-        let t = epoch_nanoseconds.div_euclid(1_000_000) as f64;
+        // 11.5.6, 3 and the floor of `ToLocalTime`: a clipped time value is a whole number of
+        // milliseconds already. (Times 10^6 it is no longer exact, and `234` became `233`.)
+        let t = x;
 
         // 11.5.5, Step 12. Return ToLocalTime record values
         // Also see, 11.5.12
@@ -1408,6 +1404,22 @@ fn format_to_text_parts(
         }
     }
 
+    let gregorian = matches!(
+        dtf.calendar_algorithm,
+        Some(CalendarAlgorithm::Gregory | CalendarAlgorithm::Iso8601)
+    );
+    // ICU4X writes the year in full where it is not of this century's neighbourhood; a short
+    // `dateStyle` with two digits has them for every year.
+    if matches!(dtf.date_style, Some(DateStyle::Short)) && dtf.widths.year == 2 && gregorian {
+        for (kind, text) in &mut parts {
+            if *kind == "year"
+                && let Some((at, _)) = text.char_indices().nth_back(1)
+            {
+                text.drain(..at);
+            }
+        }
+    }
+
     let Some(options) = &dtf.fields else {
         return Ok(parts);
     };
@@ -1444,10 +1456,6 @@ fn format_to_text_parts(
             }
         }
     }
-    let gregorian = matches!(
-        dtf.calendar_algorithm,
-        Some(CalendarAlgorithm::Gregory | CalendarAlgorithm::Iso8601)
-    );
     fields::set_widths(&mut parts, options, clock, dtf.hour_cycle, gregorian);
     fields::cut_time(&mut parts, options);
     Ok(parts)

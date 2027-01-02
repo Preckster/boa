@@ -1389,3 +1389,23 @@ fn dtf_long_time_styles_name_the_zone() {
         ("f('en-US-u-hc-h24', { timeStyle: 'short' }, h(0, 5))", "24:05"),
     ]);
 }
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_milliseconds_and_years_of_a_short_date_style() {
+    assert_texts(&[
+        (
+            "f('en', { minute: 'numeric', second: 'numeric', fractionalSecondDigits: 3 }, \
+             new Date(Date.UTC(2019, 7, 10, 1, 2, 3, 234)))",
+            "02:03.234",
+        ),
+        (
+            "f('en-US', { dateStyle: 'short' }, new Date(Date.UTC(1886, 4, 1)))",
+            "5/1/86",
+        ),
+        (
+            "f('en-US', { dateStyle: 'medium' }, new Date(Date.UTC(1886, 4, 1)))",
+            "May 1, 1886",
+        ),
+    ]);
+}
