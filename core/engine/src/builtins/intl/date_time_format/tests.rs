@@ -66,7 +66,10 @@ fn dtf_basic() {
             });
             let result = formatter.format(date);
         "}),
-        TestAction::assert_eq("result === 'Sunday, 20 December 2020 at 03:23:16 UTC'", true),
+        TestAction::assert_eq(
+            "result === 'Sunday, 20 December 2020 at 03:23:16 UTC'",
+            true,
+        ),
     ]);
     run_test_actions([
         TestAction::run(indoc! {"
@@ -80,7 +83,10 @@ fn dtf_basic() {
             });
             let result = formatter.format(date);
         "}),
-        TestAction::assert_eq("result === 'Sunday, 20 December 2020 at 14:23:16 GMT+11'", true),
+        TestAction::assert_eq(
+            "result === 'Sunday, 20 December 2020 at 14:23:16 GMT+11'",
+            true,
+        ),
     ]);
 }
 
@@ -1265,6 +1271,8 @@ fn dtf_day_periods() {
             "f('en-GB', { dayPeriod: 'short' }, h(14))",
             "in the afternoon",
         ),
+        // No data for the other languages: AM or PM alone.
+        ("f('ja', { dayPeriod: 'short' }, h(5))", "\u{5348}\u{524d}"),
     ]);
 }
 
@@ -1377,5 +1385,7 @@ fn dtf_long_time_styles_name_the_zone() {
             "2:06:07 PM Coordinated Universal Time",
         ),
         ("f('en-US', { timeStyle: 'medium' })", "2:06:07 PM"),
+        ("f('en-US-u-hc-h24', { timeStyle: 'short' })", "14:06"),
+        ("f('en-US-u-hc-h24', { timeStyle: 'short' }, h(0, 5))", "24:05"),
     ]);
 }
