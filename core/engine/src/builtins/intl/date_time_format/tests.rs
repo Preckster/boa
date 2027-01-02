@@ -1169,3 +1169,184 @@ fn dtf_numeric_date_of_iso8601() {
         }
     }
 }
+
+/// Each line is an expression and the text that it must give.
+#[cfg(feature = "intl_bundled")]
+fn assert_texts(cases: &[(&str, &str)]) {
+    let mut actions = vec![TestAction::run(indoc! {r#"
+        const at = new Date(Date.UTC(2022, 11, 24, 14, 6, 7, 89));
+        function f(locale, options, date = at) {
+            return new Intl.DateTimeFormat(locale, { timeZone: "UTC", ...options }).format(date);
+        }
+        function r(locale, options, a, b) {
+            return new Intl.DateTimeFormat(locale, { timeZone: "UTC", ...options }).formatRange(a, b);
+        }
+        function o(locale, options) {
+            const found = new Intl.DateTimeFormat(locale, options).resolvedOptions();
+            return Object.entries(found).map((e) => e.join("=")).join(" ");
+        }
+        function h(hour, minute = 0) {
+            return new Date(Date.UTC(2022, 11, 24, hour, minute));
+        }
+    "#})];
+    actions.extend(cases.iter().map(|(expression, expected)| {
+        TestAction::assert_eq(*expression, js_string!(*expected))
+    }));
+    run_test_actions(actions);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_weekday_keeps_its_own_width() {
+    assert_texts(&[
+        (
+            "f('en-US', { weekday: 'short', month: 'long', day: 'numeric' })",
+            "Sat, December 24",
+        ),
+        (
+            "f('en-US', { weekday: 'long', month: 'short', day: 'numeric' })",
+            "Saturday, Dec 24",
+        ),
+        (
+            "f('en-US', { weekday: 'long', year: 'numeric', month: 'numeric', day: 'numeric' })",
+            "Saturday, 12/24/2022",
+        ),
+        (
+            "f('de', { weekday: 'short', month: 'long', day: 'numeric' })",
+            "Sa., 24. Dezember",
+        ),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_minutes_and_seconds_without_the_hour() {
+    assert_texts(&[
+        ("f('en', { minute: 'numeric', second: 'numeric' })", "06:07"),
+        (
+            "f('en', { minute: 'numeric', second: 'numeric', fractionalSecondDigits: 2 })",
+            "06:07.08",
+        ),
+        ("f('en', { second: 'numeric' })", "7"),
+        ("f('en', { second: '2-digit' })", "07"),
+        ("f('en', { minute: 'numeric' })", "6"),
+        ("f('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }, h(2, 5))", "02:05 AM"),
+        ("f('en-US', { hour: '2-digit', hourCycle: 'h23' }, h(2))", "02"),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_day_periods() {
+    assert_texts(&[
+        ("f('en', { dayPeriod: 'short' }, h(5))", "at night"),
+        ("f('en', { dayPeriod: 'short' }, h(6))", "in the morning"),
+        ("f('en', { dayPeriod: 'short' }, h(12))", "noon"),
+        ("f('en', { dayPeriod: 'narrow' }, h(12))", "n"),
+        ("f('en', { dayPeriod: 'long' }, h(18))", "in the evening"),
+        ("f('en', { dayPeriod: 'long' }, h(21))", "at night"),
+        ("f('en', { hour: 'numeric', dayPeriod: 'short' }, h(14))", "2 in the afternoon"),
+        (
+            "f('en', { hour: 'numeric', minute: 'numeric', dayPeriod: 'short' }, h(12, 30))",
+            "12:30 in the afternoon",
+        ),
+        ("f('en-GB', { dayPeriod: 'short' }, h(14))", "in the afternoon"),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_ranges_of_english_dates_share_what_they_have_in_common() {
+    assert_texts(&[
+        (
+            "r('en-US', { month: 'short', day: 'numeric', year: 'numeric' }, \
+             Date.UTC(2019, 0, 3), Date.UTC(2019, 0, 5))",
+            "Jan 3\u{2009}\u{2013}\u{2009}5, 2019",
+        ),
+        (
+            "r('en-US', { month: 'short', day: 'numeric', year: 'numeric' }, \
+             Date.UTC(2019, 0, 3), Date.UTC(2019, 2, 4))",
+            "Jan 3\u{2009}\u{2013}\u{2009}Mar 4, 2019",
+        ),
+        (
+            "r('en-US', { weekday: 'short', month: 'short', day: 'numeric' }, \
+             Date.UTC(2019, 0, 3), Date.UTC(2019, 0, 5))",
+            "Thu, Jan 3\u{2009}\u{2013}\u{2009}Sat, Jan 5",
+        ),
+        (
+            "r('en-US', {}, Date.UTC(2019, 0, 3), Date.UTC(2019, 0, 5))",
+            "1/3/2019\u{2009}\u{2013}\u{2009}1/5/2019",
+        ),
+        (
+            "r('en-US', { month: 'short', day: 'numeric', year: 'numeric' }, \
+             Date.UTC(2019, 0, 3), Date.UTC(2020, 0, 3))",
+            "Jan 3, 2019\u{2009}\u{2013}\u{2009}Jan 3, 2020",
+        ),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_offset_time_zones() {
+    assert_texts(&[
+        ("o('en', { timeZone: '-00' }).match(/timeZone=(\\S+)/)[1]", "+00:00"),
+        ("o('en', { timeZone: '-00:30' }).match(/timeZone=(\\S+)/)[1]", "-00:30"),
+        ("o('en', { timeZone: '+2227' }).match(/timeZone=(\\S+)/)[1]", "+22:27"),
+        ("o('en', { timeZone: 'europe/BERLIN' }).match(/timeZone=(\\S+)/)[1]", "Europe/Berlin"),
+        ("o('en', { timeZone: 'utc' }).match(/timeZone=(\\S+)/)[1]", "UTC"),
+        (
+            "f('en-GB', { timeZone: '+23:00', hour: 'numeric', minute: 'numeric' })",
+            "13:06",
+        ),
+        (
+            "['+24', '+01:60', '+1', '+01:00:00', '\\u221209:00'].filter((timeZone) => { \
+                 try { new Intl.DateTimeFormat('en', { timeZone }); return true; } \
+                 catch (e) { return !(e instanceof RangeError); } \
+             }).join()",
+            "",
+        ),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_resolved_options_has_the_fields_of_the_format() {
+    assert_texts(&[
+        (
+            "o('en-US', { timeZone: 'UTC' })",
+            "locale=en-US calendar=gregory numberingSystem=latn timeZone=UTC \
+             year=numeric month=numeric day=numeric",
+        ),
+        (
+            "o('en-US', { timeZone: 'UTC', weekday: 'short', hour: 'numeric', minute: 'numeric', \
+             timeZoneName: 'short' })",
+            "locale=en-US calendar=gregory numberingSystem=latn timeZone=UTC hourCycle=h12 \
+             hour12=true weekday=short hour=numeric minute=2-digit timeZoneName=short",
+        ),
+        (
+            "o('en-US', { timeZone: 'UTC', dateStyle: 'short', hourCycle: 'h23' })",
+            "locale=en-US calendar=gregory numberingSystem=latn timeZone=UTC dateStyle=short",
+        ),
+        (
+            "o('ja', { timeZone: 'UTC', hour: 'numeric', hour12: true }).match(/hourCycle=(\\S+)/)[1]",
+            "h11",
+        ),
+        (
+            "o('de-u-hc-h24', { timeZone: 'UTC', hour: 'numeric' }).match(/hourCycle=(\\S+)/)[1]",
+            "h24",
+        ),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_long_time_styles_name_the_zone() {
+    assert_texts(&[
+        ("f('en-US', { timeStyle: 'long' })", "2:06:07 PM UTC"),
+        (
+            "f('en-US', { timeStyle: 'full' })",
+            "2:06:07 PM Coordinated Universal Time",
+        ),
+        ("f('en-US', { timeStyle: 'medium' })", "2:06:07 PM"),
+    ]);
+}
