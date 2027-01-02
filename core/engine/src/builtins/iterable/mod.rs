@@ -4,13 +4,13 @@ use crate::{
     Context, JsResult, JsValue,
     builtins::{
         BuiltInBuilder, IntrinsicObject, array::ArrayIterator,
-        object::for_in_iterator::ForInIterator,
+        object::for_in_iterator::ForInIterator, promise::ResolvingFunctions,
     },
     context::intrinsics::Intrinsics,
     error::JsNativeError,
     js_string,
-    native_function::{CoroutineBranch, CoroutineState},
-    object::JsObject,
+    native_function::{CoroutineBranch, CoroutineState, NativeCoroutine},
+    object::{JsObject, JsPromise},
     realm::Realm,
     symbol::JsSymbol,
     vm::CompletionRecord,
@@ -196,11 +196,67 @@ impl IntrinsicObject for AsyncIterator {
     fn init(realm: &Realm) {
         BuiltInBuilder::with_intrinsic::<Self>(realm)
             .static_method(|v, _, _| Ok(v.clone()), JsSymbol::async_iterator(), 0)
+            .static_method(Self::async_dispose, JsSymbol::async_dispose(), 0)
             .build();
     }
 
     fn get(intrinsics: &Intrinsics) -> JsObject {
         intrinsics.objects().iterator_prototypes().async_iterator()
+    }
+}
+
+impl AsyncIterator {
+    /// `%AsyncIteratorPrototype% [ @@asyncDispose ] ( )`
+    ///
+    /// Calls `return()`, and fulfils with `undefined` when what it returns has fulfilled.
+    ///
+    /// [spec]: https://tc39.es/proposal-explicit-resource-management/#sec-%asynciteratorprototype%-@@asyncdispose
+    fn async_dispose(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        let (promise, resolvers) = JsPromise::new_pending(context);
+        let returned = this
+            .get_method(js_string!("return"), context)
+            .and_then(|method| {
+                method
+                    .map(|method| method.call(this, &[], context))
+                    .transpose()
+            })
+            .and_then(|value| {
+                value
+                    .map(|value| JsPromise::resolve(value, context))
+                    .transpose()
+            });
+        match returned {
+            Ok(Some(returned)) => returned.await_native(
+                NativeCoroutine::from_copy_closure_with_captures(
+                    |completion, resolvers: &ResolvingFunctions, context| {
+                        let (function, value) = match completion {
+                            CompletionRecord::Throw(error) => {
+                                (&resolvers.reject, error.into_opaque(context).branch()?)
+                            }
+                            _ => (&resolvers.resolve, JsValue::undefined()),
+                        };
+                        function
+                            .call(&JsValue::undefined(), &[value], context)
+                            .branch()?;
+                        CoroutineState::Break(Ok(()))
+                    },
+                    resolvers,
+                ),
+                context,
+            ),
+            Ok(None) => {
+                resolvers
+                    .resolve
+                    .call(&JsValue::undefined(), &[], context)?;
+            }
+            Err(error) => {
+                let error = error.into_opaque(context)?;
+                resolvers
+                    .reject
+                    .call(&JsValue::undefined(), &[error], context)?;
+            }
+        }
+        Ok(promise.into())
     }
 }
 

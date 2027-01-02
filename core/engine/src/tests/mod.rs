@@ -18,6 +18,7 @@ mod constant_texts;
 mod control_flow;
 mod derived_return;
 mod direct_iteration;
+mod disposable_stack;
 mod downcast;
 mod early_write;
 mod env;
