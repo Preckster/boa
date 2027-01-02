@@ -217,6 +217,142 @@ fn nf_format_to_parts() {
 
 #[cfg(feature = "intl_bundled")]
 #[test]
+fn nf_format_range() {
+    // The locale, the options, the two ends and the text.
+    let cases = [
+        // One character is written twice, more than one only once.
+        ("en-US", "style: 'currency', currency: 'USD', maximumFractionDigits: 0", "3, 5", "$3 – $5"),
+        ("en-US", "style: 'currency', currency: 'USD', signDisplay: 'always'", "2.9, 3.1", "+$2.90–3.10"),
+        ("pt-PT", "style: 'currency', currency: 'EUR', maximumFractionDigits: 0", "3, 5", "3 - 5\u{a0}€"),
+        ("en-US", "", "-5, -3", "-5 – -3"),
+        ("en-US", "", "-3, 5", "-3 – 5"),
+        ("en-US", "", "5, 3", "5–3"),
+        ("en-US", "style: 'percent'", "0.03, 0.05", "3% – 5%"),
+        ("en-US", "style: 'unit', unit: 'kilometer'", "3, 5", "3–5 km"),
+        ("en-US", "notation: 'compact'", "3000, 5000", "3K–5K"),
+        ("en-US", "", "-Infinity, 1", "-∞ – 1"),
+        // Both ends are written the same.
+        ("en-US", "maximumFractionDigits: 0", "2.9, 3.1", "~3"),
+        ("de-DE", "", "3, 3", "≈3"),
+        ("ja-JP", "", "3, 5", "3～5"),
+    ];
+    for (locale, options, ends, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!("new Intl.NumberFormat('{locale}', {{ {options} }}).formatRange({ends})"),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_format_range_to_parts_and_errors() {
+    run_test_actions([
+        TestAction::run(
+            "const nf = new Intl.NumberFormat('en-US', { style: 'currency', currency: 'USD', \
+             signDisplay: 'always' });\
+             const parts = (x, y) => nf.formatRangeToParts(x, y)\
+             .map(p => p.type + ':' + p.value + ':' + p.source).join('|');",
+        ),
+        TestAction::assert_eq(
+            "parts(2, 3)",
+            crate::js_string!(
+                "plusSign:+:shared|currency:$:shared|integer:2:startRange|decimal:.:startRange|\
+                 fraction:00:startRange|literal:–:shared|integer:3:endRange|decimal:.:endRange|\
+                 fraction:00:endRange"
+            ),
+        ),
+        TestAction::assert_eq(
+            "parts(1, 1)",
+            crate::js_string!(
+                "approximatelySign:~:shared|plusSign:+:shared|currency:$:shared|integer:1:shared|\
+                 decimal:.:shared|fraction:00:shared"
+            ),
+        ),
+        TestAction::assert_native_error(
+            "nf.formatRange(NaN, 1)",
+            crate::JsNativeErrorKind::Range,
+            "`formatRange` cannot format a range of `NaN`",
+        ),
+        TestAction::assert_native_error(
+            "nf.formatRangeToParts(1)",
+            crate::JsNativeErrorKind::Type,
+            "`formatRangeToParts` needs a start and an end",
+        ),
+        TestAction::assert_native_error(
+            "nf.formatRange.call({}, 1, 2)",
+            crate::JsNativeErrorKind::Type,
+            "`formatRange` can only be called on an `Intl.NumberFormat` object",
+        ),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_accounting_sign() {
+    // The locale, the options, the value and the text.
+    let cases = [
+        ("en-US", "", "-987", "($987.00)"),
+        ("en-US", "", "-0", "($0.00)"),
+        ("en-US", "", "987", "$987.00"),
+        ("en-US", "signDisplay: 'never'", "-987", "$987.00"),
+        ("en-US", "signDisplay: 'negative'", "-0", "$0.00"),
+        ("en-US", "", "-Infinity", "($∞)"),
+        ("en-US", "currencyDisplay: 'name'", "-1", "-USD\u{a0}1.00"),
+        ("ko-KR", "", "-987", "(US$987.00)"),
+        // German writes a minus sign also in the accounting format.
+        ("de-DE", "", "-987", "-987,00\u{a0}$"),
+    ];
+    for (locale, options, value, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "new Intl.NumberFormat('{locale}', {{ style: 'currency', currency: 'USD', \
+                 currencySign: 'accounting', {options} }}).format({value})"
+            ),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_sign_of_a_unit_and_rounding() {
+    let cases = [
+        // The name of the unit stands before the number, the sign with the number.
+        (
+            "new Intl.NumberFormat('ja-JP', { style: 'unit', unit: 'kilometer-per-hour', \
+             unitDisplay: 'long' }).formatToParts(-987).map(p => p.type).join()",
+            "unit,literal,minusSign,integer,literal,unit",
+        ),
+        (
+            "[10, 20, 25, 2500, 5000].map(roundingIncrement => new Intl.NumberFormat('en', \
+             { roundingIncrement, minimumFractionDigits: 3 }).resolvedOptions()\
+             .roundingIncrement).join()",
+            "10,20,25,2500,5000",
+        ),
+        (
+            "new Intl.NumberFormat('en', { minimumSignificantDigits: 3, \
+             maximumSignificantDigits: 3 }).format(0.0009999)",
+            "0.00100",
+        ),
+        (
+            "['ceil', 'floor', 'expand', 'trunc', 'halfCeil', 'halfFloor', 'halfExpand', \
+             'halfTrunc', 'halfEven'].filter(roundingMode => new Intl.NumberFormat('en', \
+             { roundingMode }).resolvedOptions().roundingMode !== roundingMode).join()",
+            "",
+        ),
+        ("String(new Intl.NumberFormat().format.length)", "1"),
+    ];
+    for (script, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            script,
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
 fn nf_compact_rounding() {
     // The locale, the options, the value and the text.
     let cases = [

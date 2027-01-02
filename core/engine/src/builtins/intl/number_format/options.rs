@@ -819,12 +819,14 @@ impl DigitFormatOptions {
             rounding_mode: SignedRoundingMode,
         ) -> i16 {
             let msb = number.nonzero_magnitude_start();
-            let min_msb = msb - i16::from(min_precision) + 1;
             let max_msb = msb - i16::from(max_precision) + 1;
             round(number, max_msb, rounding_mode, BaseMultiple::MultiplesOf1);
             number.trim_end();
-            number.pad_end(min_msb);
-            max_msb
+            // Rounding can carry into one more digit (`0.0009999` is `0.00100`), which moves the
+            // places of both ends.
+            let msb = number.nonzero_magnitude_start();
+            number.pad_end(msb - i16::from(min_precision) + 1);
+            msb - i16::from(max_precision) + 1
         }
 
         // <https://tc39.es/ecma402/#sec-torawfixed>
@@ -1028,7 +1030,7 @@ impl RoundingIncrement {
 
     /// Gets the numeric value of this `RoundingIncrement`.
     pub(crate) fn to_u16(self) -> u16 {
-        u16::from(self.magnitude_offset + 1)
+        10u16.pow(u32::from(self.magnitude_offset))
             * match self.multiple {
                 BaseMultiple::MultiplesOf1 => 1,
                 BaseMultiple::MultiplesOf2 => 2,
