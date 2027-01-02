@@ -112,7 +112,7 @@ pub(crate) fn get_cached(
 /// [`get_cached`] for the object at which the lookup starts.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-fn read_cached(object: &JsObject, ic: &InlineCache) -> Option<JsValue> {
+pub(crate) fn read_cached(object: &JsObject, ic: &InlineCache) -> Option<JsValue> {
     let methods = object.vtable();
     let object = object.borrow();
     let (prototype, slot) = ic.get(methods, object.shape())?;

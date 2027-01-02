@@ -8,7 +8,11 @@
 //! What an opcode may do here: read and write registers, the stack and the accumulator, and jump. It must not
 //! throw, run code of the script, allocate on the heap of the collector or change the frames.
 
-use super::{Opcode, PutLexicalValue, args::read, get::property::get_cached};
+use super::{
+    Opcode, PutLexicalValue,
+    args::read,
+    get::property::{get_cached, read_cached},
+};
 use crate::{
     Context, JsObject, JsValue,
     builtins::typed_array::{typed_array_get_at_once, typed_array_set_at_once},
@@ -264,6 +268,20 @@ impl Context {
                     set!(dst, value);
                     pc = next;
                 }
+                // A global name that the inline cache answers and that calls no getter.
+                Opcode::GetNameGlobal => {
+                    let ([dst, index, ic_index], next) = read::<[u32; 3]>(code, pc + 1);
+                    if !self.unchanged_global(index as usize) {
+                        return Some((opcode, pc));
+                    }
+                    let frame = self.vm.frame();
+                    let ic = &frame.code_block.ic[ic_index as usize];
+                    let Some(value) = read_cached(frame.realm.global_object(), ic) else {
+                        return Some((opcode, pc));
+                    };
+                    set!(dst, value);
+                    pc = next;
+                }
                 // A read by name that the inline cache answers and that calls no getter.
                 Opcode::GetPropertyByName => {
                     let ([dst, object, index], next) = read::<[u32; 3]>(code, pc + 1);
@@ -392,7 +410,7 @@ impl Context {
                 | Opcode::PushValueToArray | Opcode::PushElisionToArray | Opcode::PushIteratorToArray
                 | Opcode::Div | Opcode::Mod | Opcode::Pow | Opcode::In | Opcode::InPrivate
                 | Opcode::InstanceOf | Opcode::Coalesce | Opcode::TypeOf | Opcode::Pos | Opcode::Neg
-                | Opcode::DefVar | Opcode::DefInitVar | Opcode::ThrowMutateImmutable | Opcode::GetNameGlobal
+                | Opcode::DefVar | Opcode::DefInitVar | Opcode::ThrowMutateImmutable
                 | Opcode::GetLocator | Opcode::GetNameAndLocator | Opcode::GetNameOrUndefined
                 | Opcode::SetName | Opcode::SetNameByLocator | Opcode::DeleteName | Opcode::GetMethod
                 | Opcode::GetPropertyByNameWithThis | Opcode::SetPropertyByName

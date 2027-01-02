@@ -748,6 +748,36 @@ impl Context {
         Some((env, locator.binding_index()))
     }
 
+    /// Whether the name at `index` in the running code block, which the compiler took for a property of the global
+    /// object, is still that: no `with` and no `eval` can hide it, and no script has declared a `let`, `const` or
+    /// `class` of it. This is nearly every global name, and does without a copy of the locator.
+    #[allow(clippy::inline_always)]
+    #[inline(always)]
+    pub(crate) fn unchanged_global(&self, index: usize) -> bool {
+        let frame = self.vm.frame();
+        let code = &frame.code_block;
+        let locator = &code.bindings[index];
+        if !locator.is_global() {
+            return false;
+        }
+        let global = frame.realm.environment();
+        let Some(env) = frame.environments.current_declarative_ref(global) else {
+            return false;
+        };
+        if env.with()
+            || env.poisoned()
+            || (code.below_direct_eval() && frame.environments.any_poisoned_from(0))
+        {
+            return false;
+        }
+        let declared = frame.realm.global_names().declared();
+        declared == 0
+            || code.global_names.get(index).is_some_and(|cache| {
+                let find = || frame.realm.find_declared_name(locator.name());
+                cache.get_or_find(declared, find).is_none()
+            })
+    }
+
     /// Like [`Context::find_runtime_binding`], for the binding at `index` in the running code block. A
     /// name that no scope had when the code was compiled is also looked up among the `let`, `const`
     /// and `class` names that scripts have declared since.

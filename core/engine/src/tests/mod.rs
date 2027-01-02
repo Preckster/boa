@@ -34,6 +34,7 @@ mod from_async;
 mod function;
 mod function_patterns;
 mod generators;
+mod global_read;
 mod intl_host;
 mod iterator_faults;
 mod iterators;
