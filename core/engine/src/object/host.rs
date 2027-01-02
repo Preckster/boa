@@ -175,6 +175,15 @@ pub trait HostExotic: Trace + Sized + 'static {
     fn own_property_keys(object: &JsObject, context: &mut Context) -> JsResult<Vec<PropertyKey>> {
         ordinary_own_property_keys(object, context)
     }
+
+    /// Whether `key`, which `own_property_keys` gave, is the name of a property that is not enumerable and that
+    /// `get_own_property` would have to make first ([`late_names`](super::late_names)). `Object.keys`, `for`-`in` and
+    /// their like leave it out then and do not ask for the property. An object that forwards to another one asks
+    /// [`self::is_late_name`] of that one, if who asks may know. It must not run script.
+    #[must_use]
+    fn is_late_name(_object: &JsObject, _key: &PropertyKey) -> bool {
+        false
+    }
 }
 
 /// The data of an object with the internal methods of `T`. Make the object with [`Exotic::object`], and reach
@@ -231,6 +240,7 @@ impl<T: HostExotic> JsData for Exotic<T> {
                 __delete__: delete_of::<T>,
                 __own_property_keys__: own_property_keys_of::<T>,
                 __prototype_if_ordinary__: T::prototype_if_ordinary,
+                __is_late_name__: Some(T::is_late_name),
                 ..ORDINARY_INTERNAL_METHODS
             }
         }
@@ -445,6 +455,13 @@ pub fn delete(object: &JsObject, key: &PropertyKey, context: &mut Context) -> Js
 /// `object.[[OwnPropertyKeys]]()`
 pub fn own_property_keys(object: &JsObject, context: &mut Context) -> JsResult<Vec<PropertyKey>> {
     object.__own_property_keys__(context)
+}
+
+/// Whether `key` is the name of a property of `object` that is not enumerable and not made yet
+/// ([`late_names`](super::late_names)). Nothing is made.
+#[must_use]
+pub fn is_late_name(object: &JsObject, key: &PropertyKey) -> bool {
+    object.is_late_name(key)
 }
 
 #[cfg(test)]

@@ -407,8 +407,6 @@ impl JsPromise {
             context,
         )
         .and_then(Self::from_object)
-        .js_expect("default resolve functions cannot throw and must return a promise")
-        .map_err(Into::into)
     }
 
     /// Creates a `JsPromise` that is rejected with the reason `error`.
@@ -1216,20 +1214,37 @@ impl JsPromise {
         }
     }
 
-    #[cfg(feature = "experimental")]
     pub(crate) fn await_native(
         &self,
         continuation: crate::native_function::NativeCoroutine,
         context: &mut Context,
     ) {
         use crate::{
-            builtins::{async_generator::AsyncGenerator, generator::GeneratorContext},
-            js_string,
-            object::FunctionObjectBuilder,
+            builtins::generator::GeneratorContext, js_string, object::FunctionObjectBuilder,
             vm::CompletionRecord,
         };
         use std::cell::Cell;
         use std::ops::ControlFlow;
+
+        /// One step; a value that cannot be awaited is thrown into the coroutine.
+        fn step(
+            continuation: &crate::native_function::NativeCoroutine,
+            mut completion: CompletionRecord,
+            context: &mut Context,
+        ) -> JsResult<()> {
+            loop {
+                match continuation.call(completion, context) {
+                    ControlFlow::Continue(value) => match JsPromise::resolve(value, context) {
+                        Ok(promise) => {
+                            promise.await_native(continuation.clone(), context);
+                            return Ok(());
+                        }
+                        Err(err) => completion = CompletionRecord::Throw(err),
+                    },
+                    ControlFlow::Break(result) => return result,
+                }
+            }
+        }
 
         // Clone the stack since we split it.
         let stack = context.vm.stack.clone();
@@ -1250,9 +1265,6 @@ impl JsPromise {
                     let continuation = &captures.0;
                     let mut r#gen = captures.1.take().js_expect("should only run once")?;
 
-                    // NOTE: We need to get the object before resuming, since it could clear the stack.
-                    let async_generator = r#gen.async_generator_object()?;
-
                     std::mem::swap(&mut context.vm.stack, &mut r#gen.stack);
                     let frame = r#gen
                         .call_frame
@@ -1264,26 +1276,17 @@ impl JsPromise {
                     context.vm.frame_mut().fp = fp;
                     context.vm.frame_mut().rp = rp;
 
-                    match continuation.call(
+                    let result = step(
+                        continuation,
                         CompletionRecord::Normal(args.get_or_undefined(0).clone()),
                         context,
-                    ) {
-                        ControlFlow::Continue(value) => JsPromise::resolve(value, context)?
-                            .await_native(continuation.clone(), context),
-                        ControlFlow::Break(Err(err)) => return Err(err),
-                        ControlFlow::Break(Ok(())) => {}
-                    }
+                    );
 
                     std::mem::swap(&mut context.vm.stack, &mut r#gen.stack);
                     r#gen.call_frame = context.vm.pop_frame();
                     assert!(r#gen.call_frame.is_some());
 
-                    if let Some(async_generator) = async_generator {
-                        async_generator
-                            .downcast_mut::<AsyncGenerator>()
-                            .js_expect("must be async generator")?
-                            .context = Some(r#gen);
-                    }
+                    result?;
 
                     // e. Assert: When we reach this step, asyncContext has already been removed from the execution context stack and prevContext is the currently running execution context.
                     // f. Return undefined.
@@ -1316,9 +1319,6 @@ impl JsPromise {
                     let continuation = &captures.0;
                     let mut r#gen = captures.1.take().js_expect("should only run once")?;
 
-                    // NOTE: We need to get the object before resuming, since it could clear the stack.
-                    let async_generator = r#gen.async_generator_object()?;
-
                     std::mem::swap(&mut context.vm.stack, &mut r#gen.stack);
                     let frame = r#gen
                         .call_frame
@@ -1330,28 +1330,19 @@ impl JsPromise {
                     context.vm.frame_mut().fp = fp;
                     context.vm.frame_mut().rp = rp;
 
-                    match continuation.call(
+                    let result = step(
+                        continuation,
                         CompletionRecord::Throw(JsError::from_opaque(
                             args.get_or_undefined(0).clone(),
                         )),
                         context,
-                    ) {
-                        ControlFlow::Continue(value) => JsPromise::resolve(value, context)?
-                            .await_native(continuation.clone(), context),
-                        ControlFlow::Break(Err(err)) => return Err(err),
-                        ControlFlow::Break(Ok(())) => {}
-                    }
+                    );
 
                     std::mem::swap(&mut context.vm.stack, &mut r#gen.stack);
                     r#gen.call_frame = context.vm.pop_frame();
                     assert!(r#gen.call_frame.is_some());
 
-                    if let Some(async_generator) = async_generator {
-                        async_generator
-                            .downcast_mut::<AsyncGenerator>()
-                            .js_expect("must be async generator")?
-                            .context = Some(r#gen);
-                    }
+                    result?;
 
                     Ok(JsValue::undefined())
                 },

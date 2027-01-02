@@ -1,6 +1,6 @@
 use crate::{
     JsNativeErrorKind, JsValue, TestAction, js_string, native_function::NativeFunctionObject,
-    run_test_actions,
+    object::builtins::JsRegExp, run_test_actions,
 };
 use boa_macros::js_str;
 use indoc::indoc;
@@ -353,6 +353,39 @@ fn unicode_and_unicode_sets_flags_refuse_annex_b_patterns() {
 }
 
 #[test]
+fn unicode_sets_flag_allows_two_different_signs_side_by_side() {
+    // `v` reserves only the doubled signs of the standard's list (`&&`, `##` and so on).
+    run_test_actions([
+        TestAction::assert(r##"/[#&?]/v.test("#") && /[#&?]/v.test("&") && /[#&?]/v.test("?")"##),
+        TestAction::run(indoc! {r#"
+            const signs = [..."&!#$%*+,.:;<=>?@^`~"];
+            const wrong = [];
+            for (const x of signs) {
+                for (const y of signs) {
+                    // `&&` is the operator for the common part, asserted below.
+                    if (x + y === "&&") continue;
+                    const pattern = "^[a" + x + y + "b]$";
+                    let compiled;
+                    try {
+                        compiled = new RegExp(pattern, "v");
+                    } catch (e) {
+                        if (x !== y || !(e instanceof SyntaxError)) wrong.push(pattern);
+                        continue;
+                    }
+                    // A doubled sign must not compile; any other class matches all its members.
+                    if (x === y || ![..."a" + x + y + "b"].every((c) => compiled.test(c))) {
+                        wrong.push(pattern);
+                    }
+                }
+            }
+        "#}),
+        TestAction::assert_eq("signs.length", 19),
+        TestAction::assert_eq("wrong.join(' ')", js_str!("")),
+        TestAction::assert(r#"![..."a&b"].some((c) => /^[a&&b]$/v.test(c))"#),
+    ]);
+}
+
+#[test]
 fn unicode_sets_flag_replaces_and_splits_whole_code_points() {
     run_test_actions([
         TestAction::run(indoc! {r#"
@@ -570,5 +603,71 @@ fn source_has_no_line_terminators() {
         TestAction::assert_eq(r"new RegExp('\\\u2028').toString()", js_str!(r"/\u2028/")),
         TestAction::assert_eq(r"new RegExp('\\\\\n').source", js_str!(r"\\\n")),
         TestAction::assert("new RegExp(new RegExp('\\\\\\n').source).test('\\n')"),
+    ]);
+}
+
+#[test]
+fn legacy_static_properties() {
+    run_test_actions([
+        // Before any match they are all empty.
+        TestAction::assert("RegExp.$1 === '' && RegExp.lastMatch === '' && RegExp.input === ''"),
+        TestAction::run("/(\\d+)-(\\d+)?x/.exec('ab 12-x cd')"),
+        TestAction::assert_eq(
+            "[RegExp.$1, RegExp.$2, RegExp.$3, RegExp.lastParen].join('|')",
+            js_str!("12|||"),
+        ),
+        TestAction::assert_eq(
+            "[RegExp.lastMatch, RegExp['$&'], RegExp.leftContext, RegExp['$`']].join('|')",
+            js_str!("12-x|12-x|ab |ab "),
+        ),
+        TestAction::assert_eq(
+            "[RegExp.rightContext, RegExp[\"$'\"], RegExp.input, RegExp.$_].join('|')",
+            js_str!(" cd| cd|ab 12-x cd|ab 12-x cd"),
+        ),
+        // A search that finds nothing leaves them.
+        TestAction::run("/z/.test('abc')"),
+        TestAction::assert_eq("RegExp.$1", js_str!("12")),
+        // `input` can be set, and only it changes.
+        TestAction::run("RegExp.$_ = 5"),
+        TestAction::assert_eq(
+            "[RegExp.input, RegExp.lastMatch, RegExp.rightContext].join('|')",
+            js_str!("5|12-x| cd"),
+        ),
+        // The last group is not one of the nine; the methods of strings count too.
+        TestAction::run("'abcdefghijk'.replace(/(a)(b)(c)(d)(e)(f)(g)(h)(i)(j)/, '')"),
+        TestAction::assert_eq(
+            "[RegExp.$9, RegExp.lastParen, RegExp['$+']].join('|')",
+            js_str!("i|j|j"),
+        ),
+        // A match by an object of a subclass counts, as in other browsers.
+        TestAction::run("new (class extends RegExp {})('q(r)').exec('pqr')"),
+        TestAction::assert_eq("RegExp.$1", js_str!("r")),
+        // Only `RegExp` itself may be asked.
+        TestAction::assert_native_error(
+            "Object.getOwnPropertyDescriptor(RegExp, '$1').get.call({})",
+            JsNativeErrorKind::Type,
+            "this is a property of the RegExp constructor alone",
+        ),
+        TestAction::assert_native_error(
+            "(class extends RegExp {}).input = ''",
+            JsNativeErrorKind::Type,
+            "this is a property of the RegExp constructor alone",
+        ),
+    ]);
+}
+
+#[test]
+fn a_match_of_the_host_leaves_the_legacy_statics() {
+    run_test_actions([
+        TestAction::run("/(x)/.exec('ax')"),
+        TestAction::inspect_context(|context| {
+            let regexp = JsRegExp::new(js_string!("(y)"), js_string!(""), context).unwrap();
+            let found = regexp.exec_without_statics(js_string!("by"), context);
+            assert!(found.unwrap().is_some());
+        }),
+        TestAction::assert_eq(
+            "[RegExp.$1, RegExp.leftContext, RegExp.input].join('|')",
+            js_str!("x|a|ax"),
+        ),
     ]);
 }

@@ -1,6 +1,6 @@
 use crate::classicalbacktrack;
 use crate::emit;
-use crate::exec;
+use crate::exec::{self, MatchProducer};
 use crate::indexing;
 use crate::insn::CompiledRegex;
 use crate::optimizer;
@@ -56,8 +56,17 @@ pub struct Flags {
 }
 
 impl Flags {
+    /// Whether the regex is in Unicode mode, which the 'u' and 'v' flags both select:
+    /// Unicode syntax rules outside classes, Unicode case folding and matching by
+    /// code point. This is HasEitherUnicodeFlag in ECMA-262.
+    #[inline]
+    pub(crate) fn unicode_or_unicode_sets(&self) -> bool {
+        self.unicode || self.unicode_sets
+    }
+
     /// Construct a Flags from a Unicode codepoints iterator, using JavaScript field names.
-    /// 'i' means to ignore case, 'm' means multiline, 'u' means unicode.
+    /// 'i' means to ignore case, 'm' means multiline, 's' means dot-all,
+    /// 'u' means unicode, 'v' means unicode sets.
     /// Note the 'g' flag implies a stateful regex and is not supported.
     /// Other flags are not implemented and are ignored.
     #[inline]
@@ -139,6 +148,17 @@ pub type Matches<'r, 't> = exec::Matches<backends::DefaultExecutor<'r, 't>>;
 /// An iterator type which yields `Match`es found in a string, supporting ASCII
 /// only.
 pub type AsciiMatches<'r, 't> = exec::Matches<backends::DefaultAsciiExecutor<'r, 't>>;
+
+/// The outcome of a budgeted search — see [`Regex::find_from_budgeted`].
+#[derive(Debug, Clone)]
+pub enum BudgetedMatch {
+    /// A match was found.
+    Match(Match),
+    /// The search completed and there is no match.
+    NoMatch,
+    /// The backtracking budget ran out; the answer is unknown.
+    BudgetExhausted,
+}
 
 /// A Match represents a portion of a string which was found to match a Regex.
 #[derive(Debug, Clone)]
@@ -411,6 +431,11 @@ impl Regex {
     where
         F: Into<Flags>,
     {
+        Self::from_str_flags(pattern, flags.into())
+    }
+
+    // Not generic, so that callers share the parser compiled in this crate.
+    fn from_str_flags(pattern: &str, flags: Flags) -> Result<Regex, Error> {
         Self::from_unicode(pattern.chars().map(u32::from), flags)
     }
 
@@ -419,6 +444,7 @@ impl Regex {
     /// An Error may be returned if the syntax is invalid.
     /// This allows parsing regular expressions from exotic strings in
     /// other encodings, such as UTF-16 or UTF-32.
+    /// An Error is also returned if a value is above 0x10FFFF.
     pub fn from_unicode<I, F>(pattern: I, flags: F) -> Result<Regex, Error>
     where
         I: Iterator<Item = u32> + Clone,
@@ -429,13 +455,67 @@ impl Regex {
         if !flags.no_opt {
             optimizer::optimize(&mut ire);
         }
-        let cr = emit::emit(&ire);
+        let cr = emit::emit(&ire)?;
         Ok(Regex { cr })
+    }
+
+    /// Returns whether the regex matches anywhere in `text`.
+    ///
+    /// Equivalent to `self.find(text).is_some()`, but avoids building a [`Match`]
+    /// and copying its capture ranges and group names.
+    ///
+    /// ```
+    /// use regress::Regex;
+    /// let re = Regex::new(r"\.(js|ts)$").unwrap();
+    /// assert!(re.is_match("index.ts"));
+    /// assert!(!re.is_match("index.css"));
+    /// ```
+    pub fn is_match(&self, text: &str) -> bool {
+        use crate::exec::Executor;
+        <backends::DefaultExecutor as Executor>::new(&self.cr, text).contains_match()
     }
 
     /// Searches `text` to find the first match.
     pub fn find(&self, text: &str) -> Option<Match> {
         self.find_iter(text).next()
+    }
+
+    /// Search `text` from byte offset `start`, giving up after `budget`
+    /// backtracks.
+    ///
+    /// A classical backtracker has no bound on the work one search can do —
+    /// `/^(a+)+$/` against `"a" * n + "!"` doubles with each added character —
+    /// so an engine used on untrusted patterns or untrusted input needs a way
+    /// to stop. Returns [`BudgetedMatch::BudgetExhausted`] rather than a wrong
+    /// `None`, because "I gave up" and "there is no match" call for different
+    /// responses from the caller.
+    ///
+    /// The budget is per call; [`Regex::find`] and the iterators are
+    /// unaffected and stay unbudgeted.
+    ///
+    /// ```rust
+    /// use regress::{BudgetedMatch, Regex};
+    /// let re = Regex::new(r"^(a+)+$").unwrap();
+    /// let hay = "a".repeat(40) + "!";
+    /// assert!(matches!(
+    ///     re.find_from_budgeted(&hay, 0, 100_000),
+    ///     BudgetedMatch::BudgetExhausted
+    /// ));
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if `start` is not on a UTF-8 character boundary of `text`, as
+    /// for [`Regex::find_from`]. An out-of-range `start` is
+    /// [`BudgetedMatch::NoMatch`].
+    pub fn find_from_budgeted(&self, text: &str, start: usize, budget: u64) -> BudgetedMatch {
+        use crate::exec::Executor;
+        assert!(
+            start >= text.len() || text.is_char_boundary(start),
+            "start index is not on a char boundary"
+        );
+        let exec = <backends::DefaultExecutor as Executor>::new(&self.cr, text);
+        run_budgeted(exec, start, budget)
     }
 
     /// Searches `text`, returning an iterator over non-overlapping matches.
@@ -475,6 +555,37 @@ impl Regex {
         backends::find(self, text, start)
     }
 
+    /// Attempts to match `text` at exactly byte index `start`.
+    ///
+    /// Returns `Some(Match)` only if a match begins at `start`, without
+    /// searching forward. Lookbehinds see the text before `start`.
+    ///
+    /// Returns `None` if `start > text.len()`, as JS does for `lastIndex`.
+    ///
+    /// ```rust
+    /// use regress::Regex;
+    /// let re = Regex::new(r"(?<=a)bc").unwrap();
+    /// assert_eq!(re.match_at("abcd", 1).unwrap().range(), 1..3);
+    /// // "bc" occurs later, but not at 0.
+    /// assert!(re.match_at("abcd", 0).is_none());
+    /// assert!(re.match_at("abcd", 10).is_none());
+    /// ```
+    ///
+    /// # Panics
+    ///
+    /// Panics if `start` is not on a UTF-8 character boundary of `text`, as
+    /// for [`Regex::find_from`].
+    pub fn match_at(&self, text: &str, start: usize) -> Option<Match> {
+        use crate::exec::Executor;
+        assert!(
+            start >= text.len() || text.is_char_boundary(start),
+            "start index is not on a char boundary"
+        );
+        let mut exec = <backends::DefaultExecutor as Executor>::new(&self.cr, text);
+        let pos = exec.initial_position(start)?;
+        exec.match_at(pos)
+    }
+
     /// Searches `text` to find the first match.
     /// The input text is expected to be ascii-only: only ASCII case-folding is
     /// supported.
@@ -498,6 +609,14 @@ impl Regex {
     }
 
     /// Returns an iterator for matches found in 'text' starting at index `start`.
+    ///
+    /// If `start` is the low surrogate of a surrogate pair, searching begins
+    /// at the pair's high surrogate. A match found there is reported as
+    /// starting at that high surrogate, which is one code unit before `start`.
+    /// This follows established JavaScript engine behavior and the proposed
+    /// correction to RegExpBuiltinExec in [TC39 issue #128].
+    ///
+    /// [TC39 issue #128]: https://github.com/tc39/ecma262/issues/128
     #[cfg(feature = "utf16")]
     pub fn find_from_utf16<'r, 't>(
         &'r self,
@@ -505,13 +624,13 @@ impl Regex {
         start: usize,
     ) -> exec::Matches<super::classicalbacktrack::BacktrackExecutor<'r, indexing::Utf16Input<'t>>>
     {
-        let input = Utf16Input::new(text, self.cr.flags.unicode);
+        let input = Utf16Input::new(text, self.cr.flags.unicode_or_unicode_sets());
         exec::Matches::new(
             super::classicalbacktrack::BacktrackExecutor::new(
                 input,
                 MatchAttempter::new(&self.cr, input.left_end()),
             ),
-            start,
+            input.match_start(start),
         )
     }
 
@@ -523,7 +642,7 @@ impl Regex {
         start: usize,
     ) -> exec::Matches<super::classicalbacktrack::BacktrackExecutor<'r, indexing::Ucs2Input<'t>>>
     {
-        let input = Ucs2Input::new(text, self.cr.flags.unicode);
+        let input = Ucs2Input::new(text, self.cr.flags.unicode_or_unicode_sets());
         exec::Matches::new(
             super::classicalbacktrack::BacktrackExecutor::new(
                 input,
@@ -531,6 +650,140 @@ impl Regex {
             ),
             start,
         )
+    }
+
+    /// Attempts to match `text` at exactly the specified UTF-16 code unit index `start`.
+    ///
+    /// Returns `Some(Match)` only if a match begins at `start`, except as
+    /// described below when `start` is inside a surrogate pair.
+    /// Returns `None` if no match exists at that position, without searching forward.
+    /// An out-of-range `start` (`start > text.len()`) safely returns `None`.
+    ///
+    /// If `start` is the low surrogate of a surrogate pair, matching begins
+    /// at the pair's high surrogate. The returned match is reported as starting
+    /// at that high surrogate, which is one code unit before `start`.
+    /// This follows established JavaScript engine behavior and the proposed
+    /// correction to RegExpBuiltinExec in [TC39 issue #128].
+    ///
+    /// [TC39 issue #128]: https://github.com/tc39/ecma262/issues/128
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use regress::Regex;
+    ///
+    /// let re = Regex::new(r"bc").unwrap();
+    /// let text: Vec<u16> = "abcd".encode_utf16().collect();
+    ///
+    /// // Matches starting at position 1:
+    /// assert_eq!(re.match_at_utf16(&text, 1).unwrap().range(), 1..3);
+    ///
+    /// // Does not match at position 0, even though "bc" occurs later:
+    /// assert!(re.match_at_utf16(&text, 0).is_none());
+    ///
+    /// // Out-of-range position returns None:
+    /// assert!(re.match_at_utf16(&text, 10).is_none());
+    /// ```
+    #[cfg(feature = "utf16")]
+    pub fn match_at_utf16(&self, text: &[u16], start: usize) -> Option<Match> {
+        if start > text.len() {
+            return None;
+        }
+        let input = Utf16Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        let mut exec = super::classicalbacktrack::BacktrackExecutor::new(
+            input,
+            MatchAttempter::new(&self.cr, input.left_end()),
+        );
+        let pos = exec.initial_position(input.match_start(start))?;
+        exec.match_at(pos)
+    }
+
+    /// Attempts to match `text` at exactly the specified UCS-2 code unit index `start`.
+    ///
+    /// Returns `Some(Match)` only if a match begins at `start`.
+    /// Returns `None` if no match exists at that position, without searching forward.
+    /// An out-of-range `start` (`start > text.len()`) safely returns `None`.
+    ///
+    /// # Examples
+    ///
+    /// ```rust
+    /// use regress::Regex;
+    ///
+    /// let re = Regex::new(r"bc").unwrap();
+    /// let text: Vec<u16> = "abcd".encode_utf16().collect();
+    ///
+    /// // Matches starting at position 1:
+    /// assert_eq!(re.match_at_ucs2(&text, 1).unwrap().range(), 1..3);
+    ///
+    /// // Does not match at position 0, even though "bc" occurs later:
+    /// assert!(re.match_at_ucs2(&text, 0).is_none());
+    ///
+    /// // Out-of-range position returns None:
+    /// assert!(re.match_at_ucs2(&text, 10).is_none());
+    /// ```
+    #[cfg(feature = "utf16")]
+    pub fn match_at_ucs2(&self, text: &[u16], start: usize) -> Option<Match> {
+        if start > text.len() {
+            return None;
+        }
+        let input = Ucs2Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        let mut exec = super::classicalbacktrack::BacktrackExecutor::new(
+            input,
+            MatchAttempter::new(&self.cr, input.left_end()),
+        );
+        let pos = exec.initial_position(start)?;
+        exec.match_at(pos)
+    }
+
+    /// Search UTF-16 `text` from code unit index `start`, giving up after
+    /// `budget` backtracks. The budgeted counterpart of
+    /// [`Regex::find_from_utf16`]; see [`Regex::find_from_budgeted`] for how
+    /// the budget behaves.
+    ///
+    /// If `start` is the low surrogate of a surrogate pair, searching begins
+    /// at the pair's high surrogate, as for [`Regex::find_from_utf16`].
+    ///
+    /// ```rust
+    /// use regress::{BudgetedMatch, Regex};
+    /// let re = Regex::new(r"^(a+)+$").unwrap();
+    /// let hay: Vec<u16> = ("a".repeat(40) + "!").encode_utf16().collect();
+    /// assert!(matches!(
+    ///     re.find_from_utf16_budgeted(&hay, 0, 100_000),
+    ///     BudgetedMatch::BudgetExhausted
+    /// ));
+    /// ```
+    #[cfg(feature = "utf16")]
+    pub fn find_from_utf16_budgeted(
+        &self,
+        text: &[u16],
+        start: usize,
+        budget: u64,
+    ) -> BudgetedMatch {
+        let input = Utf16Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        let exec = classicalbacktrack::BacktrackExecutor::new(
+            input,
+            MatchAttempter::new(&self.cr, input.left_end()),
+        );
+        run_budgeted(exec, input.match_start(start), budget)
+    }
+
+    /// Search UCS-2 `text` from code unit index `start`, giving up after
+    /// `budget` backtracks. The budgeted counterpart of
+    /// [`Regex::find_from_ucs2`]; see [`Regex::find_from_budgeted`] for how
+    /// the budget behaves.
+    #[cfg(feature = "utf16")]
+    pub fn find_from_ucs2_budgeted(
+        &self,
+        text: &[u16],
+        start: usize,
+        budget: u64,
+    ) -> BudgetedMatch {
+        let input = Ucs2Input::new(text, self.cr.flags.unicode_or_unicode_sets());
+        let exec = classicalbacktrack::BacktrackExecutor::new(
+            input,
+            MatchAttempter::new(&self.cr, input.left_end()),
+        );
+        run_budgeted(exec, start, budget)
     }
 
     /// Replaces the first match of the regex in `text` with the replacement string.
@@ -755,172 +1008,102 @@ impl FromStr for Regex {
 #[cfg(feature = "pattern")]
 mod pattern_impl {
     use super::*;
-    use core::str::pattern::{Pattern, ReverseSearcher, SearchStep, Searcher};
+    use core::str::pattern::{Pattern, SearchStep, Searcher};
 
-    /// A searcher for a regex pattern.
+    /// A forward searcher for a regex pattern.
+    ///
+    /// Only forward searching is supported: methods like `rsplit` or
+    /// `ends_with`, which need a `ReverseSearcher`, do not accept a `&Regex`.
+    #[derive(Debug)]
     pub struct RegexSearcher<'r, 't> {
         haystack: &'t str,
-        regex: &'r Regex,
-        current_pos: usize,
-        done: bool,
-        // For reverse searching
-        reverse_pos: usize,
-        reverse_done: bool,
+        it: Matches<'r, 't>,
+        // End of the last step returned; the next step starts here.
+        last_step_end: usize,
+        // A match found after a gap, returned on the step after the gap's Reject.
+        next_match: Option<(usize, usize)>,
     }
 
-    impl<'r, 't> RegexSearcher<'r, 't> {
-        fn new(regex: &'r Regex, haystack: &'t str) -> Self {
-            Self {
-                haystack,
-                regex,
-                current_pos: 0,
-                done: false,
-                reverse_pos: haystack.len(),
-                reverse_done: false,
-            }
-        }
-
-        fn find_last_match_before(&self, pos: usize) -> Option<super::Match> {
-            // Find all matches up to the given position and return the last one
-            let mut last_match = None;
-            for m in self.regex.find_from(self.haystack, 0) {
-                if m.end() <= pos {
-                    last_match = Some(m);
-                } else {
-                    break;
-                }
-            }
-            last_match
-        }
-    }
-
+    // SAFETY: every step is adjacent to the previous one, starting at 0 and
+    // ending at haystack.len(), so the steps tile the haystack in order.
+    // Every endpoint is 0, haystack.len(), or a bound of a match from `it`,
+    // which searches this haystack and so returns char-boundary positions.
+    // next_match and next_reject are the provided methods.
     unsafe impl<'r, 't> Searcher<'t> for RegexSearcher<'r, 't> {
         fn haystack(&self) -> &'t str {
             self.haystack
         }
 
         fn next(&mut self) -> SearchStep {
-            if self.done {
-                return SearchStep::Done;
+            if let Some((s, e)) = self.next_match.take() {
+                self.last_step_end = e;
+                return SearchStep::Match(s, e);
             }
-
-            // Try to find the next match starting from current position
-            if let Some(m) = self.regex.find_from(self.haystack, self.current_pos).next() {
-                let match_start = m.start();
-                let match_end = m.end();
-
-                // Handle any gap between current position and match start
-                if self.current_pos < match_start {
-                    let reject_end = match_start;
-                    let reject_start = self.current_pos;
-                    self.current_pos = match_start;
-                    return SearchStep::Reject(reject_start, reject_end);
-                }
-
-                // Return the match
-                self.current_pos = match_end;
-
-                // Handle zero-width matches to avoid infinite loops
-                if match_start == match_end {
-                    // For zero-width matches, we need to advance at least one byte
-                    // to avoid infinite loops
-                    if match_end < self.haystack.len() {
-                        // Find the next character boundary
-                        let mut next_pos = match_end + 1;
-                        while next_pos < self.haystack.len()
-                            && !self.haystack.is_char_boundary(next_pos)
-                        {
-                            next_pos += 1;
-                        }
-                        self.current_pos = next_pos;
+            match self.it.next() {
+                None => {
+                    let len = self.haystack.len();
+                    if self.last_step_end < len {
+                        let last = self.last_step_end;
+                        self.last_step_end = len;
+                        SearchStep::Reject(last, len)
                     } else {
-                        // We're at the end of the string
-                        self.done = true;
+                        SearchStep::Done
                     }
                 }
-
-                SearchStep::Match(match_start, match_end)
-            } else {
-                // No more matches, reject remaining text if any
-                if self.current_pos < self.haystack.len() {
-                    let reject_start = self.current_pos;
-                    let reject_end = self.haystack.len();
-                    self.current_pos = self.haystack.len();
-                    self.done = true;
-                    SearchStep::Reject(reject_start, reject_end)
-                } else {
-                    self.done = true;
-                    SearchStep::Done
+                Some(m) => {
+                    let (s, e) = (m.start(), m.end());
+                    if s == self.last_step_end {
+                        self.last_step_end = e;
+                        SearchStep::Match(s, e)
+                    } else {
+                        self.next_match = Some((s, e));
+                        let last = self.last_step_end;
+                        self.last_step_end = s;
+                        SearchStep::Reject(last, s)
+                    }
                 }
             }
         }
     }
 
-    unsafe impl<'r, 't> ReverseSearcher<'t> for RegexSearcher<'r, 't> {
-        fn next_back(&mut self) -> SearchStep {
-            if self.reverse_done {
-                return SearchStep::Done;
-            }
-
-            // Try to find the last match before current reverse position
-            if let Some(m) = self.find_last_match_before(self.reverse_pos) {
-                let match_start = m.start();
-                let match_end = m.end();
-
-                // Handle any gap between match end and current reverse position
-                if match_end < self.reverse_pos {
-                    let reject_start = match_end;
-                    let reject_end = self.reverse_pos;
-                    self.reverse_pos = match_end;
-                    return SearchStep::Reject(reject_start, reject_end);
-                }
-
-                // Return the match
-                self.reverse_pos = match_start;
-
-                // Handle zero-width matches
-                if match_start == match_end {
-                    // For zero-width matches, move back by one character
-                    if match_start > 0 {
-                        let mut prev_pos = match_start - 1;
-                        while prev_pos > 0 && !self.haystack.is_char_boundary(prev_pos) {
-                            prev_pos -= 1;
-                        }
-                        self.reverse_pos = prev_pos;
-                    } else {
-                        // We're at the beginning of the string
-                        self.reverse_done = true;
-                    }
-                }
-
-                SearchStep::Match(match_start, match_end)
-            } else {
-                // No more matches, reject remaining text if any
-                if self.reverse_pos > 0 {
-                    let reject_start = 0;
-                    let reject_end = self.reverse_pos;
-                    self.reverse_pos = 0;
-                    self.reverse_done = true;
-                    SearchStep::Reject(reject_start, reject_end)
-                } else {
-                    self.reverse_done = true;
-                    SearchStep::Done
-                }
-            }
-        }
-    }
-
-    impl<'r> Pattern for &'r Regex {
+    // SAFETY: the searcher stores `haystack` unchanged and
+    // `Searcher::haystack` returns it, as `into_searcher` requires.
+    unsafe impl<'r> Pattern for &'r Regex {
         type Searcher<'a> = RegexSearcher<'r, 'a>;
 
         fn into_searcher(self, haystack: &str) -> Self::Searcher<'_> {
-            RegexSearcher::new(self, haystack)
+            RegexSearcher {
+                haystack,
+                it: self.find_iter(haystack),
+                last_step_end: 0,
+                next_match: None,
+            }
         }
     }
 }
 
 #[cfg(feature = "pattern")]
 pub use pattern_impl::*;
+
+/// Run a single budgeted search from `start`. Shared by the
+/// `find_from*_budgeted` methods so that every input encoding reports
+/// exhaustion the same way.
+fn run_budgeted<Input: indexing::InputIndexer>(
+    mut exec: classicalbacktrack::BacktrackExecutor<'_, Input>,
+    start: usize,
+    budget: u64,
+) -> BudgetedMatch {
+    exec.set_backtrack_budget(budget);
+    let Some(pos) = exec.initial_position(start) else {
+        return BudgetedMatch::NoMatch;
+    };
+    let mut next_start = None;
+    match exec.next_match(pos, &mut next_start) {
+        Some(m) => BudgetedMatch::Match(m),
+        None if exec.budget_exhausted() => BudgetedMatch::BudgetExhausted,
+        None => BudgetedMatch::NoMatch,
+    }
+}
 
 // Support for using regress with different regex backends.
 // Currently there is only the classical backtracking, and PikeVM.
@@ -965,6 +1148,31 @@ pub mod backends {
         start: usize,
     ) -> exec::Matches<Executor::AsAscii> {
         find::<Executor::AsAscii>(re, text, start)
+    }
+
+    /// Like `Regex::find_from_utf16`, but using the PikeVM.
+    #[cfg(all(feature = "utf16", feature = "backend-pikevm"))]
+    pub fn find_pikevm_utf16<'r, 't>(
+        re: &'r Regex,
+        text: &'t [u16],
+        start: usize,
+    ) -> exec::Matches<super::pikevm::PikeVMExecutor<'r, indexing::Utf16Input<'t>>> {
+        let input = indexing::Utf16Input::new(text, re.cr.flags.unicode_or_unicode_sets());
+        exec::Matches::new(
+            super::pikevm::PikeVMExecutor::new(input, &re.cr),
+            input.match_start(start),
+        )
+    }
+
+    /// Like `Regex::find_from_ucs2`, but using the PikeVM.
+    #[cfg(all(feature = "utf16", feature = "backend-pikevm"))]
+    pub fn find_pikevm_ucs2<'r, 't>(
+        re: &'r Regex,
+        text: &'t [u16],
+        start: usize,
+    ) -> exec::Matches<super::pikevm::PikeVMExecutor<'r, indexing::Ucs2Input<'t>>> {
+        let input = indexing::Ucs2Input::new(text, re.cr.flags.unicode_or_unicode_sets());
+        exec::Matches::new(super::pikevm::PikeVMExecutor::new(input, &re.cr), start)
     }
 }
 

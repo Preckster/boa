@@ -8,6 +8,10 @@ use icu_locale::{
 #[cfg(all(test, feature = "intl_bundled"))]
 mod tests;
 
+mod available;
+
+mod info;
+
 mod utils;
 pub(crate) use utils::*;
 
@@ -74,6 +78,10 @@ impl IntrinsicObject for Locale {
             .name(js_string!("get variants"))
             .build();
 
+        let first_day_of_week = BuiltInBuilder::callable(realm, Self::first_day_of_week)
+            .name(js_string!("get firstDayOfWeek"))
+            .build();
+
         BuiltInBuilder::from_standard_constructor::<Self>(realm)
             .property(
                 JsSymbol::to_string_tag(),
@@ -83,6 +91,23 @@ impl IntrinsicObject for Locale {
             .method(Self::maximize, js_string!("maximize"), 0)
             .method(Self::minimize, js_string!("minimize"), 0)
             .method(Self::to_string, js_string!("toString"), 0)
+            .method(Self::get_calendars, js_string!("getCalendars"), 0)
+            .method(Self::get_collations, js_string!("getCollations"), 0)
+            .method(Self::get_hour_cycles, js_string!("getHourCycles"), 0)
+            .method(
+                Self::get_numbering_systems,
+                js_string!("getNumberingSystems"),
+                0,
+            )
+            .method(Self::get_text_info, js_string!("getTextInfo"), 0)
+            .method(Self::get_time_zones, js_string!("getTimeZones"), 0)
+            .method(Self::get_week_info, js_string!("getWeekInfo"), 0)
+            .accessor(
+                js_string!("firstDayOfWeek"),
+                Some(first_day_of_week),
+                None,
+                Attribute::CONFIGURABLE,
+            )
             .accessor(
                 js_string!("baseName"),
                 Some(base_name),
@@ -163,7 +188,7 @@ impl BuiltInObject for Locale {
 
 impl BuiltInConstructor for Locale {
     const CONSTRUCTOR_ARGUMENTS: usize = 1;
-    const PROTOTYPE_STORAGE_SLOTS: usize = 26;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 35;
     const CONSTRUCTOR_STORAGE_SLOTS: usize = 0;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
@@ -266,6 +291,12 @@ impl BuiltInConstructor for Locale {
         // 20. Set opt.[[co]] to collation.
         let co = get_option(options, js_string!("collation"), context)?;
 
+        // Let fw be ? GetOption(options, "firstDayOfWeek", string, empty, undefined), and
+        // WeekdayToString(fw), which must be a Unicode locale `type`.
+        let fw = get_option::<JsString>(options, js_string!("firstDayOfWeek"), context)?
+            .map(|fw| info::first_day_keyword(&fw))
+            .transpose()?;
+
         // 21. Let hc be ? GetOption(options, "hourCycle", string, « "h11", "h12", "h23", "h24" », undefined).
         // 22. Set opt.[[hc]] to hc.
         let hc = get_option::<HourCycle>(options, js_string!("hourCycle"), context)?;
@@ -294,6 +325,9 @@ impl BuiltInConstructor for Locale {
         if let Some(co) = co {
             // 34. Set locale.[[Collation]] to r.[[co]].
             tag.extensions.unicode.keywords.set(key!("co"), co);
+        }
+        if let Some(fw) = fw {
+            tag.extensions.unicode.keywords.set(key!("fw"), fw);
         }
         if let Some(hc) = hc {
             // 35. Set locale.[[HourCycle]] to r.[[hc]].
@@ -546,7 +580,7 @@ impl Locale {
             .unicode
             .keywords
             .get(&key!("co"))
-            .map(|v| js_string!(v.to_string()).into())
+            .map(|v| info::keyword_text(v).into())
             .unwrap_or_default())
     }
 

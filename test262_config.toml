@@ -7,9 +7,6 @@ flags = []
 features = [
     ### Unimplemented features:
 
-    "symbols-as-weakmap-keys",
-    "Intl-enumeration",
-    "regexp-duplicate-named-groups",
     "explicit-resource-management",
     "joint-iteration",
 
@@ -17,12 +14,6 @@ features = [
 
     # https://github.com/tc39/proposal-import-bytes
     "import-bytes",
-
-    # https://github.com/tc39/proposal-intl-locale-info
-    "Intl.Locale-info",
-
-    # https://github.com/tc39/proposal-regexp-legacy-features
-    "legacy-regexp",
 
     # https://github.com/tc39/proposal-defer-import-eval
     "import-defer",

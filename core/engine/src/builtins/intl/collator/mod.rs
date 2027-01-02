@@ -6,7 +6,7 @@ use icu_collator::{
     provider::CollationMetadataV1,
 };
 
-use icu_locale::{Locale, extensions::unicode};
+use icu_locale::{LanguageIdentifier, Locale, extensions::unicode};
 
 use crate::{
     Context, JsArgs, JsData, JsExpect, JsNativeError, JsResult, JsString, JsValue,
@@ -29,7 +29,7 @@ use crate::{
 
 use super::{
     Service,
-    locale::{canonicalize_locale_list, filter_locales, resolve_locale},
+    locale::{canonicalize_locale_list, filter_locales, is_cldr_locale, resolve_locale},
     options::{IntlOptions, coerce_options_to_object},
 };
 
@@ -66,7 +66,26 @@ impl Service for Collator {
     type LangMarker = CollationMetadataV1;
 
     type Preferences = CollatorPreferences;
+
+    /// ICU has a list of its own for collations, and it names few regions: SpiderMonkey and V8 both give
+    /// `de` for `new Intl.Collator('de-DE')`.
+    fn has_locale(id: &LanguageIdentifier) -> bool {
+        (id.script.is_none() && id.region.is_none() && is_cldr_locale(id))
+            || LOCALES_WITH_REGION
+                .binary_search_by(|name| id.strict_cmp(name.as_bytes()).reverse())
+                .is_ok()
+    }
 }
+
+/// The locales with a script or a region that ICU 78 has a collation for, sorted.
+#[rustfmt::skip]
+static LOCALES_WITH_REGION: &[&str] = &[
+    "ar-SA", "bs-Cyrl", "de-AT", "en-US", "fa-AF", "ff-Adlm", "fr-CA", "he-IL", "id-ID", "kk-Arab",
+    "nb-NO", "pa-Guru", "pa-Guru-IN", "pa-IN", "sr-BA", "sr-Cyrl", "sr-Cyrl-BA", "sr-Cyrl-ME",
+    "sr-Cyrl-RS", "sr-Latn", "sr-Latn-BA", "sr-Latn-RS", "sr-ME", "sr-RS", "zh-CN", "zh-HK",
+    "zh-Hans", "zh-Hans-CN", "zh-Hans-SG", "zh-Hant", "zh-Hant-HK", "zh-Hant-MO", "zh-Hant-TW",
+    "zh-MO", "zh-SG", "zh-TW",
+];
 
 impl IntrinsicObject for Collator {
     fn init(realm: &Realm) {

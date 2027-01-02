@@ -986,6 +986,10 @@ impl OrdinaryObject {
                 // 3.a.iii. For each element nextKey of keys, do
                 for (step, key) in keys.into_iter().enumerate() {
                     context.check_interrupt_every(step as u64)?;
+                    // A property that is not made yet is not enumerable.
+                    if from.is_late_name(&key) {
+                        continue;
+                    }
                     // 3.a.iii.1. Let desc be ? from.[[GetOwnProperty]](nextKey).
 
                     if let Some(desc) = from.__get_own_property__(
@@ -1457,6 +1461,10 @@ fn object_define_properties(
     // 5. For each element nextKey of keys, do
     for (step, next_key) in keys.into_iter().enumerate() {
         context.check_interrupt_every(step as u64)?;
+        // A property that is not made yet is not enumerable.
+        if props.is_late_name(&next_key) {
+            continue;
+        }
         // a. Let propDesc be ? props.[[GetOwnProperty]](nextKey).
         // b. If propDesc is not undefined and propDesc.[[Enumerable]] is true, then
 

@@ -10,7 +10,7 @@
 
 use icu_calendar::Gregorian;
 use icu_datetime::{
-    DateTimeFormatter,
+    DateTimeFormatter, DateTimeFormatterPreferences,
     fieldsets::{YMD, enums::CompositeFieldSet},
     input::ZonedDateTime,
     pattern::{DateTimePattern, FixedCalendarDateTimeNames},
@@ -59,6 +59,7 @@ impl NumericDate {
     /// made).
     pub(super) fn try_new(
         locale: &Locale,
+        preferences: DateTimeFormatterPreferences,
         expander: &LocaleExpander,
         provider: &(impl BufferProvider + ?Sized),
         skeleton: NumericSkeleton,
@@ -69,7 +70,7 @@ impl NumericDate {
         let pattern: DateTimePattern = pattern.parse().ok()?;
         let names = FixedCalendarDateTimeNames::<Gregorian, YMD>::try_new_with_buffer_provider(
             provider,
-            locale.clone().into(),
+            preferences,
         )
         .ok()?;
         Some(Self {

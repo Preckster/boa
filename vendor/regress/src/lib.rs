@@ -9,8 +9,7 @@ This crate provides a regular expression engine which targets EcmaScript (aka Ja
 ```rust
 use regress::Regex;
 let re = Regex::new(r"\d{4}").unwrap();
-let matched = re.find("2020-20-05").is_some();
-assert!(matched);
+assert!(re.is_match("2020-20-05"));
 ```
 
 # Example: iterating over matches
@@ -76,14 +75,9 @@ assert!(re.find(user_input).is_some());
 
 # Supported Syntax
 
-regress targets ES 2018 syntax. You can refer to the many resources about JavaScript regex syntax.
+regress targets ES 2018 syntax, plus the `v` flag, duplicate named groups, and inline modifiers like `(?i:a)` from later standards. You can refer to the many resources about JavaScript regex syntax.
 
-There are some features which have yet to be implemented:
-
-- Named character classes liks `[[:alpha:]]`
-- Unicode property escapes like `\p{Sc}`
-
-Note the parser assumes the `u` (Unicode) flag, as the non-Unicode path is tied to JS's UCS-2 string encoding and the semantics cannot be usefully expressed in Rust.
+Without the `u` or `v` flag, patterns use JavaScript's non-Unicode syntax and case folding. For example, `\u{61}` matches "a" only with `u` or `v`. However, `&str` input is always matched by whole characters, never by UTF-16 code unit.
 
 # Unicode remarks
 
@@ -117,7 +111,7 @@ Example:
 ```rust
 use regress::Regex;
 let re = Regex::with_flags("BC", "i").unwrap();
-assert!(re.find("abcd").is_some());
+assert!(re.find_ascii("abcd").is_some());
 ```
 
 # Comparison to regex crate
@@ -126,6 +120,7 @@ regress supports features (required by the EcmaScript spec) that regex does not,
 However the regex crate provides linear-time matching guarantees, while regress does not. This difference is due
 to the architecture: regex uses finite automata while regress uses "classical backtracking."
 
+To limit the work done on untrusted patterns or input, use [`Regex::find_from_budgeted`], which gives up after a given number of backtracks.
 
 # Architecture
 
@@ -137,7 +132,7 @@ The major interpreter is the "classical backtracking" which uses an explicit bac
 
 - **utf16**. When enabled, additional APIs are made available that allow matching text formatted in UTF-16 and UCS-2 (`&[u16]`) without going through a conversion to and from UTF-8 (`&str`) first. This is particularly useful when interacting with and/or (re)implementing existing systems that use those encodings, such as JavaScript, Windows, and the JVM.
 
-- **pattern**. When enabled (nightly only), implements the `std::str::pattern::Pattern` trait for `Regex`, allowing it to be used with standard string methods like `str::find`, `str::contains`, `str::split`, etc.
+- **pattern**. When enabled (nightly only), implements the `std::str::pattern::Pattern` trait for `Regex`, allowing it to be used with standard string methods like `str::find`, `str::contains`, `str::split`, etc. Only forward searching is supported, so methods that search from the end, like `str::rfind`, `str::rsplit`, `str::ends_with`, `str::strip_suffix`, and `str::trim_end_matches`, do not accept a `&Regex`.
 
 */
 
@@ -184,9 +179,12 @@ mod ir;
 mod literal;
 mod matchers;
 mod optimizer;
+mod packed_names;
 mod parse;
 mod position;
+mod property_map;
 mod scm;
+mod sequences;
 mod startpredicate;
 mod types;
 mod unicode;

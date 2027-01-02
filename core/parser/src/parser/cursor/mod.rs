@@ -140,6 +140,34 @@ where
         Ok(())
     }
 
+    /// The height of what was parsed so far on this level, an upper bound.
+    pub(super) fn height(&self) -> usize {
+        self.deepest - self.depth
+    }
+
+    /// Begins to measure the height of the tree that is parsed next. What it gives goes to
+    /// [`Self::end_measuring`], also when the parser fails.
+    pub(super) fn start_measuring(&mut self) -> usize {
+        std::mem::replace(&mut self.deepest, self.depth)
+    }
+
+    /// The height of the tree that was parsed since `start_measuring`, an upper bound.
+    pub(super) fn end_measuring(&mut self, deepest: usize) -> usize {
+        let height = self.deepest - self.depth;
+        self.deepest = self.deepest.max(deepest);
+        height
+    }
+
+    /// Counts a tree of this height, put together here from what was measured.
+    pub(super) fn built(&mut self, height: usize) -> ParseResult<()> {
+        let bottom = self.depth + height;
+        if bottom > stack::MAX_TREE_DEPTH {
+            return Err(too_deep());
+        }
+        self.deepest = self.deepest.max(bottom);
+        Ok(())
+    }
+
     /// Notes that a `CoverInitializedName` was parsed.
     pub(super) fn set_cover_initialized(&mut self) {
         self.cover_initialized = true;

@@ -33,32 +33,32 @@ fn weakset_add_primitive_rejection() {
         TestAction::assert_native_error(
             "ws.add(1);",
             JsNativeErrorKind::Type,
-            "WeakSet.add: expected target argument of type `object`, got target of type `number`",
+            "WeakSet.add: the value must be an object or a symbol that is not registered, got `number`",
         ),
         TestAction::assert_native_error(
             "ws.add('x');",
             JsNativeErrorKind::Type,
-            "WeakSet.add: expected target argument of type `object`, got target of type `string`",
+            "WeakSet.add: the value must be an object or a symbol that is not registered, got `string`",
         ),
         TestAction::assert_native_error(
             "ws.add(true);",
             JsNativeErrorKind::Type,
-            "WeakSet.add: expected target argument of type `object`, got target of type `boolean`",
+            "WeakSet.add: the value must be an object or a symbol that is not registered, got `boolean`",
         ),
         TestAction::assert_native_error(
             "ws.add(null);",
             JsNativeErrorKind::Type,
-            "WeakSet.add: expected target argument of type `object`, got target of type `object`",
+            "WeakSet.add: the value must be an object or a symbol that is not registered, got `object`",
         ),
         TestAction::assert_native_error(
             "ws.add(undefined);",
             JsNativeErrorKind::Type,
-            "WeakSet.add: expected target argument of type `object`, got target of type `undefined`",
+            "WeakSet.add: the value must be an object or a symbol that is not registered, got `undefined`",
         ),
         TestAction::assert_native_error(
-            "ws.add(Symbol('id'));",
+            "ws.add(Symbol.for('id'));",
             JsNativeErrorKind::Type,
-            "WeakSet.add: expected target argument of type `object`, got target of type `symbol`",
+            "WeakSet.add: the value must be an object or a symbol that is not registered, got `symbol`",
         ),
     ]);
 }

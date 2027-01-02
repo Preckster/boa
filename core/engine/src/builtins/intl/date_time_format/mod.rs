@@ -22,11 +22,14 @@ use crate::{
             },
             locale::{canonicalize_locale_list, filter_locales, resolve_locale},
             options::{IntlOptions, coerce_options_to_object},
-            parts::{ArrayPart, PartsBuffer, parts_to_array},
+            parts::{ArrayPart, PartsBuffer, Span, parts_to_array},
         },
         options::get_option,
     },
-    context::intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
+    context::{
+        icu::IntlProvider,
+        intrinsics::{Intrinsics, StandardConstructor, StandardConstructors},
+    },
     error::JsNativeError,
     js_error, js_string,
     object::{
@@ -55,6 +58,10 @@ use icu_decimal::provider::DecimalSymbolsV1;
 use icu_locale::{
     Locale,
     extensions::unicode::{Value, key},
+};
+use icu_provider::{
+    DataIdentifierBorrowed, DataMarker, DataProvider, DataRequest, DataRequestMetadata,
+    prelude::icu_locale_core::preferences::LocalePreferences,
 };
 use icu_time::{
     TimeZoneInfo, ZonedDateTime,
@@ -97,6 +104,8 @@ pub(crate) struct DateTimeFormat {
     calendar_algorithm: Option<CalendarAlgorithm>, // TODO: Potentially remove ?
     numbering_system: Option<NumberingSystem>,
     hour_cycle: Option<IcuHourCycle>,
+    /// `hourCycle: "h24"`, where `hour_cycle` is `H23`.
+    midnight_is_24: bool,
     date_style: Option<DateStyle>,
     time_style: Option<TimeStyle>,
     fractional_second_digits: Option<SubsecondDigits>,
@@ -551,7 +560,11 @@ impl DateTimeFormat {
             if let Some(hc) = &dtf.hour_cycle {
                 options.property(
                     js_string!("hourCycle"),
-                    js_string!(hc.as_str()),
+                    js_string!(if dtf.midnight_is_24 {
+                        "h24"
+                    } else {
+                        hc.as_str()
+                    }),
                     Attribute::all(),
                 );
                 //h11/h12 -> true, h23/h24 -> false , because its h12 conversion time
@@ -730,9 +743,8 @@ pub(crate) fn create_date_time_format(
     // Handle { [[Key]]: "ca", [[Property]]: "calendar" }
     preferences.calendar_algorithm =
         get_option::<Value>(&options, js_string!("calendar"), context)?
-            .map(|ca| CalendarAlgorithm::try_from(&ca))
-            .transpose()
-            .map_err(|_icu4x_error| js_error!(RangeError: "unknown calendar algorithm"))?;
+            // A well-formed name of no calendar is as if none was given.
+            .and_then(|ca| CalendarAlgorithm::try_from(&ca).ok());
 
     // { [[Key]]: "nu", [[Property]]: "numberingSystem" }
     preferences.numbering_system =
@@ -745,20 +757,12 @@ pub(crate) fn create_date_time_format(
     let hour_12 = get_option::<bool>(&options, js_string!("hour12"), context)?;
 
     // { [[Key]]: "hc", [[Property]]: "hourCycle", [[Values]]: « "h11", "h12", "h23", "h24" » }
-    preferences.hour_cycle =
+    // Handle steps 3.a-c here
+    // c. If hour12 is not undefined, set options.[[hc]] to null.
+    let hour_cycle_option =
         get_option::<options::HourCycle>(&options, js_string!("hourCycle"), context)?
-            .map(|hc| {
-                // Handle steps 3.a-c here
-                // c. If hour12 is not undefined, set options.[[hc]] to null.
-                if hour_12.is_some() {
-                    Ok(None)
-                } else {
-                    IcuHourCycle::try_from(hc).map(Some)
-                }
-            })
-            .transpose()
-            .map_err(|_icu4x_error| js_error!(RangeError: "unknown hour cycle"))?
-            .flatten();
+            .filter(|_| hour_12.is_none());
+    preferences.hour_cycle = hour_cycle_option.map(IcuHourCycle::from);
 
     let mut intl_options = IntlOptions {
         matcher,
@@ -787,12 +791,8 @@ pub(crate) fn create_date_time_format(
         });
     }
 
-    // TODO: The resolved calendar and numbering system should come from
-    // the ICU4X locale resolution result, not hardcoded defaults. However, ICU4X does
-    // not yet expose getters for these computed values on DateTimeFormatter.
-    // This means e.g. `new Intl.DateTimeFormat("ar").resolvedOptions().numberingSystem`
-    // incorrectly returns "latn" instead of "arab".
-    // Tracked at: unicode-org/icu4x#5868
+    // ICU4X has no getters for the calendar and the numbering system that a `DateTimeFormatter`
+    // takes, so where nothing asks for one the locale's is looked up here.
     if intl_options.preferences.calendar_algorithm.is_none() {
         intl_options.preferences.calendar_algorithm = CalendarAlgorithm::try_from(
             &Value::try_from_str(default_calendar(&resolved_locale, context)?)
@@ -801,11 +801,10 @@ pub(crate) fn create_date_time_format(
         .ok();
     }
 
-    if intl_options.preferences.numbering_system.is_none() {
-        intl_options.preferences.numbering_system = NumberingSystem::try_from(
-            Value::try_from_str("latn").expect("'latn' is a valid BCP 47 value"),
-        )
-        .ok();
+    let asked_numbering_system = intl_options.preferences.numbering_system;
+    if asked_numbering_system.is_none() {
+        intl_options.preferences.numbering_system =
+            default_numbering_system(&resolved_locale, context.intl_provider());
     }
     // 5. Set options to optionsResolution.[[Options]].
     // 6. Let r be optionsResolution.[[ResolvedLocale]].
@@ -975,6 +974,7 @@ pub(crate) fn create_date_time_format(
     // defaults chose is given to ICU4X here.
     let mut formatter_preferences = DateTimeFormatterPreferences::from(&resolved_locale);
     formatter_preferences.calendar_algorithm = intl_options.preferences.calendar_algorithm;
+    formatter_preferences.numbering_system = asked_numbering_system;
     // The hour cycle is named only where the pattern of the locale has another one: with one named,
     // ICU4X takes another pattern for some sets of fields, such as a weekday with a time
     // (`Wednesday at 9:04 PM` for `Wednesday 9:04 PM`).
@@ -1039,6 +1039,7 @@ pub(crate) fn create_date_time_format(
                 let expander = context.intl_provider().locale_expander().ok()?;
                 numeric_date::NumericDate::try_new(
                     &resolved_locale,
+                    formatter_preferences,
                     expander,
                     provider,
                     skeleton,
@@ -1055,6 +1056,7 @@ pub(crate) fn create_date_time_format(
         calendar_algorithm: intl_options.preferences.calendar_algorithm,
         numbering_system: intl_options.preferences.numbering_system,
         hour_cycle,
+        midnight_is_24: hour_cycle.is_some() && hour_cycle_option == Some(options::HourCycle::H24),
         date_style,
         time_style,
         fractional_second_digits: format_options.fractional_second_digits(),
@@ -1078,6 +1080,24 @@ fn default_calendar(locale: &Locale, context: &mut Context) -> JsResult<&'static
             _ => "gregory",
         },
     )
+}
+
+/// The numbering system of a locale that names none, which is the one that ICU4X takes for it.
+pub(in crate::builtins::intl) fn default_numbering_system(
+    locale: &Locale,
+    provider: &IntlProvider,
+) -> Option<NumberingSystem> {
+    let locale = DecimalSymbolsV1::INFO.make_locale(LocalePreferences::from(&locale.id));
+    let symbols = DataProvider::<DecimalSymbolsV1>::load(
+        provider,
+        DataRequest {
+            id: DataIdentifierBorrowed::for_locale(&locale),
+            metadata: DataRequestMetadata::default(),
+        },
+    )
+    .ok()?;
+    let name = Value::try_from_str(symbols.payload.get().numsys()).ok()?;
+    NumberingSystem::try_from(name).ok()
 }
 
 /// The hour cycle of the pattern that the formatter takes, or `None` if it writes no hour.
@@ -1206,7 +1226,43 @@ fn format_timestamp_to_buffer(
     if let Some(numeric_date) = &dtf.numeric_date {
         numeric_date.apply(&mut buffer, &zdt);
     }
+    if dtf.midnight_is_24 && dt.time.hour.number() == 0 {
+        write_midnight_as_24(&mut buffer);
+    }
     Ok(buffer)
+}
+
+/// Writes the hour of midnight, `0` or `00` in any digits, as `24`.
+fn write_midnight_as_24(buffer: &mut PartsBuffer) {
+    let Some(hour) = buffer
+        .spans
+        .iter()
+        .find(|span| span.part.category == "datetime" && span.part.value == "hour")
+        .copied()
+    else {
+        return;
+    };
+    // The ten digits of a numbering system follow each other, but for those of `hanidec`.
+    let digit = |zero: char, value: u32| match (zero, value) {
+        ('〇', 2) => Some('二'),
+        ('〇', _) => Some('四'),
+        _ => char::from_u32(u32::from(zero) + value),
+    };
+    let Some(text) = buffer.text[hour.start..hour.end]
+        .chars()
+        .next()
+        .and_then(|zero| Some(String::from_iter([digit(zero, 2)?, digit(zero, 4)?])))
+    else {
+        return;
+    };
+    let mut midnight = PartsBuffer::default();
+    midnight.spans.push(Span {
+        start: 0,
+        end: text.len(),
+        part: hour.part,
+    });
+    midnight.text = text;
+    buffer.replace_range(hour.start, hour.end, midnight);
 }
 
 /// The parts of the text in the form that `formatToParts` has: `(type, start, end)` of each, from the

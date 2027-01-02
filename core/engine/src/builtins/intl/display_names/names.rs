@@ -6,6 +6,8 @@
 
 use icu_locale::Locale;
 
+use crate::builtins::intl::locale::is_cldr_locale;
+
 static DATA: &[u8] = include_bytes!("names.bin");
 
 /// The index and the blocks of `names.bin`.
@@ -22,13 +24,25 @@ fn find<'a>(lines: &'a str, key: &str) -> Option<&'a str> {
         .find_map(|line| line.strip_prefix(key)?.strip_prefix('\t'))
 }
 
-/// The longest prefix of the locale that the data has names for (`BestAvailableLocale`).
+/// The name of the longest prefix of the locale `name` that the data has names for.
+fn prefix_with_names(index: &str, name: &str) -> Option<String> {
+    let mut name = name.to_owned();
+    while find(index, &name).is_none() {
+        name.truncate(name.rfind('-')?);
+    }
+    Some(name)
+}
+
+/// The longest prefix of the locale that is available (`BestAvailableLocale`): it is a locale of CLDR, and
+/// the data has names for it or for a parent (`sr-RS` and `zh-CN` have those of `sr` and `zh`).
 pub(super) fn best_available(locale: &Locale) -> Option<Locale> {
     let (index, _) = split()?;
     let mut name = locale.id.to_string();
+    prefix_with_names(index, &name)?;
     loop {
-        if find(index, &name).is_some() {
-            return name.parse().ok();
+        let prefix = name.parse::<Locale>().ok()?;
+        if is_cldr_locale(&prefix.id) {
+            return Some(prefix);
         }
         name.truncate(name.rfind('-')?);
     }
@@ -46,7 +60,7 @@ impl Names {
         let Some((index, blocks)) = split() else {
             return Self::default();
         };
-        let mut name = Some(locale.id.to_string());
+        let mut name = prefix_with_names(index, &locale.id.to_string());
         let mut chain = Vec::new();
         while let Some(entry) = name.take().and_then(|name| find(index, &name)) {
             // A locale that stands for another one: `zh-TW` for `zh-Hant-TW`.

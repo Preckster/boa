@@ -14,7 +14,9 @@ use super::{
 };
 use crate::{
     Context, JsNativeError, JsResult, JsString,
-    builtins::typed_array::typed_array_length_at_once,
+    builtins::{
+        function::caller::FUNCTION_PROTOTYPE_METHODS, typed_array::typed_array_length_at_once,
+    },
     context::intrinsics::{StandardConstructor, StandardConstructors},
     object::{ErasedObject, JsObject},
     property::{PropertyDescriptor, PropertyKey},
@@ -409,6 +411,7 @@ pub(crate) const ORDINARY_INTERNAL_METHODS: InternalObjectMethods = InternalObje
     __delete__: ordinary_delete,
     __own_property_keys__: ordinary_own_property_keys,
     __prototype_if_ordinary__: |_| None,
+    __is_late_name__: None,
     __call__: non_existent_call,
     __construct__: non_existent_construct,
 };
@@ -470,6 +473,9 @@ pub struct InternalObjectMethods {
     /// The prototype of an object whose `__get_prototype_of__` is not [`ordinary_get_prototype_of`] but does the
     /// same (`HostExotic::prototype_if_ordinary`). `None`: it does something else, or it is that function.
     pub(crate) __prototype_if_ordinary__: fn(&JsObject) -> Option<JsPrototype>,
+    /// Whether a name that `__own_property_keys__` gives is one of a property that is not made yet, which is never
+    /// enumerable (`late_names`). `None`: the object has no such properties.
+    pub(crate) __is_late_name__: Option<fn(&JsObject, &PropertyKey) -> bool>,
     pub(crate) __call__: fn(
         &JsObject,
         argument_count: usize,
@@ -762,6 +768,17 @@ pub(crate) fn ordinary_has_property(
     if obj.__get_own_property__(key, context)?.is_some() {
         return Ok(true);
     }
+    ordinary_has_property_above(obj, key, context)
+}
+
+/// `OrdinaryHasProperty` from step 4 on: `obj` itself does not have the property.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn ordinary_has_property_above(
+    obj: &JsObject,
+    key: &PropertyKey,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<bool> {
     // 4. Let parent be ? O.[[GetPrototypeOf]]().
     let mut parent = obj.__get_prototype_of__(context)?;
 
@@ -837,7 +854,10 @@ pub(crate) fn get_at_once(obj: &JsObject, key: &PropertyKey) -> Option<JsValue> 
 #[inline(always)]
 pub(crate) fn reads_by_shape(obj: &JsObject) -> bool {
     let methods = obj.vtable();
-    methods.__get__ as usize == ordinary_get as *const () as usize
+    // `Function.prototype` differs only in what its accessor `caller` gives, and a read by shape
+    // leaves accessors to `__get__`.
+    (methods.__get__ as usize == ordinary_get as *const () as usize
+        || std::ptr::eq(methods, &raw const FUNCTION_PROTOTYPE_METHODS))
         && methods.__get_own_property__ as usize == ordinary_get_own_property as *const () as usize
         && methods.__get_prototype_of__ as usize == ordinary_get_prototype_of as *const () as usize
 }
@@ -1040,8 +1060,20 @@ pub(crate) fn ordinary_get(
 ) -> JsResult<JsValue> {
     // 1. Assert: IsPropertyKey(P) is true.
     // 2. Let desc be ? O.[[GetOwnProperty]](P).
-    let mut desc = read_own_property(obj, key, context)?;
+    let desc = read_own_property(obj, key, context)?;
+    ordinary_get_from(obj, desc, key, receiver, context)
+}
 
+/// `OrdinaryGet` from step 3 on: `desc` is what `obj` itself has.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn ordinary_get_from(
+    obj: &JsObject,
+    mut desc: Option<PropertyRead>,
+    key: &PropertyKey,
+    receiver: JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<JsValue> {
     // 3. If desc is undefined, then
     if desc.is_none() {
         // a. Let parent be ? O.[[GetPrototypeOf]]().
@@ -1101,8 +1133,20 @@ pub(crate) fn ordinary_try_get(
 ) -> JsResult<Option<JsValue>> {
     // 1. Assert: IsPropertyKey(P) is true.
     // 2. Let desc be ? O.[[GetOwnProperty]](P).
-    let mut desc = read_own_property(obj, key, context)?;
+    let desc = read_own_property(obj, key, context)?;
+    ordinary_try_get_from(obj, desc, key, receiver, context)
+}
 
+/// [`ordinary_try_get`] from step 3 on: `desc` is what `obj` itself has.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn ordinary_try_get_from(
+    obj: &JsObject,
+    mut desc: Option<PropertyRead>,
+    key: &PropertyKey,
+    receiver: JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) -> JsResult<Option<JsValue>> {
     // 3. If desc is undefined, then
     if desc.is_none() {
         // a. Let parent be ? O.[[GetPrototypeOf]]().
@@ -1226,6 +1270,29 @@ pub(crate) fn can_add_at_once(obj: &JsObject, key: &PropertyKey) -> bool {
     true
 }
 
+/// Writes `value` to the writable data property of `obj` that stands at `found`. `obj` is the receiver of the write.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn write_own(
+    obj: &JsObject,
+    found: Slot,
+    value: JsValue,
+    context: &mut InternalMethodPropertyContext<'_>,
+) {
+    obj.borrow_mut().properties.storage[found.index as usize] = value;
+
+    // The write can come from an object below this one: `super.x = v`, where `this` is a prototype of
+    // the object at which it started. The slot is not one of that object's shape then.
+    let slot = context.slot();
+    let from_below = slot.attributes.contains(SlotAttributes::PROTOTYPE);
+    slot.index = found.index;
+    slot.attributes = (slot.attributes & SlotAttributes::INLINE_CACHE_BITS)
+        | found.attributes
+        | SlotAttributes::FOUND;
+    slot.attributes
+        .set(SlotAttributes::NOT_CACHEABLE, from_below);
+}
+
 /// Abstract operation `OrdinarySet`.
 ///
 /// More information:
@@ -1255,18 +1322,7 @@ pub(crate) fn ordinary_set(
         // Only looked up at first: before a setter runs, the object is borrowed no more than without this way.
         let found = obj.borrow().properties.writable_data_slot(&key);
         if let Some(found) = found {
-            obj.borrow_mut().properties.storage[found.index as usize] = value;
-
-            // The write can come from an object below this one: `super.x = v`, where `this` is a prototype of
-            // the object at which it started. The slot is not one of that object's shape then.
-            let slot = context.slot();
-            let from_below = slot.attributes.contains(SlotAttributes::PROTOTYPE);
-            slot.index = found.index;
-            slot.attributes = (slot.attributes & SlotAttributes::INLINE_CACHE_BITS)
-                | found.attributes
-                | SlotAttributes::FOUND;
-            slot.attributes
-                .set(SlotAttributes::NOT_CACHEABLE, from_below);
+            write_own(obj, found, value, context);
             return Ok(true);
         }
     }

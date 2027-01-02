@@ -10,8 +10,6 @@
 //! [spec]: https://tc39.es/ecma262/#sec-error-objects
 //! [mdn]: https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/Error
 
-use std::fmt::Write;
-
 use crate::{
     Context, JsArgs, JsData, JsResult, JsString, JsValue,
     builtins::BuiltInObject,
@@ -34,6 +32,7 @@ pub(crate) mod aggregate;
 pub(crate) mod eval;
 pub(crate) mod range;
 pub(crate) mod reference;
+mod stack;
 pub(crate) mod suppressed;
 pub(crate) mod syntax;
 pub(crate) mod r#type;
@@ -46,6 +45,7 @@ pub(crate) use self::aggregate::AggregateError;
 pub(crate) use self::eval::EvalError;
 pub(crate) use self::range::RangeError;
 pub(crate) use self::reference::ReferenceError;
+pub use self::stack::StackTrace;
 pub(crate) use self::suppressed::SuppressedError;
 pub(crate) use self::syntax::SyntaxError;
 pub(crate) use self::r#type::TypeError;
@@ -144,6 +144,12 @@ pub struct Error {
     // The position of where the Error was created does not affect equality check.
     #[unsafe_ignore_trace]
     pub(crate) stack: IgnoreEq<ErrorStack>,
+
+    // What `stack` gives in the place of the calls above, if the error is a copy (`stack.rs`).
+    // `Some(None)` is a copy of an error that had no stack.
+    #[allow(clippy::option_option)]
+    #[unsafe_ignore_trace]
+    copied_stack: IgnoreEq<Option<Option<JsString>>>,
 }
 
 impl Error {
@@ -158,6 +164,7 @@ impl Error {
                 function_name: None,
                 source_info: NativeSourceInfo::caller(),
             })),
+            copied_stack: IgnoreEq(None),
         }
     }
 
@@ -166,6 +173,7 @@ impl Error {
         Self {
             tag,
             stack: IgnoreEq(location),
+            copied_stack: IgnoreEq(None),
         }
     }
 
@@ -176,6 +184,7 @@ impl Error {
         Self {
             tag,
             stack: IgnoreEq(ErrorStack::Backtrace(backtrace)),
+            copied_stack: IgnoreEq(None),
         }
     }
 }
@@ -205,7 +214,6 @@ impl IntrinsicObject for Error {
                 accessor_attribute,
             );
 
-        #[cfg(feature = "experimental")]
         let builder = builder.static_method(Error::is_error, js_string!("isError"), 1);
 
         builder.build();
@@ -303,7 +311,7 @@ impl Error {
     ///
     /// [spec]: https://tc39.es/proposal-error-stacks/
     #[allow(clippy::unnecessary_wraps)]
-    fn get_stack(this: &JsValue, _: &[JsValue], _context: &mut Context) -> JsResult<JsValue> {
+    fn get_stack(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         // 1. Let E be the this value.
         // 2. If E is not an Object, return undefined.
         let Some(e) = this.as_object() else {
@@ -312,25 +320,19 @@ impl Error {
 
         // 3. Let errorData be the value of the [[ErrorData]] internal slot of E.
         // 4. If errorData is undefined, return undefined.
-        let Some(error_data) = e.downcast_ref::<Error>() else {
-            return Ok(JsValue::undefined());
+        // 5. Let stackString be an implementation-defined String value representing the call stack.
+        // An object of the host that is an error has its [[ErrorData]] from the host.
+        let stack_string = match e.downcast_ref::<Error>() {
+            Some(error_data) => error_data.stack_string(),
+            None => context
+                .host_hooks()
+                .error_stack(&e)
+                .map(|stack| stack.to_js_string()),
         };
 
-        // 5. Let stackString be an implementation-defined String value representing the call stack.
         // 6. Return stackString.
-        if let Some(backtrace) = error_data.stack.0.backtrace() {
-            let stack_string = backtrace
-                .iter()
-                .rev()
-                .fold(String::new(), |mut output, entry| {
-                    let _ = writeln!(&mut output, "    at {}", entry.display(true));
-                    output
-                });
-            return Ok(js_string!(stack_string).into());
-        }
-
         // 7. If no stack trace is available, return undefined.
-        Ok(JsValue::undefined())
+        Ok(stack_string.map_or_else(JsValue::undefined, Into::into))
     }
 
     /// `set Error.prototype.stack`
@@ -426,9 +428,8 @@ impl Error {
     /// Returns a boolean indicating whether the argument is a built-in Error instance or not.
     ///
     /// [spec]: https://tc39.es/proposal-is-error/#sec-error.iserror
-    #[cfg(feature = "experimental")]
     #[allow(clippy::unnecessary_wraps)]
-    fn is_error(_: &JsValue, args: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    fn is_error(_: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
         // 1. Return IsError(arg).
 
         // https://tc39.es/proposal-is-error/#sec-iserror
@@ -439,7 +440,7 @@ impl Error {
         Ok(args
             .get_or_undefined(0)
             .as_object()
-            .is_some_and(|o| o.is::<Error>())
+            .is_some_and(|o| o.is::<Error>() || context.host_hooks().has_error_data(&o))
             .into())
     }
 

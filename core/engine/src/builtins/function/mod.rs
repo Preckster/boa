@@ -62,6 +62,7 @@ use super::Proxy;
 
 pub(crate) mod arguments;
 mod bound;
+pub(crate) mod caller;
 pub(crate) mod late_prototype;
 
 pub use bound::BoundFunction;
@@ -357,6 +358,7 @@ impl IntrinsicObject for BuiltInFunctionObject {
             .length(0)
             .build();
 
+        prototype.set_vtable(&caller::FUNCTION_PROTOTYPE_METHODS);
         prototype.set_prototype(Some(realm.intrinsics().constructors().object().prototype()));
     }
 
