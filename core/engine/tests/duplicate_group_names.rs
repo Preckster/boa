@@ -58,3 +58,45 @@ fn a_back_reference_is_not_empty_for_the_group_that_was_left_out() {
         r#"[["bb",null,"b"],["aabb",null,"b"],true,false]"#
     );
 }
+
+#[test]
+fn a_name_stays_with_its_group_in_a_lookbehind() {
+    // A lookbehind is matched from the right, so its groups are emitted from
+    // the right too.
+    let code = r"
+        const a = /(?<=(?<y>\d{4})-(?<m>\d\d))X/d.exec('2027-01X');
+        const b = /(?<=(?<a>.)(?:(?<b>.)|-)(?<=(?<c>.)(?<d>.)))(?<e>.)/.exec('123');
+        JSON.stringify([
+            a.groups, Object.keys(a.groups), a.indices.groups.m, a.slice(1), b.groups,
+            '2027-01X'.replace(/(?<=(?<y>\d{4})-(?<m>\d\d))X/, ' $<y> $<m>'),
+        ]);
+    ";
+    assert_eq!(
+        eval(code),
+        r#"[{"y":"2027","m":"01"},["y","m"],[5,7],["2027","01"],{"a":"1","b":"2","c":"1","d":"2","e":"3"},"2027-01 2027 01"]"#
+    );
+}
+
+#[test]
+fn one_name_in_two_groups_that_can_both_take_part_is_refused() {
+    let code = r"
+        const answer = (pattern) => {
+            try { new RegExp(pattern); return 'taken'; } catch (e) { return e.name; }
+        };
+        JSON.stringify([
+            // Two disjunctions after each other.
+            '(?:(?<a>x)|b)(?:c|(?<a>y))',
+            '(?:b|(?<a>x))(?:(?<a>y)|c)',
+            '(?=(?<a>x)|b)(?:c|(?<a>y))',
+            'z|(?:(?<a>x)|b)(?:c|(?<a>y))',
+            // Two alternatives of one disjunction.
+            '(?:(?<a>x)|b)|(?:c|(?<a>y))',
+            '(?:(?:(?<a>x)|b)(?:c)|(?:d)(?:(?<a>y)))',
+            '(?:(?<a>x)|(?:c)(?<a>y))(?:d|e)',
+        ].map(answer));
+    ";
+    assert_eq!(
+        eval(code),
+        r#"["SyntaxError","SyntaxError","SyntaxError","SyntaxError","taken","taken","taken"]"#
+    );
+}

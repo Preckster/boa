@@ -255,19 +255,28 @@ struct NamedCapture {
 /// alternative paths (separated by |), so they don't conflict.
 #[derive(PartialEq, Eq, PartialOrd, Ord)]
 struct AlternativePath {
-    /// Zero-based alternative index at each nesting depth, starting at the top level.
-    segments: Vec<usize>,
+    /// The disjunctions around a position, outermost first, each as its number
+    /// in the pattern and the index of the alternative in it.
+    segments: Vec<(usize, usize)>,
 }
 
 impl AlternativePath {
-    /// Check if two alternative paths conflict (i.e., are in the same alternative branch).
-    /// Two paths conflict if they share the same alternative indices at all common depth levels.
+    /// Whether groups at the two paths can both take part in one match. They
+    /// cannot only if some disjunction holds them in different alternatives.
     /// Example:
-    ///   - `[0]` and `[0, 0]` conflict (second is nested within first)
-    ///   - `[0]` and `[1]` don't conflict (different alternatives at depth 0)
+    ///   - `(?<a>x)(?:(?<a>y))` conflicts (the second is nested within the first path)
+    ///   - `(?<a>x)|(?<a>y)` does not (different alternatives of one disjunction)
+    ///   - `(?:(?<a>x)|b)(?:c|(?<a>y))` conflicts (two different disjunctions)
     fn conflicts_with(&self, other: &AlternativePath) -> bool {
-        let min_len = self.segments.len().min(other.segments.len());
-        self.segments[..min_len] == other.segments[..min_len]
+        match self
+            .segments
+            .iter()
+            .zip(&other.segments)
+            .find(|(a, b)| a != b)
+        {
+            Some((a, b)) => a.0 != b.0,
+            None => true,
+        }
     }
 }
 
@@ -1505,9 +1514,10 @@ where
 
         // Pass 1: Collect all named capture groups and record which alternative path each appears in.
 
-        // Save the enclosing alternative on entry to each group.
+        // Save the enclosing alternative on entry to each group, as `AlternativePath` holds it.
         let mut alt_indices = Vec::new();
-        let mut current_alt = 0usize;
+        let mut current_alt = (0usize, 0usize);
+        let mut disjunctions = 1usize;
         let mut captures = Vec::new();
 
         // Whether the next character is escaped, and how many classes we're inside.
@@ -1532,7 +1542,8 @@ where
                 _ if class_depth > 0 => {}
                 '(' => {
                     alt_indices.push(current_alt);
-                    current_alt = 0;
+                    current_alt = (disjunctions, 0);
+                    disjunctions += 1;
                     // Determine whether we're a capturing group, and optionally the name.
                     if self.try_consume('?') {
                         // Of the groups starting with (? only named groups capture.
@@ -1558,7 +1569,7 @@ where
                         current_alt = outer;
                     }
                 }
-                '|' => current_alt += 1,
+                '|' => current_alt.1 += 1,
                 _ => {}
             }
         }
