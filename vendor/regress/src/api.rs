@@ -182,6 +182,15 @@ pub struct Match {
 }
 
 impl Match {
+    /// A match without named groups, as another matcher found it.
+    pub fn unnamed(range: Range, captures: Vec<Option<Range>>) -> Self {
+        Self {
+            range,
+            captures,
+            group_names: Box::default(),
+        }
+    }
+
     /// Access a group by index, using the convention of Python's group()
     /// function. Index 0 is the total match, index 1 is the first capture
     /// group.

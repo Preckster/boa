@@ -671,3 +671,19 @@ fn a_match_of_the_host_leaves_the_legacy_statics() {
         ),
     ]);
 }
+
+#[test]
+fn nested_repetitions_do_not_hang() {
+    run_test_actions([
+        TestAction::run("var text = 'a'.repeat(5000);"),
+        TestAction::assert("!/(?:a+)+b/.test(text)"),
+        TestAction::assert("!/^(?:a+)+$/.test(text + '!')"),
+        // `split` searches with the `y` flag.
+        TestAction::assert_eq("(text + '!').split(/(?:a+)+b/).length", 1),
+        TestAction::assert_eq("'xaab-ab'.split(/(?:a+)+b/).join()", js_str!("x,-,")),
+        TestAction::assert_eq(
+            "var re = /(?:a+)+(b)/g; re.exec('xaab-ab'); re.exec('xaab-ab').index + RegExp.$1",
+            js_str!("5b"),
+        ),
+    ]);
+}

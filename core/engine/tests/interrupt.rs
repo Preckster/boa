@@ -111,7 +111,8 @@ fn inside_functions_that_catch() {
 fn regular_expressions() {
     let long = "var long = 'ab'.repeat(100000);";
     // Backtracking from each start position: minutes.
-    stops(long, "/(?:a|b)*c/.test(long)");
+    // The capture keeps it away from the linear matcher, which has this done in no time.
+    stops(long, "/(a|b)*c/.test(long)");
     stops(long, "/(?:a|b)*c/.exec(long + '\u{100}')");
     stops(long, "/(?:a|b)*c/u.exec(long + '\u{1F600}')");
     // Exponential from one start position.
@@ -125,8 +126,8 @@ fn regular_expressions() {
     );
     // A loop of empty matches never backtracks.
     stops("", "/(?:^){4000000000}/.test('')");
-    stops(long, "long.replace(/(?:a|b)*c/g, '')");
-    stops(long, "long.split(/(?:a|b)*c/)");
+    stops(long, "long.replace(/(a|b)*c/g, '')");
+    stops(long, "long.split(/(a|b)*c/)");
 }
 
 #[test]

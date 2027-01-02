@@ -33,6 +33,7 @@ use super::{BuiltInBuilder, BuiltInConstructor, IntrinsicObject};
 
 mod cache;
 mod legacy;
+mod linear;
 mod regexp_string_iterator;
 pub(crate) use cache::RegExpCache;
 pub(crate) use legacy::LegacyStatics;
@@ -58,7 +59,7 @@ fn regress_flags(flags: RegExpFlags, pattern: &[u32]) -> Flags {
 #[boa_gc(unsafe_empty_trace)]
 pub struct RegExp {
     /// Regex matcher.
-    matcher: Rc<Regex>,
+    matcher: Rc<cache::Matcher>,
     flags: RegExpFlags,
     original_source: JsString,
     original_flags: JsString,
@@ -1297,28 +1298,41 @@ impl RegExp {
 
         // 13.c. Let r be matcher(input, inputIndex).
         let stop = &context.vm.interrupt;
-        let r: Option<regress::Match> = match (full_unicode, input.as_str().variant()) {
-            (true | false, JsStrVariant::Latin1(units)) => {
-                // TODO: Currently regress does not support latin1 encoding.
-                let input = context.regexp_cache.wide(input, units);
+        // A pattern that can hang `regress` goes to the linear matcher, if the text allows it.
+        let linear = match (&matcher.linear, input.as_str().variant()) {
+            (Some(linear), JsStrVariant::Latin1(units)) => {
+                linear.find(units, last_index as usize, sticky)
+            }
+            _ => None,
+        };
+        let r: Option<regress::Match> = match linear {
+            Some(r) => r,
+            None => match (full_unicode, input.as_str().variant()) {
+                (true | false, JsStrVariant::Latin1(units)) => {
+                    // TODO: Currently regress does not support latin1 encoding.
+                    let input = context.regexp_cache.wide(input, units);
 
-                // NOTE: We can use the faster ucs2 variant since there will never be two byte unicode.
-                matcher
-                    .find_from_ucs2(&input, last_index as usize)
+                    // NOTE: We can use the faster ucs2 variant since there will never be two byte unicode.
+                    matcher
+                        .backtracking
+                        .find_from_ucs2(&input, last_index as usize)
+                        .stop_on(stop)
+                        .only_here(sticky)
+                        .next()
+                }
+                (true, JsStrVariant::Utf16(input)) => matcher
+                    .backtracking
+                    .find_from_utf16(input, last_index as usize)
                     .stop_on(stop)
                     .only_here(sticky)
-                    .next()
-            }
-            (true, JsStrVariant::Utf16(input)) => matcher
-                .find_from_utf16(input, last_index as usize)
-                .stop_on(stop)
-                .only_here(sticky)
-                .next(),
-            (false, JsStrVariant::Utf16(input)) => matcher
-                .find_from_ucs2(input, last_index as usize)
-                .stop_on(stop)
-                .only_here(sticky)
-                .next(),
+                    .next(),
+                (false, JsStrVariant::Utf16(input)) => matcher
+                    .backtracking
+                    .find_from_ucs2(input, last_index as usize)
+                    .stop_on(stop)
+                    .only_here(sticky)
+                    .next(),
+            },
         };
 
         // A search that was stopped says nothing: not even that there is no match.

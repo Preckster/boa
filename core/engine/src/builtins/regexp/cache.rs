@@ -6,12 +6,21 @@ use boa_parser::lexer::regex::RegExpFlags;
 use regress::Regex;
 use rustc_hash::FxHashMap;
 
+use super::linear::Linear;
 use crate::JsString;
+
+/// What a pattern is matched with.
+#[derive(Debug)]
+pub(super) struct Matcher {
+    pub(super) backtracking: Regex,
+    /// For some patterns that `backtracking` can take without end.
+    pub(super) linear: Option<Linear>,
+}
 
 /// The [`Regex`] of a pattern is made once, and the wide form of a long text once and not for each match.
 #[derive(Debug, Default)]
 pub(crate) struct RegExpCache {
-    matchers: FxHashMap<(JsString, u8), Rc<Regex>>,
+    matchers: FxHashMap<(JsString, u8), Rc<Matcher>>,
     /// The length of all patterns in `matchers`.
     pattern_units: usize,
     /// The last long text, and the same with 16 bits for each character. Until the end of the job.
@@ -34,7 +43,7 @@ impl RegExpCache {
         pattern: &JsString,
         flags: RegExpFlags,
         compile: impl FnOnce() -> Result<Regex, E>,
-    ) -> Result<Rc<Regex>, E> {
+    ) -> Result<Rc<Matcher>, E> {
         // The other flags (g, y and d) say how a matcher is used, not what it matches.
         let flags = flags
             & (RegExpFlags::IGNORE_CASE
@@ -46,7 +55,15 @@ impl RegExpCache {
         if let Some(matcher) = self.matchers.get(&key) {
             return Ok(matcher.clone());
         }
-        let matcher = Rc::new(compile()?);
+        let backtracking = compile()?;
+        let linear = pattern
+            .to_std_string()
+            .ok()
+            .and_then(|pattern| Linear::new(&pattern, flags));
+        let matcher = Rc::new(Matcher {
+            backtracking,
+            linear,
+        });
         if pattern.len() <= Self::PATTERN_MAX {
             if self.matchers.len() >= Self::MATCHERS_MAX
                 || self.pattern_units + pattern.len() > Self::PATTERN_UNITS_MAX
