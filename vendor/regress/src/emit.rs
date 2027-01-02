@@ -1,18 +1,34 @@
 //! Regex compiler back-end: transforms IR into a CompiledRegex
 
-use crate::bytesearch::{AsciiBitmap, ByteArraySet};
-use crate::insn::{CompiledRegex, Insn, LoopFields, MAX_BYTE_SEQ_LENGTH, MAX_CHAR_SET_LENGTH};
+use crate::bytesearch::{ByteArraySet, TruncatedAsciiBitmap};
+use crate::codepointset::CodePointString;
+use crate::insn::{
+    CompiledRegex, InlineLoopBounds, Insn, LoopBounds, MAX_CHAR_SET_LENGTH,
+    MAX_INLINE_BYTE_SEQ_LENGTH, pack_char_set,
+};
 use crate::ir;
 use crate::ir::Node;
 #[cfg(not(feature = "utf16"))]
 use crate::literal::lower_code_point_sequence;
+use crate::parse::Error;
 use crate::startpredicate;
 use crate::types::{BracketContents, CaptureGroupID, LoopID};
 #[cfg(feature = "utf16")]
 use crate::unicode;
 #[cfg(not(feature = "std"))]
-use alloc::{boxed::Box, vec::Vec};
+use alloc::{boxed::Box, string::ToString, vec::Vec};
 use core::convert::TryInto;
+use core::ops::Range;
+
+/// \return the bounds of a loop with the given quantifier.
+fn loop_bounds(quant: &ir::Quantifier) -> LoopBounds {
+    // If the loop is unbounded, just use usize::MAX, as we cannot match more
+    // characters than that.
+    LoopBounds {
+        min: quant.min,
+        max: quant.max.unwrap_or(usize::MAX),
+    }
+}
 
 /// \return an anchor instruction for a given IR anchor.
 fn make_anchor(anchor_type: ir::AnchorType, multiline: bool) -> Insn {
@@ -22,18 +38,17 @@ fn make_anchor(anchor_type: ir::AnchorType, multiline: bool) -> Insn {
     }
 }
 
-/// Weirdly placed optimization.
-/// If the given bracket can be represented as ASCII contents, return the
-/// bitmap. Otherwise nothing.
-fn bracket_as_ascii(bc: &BracketContents) -> Option<AsciiBitmap> {
-    let mut result = AsciiBitmap::default();
+/// Return an inline bitmap if every member of the bracket fits.
+fn bracket_as_ascii(bc: &BracketContents) -> Option<TruncatedAsciiBitmap> {
+    let mut result = TruncatedAsciiBitmap::default();
     // We just assume that inverted brackets contain non-ASCII characters.
     if bc.invert {
         return None;
     }
     for r in bc.cps.intervals() {
         debug_assert!(r.first <= r.last);
-        if r.last >= 128 {
+        let valid = TruncatedAsciiBitmap::VALID_RANGE;
+        if r.first < u32::from(*valid.start()) || r.last > u32::from(*valid.end()) {
             return None;
         }
         for bit in r.first..=r.last {
@@ -41,6 +56,29 @@ fn bracket_as_ascii(bc: &BracketContents) -> Option<AsciiBitmap> {
         }
     }
     Some(result)
+}
+
+/// Return an instruction holding the bracket's ranges inline, if they fit.
+fn bracket_as_ranges(bc: &BracketContents) -> Option<Insn> {
+    // Inline ranges have no invert flag.
+    if bc.invert {
+        return None;
+    }
+    let ivs = bc.cps.intervals();
+    if ivs.iter().all(|iv| iv.last <= 0x7F) {
+        // All ASCII, so every bound fits in a byte.
+        let ascii = |i: usize| [ivs[i].first as u8, (ivs[i].last - ivs[i].first) as u8];
+        return match ivs.len() {
+            1 => Some(Insn::AsciiRanges1(core::array::from_fn(ascii))),
+            2 => Some(Insn::AsciiRanges2(core::array::from_fn(ascii))),
+            3 => Some(Insn::AsciiRanges3(core::array::from_fn(ascii))),
+            _ => None,
+        };
+    }
+    match ivs {
+        [iv] => Some(Insn::CodePointRange([iv.first, iv.last - iv.first])),
+        _ => None,
+    }
 }
 
 /// Type which wraps up the context needed to emit a CompiledRegex.
@@ -52,9 +90,6 @@ struct Emitter {
 
     // List of group names, in order, with empties for unnamed groups.
     group_names: Vec<Box<str>>,
-
-    // Whether the current node is within a lookbehind.
-    in_lookbehind: bool,
 }
 
 impl Emitter {
@@ -72,11 +107,37 @@ impl Emitter {
         self.emit_insn(insn);
     }
 
-    // Emit a nonempty byte sequence instruction. The sequence must be at most MAX_BYTE_SEQ_LENGTH bytes.
-    fn emit_byte_sequence_insn(&mut self, seq: &[u8]) {
+    /// Emit a nonempty byte sequence instruction.
+    /// Sequences longer than MAX_INLINE_BYTE_SEQ_LENGTH are stored out-of-line.
+    /// Bytes are stored in forward order even in a lookbehind, so they can be compared with memcmp.
+    fn emit_byte_sequence_insn(&mut self, seq: &[u8]) -> Result<(), Error> {
+        debug_assert!(!seq.is_empty(), "Byte sequence should not be empty");
+        if seq.len() > MAX_INLINE_BYTE_SEQ_LENGTH {
+            // Out-of-line. Reuse an existing occurrence in the buffer if any.
+            let buffer = &mut self.result.byte_literal_buffer;
+            let start = match memchr::memmem::find(buffer, seq) {
+                Some(start) => start,
+                None => {
+                    let start = buffer.len();
+                    buffer.extend_from_slice(seq);
+                    start
+                }
+            };
+            let end = start + seq.len();
+            let range = (start.try_into(), end.try_into());
+            let (Ok(start), Ok(end)) = range else {
+                return Err(Error {
+                    text: "Byte literals too long".to_string(),
+                });
+            };
+            self.emit_insn(Insn::ByteSeqN((start, end)));
+            return Ok(());
+        }
+
+        // Inline.
         const {
             assert!(
-                MAX_BYTE_SEQ_LENGTH == 16,
+                MAX_INLINE_BYTE_SEQ_LENGTH == 15,
                 "Need to update our emitting logic"
             );
         };
@@ -96,25 +157,27 @@ impl Emitter {
             13 => Insn::ByteSeq13(seq.try_into().unwrap()),
             14 => Insn::ByteSeq14(seq.try_into().unwrap()),
             15 => Insn::ByteSeq15(seq.try_into().unwrap()),
-            16 => Insn::ByteSeq16(seq.try_into().unwrap()),
-            _ => panic!("Unexpected chunk size"),
+            _ => panic!("Unexpected byte length"),
         };
         self.emit_insn(insn);
+        Ok(())
     }
 
     // Emit a sequence of code points, lowering to literal bytes (UTF-8).
     #[cfg(not(feature = "utf16"))]
-    fn emit_code_point_sequence(&mut self, cps: &[u32], icase: bool) {
-        let pieces = lower_code_point_sequence(cps, icase, self.result.flags.unicode);
+    fn emit_code_point_sequence(&mut self, cps: &[u32], icase: bool) -> Result<(), Error> {
+        let pieces =
+            lower_code_point_sequence(cps, icase, self.result.flags.unicode_or_unicode_sets());
         for piece in pieces {
-            self.emit_node(&Node::from(piece));
+            self.emit_node(&Node::from(piece))?;
         }
+        Ok(())
     }
 
     // Emit a sequence of code points, in a UTF-16 friendly way.
     #[cfg(feature = "utf16")]
-    fn emit_code_point_sequence(&mut self, cps: &[u32], icase: bool) {
-        let unicode = self.result.flags.unicode;
+    fn emit_code_point_sequence(&mut self, cps: &[u32], icase: bool) -> Result<(), Error> {
+        let unicode = self.result.flags.unicode_or_unicode_sets();
         for &cp in cps {
             let chars = unicode::expand_code_point(cp, icase, unicode);
             let node = match chars.len() {
@@ -123,17 +186,22 @@ impl Emitter {
                 2..=MAX_CHAR_SET_LENGTH => Node::CharSet(chars),
                 _ => panic!("Unicode case fold exceeded maximum expansion"),
             };
-            self.emit_node(&node);
+            self.emit_node(&node)?;
         }
+        Ok(())
     }
 
     /// Lower a `Node::StringSet` to a right-leaning chain of `Insn::Alt` over the
     /// alternatives.
-    fn emit_string_set(&mut self, alternatives: &[Box<[u32]>], icase: bool) {
+    fn emit_string_set(
+        &mut self,
+        alternatives: &[CodePointString],
+        icase: bool,
+    ) -> Result<(), Error> {
         let Some((last, priors)) = alternatives.split_last() else {
             // Empty string sets always fail.
             self.emit_insn(Insn::JustFail);
-            return;
+            return Ok(());
         };
         // Instruction offsets to fix up with jumps to the string set end.
         let mut jump_fixups: Vec<u32> = Vec::new();
@@ -141,7 +209,7 @@ impl Emitter {
         for cps in priors.iter() {
             // Start with an alt jumping to the next string.
             let alt_idx = self.emit_insn_offset(Insn::Alt { secondary: 0 });
-            self.emit_code_point_sequence(cps, icase);
+            self.emit_code_point_sequence(cps, icase)?;
             // On success, jump past the remaining alternatives.
             // On failure, the Alt resumes at the next alternative.
             jump_fixups.push(self.emit_insn_offset(Insn::Jump { target: 0 }));
@@ -153,7 +221,7 @@ impl Emitter {
         }
         // Emit the last alternative.
         // Note this naturally falls through to the end of the string set.
-        self.emit_code_point_sequence(last, icase);
+        self.emit_code_point_sequence(last, icase)?;
         // Fix up any "on success" jumps.
         let end = self.next_offset();
         for jump_idx in jump_fixups {
@@ -162,6 +230,7 @@ impl Emitter {
                 _ => unreachable!("Instruction should be Jump"),
             }
         }
+        Ok(())
     }
 
     /// Emit an instruction.
@@ -186,8 +255,43 @@ impl Emitter {
         ret
     }
 
+    /// Emit the `EnterLoop` or `EnterLoopLarge` instruction for a loop,
+    /// followed by resets for the capture groups it contains.
+    /// \return the offset of the loop instruction.
+    fn emit_enter_loop(&mut self, quant: &ir::Quantifier, enclosed_groups: Range<u16>) -> u32 {
+        let loop_id = self.next_loop_id;
+        self.next_loop_id += 1;
+        self.result.loops += 1;
+        let greedy = quant.greedy;
+        let bounds = loop_bounds(quant);
+        let insn = match InlineLoopBounds::try_from(bounds) {
+            Ok(bounds) => Insn::EnterLoop {
+                loop_id,
+                greedy,
+                bounds,
+                exit: 0,
+            },
+            Err(()) => {
+                let large = &mut self.result.large_loop_bounds;
+                let id = large.len().try_into().expect("Too many loop bounds");
+                large.push(bounds);
+                Insn::EnterLoopLarge {
+                    loop_id,
+                    greedy,
+                    bounds: id,
+                    exit: 0,
+                }
+            }
+        };
+        let loop_insn = self.emit_insn_offset(insn);
+        for gid in enclosed_groups {
+            self.emit_insn(Insn::ResetCaptureGroup(gid))
+        }
+        loop_insn
+    }
+
     /// Emit instructions corresponding to a given node.
-    fn emit_node(&mut self, node: &Node) {
+    fn emit_node(&mut self, node: &Node) -> Result<(), Error> {
         enum Emitter<'a> {
             Node(&'a Node),
             NodeLoopFinish {
@@ -195,7 +299,6 @@ impl Emitter {
             },
             NodeLookaroundAssertionFinish {
                 lookaround_instruction_index: u32,
-                prev_in_lookbehind: bool,
             },
             NodeAltMiddle {
                 alt_instruction_index: u32,
@@ -224,13 +327,14 @@ impl Emitter {
                     // Fix up our loop exit.
                     let exit = self.next_offset();
                     match self.get_insn(loop_instruction_index) {
-                        Insn::EnterLoop(fields) => fields.exit = exit,
+                        Insn::EnterLoop { exit: e, .. } | Insn::EnterLoopLarge { exit: e, .. } => {
+                            *e = exit
+                        }
                         _ => panic!("Should be an EnterLoop instruction"),
                     }
                 }
                 Emitter::NodeLookaroundAssertionFinish {
                     lookaround_instruction_index,
-                    prev_in_lookbehind,
                 } => {
                     self.emit_insn(Insn::Goal);
                     // Fix up the continuation.
@@ -240,7 +344,6 @@ impl Emitter {
                         Insn::Lookahead { continuation, .. } => *continuation = next_insn,
                         _ => panic!("Should be a Lookaround instruction"),
                     }
-                    self.in_lookbehind = prev_in_lookbehind;
                 }
                 Emitter::NodeAltMiddle {
                     alt_instruction_index,
@@ -275,7 +378,7 @@ impl Emitter {
                 Emitter::Node(node) => match node {
                     Node::Empty => {}
                     Node::Goal => self.emit_insn(Insn::Goal),
-                    Node::Char { c } => self.emit_insn(Insn::Char(*c)),
+                    Node::Char { c } => self.emit_insn(Insn::CodePointRange([*c, 0])),
                     Node::Cat(children) => {
                         for nn in children.iter().rev() {
                             stack.push(Emitter::Node(nn));
@@ -292,18 +395,25 @@ impl Emitter {
                         stack.push(Emitter::Node(left));
                     }
                     Node::Bracket(contents) => {
-                        if let Some(ascii_contents) = bracket_as_ascii(contents) {
+                        if let Some(insn) = bracket_as_ranges(contents) {
+                            self.emit_insn(insn)
+                        } else if let Some(ascii_contents) = bracket_as_ascii(contents) {
                             self.emit_insn(Insn::AsciiBracket(ascii_contents))
                         } else {
                             let idx = self.result.brackets.len();
                             self.result.brackets.push(contents.clone());
+                            let Ok(idx) = idx.try_into() else {
+                                return Err(Error {
+                                    text: "Too many brackets".to_string(),
+                                });
+                            };
                             self.emit_insn(Insn::Bracket(idx))
                         }
                     }
                     Node::StringSet {
                         alternatives,
                         icase,
-                    } => self.emit_string_set(alternatives, *icase),
+                    } => self.emit_string_set(alternatives, *icase)?,
                     Node::MatchAny => self.emit_insn(Insn::MatchAny),
                     Node::MatchAnyExceptLineTerminator => {
                         self.emit_insn(Insn::MatchAnyExceptLineTerminator)
@@ -317,45 +427,44 @@ impl Emitter {
                         quant,
                         enclosed_groups,
                     } => {
-                        let loop_id = self.next_loop_id;
-                        self.next_loop_id += 1;
-                        let loop_insn = self.emit_insn_offset(Insn::EnterLoop(LoopFields {
-                            loop_id,
-                            min_iters: quant.min,
-                            // If the loop is unbounded, just emit usize::MAX,
-                            // as we cannot match more characters than that.
-                            max_iters: quant.max.unwrap_or(usize::MAX),
-                            greedy: quant.greedy,
-                            exit: 0,
-                        }));
-                        self.result.loops += 1;
-                        // Emit a sequence of ResetCaptureGroup for any contained groups.
-                        for gid in enclosed_groups.start..enclosed_groups.end {
-                            self.emit_insn(Insn::ResetCaptureGroup(gid))
-                        }
+                        let loop_insn = self.emit_enter_loop(quant, enclosed_groups.clone());
                         stack.push(Emitter::NodeLoopFinish {
                             loop_instruction_index: loop_insn,
                         });
                         stack.push(Emitter::Node(loopee));
                     }
                     Node::Loop1CharBody { loopee, quant } => {
-                        self.emit_insn(Insn::Loop1CharBody {
-                            min_iters: quant.min,
-                            max_iters: quant.max.unwrap_or(usize::MAX),
-                            greedy: quant.greedy,
-                        });
+                        match InlineLoopBounds::try_from(loop_bounds(quant)) {
+                            Ok(bounds) => {
+                                let id = self.result.loop1char_ips.len();
+                                self.result.loop1char_ips.push(self.next_offset());
+                                self.emit_insn(Insn::Loop1CharBody {
+                                    id: id.try_into().expect("Too many 1-char loops"),
+                                    bounds,
+                                    greedy: quant.greedy,
+                                });
+                            }
+                            Err(()) => {
+                                // Too large for a 1-char loop: emit an ordinary
+                                // loop. It contains no capture groups.
+                                let loop_insn = self.emit_enter_loop(quant, 0..0);
+                                stack.push(Emitter::NodeLoopFinish {
+                                    loop_instruction_index: loop_insn,
+                                });
+                            }
+                        }
                         stack.push(Emitter::Node(loopee));
                     }
                     Node::CaptureGroup { id, contents, name } => {
                         let group = *id;
                         self.result.groups += 1;
-                        // A name stands at the number of its group: a lookbehind
-                        // is emitted from the right.
-                        let index = group as usize;
-                        if self.group_names.len() <= index {
-                            self.group_names.resize(index + 1, "".into());
+                        // Record the name at the group's index: lookbehind bodies
+                        // are emitted in reverse, so emission order is not group order.
+                        let idx = group as usize;
+                        if self.group_names.len() <= idx {
+                            self.group_names.resize(idx + 1, "".into());
                         }
-                        self.group_names[index] = name.as_deref().unwrap_or("").into();
+                        self.group_names[idx] = name.as_deref().unwrap_or("").into();
                         self.emit_insn(Insn::BeginCaptureGroup(group));
                         stack.push(Emitter::EndCaptureGroup { group });
                         stack.push(Emitter::Node(contents));
@@ -382,11 +491,8 @@ impl Emitter {
                                 continuation: 0,
                             })
                         };
-                        let prev_in_lookbehind = self.in_lookbehind;
-                        self.in_lookbehind = *backwards;
                         stack.push(Emitter::NodeLookaroundAssertionFinish {
                             lookaround_instruction_index: lookaround,
-                            prev_in_lookbehind,
                         });
                         stack.push(Emitter::Node(contents));
                     }
@@ -418,51 +524,45 @@ impl Emitter {
                         } else {
                             let mut arr = [chars[0]; MAX_CHAR_SET_LENGTH];
                             arr[..chars.len()].copy_from_slice(chars.as_slice());
-                            self.emit_insn(Insn::CharSet(arr))
+                            self.emit_insn(pack_char_set(arr))
                         }
                     }
 
-                    Node::ByteSequence(bytes) => {
-                        // In a lookbehind, instruction order is reversed, but ByteSequence contents are not,
-                        // to take advantage of optimized memcmp. For example, `(?<=abcd)` may be emitted
-                        // as "d", "c", "b", "a" char matches (traversing input from right to left), or
-                        // optimized to a single forwards ByteSequence("abcd"), which matches left-to-right.
-                        // Therefore if we split a byte sequence into multiple instructions,
-                        // we need to emit them in reverse order iff in a lookbehind.
-                        let chunks = bytes.as_slice().chunks(MAX_BYTE_SEQ_LENGTH);
-                        if self.in_lookbehind {
-                            for chunk in chunks.rev() {
-                                self.emit_byte_sequence_insn(chunk);
-                            }
-                        } else {
-                            for chunk in chunks {
-                                self.emit_byte_sequence_insn(chunk);
-                            }
-                        }
-                    }
+                    Node::ByteSequence(seq) => self.emit_byte_sequence_insn(seq)?,
                 },
             }
         }
+        Ok(())
     }
 }
 
-/// Compile the given IR to a CompiledRegex.
-pub fn emit(n: &ir::Regex) -> CompiledRegex {
+/// Compile the given IR to a CompiledRegex, or fail if it is too large.
+pub fn emit(n: &ir::Regex) -> Result<CompiledRegex, Error> {
     let mut emitter = Emitter {
         next_loop_id: 0,
         group_names: Vec::new(),
-        in_lookbehind: false,
         result: CompiledRegex {
             insns: Vec::new(),
             brackets: Vec::new(),
+            loop1char_ips: Vec::new(),
+            large_loop_bounds: Vec::new(),
+            byte_literal_buffer: Vec::new(),
             loops: 0,
             groups: 0,
             group_names: Box::new([]),
             flags: n.flags,
             start_pred: startpredicate::predicate_for_re(n),
+            #[cfg(feature = "utf16")]
+            unit_start_pred: startpredicate::unit_predicate_for_re(n),
         },
     };
-    emitter.emit_node(&n.node);
+    emitter.emit_node(&n.node)?;
+    // Jump targets are u32.
+    if emitter.result.insns.len() > u32::MAX as usize {
+        return Err(Error {
+            text: "Too many instructions".to_string(),
+        });
+    }
     let mut result = emitter.result;
     // Populate group names, unless all are empty.
     debug_assert!(
@@ -475,5 +575,5 @@ pub fn emit(n: &ir::Regex) -> CompiledRegex {
     debug_assert!(
         result.group_names.is_empty() || result.group_names.len() == result.groups as usize
     );
-    result
+    Ok(result)
 }

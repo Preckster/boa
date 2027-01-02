@@ -6,6 +6,30 @@ pub mod common;
 use common::*;
 use regress::Regex;
 
+#[test]
+fn test_is_match_agrees_with_find() {
+    for pattern in [
+        r"",
+        r"^a",
+        r"$",
+        r"abc",
+        r"(?<=a)b",
+        r"(?<word>\w+) \k<word>",
+        r"(?=(a|b))\1",
+        r"(a)?b\1",
+        r"é+",
+    ] {
+        let re = Regex::new(pattern).unwrap();
+        for text in ["", "ab", "aba", "xabc", "abc abc", "a b", "🦀é", "🦀"] {
+            assert_eq!(
+                re.is_match(text),
+                re.find(text).is_some(),
+                "{pattern:?} on {text:?}"
+            );
+        }
+    }
+}
+
 fn test_zero_length_matches_tc(tc: TestConfig) {
     tc.compile(".*?").match_all("a").test_eq(vec!["", ""]);
     tc.compile(".*?")
@@ -140,6 +164,12 @@ fn group_modifiers_tc(tc: TestConfig) {
     let re = tc.compilef(r"foo(?-i:bar)", "i");
     assert!(re.find("FOObar").is_some());
     assert!(re.find("FOOBAR").is_none());
+
+    // Each closing paren restores the enclosing group's flags.
+    let re = tc.compile(r"(?i-s:a(?s-i:b.)c)d");
+    re.test_succeeds("Ab\nCd");
+    re.test_fails("AB\nCd");
+    re.test_fails("Ab\nCD");
 
     let re = tc.compile(r"(?s:.)a");
     assert_eq!(re.match1f("\na"), "\na");
@@ -315,6 +345,156 @@ fn test_lookbehinds() {
 
     // From 262 test/language/literals/regexp/invalid-optional-lookbehind.js
     test_parse_fails(".(?<=.)?");
+}
+
+#[test]
+fn test_ascii_bracket_bitmap_boundaries() {
+    test_with_configs(|tc| {
+        let inline = tc.compile(r"^[\x08-\x7f]+$");
+        inline.match1f("\x08az\x7f").test_eq("\x08az\x7f");
+        inline.test_fails("\x07");
+        inline.test_fails("\u{80}");
+
+        // A low control byte doesn't fit in the bitmap. With few ranges the
+        // bracket is stored as inline ranges; with more, out of line.
+        tc.compile(r"^[\x07-\x09a-z]+?$")
+            .match1f("\x07z\t")
+            .test_eq("\x07z\t");
+        let outline = tc.compile(r"^[\x07-\x09a-ce-gi-km-o]+?$");
+        outline.match1f("\x07ao\t").test_eq("\x07ao\t");
+        outline.test_fails("d");
+    });
+}
+
+#[test]
+fn test_inline_range_brackets() {
+    test_with_configs(|tc| {
+        // One to three ASCII ranges are stored inline.
+        let one = tc.compile(r"^[a-z]+$");
+        one.match1f("az").test_eq("az");
+        one.test_fails("`");
+        one.test_fails("{");
+        let ends = tc.compile(r"^[\x00-\x05\x7a-\x7f]+$");
+        ends.match1f("\x00\x05z\x7f").test_eq("\x00\x05z\x7f");
+        ends.test_fails("\x06");
+        ends.test_fails("y");
+        ends.test_fails("\u{80}");
+        ends.test_fails("\u{100}");
+        let hex = tc.compile(r"^[0-9A-Fa-f]+$");
+        hex.match1f("09AFaf").test_eq("09AFaf");
+        for c in ["/", ":", "@", "G", "`", "g", "\u{80}", "\u{17F}"] {
+            hex.test_fails(c);
+        }
+        tc.compile(r"[0-9A-Fa-f]{2,5}x")
+            .match1f("q0aF9xz")
+            .test_eq("0aF9x");
+
+        // Four ranges don't fit inline.
+        let four = tc.compile(r"^[0-9A-Z_a-z]+$");
+        four.match1f("09AZ_az").test_eq("09AZ_az");
+        for c in ["/", ":", "@", "[", "^", "`", "{", "\u{80}", "\u{17F}"] {
+            four.test_fails(c);
+        }
+
+        // One non-ASCII range is stored inline, as code points.
+        let latin1 = tc.compile(r"^[\x7f-\xff]+$");
+        latin1
+            .match1f("\x7f\u{80}\u{ff}")
+            .test_eq("\x7f\u{80}\u{ff}");
+        latin1.test_fails("\x7e");
+        latin1.test_fails("\u{100}");
+        let cyrillic = tc.compile(r"[\u0400-\u04ff]+");
+        cyrillic.match1f("abcЖизньxyz").test_eq("Жизнь");
+        cyrillic.test_fails("\u{3ff}\u{500}");
+        let backwards = tc.compile(r"(?<=[\u0400-\u04ff]{2})x");
+        backwards.match1f("aЖиx").test_eq("x");
+        backwards.test_fails("aЖx");
+
+        // Inverted brackets and two non-ASCII ranges stay out of line.
+        let not_az = tc.compile(r"^[^a-z]+$");
+        not_az.match1f("A\u{80}Ж").test_eq("A\u{80}Ж");
+        not_az.test_fails("m");
+        let two = tc.compile(r"^[\u0400-\u04ffa]+$");
+        two.match1f("aЖ").test_eq("aЖ");
+        two.test_fails("b");
+
+        // A code point range reaching the top of the code space, which needs
+        // surrogate pairs in UTF-16.
+        let astral = tc.compilef(r"^[\u{10000}-\u{10FFFF}]+$", "u");
+        astral
+            .match1f("\u{10000}\u{10FFFF}")
+            .test_eq("\u{10000}\u{10FFFF}");
+        astral.test_fails("\u{FFFF}");
+        astral.test_fails("a");
+    });
+}
+
+#[test]
+fn test_unencodable_char_loop() {
+    // A lone surrogate can't occur in UTF-8 input, but a loop over it may
+    // still match zero times.
+    test_with_configs(|tc| {
+        tc.compile(r"a\uD800*b").match1f("ab").test_eq("ab");
+        tc.compile(r"a\uD800{0,3}b").match1f("ab").test_eq("ab");
+        tc.compile(r"a\uD800+b").test_fails("ab");
+    });
+}
+
+#[test]
+fn test_long_byte_sequences() {
+    // Byte sequences longer than 15 bytes are stored out-of-line.
+    test_with_configs(|tc| {
+        tc.compile(r"abcdefghijklmno")
+            .match1f("xxabcdefghijklmnoyy")
+            .test_eq("abcdefghijklmno");
+        tc.compile(r"abcdefghijklmnop")
+            .match1f("xxabcdefghijklmnopyy")
+            .test_eq("abcdefghijklmnop");
+        tc.compile(r"abcdefghijklmnop")
+            .test_fails("abcdefghijklmnoP");
+        tc.compile(r"abcdefghijklmnopq")
+            .match1f("xxabcdefghijklmnopqyy")
+            .test_eq("abcdefghijklmnopq");
+        tc.compile(r"abcdefghijklmnopq")
+            .test_fails("abcdefghijklmnopQ");
+        tc.compile(r"ééééééééé")
+            .match1f("aéééééééééb")
+            .test_eq("ééééééééé");
+        tc.compile(r"(abcdefghijklmnopq)-(abcdefghijklmnopq)")
+            .match1f("abcdefghijklmnopq-abcdefghijklmnopq")
+            .test_eq("abcdefghijklmnopq-abcdefghijklmnopq,abcdefghijklmnopq,abcdefghijklmnopq");
+        tc.compile(r"(?<=abcdefghijklmnopqrst)\d")
+            .match1f("abcdefghijklmnopqrs1abcdefghijklmnopqrst2")
+            .test_eq("2");
+    });
+}
+
+#[test]
+fn test_huge_loop_bounds() {
+    // Loop bounds below u32::MAX are stored in the instruction. Larger ones
+    // are stored out-of-line, and must still be exact.
+    test_with_configs(|tc| {
+        tc.compile(r"a{0,4294967294}b")
+            .match1f("xaaab")
+            .test_eq("aaab");
+        tc.compile(r"a{0,4294967295}?b")
+            .match1f("xaaab")
+            .test_eq("aaab");
+        tc.compile(r"[a-c]{1,4294967296}d")
+            .match1f("xabcd")
+            .test_eq("abcd");
+        tc.compile(r"(?:ab){0,4294967296}c")
+            .match1f("xababc")
+            .test_eq("ababc");
+        tc.compile(r"(?:ab){1,4294967295}?c")
+            .match1f("xababc")
+            .test_eq("ababc");
+        tc.compile(r"a{4294967294}").test_fails("aaaa");
+        tc.compile(r"a{4294967295,}").test_fails("aaaa");
+        tc.compile(r"a{4294967296,4294967297}").test_fails("aaaa");
+        tc.compile(r"(?:ab){4294967294}").test_fails("abab");
+        tc.compile(r"(?:ab){4294967295,}?").test_fails("abab");
+    });
 }
 
 #[test]
@@ -1293,6 +1473,32 @@ fn named_capture_groups_in_order() {
     test_with_configs(named_capture_groups_in_order_tc)
 }
 
+fn named_capture_groups_in_lookbehind_tc(tc: TestConfig) {
+    // A lookbehind body is matched backwards, but group names still belong to
+    // the groups they are written on.
+    let re = tc.compile(r"(?<=(?<z>a)(b))c");
+    let m = re.find("abc").unwrap();
+    assert_eq!(m.named_group("z"), Some(0..1));
+    assert_eq!(m.named_groups().collect::<Vec<_>>(), [("z", Some(0..1))]);
+
+    let re = tc.compile(r"(?<=(?<x>a)(?<y>b))c");
+    let m = re.find("abc").unwrap();
+    assert_eq!(
+        m.named_groups().collect::<Vec<_>>(),
+        [("x", Some(0..1)), ("y", Some(1..2))]
+    );
+
+    let re = tc.compile(r"(?<=(?<x>a)(b)(?<y>c))d");
+    let m = re.find("abcd").unwrap();
+    assert_eq!(m.named_group("x"), Some(0..1));
+    assert_eq!(m.named_group("y"), Some(2..3));
+}
+
+#[test]
+fn named_capture_groups_in_lookbehind() {
+    test_with_configs(named_capture_groups_in_lookbehind_tc)
+}
+
 #[test]
 fn run_regexp_named_capture_groups() {
     test_with_configs(run_regexp_named_capture_groups_tc)
@@ -1478,13 +1684,13 @@ fn run_regexp_unicode_escape() {
 #[rustfmt::skip]
 fn run_regexp_unicode_escape_tc(tc: TestConfig) {
     // From 262 test/language/literals/regexp/u-unicode-esc.js
-    tc.compilef(r#"\u{0}"#, "").test_succeeds("\u{0}");
-    tc.compilef(r#"\u{1}"#, "").test_succeeds("\u{1}");
-    tc.compilef(r#"\u{1}"#, "").test_fails("u");
-    tc.compilef(r#"\u{3f}"#, "").test_succeeds("?");
-    tc.compilef(r#"\u{000000003f}"#, "").test_succeeds("?");
-    tc.compilef(r#"\u{3F}"#, "").test_succeeds("?");
-    tc.compilef(r#"\u{10ffff}"#, "").test_succeeds("\u{10ffff}");
+    tc.compilef(r#"\u{0}"#, "u").test_succeeds("\u{0}");
+    tc.compilef(r#"\u{1}"#, "u").test_succeeds("\u{1}");
+    tc.compilef(r#"\u{1}"#, "u").test_fails("u");
+    tc.compilef(r#"\u{3f}"#, "u").test_succeeds("?");
+    tc.compilef(r#"\u{000000003f}"#, "u").test_succeeds("?");
+    tc.compilef(r#"\u{3F}"#, "u").test_succeeds("?");
+    tc.compilef(r#"\u{10ffff}"#, "u").test_succeeds("\u{10ffff}");
 }
 
 #[test]
@@ -1784,14 +1990,14 @@ fn test_escapes_folding() {
 
 fn test_escapes_folding_tc(tc: TestConfig) {
     // Regression test for failing to fold characters which come from escapes.
-    tc.test_match_fails(r"\u{41}", "", "a");
-    tc.test_match_succeeds(r"\u{41}", "", "A");
-    tc.test_match_fails(r"\u{61}", "", "A");
-    tc.test_match_succeeds(r"\u{61}", "", "a");
-    tc.test_match_succeeds(r"\u{41}", "i", "a");
-    tc.test_match_succeeds(r"\u{41}", "i", "A");
-    tc.test_match_succeeds(r"\u{61}", "i", "a");
-    tc.test_match_succeeds(r"\u{61}", "i", "A");
+    tc.test_match_fails(r"\u0041", "", "a");
+    tc.test_match_succeeds(r"\u0041", "", "A");
+    tc.test_match_fails(r"\u0061", "", "A");
+    tc.test_match_succeeds(r"\u0061", "", "a");
+    tc.test_match_succeeds(r"\u0041", "i", "a");
+    tc.test_match_succeeds(r"\u0041", "i", "A");
+    tc.test_match_succeeds(r"\u0061", "i", "a");
+    tc.test_match_succeeds(r"\u0061", "i", "A");
 }
 
 #[test]
@@ -1803,38 +2009,38 @@ fn test_high_folds_tc(tc: TestConfig) {
     // Regression test for bogus folding.
     // We incorrectly folded certain characters in delta blocks:
     // we folded U+100 to U+101 (correctly) but then U+101 to U+102 (wrong).
-    tc.test_match_succeeds(r"\u{100}", "", "\u{100}");
-    tc.test_match_succeeds(r"\u{100}", "i", "\u{100}");
+    tc.test_match_succeeds(r"\u0100", "", "\u{100}");
+    tc.test_match_succeeds(r"\u0100", "i", "\u{100}");
 
-    tc.test_match_fails(r"\u{100}", "", "\u{101}");
-    tc.test_match_succeeds(r"\u{100}", "i", "\u{101}");
+    tc.test_match_fails(r"\u0100", "", "\u{101}");
+    tc.test_match_succeeds(r"\u0100", "i", "\u{101}");
 
-    tc.test_match_succeeds(r"\u{101}", "", "\u{101}");
-    tc.test_match_succeeds(r"\u{101}", "i", "\u{101}");
+    tc.test_match_succeeds(r"\u0101", "", "\u{101}");
+    tc.test_match_succeeds(r"\u0101", "i", "\u{101}");
 
-    tc.test_match_fails(r"\u{101}", "", "\u{102}");
-    tc.test_match_fails(r"\u{101}", "i", "\u{102}");
+    tc.test_match_fails(r"\u0101", "", "\u{102}");
+    tc.test_match_fails(r"\u0101", "i", "\u{102}");
 
     // Exercise a "mod 4 range":
     //   U+1B8 folds to U+1B9
     //   U+1BC folds to U+1BD
     // Codepoints between fold to themselves.
-    tc.test_match_succeeds(r"\u{1B8}", "", "\u{1B8}");
-    tc.test_match_succeeds(r"\u{1B8}", "i", "\u{1B8}");
-    tc.test_match_fails(r"\u{1B8}", "", "\u{1B9}");
-    tc.test_match_succeeds(r"\u{1B8}", "i", "\u{1B9}");
-    tc.test_match_succeeds(r"\u{1B9}", "", "\u{1B9}");
-    tc.test_match_succeeds(r"\u{1B9}", "i", "\u{1B9}");
-    tc.test_match_fails(r"\u{1B9}", "", "\u{1BA}");
-    tc.test_match_fails(r"\u{1B9}", "i", "\u{1BA}");
-    tc.test_match_succeeds(r"\u{1BC}", "", "\u{1BC}");
-    tc.test_match_succeeds(r"\u{1BC}", "i", "\u{1BC}");
-    tc.test_match_fails(r"\u{1BC}", "", "\u{1BD}");
-    tc.test_match_succeeds(r"\u{1BC}", "i", "\u{1BD}");
-    tc.test_match_succeeds(r"\u{1BD}", "", "\u{1BD}");
-    tc.test_match_succeeds(r"\u{1BD}", "i", "\u{1BD}");
-    tc.test_match_fails(r"\u{1BD}", "", "\u{1BE}");
-    tc.test_match_fails(r"\u{1BD}", "i", "\u{1BE}");
+    tc.test_match_succeeds(r"\u01B8", "", "\u{1B8}");
+    tc.test_match_succeeds(r"\u01B8", "i", "\u{1B8}");
+    tc.test_match_fails(r"\u01B8", "", "\u{1B9}");
+    tc.test_match_succeeds(r"\u01B8", "i", "\u{1B9}");
+    tc.test_match_succeeds(r"\u01B9", "", "\u{1B9}");
+    tc.test_match_succeeds(r"\u01B9", "i", "\u{1B9}");
+    tc.test_match_fails(r"\u01B9", "", "\u{1BA}");
+    tc.test_match_fails(r"\u01B9", "i", "\u{1BA}");
+    tc.test_match_succeeds(r"\u01BC", "", "\u{1BC}");
+    tc.test_match_succeeds(r"\u01BC", "i", "\u{1BC}");
+    tc.test_match_fails(r"\u01BC", "", "\u{1BD}");
+    tc.test_match_succeeds(r"\u01BC", "i", "\u{1BD}");
+    tc.test_match_succeeds(r"\u01BD", "", "\u{1BD}");
+    tc.test_match_succeeds(r"\u01BD", "i", "\u{1BD}");
+    tc.test_match_fails(r"\u01BD", "", "\u{1BE}");
+    tc.test_match_fails(r"\u01BD", "i", "\u{1BE}");
 }
 
 #[test]
@@ -1844,6 +2050,10 @@ fn test_invalid_quantifier_loop() {
 
 fn test_invalid_quantifier_loop_tc(tc: TestConfig) {
     tc.test_match_fails(r#"\c*"#, "", "\n");
+    // Without a control letter, the backslash is literal and only c repeats.
+    tc.test_match_succeeds(r"^\c*$", "", "\\");
+    tc.test_match_succeeds(r"^\c{2}$", "", r"\cc");
+    tc.test_match_fails(r"^\c{2}$", "", r"\c\c");
 }
 
 #[test]
@@ -1997,6 +2207,183 @@ fn test_quantifiable_assertion_followed_by_tc(tc: TestConfig) {
         .test_eq("b");
 }
 
+/// U+212A KELVIN SIGN, which matches `k` under /iu but not /i.
+const KELVIN: &str = "\u{212A}";
+
+/// U+017F LATIN SMALL LETTER LONG S, which matches `s` under /iu but not /i.
+const LONG_S: &str = "\u{17F}";
+
+// /i classes must use the non-u Canonicalize, under which U+212A and
+// U+017F fold to nothing in ASCII.
+
+#[test]
+fn icase_class_does_not_fold_kelvin_or_long_s_without_u() {
+    test_with_configs(|tc| {
+        for pat in [r"[a-z]", r"[k]", r"[s]", r"\w"] {
+            for c in [KELVIN, LONG_S] {
+                tc.test_match_fails(pat, "i", c);
+            }
+        }
+    });
+}
+
+#[test]
+fn icase_non_word_matches_kelvin_and_long_s_without_u() {
+    test_with_configs(|tc| {
+        for c in [KELVIN, LONG_S] {
+            tc.compilef(r"\W", "i").match1f(c).test_eq(c);
+        }
+    });
+}
+
+/// Class case folding with and without u, as V8 (Node 26) answers
+/// `/^class$/i.test(text)` and `/^class$/iu.test(text)`.
+#[test]
+fn icase_class_folding_matches_v8() {
+    test_with_configs(|tc| {
+        // (class, text, with i, with iu)
+        let cases = [
+            ("[k]", "K", true, true),
+            ("[k]", "\u{212A}", false, true),
+            ("[s]", "\u{17F}", false, true),
+            ("[ß]", "\u{1E9E}", false, true),
+            ("[\u{1E9E}]", "ß", false, true),
+            ("[ÿ]", "\u{178}", true, true),
+            ("[µ]", "\u{39C}", true, true),
+            ("[µ]", "\u{3BC}", true, true),
+            ("[é]", "É", true, true),
+            ("[a-z]", "\u{212A}", false, true),
+            (r"\w", "\u{17F}", false, true),
+            (r"\W", "\u{212A}", true, false),
+            ("[^k]", "\u{212A}", true, false),
+            ("[^k]", "K", false, false),
+            ("[\u{390}]", "\u{1FD3}", false, true),
+            ("[ǅ]", "ǆ", true, true),
+            ("[ǅ]", "Ǆ", true, true),
+        ];
+        for (class, text, with_i, with_iu) in cases {
+            let pattern = format!("^{class}$");
+            for (flags, expected) in [("i", with_i), ("iu", with_iu)] {
+                assert_eq!(
+                    tc.compilef(&pattern, flags).find(text).is_some(),
+                    expected,
+                    "/{pattern}/{flags} on {text:?} with {tc:?}"
+                );
+            }
+        }
+    });
+}
+
+#[test]
+fn icase_class_folds_kelvin_and_long_s_with_u() {
+    test_with_configs(|tc| {
+        for (pat, c) in [(r"[k]", KELVIN), (r"[s]", LONG_S), (r"\w", KELVIN)] {
+            tc.compilef(pat, "iu").match1f(c).test_eq(c);
+        }
+        tc.test_match_fails(r"\W", "iu", KELVIN);
+    });
+}
+
+// Under /iu, \W excludes everything which folds to a word character, so [\W]
+// must not pick up `k` and `s` through U+212A and U+017F.
+#[test]
+fn icase_non_word_in_class_with_u() {
+    test_with_configs(|tc| {
+        for flags in ["iu", "iv"] {
+            for c in ["k", "K", "s", "S", KELVIN, LONG_S] {
+                tc.test_match_fails(r"[\W]", flags, c);
+                tc.test_match_fails(r"[\W\d]", flags, c);
+                tc.test_match_succeeds(r"[^\W]", flags, c);
+            }
+            tc.test_match_succeeds(r"[\W]", flags, "-");
+        }
+    });
+}
+
+#[test]
+fn icase_single_char_does_not_fold_kelvin_without_u() {
+    test_with_configs(|tc| {
+        tc.test_match_fails("k", "i", KELVIN);
+        tc.test_match_fails("s", "i", LONG_S);
+    });
+}
+
+// Without u, \u{...} is the identity escape `u` plus a quantifier, or plus a
+// literal `{` when the braces are not a quantifier.
+
+#[test]
+fn brace_escape_is_identity_escape_without_u() {
+    test_with_configs(|tc| {
+        for flags in ["", "i"] {
+            let re = tc.compilef(r"^\u{2}$", flags);
+            re.match1f("uu").test_eq("uu");
+            re.test_fails("\u{2}");
+
+            let re = tc.compilef(r"\u{1F996}", flags);
+            re.match1f("u{1F996}").test_eq("u{1F996}");
+            re.test_fails("🦖");
+        }
+    });
+}
+
+#[test]
+fn brace_escape_is_code_point_with_u() {
+    test_with_configs(|tc| {
+        tc.compilef(r"^\u{2}$", "u")
+            .match1f("\u{2}")
+            .test_eq("\u{2}");
+        tc.compilef(r"^\u{1F996}$", "u").match1f("🦖").test_eq("🦖");
+    });
+}
+
+#[test]
+fn brace_escape_in_group_name_without_u() {
+    // Group names use Unicode-mode escapes in every mode.
+    test_with_configs(|tc| {
+        tc.compile(r"(?<\u{1D49C}>a)")
+            .match1_named_group("a", "𝒜")
+            .test_eq("a");
+    });
+}
+
+// JS treats this as two units without u, but &str input has no lone surrogates,
+// so the pair could then never match.
+#[test]
+fn escaped_surrogate_pair_matches_str() {
+    for flags in ["", "i", "u"] {
+        let re = Regex::with_flags(r"^\uD83E\uDD96$", flags).unwrap();
+        assert_eq!(re.find("🦖").map(|m| m.range()), Some(0..4), "/{flags}");
+    }
+}
+
+#[test]
+fn astral_code_point_in_group_name_with_u() {
+    test_with_configs(|tc| {
+        tc.compilef("(?<𝒜>a)", "u")
+            .match1_named_group("a", "𝒜")
+            .test_eq("a");
+    });
+}
+
+// Only lookaheads are quantifiable, and only without u; \b and \B never are.
+
+#[test]
+fn quantified_word_boundary_is_error() {
+    for pat in [r"\b+", r"\b{2}", r"\B+", r"\B*", r"a\b?"] {
+        for flags in ["", "u"] {
+            test_parse_fails_flags(pat, flags);
+        }
+    }
+}
+
+#[test]
+fn quantified_lookahead_is_allowed_without_u() {
+    test_with_configs(|tc| {
+        tc.compile(r"(?=a)+a").match1f("a").test_eq("a");
+    });
+    test_parse_fails_flags(r"(?=a)+", "u");
+}
+
 #[cfg(feature = "utf16")]
 mod utf16_tests {
     use super::*;
@@ -2091,6 +2478,319 @@ mod utf16_tests {
         let matched = re.find_from_ucs2(&input, 0).next();
         assert!(matched.is_some());
         assert_eq!(matched.unwrap().range, 1..2);
+    }
+
+    #[test]
+    fn test_anchored_match_position_and_forward_search() {
+        let re = regress::Regex::new(r"bc").unwrap();
+        let text = to_utf16("abcdefbc");
+
+        // 1. Successful match at position 1
+        let m = re.match_at_utf16(&text, 1).unwrap();
+        assert_eq!(m.range(), 1..3);
+        let m2 = re.match_at_ucs2(&text, 1).unwrap();
+        assert_eq!(m2.range(), 1..3);
+
+        // 2. Pattern occurs later, but NOT at position 0: must return None
+        assert!(re.match_at_utf16(&text, 0).is_none());
+        assert!(re.match_at_ucs2(&text, 0).is_none());
+
+        // Note that find_from would have searched forward and found it at 1..3:
+        assert_eq!(re.find_from_utf16(&text, 0).next().unwrap().range(), 1..3);
+        assert_eq!(re.find_from_ucs2(&text, 0).next().unwrap().range(), 1..3);
+
+        // 3. Pattern occurs again at index 6:
+        assert!(re.match_at_utf16(&text, 2).is_none());
+        assert!(re.match_at_ucs2(&text, 2).is_none());
+        assert_eq!(re.match_at_utf16(&text, 6).unwrap().range(), 6..8);
+        assert_eq!(re.match_at_ucs2(&text, 6).unwrap().range(), 6..8);
+        assert!(re.match_at_utf16(&text, 7).is_none());
+        assert!(re.match_at_ucs2(&text, 7).is_none());
+
+        // 4. Successful match at position zero
+        let re_start = regress::Regex::new(r"ab").unwrap();
+        assert_eq!(re_start.match_at_utf16(&text, 0).unwrap().range(), 0..2);
+        assert_eq!(re_start.match_at_ucs2(&text, 0).unwrap().range(), 0..2);
+        assert!(re_start.match_at_utf16(&text, 1).is_none());
+        assert!(re_start.match_at_ucs2(&text, 1).is_none());
+    }
+
+    #[test]
+    fn test_anchored_match_out_of_range_and_empty() {
+        let re = regress::Regex::new(r"a").unwrap();
+        let text = to_utf16("abc"); // len = 3
+
+        // At end of input: pattern requires char, so None
+        assert!(re.match_at_utf16(&text, 3).is_none());
+        assert!(re.match_at_ucs2(&text, 3).is_none());
+
+        // Out-of-range positions
+        assert!(re.match_at_utf16(&text, 4).is_none());
+        assert!(re.match_at_utf16(&text, 100).is_none());
+        assert!(re.match_at_utf16(&text, usize::MAX).is_none());
+        assert!(re.match_at_ucs2(&text, 4).is_none());
+        assert!(re.match_at_ucs2(&text, 100).is_none());
+        assert!(re.match_at_ucs2(&text, usize::MAX).is_none());
+
+        // Empty input slice
+        let empty: [u16; 0] = [];
+        assert!(re.match_at_utf16(&empty, 0).is_none());
+        assert!(re.match_at_utf16(&empty, 1).is_none());
+        assert!(re.match_at_ucs2(&empty, 0).is_none());
+        assert!(re.match_at_ucs2(&empty, 1).is_none());
+
+        // Empty matches with empty input
+        let re_empty = regress::Regex::new(r"^$").unwrap();
+        assert_eq!(re_empty.match_at_utf16(&empty, 0).unwrap().range(), 0..0);
+        assert!(re_empty.match_at_utf16(&empty, 1).is_none());
+        assert_eq!(re_empty.match_at_ucs2(&empty, 0).unwrap().range(), 0..0);
+        assert!(re_empty.match_at_ucs2(&empty, 1).is_none());
+    }
+
+    #[test]
+    fn test_anchored_match_empty_patterns() {
+        let re_star = regress::Regex::new(r"a*").unwrap();
+        let text = to_utf16("xyz"); // len = 3
+
+        // At each index, matches 0 characters
+        assert_eq!(re_star.match_at_utf16(&text, 0).unwrap().range(), 0..0);
+        assert_eq!(re_star.match_at_utf16(&text, 1).unwrap().range(), 1..1);
+        assert_eq!(re_star.match_at_utf16(&text, 2).unwrap().range(), 2..2);
+        assert_eq!(re_star.match_at_utf16(&text, 3).unwrap().range(), 3..3);
+        assert!(re_star.match_at_utf16(&text, 4).is_none());
+
+        assert_eq!(re_star.match_at_ucs2(&text, 0).unwrap().range(), 0..0);
+        assert_eq!(re_star.match_at_ucs2(&text, 1).unwrap().range(), 1..1);
+        assert_eq!(re_star.match_at_ucs2(&text, 2).unwrap().range(), 2..2);
+        assert_eq!(re_star.match_at_ucs2(&text, 3).unwrap().range(), 3..3);
+        assert!(re_star.match_at_ucs2(&text, 4).is_none());
+
+        // End anchor $
+        let re_dollar = regress::Regex::new(r"$").unwrap();
+        assert!(re_dollar.match_at_utf16(&text, 0).is_none());
+        assert!(re_dollar.match_at_utf16(&text, 2).is_none());
+        assert_eq!(re_dollar.match_at_utf16(&text, 3).unwrap().range(), 3..3);
+        assert!(re_dollar.match_at_utf16(&text, 4).is_none());
+
+        assert!(re_dollar.match_at_ucs2(&text, 0).is_none());
+        assert_eq!(re_dollar.match_at_ucs2(&text, 3).unwrap().range(), 3..3);
+    }
+
+    #[test]
+    fn test_anchored_match_captures() {
+        let re = regress::Regex::new(r"(?<user>\w+)@(?<host>[a-z]+)\.([a-z]+)").unwrap();
+        let text = to_utf16("email: admin@domain.org end");
+        // "admin@domain.org" starts at index 7, length 16 (range 7..23)
+
+        assert!(re.match_at_utf16(&text, 0).is_none());
+        assert!(re.match_at_ucs2(&text, 0).is_none());
+
+        let m16 = re.match_at_utf16(&text, 7).unwrap();
+        assert_eq!(m16.range(), 7..23);
+        assert_eq!(m16.group(0), Some(7..23));
+        assert_eq!(m16.group(1), Some(7..12)); // admin
+        assert_eq!(m16.group(2), Some(13..19)); // domain
+        assert_eq!(m16.group(3), Some(20..23)); // org
+        assert_eq!(m16.group(4), None);
+        assert_eq!(m16.named_group("user"), Some(7..12));
+        assert_eq!(m16.named_group("host"), Some(13..19));
+        assert_eq!(m16.named_group("missing"), None);
+
+        let m2 = re.match_at_ucs2(&text, 7).unwrap();
+        assert_eq!(m2.range(), 7..23);
+        assert_eq!(m2.group(1), Some(7..12));
+        assert_eq!(m2.group(2), Some(13..19));
+        assert_eq!(m2.group(3), Some(20..23));
+        assert_eq!(m2.named_group("user"), Some(7..12));
+
+        // Untaken group in alternation
+        let re_alt = regress::Regex::new(r"(a)|(b)").unwrap();
+        let text_b = to_utf16("b");
+        let m_alt = re_alt.match_at_utf16(&text_b, 0).unwrap();
+        assert_eq!(m_alt.range(), 0..1);
+        assert_eq!(m_alt.group(1), None);
+        assert_eq!(m_alt.group(2), Some(0..1));
+    }
+
+    #[test]
+    fn test_anchored_match_unicode_and_surrogates() {
+        let text = to_utf16("😀abc"); // 😀 is 2 code units: [0xD83D, 0xDE00]
+        let re_dot = regress::Regex::new(r".").unwrap();
+
+        // In UTF-16, '.' matches full surrogate pair
+        let m16 = re_dot.match_at_utf16(&text, 0).unwrap();
+        assert_eq!(m16.range(), 0..2);
+        // At index 2, matches 'a'
+        let m16_a = re_dot.match_at_utf16(&text, 2).unwrap();
+        assert_eq!(m16_a.range(), 2..3);
+
+        // In UCS-2, '.' matches code unit by code unit
+        let m_ucs_high = re_dot.match_at_ucs2(&text, 0).unwrap();
+        assert_eq!(m_ucs_high.range(), 0..1);
+        let m_ucs_low = re_dot.match_at_ucs2(&text, 1).unwrap();
+        assert_eq!(m_ucs_low.range(), 1..2);
+        let m_ucs_a = re_dot.match_at_ucs2(&text, 2).unwrap();
+        assert_eq!(m_ucs_a.range(), 2..3);
+
+        // High surrogate class
+        let re_high = regress::Regex::new(r"[\uD800-\uDBFF]").unwrap();
+        assert_eq!(re_high.match_at_ucs2(&text, 0).unwrap().range(), 0..1);
+        assert!(re_high.match_at_utf16(&text, 0).is_none());
+
+        // Low surrogate class
+        let re_low = regress::Regex::new(r"[\uDC00-\uDFFF]").unwrap();
+        assert_eq!(re_low.match_at_ucs2(&text, 1).unwrap().range(), 1..2);
+
+        // In UTF-16, a start inside a surrogate pair matches from the start of
+        // the pair, so its low surrogate is never matched alone. Both the
+        // overall match and captures report their actual positions.
+        // This follows the proposed RegExpBuiltinExec correction in TC39 #128:
+        // https://github.com/tc39/ecma262/issues/128
+        assert!(re_low.match_at_utf16(&text, 1).is_none());
+        assert!(re_low.find_from_utf16(&text, 1).next().is_none());
+        assert_eq!(re_dot.match_at_utf16(&text, 1).unwrap().range(), 0..2);
+        let re_not_low = regress::Regex::new(r"[^\uDC00-\uDFFF]").unwrap();
+        assert_eq!(re_not_low.match_at_utf16(&text, 1).unwrap().range(), 0..2);
+        assert_eq!(
+            re_not_low.find_from_utf16(&text, 1).next().unwrap().range(),
+            0..2
+        );
+        let re_cap = regress::Regex::new(r"(.)").unwrap();
+        let m_cap = re_cap.match_at_utf16(&text, 1).unwrap();
+        assert_eq!(m_cap.range(), 0..2);
+        assert_eq!(m_cap.group(1), Some(0..2));
+        let re_empty = regress::Regex::new(r"").unwrap();
+        assert_eq!(re_empty.match_at_utf16(&text, 1).unwrap().range(), 0..0);
+        let dots: Vec<_> = re_dot
+            .find_from_utf16(&text, 1)
+            .map(|m| m.range())
+            .collect();
+        assert_eq!(dots, vec![0..2, 2..3, 3..4, 4..5]);
+        let empties: Vec<_> = re_empty
+            .find_from_utf16(&text, 1)
+            .map(|m| m.range())
+            .collect();
+        assert_eq!(empties, vec![0..0, 2..2, 3..3, 4..4, 5..5]);
+
+        // An unpaired low surrogate is still matched alone.
+        let lone = [0x61, 0xDE00, 0x62];
+        assert_eq!(re_low.match_at_utf16(&lone, 1).unwrap().range(), 1..2);
+        assert_eq!(
+            re_low.find_from_utf16(&lone, 0).next().unwrap().range(),
+            1..2
+        );
+    }
+
+    #[test]
+    fn test_utf16_start_inside_surrogate_pair() {
+        // Cases from the proposed RegExpBuiltinExec correction in
+        // https://github.com/tc39/ecma262/issues/128#issuecomment-6379961289
+        // match_at_utf16 corresponds to the 'y' flag, find_from_utf16 to 'g'.
+        let re = |pattern, flags| regress::Regex::with_flags(pattern, flags).unwrap();
+        let pair = to_utf16("\u{10400}");
+        let pair_a = to_utf16("\u{10400}a");
+        let pair_x = to_utf16("\u{10400}x");
+        let a_pair = to_utf16("a\u{10400}");
+        let mut pair_lone = to_utf16("\u{1D306}");
+        pair_lone.push(0xDF06);
+
+        // Lookbehind sees nothing before the pair.
+        let m = re(r"(?<!a)", "u").match_at_utf16(&pair_a, 1).unwrap();
+        assert_eq!(m.range(), 0..0);
+
+        // Lookbehind into the code point before the pair.
+        let m = re(r"(?<=(.))", "u").match_at_utf16(&a_pair, 2).unwrap();
+        assert_eq!(m.range(), 1..1);
+        assert_eq!(m.group(1), Some(0..1));
+
+        // Assertions are evaluated at the start of the pair.
+        let m = re(r"^", "u").match_at_utf16(&pair, 1).unwrap();
+        assert_eq!(m.range(), 0..0);
+        let m = re(r"\b", "u").match_at_utf16(&a_pair, 2).unwrap();
+        assert_eq!(m.range(), 1..1);
+
+        // The 'v' flag behaves like 'u'.
+        let m = re(r".", "v").match_at_utf16(&pair, 1).unwrap();
+        assert_eq!(m.range(), 0..2);
+
+        // Captures, including a named group, are reported at their positions.
+        let m = re(r"(.)(?<n>x)?", "u")
+            .find_from_utf16(&pair_x, 1)
+            .next()
+            .unwrap();
+        assert_eq!(m.range(), 0..3);
+        assert_eq!(m.group(1), Some(0..2));
+        assert_eq!(m.named_group("n"), Some(2..3));
+
+        // A lone low surrogate after a pair is not part of it.
+        let m = re(r".", "u").find_from_utf16(&pair_lone, 1).next().unwrap();
+        assert_eq!(m.range(), 0..2);
+        let m = re(r"\uDF06", "u")
+            .find_from_utf16(&pair_lone, 1)
+            .next()
+            .unwrap();
+        assert_eq!(m.range(), 2..3);
+        assert!(re(r"\uDF06", "u").match_at_utf16(&pair_lone, 1).is_none());
+
+        // A literal prefix is searched for from the start of the pair.
+        let m = re(r"\u{10400}x", "u")
+            .find_from_utf16(&pair_x, 1)
+            .next()
+            .unwrap();
+        assert_eq!(m.range(), 0..3);
+        let m = re(r"x", "u").find_from_utf16(&pair_x, 1).next().unwrap();
+        assert_eq!(m.range(), 2..3);
+
+        // Matching steps back only to the high surrogate of the same pair.
+        let two_pairs = to_utf16("\u{1F600}\u{1F601}");
+        let m = re(r".", "u").match_at_utf16(&two_pairs, 3).unwrap();
+        assert_eq!(m.range(), 2..4);
+        let high_high_low = [0xD83D, 0xD83D, 0xDE00];
+        let m = re(r".", "u").match_at_utf16(&high_high_low, 2).unwrap();
+        assert_eq!(m.range(), 1..3);
+        let m = re(r".", "u").match_at_utf16(&high_high_low, 1).unwrap();
+        assert_eq!(m.range(), 1..3);
+
+        // The ends of the input are never inside a pair.
+        let m = re(r"$", "u").match_at_utf16(&pair, 2).unwrap();
+        assert_eq!(m.range(), 2..2);
+        let re_low = re(r"[\uDC00-\uDFFF]", "u");
+        assert_eq!(re_low.match_at_utf16(&[0xDE00], 0).unwrap().range(), 0..1);
+
+        // UCS-2 never steps back, as it matches code units.
+        let m = re_low.find_from_ucs2(&pair, 1).next().unwrap();
+        assert_eq!(m.range(), 1..2);
+        let m = re(r".", "u").find_from_ucs2(&pair, 1).next().unwrap();
+        assert_eq!(m.range(), 1..2);
+    }
+
+    #[test]
+    fn test_anchored_match_flags_and_assertions() {
+        // Case-insensitivity (i flag)
+        let re_i = regress::Regex::with_flags(r"abc", "i").unwrap();
+        let text_upper = to_utf16("ABC");
+        assert_eq!(re_i.match_at_utf16(&text_upper, 0).unwrap().range(), 0..3);
+        assert_eq!(re_i.match_at_ucs2(&text_upper, 0).unwrap().range(), 0..3);
+
+        // Multiline anchor ^
+        let re_m = regress::Regex::with_flags(r"^b", "m").unwrap();
+        let text_lines = to_utf16("a\nb");
+        assert!(re_m.match_at_utf16(&text_lines, 0).is_none());
+        assert!(re_m.match_at_utf16(&text_lines, 1).is_none());
+        assert_eq!(re_m.match_at_utf16(&text_lines, 2).unwrap().range(), 2..3);
+        assert_eq!(re_m.match_at_ucs2(&text_lines, 2).unwrap().range(), 2..3);
+
+        // Without multiline, ^ only matches at index 0
+        let re_no_m = regress::Regex::new(r"^b").unwrap();
+        assert!(re_no_m.match_at_utf16(&text_lines, 2).is_none());
+        assert!(re_no_m.match_at_ucs2(&text_lines, 2).is_none());
+
+        // Lookbehind assertion (?<=a)b
+        let re_lb = regress::Regex::new(r"(?<=a)b").unwrap();
+        let text_lb = to_utf16("ab");
+        assert!(re_lb.match_at_utf16(&text_lb, 0).is_none());
+        assert_eq!(re_lb.match_at_utf16(&text_lb, 1).unwrap().range(), 1..2);
+        assert_eq!(re_lb.match_at_ucs2(&text_lb, 1).unwrap().range(), 1..2);
     }
 }
 
@@ -2216,6 +2916,228 @@ fn test_empty_alternation_in_capture_tc(tc: TestConfig) {
     tc.compile("(z|)*?x").match1f("z0x").test_eq("x,");
 }
 
+#[test]
+fn test_lookaround_backtrack_scope() {
+    test_with_configs(|tc: TestConfig| {
+        // The successful assertion commits to "a". The failing backreference
+        // and end anchor must retry the outer alternative, not "ab" inside it.
+        tc.compile(r"(?=(a|ab))\1$|ab").match1f("ab").test_eq("ab,");
+        // A failing nested assertion must leave the outer alternative intact.
+        tc.compile(r"(?=a(?!b|c))a|ab").match1f("ab").test_eq("ab");
+    });
+}
+
+#[test]
+fn test_capture_bounds_restored_on_backtrack() {
+    test_with_configs(|tc: TestConfig| {
+        // A positive lookaround's captures must be undone when backtracking
+        // past it.
+        tc.compile(r"(?:(?=(a))ab|ac)").match1f("ac").test_eq("ac,");
+        tc.compile(r"(?:(?<=(a))bx|by)")
+            .match1f("aby")
+            .test_eq("by,");
+        // Lookbehind sets a group's end before its start.
+        tc.compile(r"(?<=(a)(b))c").match1f("abc").test_eq("c,a,b");
+        // The third iteration's reset finds the group already unset and saves
+        // nothing; backtracking out of that iteration must still leave it unset.
+        tc.compile(r"(?:(a)|b)*a").match1f("aba").test_eq("aba,");
+    })
+}
+
+#[test]
+fn test_backref_after_backtrack_into_group() {
+    test_with_configs(|tc: TestConfig| {
+        tc.compile(r"(a|a\1)c").match1f("aac").test_eq("ac,a");
+        tc.compile(r"(.|.\1)c").match1f("aac").test_eq("ac,a");
+        tc.test_match_fails(r"^(.|.\1)c", "", "aac");
+        // Same shape through a non-greedy loop that is skipped and then re-entered.
+        tc.compile(r"(?:(a)|b\1)*?c").match1f("abc").test_eq("abc,");
+        tc.compile(r"(?:(\w)|x\1)*?c")
+            .match1f("aac")
+            .test_eq("aac,a");
+    })
+}
+
+#[test]
+fn test_nongreedy_loop1char_stops_at_body_mismatch() {
+    // A non-greedy 1-char loop grows one character per retry, and stops for
+    // good at the first character its body does not match, even if a later
+    // stopping point would let the rest of the pattern succeed.
+    test_with_configs(|tc| {
+        tc.compile(r"^(a*?)b").test_fails("aaxab");
+        tc.compile(r"^(a*?)b").match1f("aab").test_eq("aab,aa");
+        // Backwards, in a lookbehind.
+        tc.compile(r"^[axy]*(?<=x(a*?))b").test_fails("xyab");
+        tc.compile(r"^[axy]*(?<=x(a*?))b")
+            .match1f("yxaab")
+            .test_eq("yxaab,aa");
+    });
+}
+
+#[test]
+fn test_loop1char_long_runs() {
+    // A greedy 1-char loop's backtrack entry covers a limited number of
+    // iterations (75 in debug builds); a loop with more walks in chunks, with
+    // an entry per chunk. Non-greedy loops count their allowance
+    // in their entry. Each case retries hundreds of times. Several stopping points
+    // succeed, in different chunks, so the answer depends on trying them in
+    // the right order; one case also succeeds at the very first retry.
+    test_with_configs(|tc| {
+        // `len` copies of `fill`, with `mark` at each of `at`.
+        let text = |len: usize, fill: char, mark: char, at: &[usize]| -> String {
+            (0..len)
+                .map(|i| if at.contains(&i) { mark } else { fill })
+                .collect()
+        };
+
+        // Greedy, forwards: stop at the last x.
+        let t = text(1000, 'a', 'x', &[100, 400, 700]);
+        tc.compile(r"^([ax]*)x")
+            .match1f(&t)
+            .test_eq(&format!("{},{}", &t[..701], &t[..700]));
+        // The first retry succeeds.
+        let t = text(1000, 'a', 'x', &[0, 999]);
+        tc.compile(r"^([ax]*)x")
+            .match1f(&t)
+            .test_eq(&format!("{},{}", t, &t[..999]));
+        // Whole entries only: 900 stopping points.
+        let t = text(900, 'a', 'x', &[100, 400, 700]);
+        tc.compile(r"^([ax]*)x")
+            .match1f(&t)
+            .test_eq(&format!("{},{}", &t[..701], &t[..700]));
+
+        // Non-greedy, forwards: stop at the first b. Unbounded, then bounded.
+        for pattern in [r"^([ab]*?)b", r"^([ab]{0,2000}?)b"] {
+            let t = text(999, 'a', 'b', &[400, 700]);
+            tc.compile(pattern)
+                .match1f(&t)
+                .test_eq(&format!("{},{}", &t[..401], &t[..400]));
+            // Whole entries only.
+            let t = text(900, 'a', 'b', &[400, 700]);
+            tc.compile(pattern)
+                .match1f(&t)
+                .test_eq(&format!("{},{}", &t[..401], &t[..400]));
+        }
+        // A bound allows exactly that many iterations.
+        let t = text(999, 'a', 'b', &[700]);
+        tc.compile(r"^([ab]{0,700}?)b")
+            .match1f(&t)
+            .test_eq(&format!("{},{}", &t[..701], &t[..700]));
+        tc.compile(r"^([ab]{0,700}?)b")
+            .test_fails(&text(999, 'a', 'b', &[701]));
+        let t = text(999, 'a', 'b', &[250]);
+        tc.compile(r"^([ab]{0,250}?)b")
+            .match1f(&t)
+            .test_eq(&format!("{},{}", &t[..251], &t[..250]));
+        tc.compile(r"^([ab]{0,250}?)b")
+            .test_fails(&text(999, 'a', 'b', &[251]));
+
+        // Multi-byte characters: greedy retries step back a whole character
+        // at a time, and chunks split between characters. 'é' and '€' take
+        // two and three bytes in UTF-8.
+        let wide = |len: usize, at: &[usize]| -> String {
+            (0..len)
+                .map(|i| {
+                    if at.contains(&i) {
+                        'x'
+                    } else if i % 2 == 0 {
+                        'é'
+                    } else {
+                        '€'
+                    }
+                })
+                .collect()
+        };
+        // The byte offset of character `chars` in `t`.
+        let at = |t: &str, chars: usize| t.char_indices().nth(chars).map_or(t.len(), |(i, _)| i);
+        let t = wide(400, &[50, 250]);
+        tc.compile(r"^([éx€]*)x").match1f(&t).test_eq(&format!(
+            "{},{}",
+            &t[..at(&t, 251)],
+            &t[..at(&t, 250)]
+        ));
+        let t = wide(400, &[0, 399]);
+        tc.compile(r"^([éx€]*)x")
+            .match1f(&t)
+            .test_eq(&format!("{},{}", t, &t[..at(&t, 399)]));
+        // Every retry fails, so the loop backs off all the way to its start.
+        tc.compile(r"^x[éx€]*y")
+            .test_fails(&format!("x{}z", wide(400, &[])));
+        let t = wide(400, &[150, 300]) + "b";
+        tc.compile(r"^[éx€]*(?<=x([éx€]*))b")
+            .match1f(&t)
+            .test_eq(&format!("{},{}", t, &t[at(&t, 151)..at(&t, 400)]));
+
+        // Lookbehinds run backwards; anchoring the match evaluates each once.
+        // Greedy, backwards: the group starts just after the first x.
+        let t = text(1000, 'a', 'x', &[400, 700]) + "b";
+        tc.compile(r"^[ax]*(?<=x([ax]*))b")
+            .match1f(&t)
+            .test_eq(&format!("{},{}", t, &t[401..1000]));
+        // The first retry succeeds.
+        let t = text(1000, 'a', 'x', &[0, 400]) + "b";
+        tc.compile(r"^[ax]*(?<=x([ax]*))b")
+            .match1f(&t)
+            .test_eq(&format!("{},{}", t, &t[1..1000]));
+        // Non-greedy, backwards: the group starts just after the last x.
+        for pattern in [r"^[ax]*(?<=x([ax]*?))b", r"^[ax]*(?<=x([ax]{0,2000}?))b"] {
+            let t = text(1000, 'a', 'x', &[100, 400]) + "b";
+            tc.compile(pattern)
+                .match1f(&t)
+                .test_eq(&format!("{},{}", t, &t[401..1000]));
+        }
+    });
+}
+
+#[test]
+fn test_nested_loop_reentry_long_inner_run() {
+    // Each inner loop runs 400 iterations. In debug builds that is more than
+    // the backtracker stores inline, so the outer loop re-entering it saves the
+    // old count out of line. The failing cases then unwind back into that
+    // 400-iteration run, which needs the old count restored.
+    test_with_configs(|tc| {
+        let ab = |n: usize| "ab".repeat(n);
+        let input = ab(400) + "c" + &ab(5) + "x";
+        tc.compile(r"^(?:(?:ab)*c)+$").test_fails(&input);
+        tc.compile(r"^(?:(?:ab|a)*c)+$").test_fails(&input);
+        tc.compile(r"^(?:(?:ab|a){0,400}c)+(?:ab)*$")
+            .test_fails(&(input.clone() + "c"));
+        tc.compile(r"^(?:(?:ab|a){0,401}c)+b")
+            .test_fails(&(ab(400) + "c" + &ab(2) + "cx"));
+        tc.compile(r"^(?:(?:ab|a){0,401}?c)+$")
+            .test_fails(&(ab(400) + "c" + &ab(2) + "x"));
+        // A match found by backtracking out of the second outer iteration.
+        tc.compile(r"^(?:(?:ab)*c)+(?:ab)*cx$")
+            .test_succeeds(&(ab(400) + "c" + &ab(5) + "cx"));
+    });
+}
+
+#[test]
+fn test_nested_loop_reentry() {
+    // Re-entering an inner loop from an outer loop must not lose the inner
+    // loop's iteration count when backtracking into an earlier iteration.
+    test_with_configs(|tc| {
+        // From Boa #5572: the resumed choice point is an alternation.
+        tc.compile(r"^(?:(?:\s(?:(?:){0,1}|a))+)+$")
+            .test_succeeds("\u{2028}a");
+        // The resumed choice point is a non-greedy loop.
+        tc.compile(r"^(?:(?:x(?:a??))+)+$").test_succeeds("xa");
+        tc.compile(r"^(?:(?:\s(?:(?:){0,1}a*?))+)+$")
+            .test_succeeds(" a");
+        tc.compile(r"^(?:(?:x(?:(?:){0,1}(?:ab)*?))+)+$")
+            .test_succeeds("xab");
+        // A lost iteration count disables the empty-iteration check, so the
+        // loop could take empty iterations forever.
+        tc.compile(r"(?:(?:a?)*)*b").test_fails("a");
+        tc.compile(r"(?:(?:a?)*)*b").test_fails("aa");
+        tc.compile(r"(?:(?:a?)?)*b").test_fails("a");
+        tc.compile(r"(?:(?:a*)*)*b").test_fails("a");
+        tc.compile(r"^(?:(?:a*)*)*$").test_fails("ax");
+        tc.compile(r"^(?:(?:a*)+)*$").test_fails("ax");
+        tc.compile(r"^(?:(?:a*)*)+$").test_fails("ax");
+    });
+}
+
 // TC39 proposal: duplicate named capturing groups in different alternatives
 fn test_duplicate_named_groups_tc(tc: TestConfig) {
     // Basic duplicate named groups in alternatives - the example from the TC39 proposal
@@ -2262,28 +3184,41 @@ fn test_duplicate_named_groups_tc(tc: TestConfig) {
     let ng = m.named_groups();
     assert!(ng.eq([("x", Some(0..1)), ("y", Some(1..2))]));
 
-    // Backreferences with duplicate names
-    // TODO: Backreferences with duplicate named groups require additional work
-    // in the matcher to determine which group participated. This is deferred.
-    //let m = tc.compile(r"(?:(?<a>x)|(?<a>y))\k<a>")
-    //    .find("xx")
-    //    .unwrap();
-    //assert_eq!(m.group(0), Some(0..2));
+    // A backreference to a duplicate name refers to the group that participated.
+    // A group that did not participate must not cause an empty match.
+    let re = tc.compile(r"(?:(?<x>aa)|(?<x>ab))\k<x>");
+    assert_eq!(re.match1_vec("abab"), vec![Some("abab"), None, Some("ab")]);
+    let re = tc.compilef(r"(?:(?<x>a)|(?<x>b))\k<x>", "i");
+    assert_eq!(re.match1_vec("bB"), vec![Some("bB"), None, Some("b")]);
+    assert!(tc.compile(r"(?:(?<a>x)|(?<a>y))\k<a>").find("xy").is_none());
 
-    //let m = tc.compile(r"(?:(?<a>x)|(?<a>y))\k<a>")
-    //    .find("yy")
-    //    .unwrap();
-    //assert_eq!(m.group(0), Some(0..2));
+    // Each iteration of a quantifier resets the groups, so the last iteration decides.
+    let re = tc.compile(r"^(?:(?<x>a)|(?<x>b))+\k<x>$");
+    assert_eq!(re.match1_vec("abb"), vec![Some("abb"), None, Some("b")]);
+    assert_eq!(re.match1_vec("baa"), vec![Some("baa"), Some("a"), None]);
 
-    //// Should NOT match when backreference doesn't match
-    //assert!(tc.compile(r"(?:(?<a>x)|(?<a>y))\k<a>")
-    //    .find("xy")
-    //    .is_none());
+    // Groups captured in lookarounds.
+    let re = tc.compile(r"(?=(?:(?<x>a)|(?<x>b)))\k<x>");
+    assert_eq!(re.match1_vec("b"), vec![Some("b"), None, Some("b")]);
+    let re = tc.compile(r"(?<=(?:(?<x>a)|(?<x>b)))\k<x>");
+    assert_eq!(re.find("bb").unwrap().range(), 1..2);
 }
 
 #[test]
 fn test_duplicate_named_groups() {
     test_with_configs(test_duplicate_named_groups_tc)
+}
+
+#[test]
+fn named_backrefs_keep_capture_indices() {
+    // Names sort differently from their capture indices. Include an
+    // unnamed group and two spellings of the same name.
+    test_with_configs(|tc| {
+        let re = tc.compile(r"^(?<z>Z)(x)(?:(?<a>A)|(?<\u0061>B))(?<m>M)\k<a>\k<m>\k<z>$");
+        re.test_succeeds("ZxAMAMZ");
+        re.test_succeeds("ZxBMBMZ");
+        re.test_fails("ZxBMAMZ");
+    });
 }
 
 // Test that duplicates in the SAME alternative are still rejected
@@ -2445,6 +3380,43 @@ fn test_high_unicode_folds_to_ascii_tc(tc: TestConfig) {
     tc.test_match_succeeds(r"^\W$", "iu", "\u{0131}");
 }
 
+#[test]
+fn test_legacy_canonicalize() {
+    test_with_configs(|tc| {
+        // Without u/v, Canonicalize uses toUppercase, but a non-ASCII char must not
+        // map to ASCII. U+017F uppercases to 'S', U+0131 to 'I'.
+        tc.test_match_fails(r"ſ", "i", "s");
+        tc.test_match_fails(r"ſ", "i", "S");
+        tc.test_match_fails(r"s", "i", "\u{017F}");
+        tc.test_match_fails(r"S", "i", "\u{017F}");
+        tc.test_match_fails(r"ı", "i", "i");
+        tc.test_match_fails(r"I", "i", "\u{0131}");
+        tc.test_match_fails(r"(s)\1", "i", "s\u{017F}");
+        tc.test_match_fails("(\u{017F})\\1", "i", "\u{017F}S");
+        // With u, simple case folding applies: U+017F folds to 's'; U+0131 doesn't fold.
+        tc.test_match_succeeds(r"ſ", "iu", "s");
+        tc.test_match_fails(r"ı", "iu", "i");
+        tc.test_match_succeeds(r"(s)\1", "iu", "s\u{017F}");
+
+        // toUppercase is the full mapping. U+1F80 has simple uppercase U+1F88, but
+        // its full uppercase is two characters, so it does not canonicalize.
+        tc.test_match_fails(r"ᾀ", "i", "\u{1F88}");
+        tc.test_match_fails(r"ᾈ", "i", "\u{1F80}");
+        tc.test_match_fails(r"ᾳ", "i", "\u{1FBC}");
+        tc.test_match_succeeds(r"ᾀ", "iu", "\u{1F88}");
+
+        // Only UTF-16 code units canonicalize; supplementary chars never fold without u.
+        tc.test_match_fails("\u{10428}", "i", "\u{10400}");
+        tc.test_match_fails("\u{10400}", "i", "\u{10428}");
+        tc.test_match_succeeds("\u{10428}", "iu", "\u{10400}");
+
+        // Ordinary non-ASCII mappings still apply.
+        tc.test_match_succeeds(r"µ", "i", "\u{039C}");
+        tc.test_match_succeeds(r"ÿ", "i", "\u{0178}");
+        tc.test_match_succeeds(r"ā", "i", "\u{0100}");
+    })
+}
+
 // Regression test for the case where a non-capturing group precedes the named groups,
 // which could cause off-by-one errors in group index tracking.
 #[test]
@@ -2519,4 +3491,45 @@ fn test_find_from_char_boundaries() {
     assert_eq!(re.find_from_ascii("😀", 3).next().unwrap().range(), 3..4);
     // An out-of-range ascii start likewise yields no matches, not a panic.
     assert!(re.find_from_ascii("abc", 4).next().is_none());
+    // match_at follows the same rules.
+    assert!(panics_with_boundary(&|| {
+        let _ = re.match_at("😀", 3);
+    }));
+    assert_eq!(re.match_at(text, 1).unwrap().range(), 1..5);
+    assert!(re.match_at("abc", 3).is_none());
+    assert!(re.match_at("abc", 4).is_none());
+}
+
+// Regex::match_at matches only at the given offset, sees lookbehind context
+// before it, and agrees with find_from wherever find_from's first match
+// starts there.
+#[test]
+fn test_regex_match_at() {
+    let re = Regex::with_flags(r"(?<=é)(b+)|c", "").unwrap();
+    let text = "aébbcé";
+    let m = re.match_at(text, 3).unwrap();
+    assert_eq!((m.range(), m.group(1)), (3..5, Some(3..5)));
+    // Inside the run of b's: lookbehind sees 'b', not 'é'.
+    assert!(re.match_at(text, 4).is_none());
+    // Nothing at 0 even though matches occur later.
+    assert!(re.match_at(text, 0).is_none());
+    assert_eq!(re.match_at(text, 5).unwrap().range(), 5..6);
+
+    for re in [
+        Regex::with_flags(r"(?<=é)(b+)|c", "").unwrap(),
+        Regex::with_flags(r"b*", "").unwrap(),
+        Regex::with_flags(r"^c", "m").unwrap(),
+    ] {
+        for start in (0..=text.len()).filter(|&i| text.is_char_boundary(i)) {
+            let first = re
+                .find_from(text, start)
+                .next()
+                .filter(|m| m.start() == start);
+            assert_eq!(
+                re.match_at(text, start).map(|m| (m.range(), m.captures)),
+                first.map(|m| (m.range(), m.captures)),
+                "{re:?} at {start}"
+            );
+        }
+    }
 }

@@ -13,30 +13,35 @@ pub trait SingleCharMatcher<Input: InputIndexer, Dir: Direction> {
     fn matches(&self, input: &Input, dir: Dir, pos: &mut Input::Position) -> bool;
 }
 
-/// Insn::Char
-pub struct Char<Input: InputIndexer> {
-    pub c: Input::Element,
+/// Insn::CharSet
+pub struct CharSet {
+    pub chars: [u32; MAX_CHAR_SET_LENGTH],
 }
-impl<Input: InputIndexer, Dir: Direction> SingleCharMatcher<Input, Dir> for Char<Input> {
+
+impl<Input: InputIndexer, Dir: Direction> SingleCharMatcher<Input, Dir> for CharSet {
     #[inline(always)]
     fn matches(&self, input: &Input, dir: Dir, pos: &mut Input::Position) -> bool {
         match cursor::next(input, dir, pos) {
-            Some(c2) => c2 == self.c,
-            _ => false,
+            Some(c) => charset_contains(&self.chars, c.as_u32()),
+            None => false,
         }
     }
 }
 
-/// Insn::CharSet
-pub struct CharSet<'a> {
-    pub chars: &'a [u32; MAX_CHAR_SET_LENGTH],
+/// Insn::CodePointRange
+pub struct CodePointRange {
+    pub range: [u32; 2],
 }
 
-impl<Input: InputIndexer, Dir: Direction> SingleCharMatcher<Input, Dir> for CharSet<'_> {
+impl<Input: InputIndexer, Dir: Direction> SingleCharMatcher<Input, Dir> for CodePointRange {
     #[inline(always)]
     fn matches(&self, input: &Input, dir: Dir, pos: &mut Input::Position) -> bool {
         match cursor::next(input, dir, pos) {
-            Some(c) => charset_contains(self.chars, c.as_u32()),
+            Some(c) => {
+                // See the byte ranges' ByteSet impl.
+                let [start, length] = self.range;
+                c.as_u32().wrapping_sub(start) <= length
+            }
             None => false,
         }
     }

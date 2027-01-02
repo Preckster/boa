@@ -6,7 +6,7 @@ use crate::cursor;
 use crate::cursor::{Backward, Direction, Forward};
 use crate::exec;
 use crate::indexing::{AsciiInput, ElementType, InputIndexer, Utf8Input};
-use crate::insn::{CompiledRegex, Insn, LoopFields, StartPredicate};
+use crate::insn::{CompiledRegex, Insn, LoopBounds, LoopFields, StartPredicate, unpack_char_set};
 use crate::matchers;
 use crate::matchers::CharProperties;
 use crate::position::PositionType;
@@ -53,7 +53,7 @@ fn run_loop<Position: PositionType>(
     lf: &LoopFields,
     is_initial_entry: bool,
 ) -> StateMatch<Position> {
-    debug_assert!(lf.max_iters >= lf.min_iters);
+    debug_assert!(lf.bounds.max >= lf.bounds.min);
     let ld = &mut s.loops[lf.loop_id as usize];
     let exit = lf.exit as usize;
     let skip_ok;
@@ -61,23 +61,23 @@ fn run_loop<Position: PositionType>(
     if is_initial_entry {
         // Entering the loop for the "first" time.
         ld.iters = 0;
-        enter_ok = lf.max_iters > 0;
-        skip_ok = lf.min_iters == 0;
+        enter_ok = lf.bounds.max > 0;
+        skip_ok = lf.bounds.min == 0;
     } else {
         // Note that iters is the number of complete iterations.
         ld.iters += 1;
         // We can enter the loop if we have iterated less than the maximum number of
         // times.
-        enter_ok = ld.iters < lf.max_iters;
+        enter_ok = ld.iters < lf.bounds.max;
 
         // We can skip the loop if we have iterated at least the minimum number of
         // times.
-        skip_ok = ld.iters >= lf.min_iters;
+        skip_ok = ld.iters >= lf.bounds.min;
 
         // Check if this iteration was beyond the minimum number of times, and our entry
         // position is the same as last time (ES6 21.2.2.5.1 note 4).
         // If so, we matched the empty string and we stop.
-        if ld.iters > lf.min_iters && ld.entry == s.pos {
+        if ld.iters > lf.bounds.min && ld.entry == s.pos {
             return StateMatch::Fail;
         }
     }
@@ -121,13 +121,8 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
     match &re.insns[s.ip] {
         Insn::Goal => StateMatch::Complete,
         Insn::JustFail => StateMatch::Fail,
-        &Insn::Char(c) => match cursor::next(input, dir, &mut s.pos) {
-            Some(c2) => nextinsn_or_fail!(c == c2.as_u32()),
-            _ => StateMatch::Fail,
-        },
-
-        Insn::CharSet(v) => match cursor::next(input, dir, &mut s.pos) {
-            Some(c) => nextinsn_or_fail!(charset_contains(v, c.as_u32())),
+        &Insn::CharSet { lo, hi } => match cursor::next(input, dir, &mut s.pos) {
+            Some(c) => nextinsn_or_fail!(charset_contains(&unpack_char_set(lo, hi), c.as_u32())),
             _ => StateMatch::Fail,
         },
 
@@ -146,7 +141,10 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
         Insn::ByteSeq13(v) => nextinsn_or_fail!(cursor::try_match_lit(input, dir, &mut s.pos, v)),
         Insn::ByteSeq14(v) => nextinsn_or_fail!(cursor::try_match_lit(input, dir, &mut s.pos, v)),
         Insn::ByteSeq15(v) => nextinsn_or_fail!(cursor::try_match_lit(input, dir, &mut s.pos, v)),
-        Insn::ByteSeq16(v) => nextinsn_or_fail!(cursor::try_match_lit(input, dir, &mut s.pos, v)),
+        Insn::ByteSeqN((start, end)) => {
+            let v = re.byte_literal_buffer.iat(*start as usize..*end as usize);
+            nextinsn_or_fail!(input.match_byte_slice(dir, &mut s.pos, v))
+        }
 
         Insn::StartOfLine { multiline } => {
             let multiline = *multiline;
@@ -283,19 +281,18 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
                 StateMatch::Fail
             }
         }
-        Insn::EnterLoop(lf) => run_loop(s, lf, true),
+        Insn::EnterLoop { .. } | Insn::EnterLoopLarge { .. } => {
+            run_loop(s, &re.loop_fields(s.ip), true)
+        }
         &Insn::LoopAgain { begin } => {
             s.ip = begin as usize;
-            match re.insns.iat(s.ip) {
-                Insn::EnterLoop(lf) => run_loop(s, lf, false),
-                _ => panic!("LoopAgain does not point at EnterLoop"),
-            }
+            run_loop(s, &re.loop_fields(s.ip), false)
         }
-        &Insn::Loop1CharBody {
-            min_iters,
-            max_iters,
-            greedy,
-        } => {
+        &Insn::Loop1CharBody { bounds, greedy, .. } => {
+            let LoopBounds {
+                min: min_iters,
+                max: max_iters,
+            } = bounds.into();
             let loop_ip = s.ip;
             let continuation = loop_ip + 2;
 
@@ -359,12 +356,26 @@ fn try_match_state<Input: InputIndexer, Dir: Direction>(
             }
         }
         &Insn::Bracket(idx) => match cursor::next(input, dir, &mut s.pos) {
-            Some(c) => nextinsn_or_fail!(Input::CharProps::bracket(&re.brackets[idx], c)),
+            Some(c) => {
+                nextinsn_or_fail!(Input::CharProps::bracket(re.brackets.iat(idx as usize), c))
+            }
             _ => StateMatch::Fail,
         },
 
         Insn::AsciiBracket(bytes) => {
             nextinsn_or_fail!(scm::MatchByteSet { bytes }.matches(input, dir, &mut s.pos))
+        }
+        Insn::AsciiRanges1(bytes) => {
+            nextinsn_or_fail!(scm::MatchByteSet { bytes }.matches(input, dir, &mut s.pos))
+        }
+        Insn::AsciiRanges2(bytes) => {
+            nextinsn_or_fail!(scm::MatchByteSet { bytes }.matches(input, dir, &mut s.pos))
+        }
+        Insn::AsciiRanges3(bytes) => {
+            nextinsn_or_fail!(scm::MatchByteSet { bytes }.matches(input, dir, &mut s.pos))
+        }
+        &Insn::CodePointRange(range) => {
+            nextinsn_or_fail!(scm::CodePointRange { range }.matches(input, dir, &mut s.pos))
         }
         &Insn::ByteSet2(bytes) => {
             nextinsn_or_fail!(scm::MatchByteArraySet(bytes).matches(input, dir, &mut s.pos))
@@ -472,7 +483,7 @@ impl<'r, 't> exec::Executor<'r, 't> for PikeVMExecutor<'r, Utf8Input<'t>> {
     type AsAscii = PikeVMExecutor<'r, AsciiInput<'t>>;
 
     fn new(re: &'r CompiledRegex, text: &'t str) -> Self {
-        let input = Utf8Input::new(text, re.flags.unicode);
+        let input = Utf8Input::new(text, re.flags.unicode_or_unicode_sets());
         Self {
             input,
             matcher: MatchAttempter::new(re),
@@ -484,7 +495,7 @@ impl<'r, 't> exec::Executor<'r, 't> for PikeVMExecutor<'r, AsciiInput<'t>> {
     type AsAscii = PikeVMExecutor<'r, AsciiInput<'t>>;
 
     fn new(re: &'r CompiledRegex, text: &'t str) -> Self {
-        let input = AsciiInput::new(text, re.flags.unicode);
+        let input = AsciiInput::new(text, re.flags.unicode_or_unicode_sets());
         Self {
             input,
             matcher: MatchAttempter::new(re),
@@ -570,5 +581,126 @@ impl<Input: InputIndexer> exec::MatchProducer for PikeVMExecutor<'_, Input> {
             }
         }
         None
+    }
+
+    fn match_at(&mut self, pos: Self::Position) -> Option<Match> {
+        let re = self.matcher.re;
+        let mut state = State {
+            pos,
+            ip: 0,
+            loop1_iters: 0,
+            loops: vec![LoopData::new(pos); re.loops as usize].into(),
+            groups: vec![GroupData::new(); re.groups as usize].into(),
+        };
+        if self
+            .matcher
+            .try_at_pos(self.input, &mut state, Forward::new())
+        {
+            Some(successful_match(
+                self.input,
+                pos,
+                &state,
+                re.group_names.clone(),
+            ))
+        } else {
+            None
+        }
+    }
+}
+
+impl<'r, Input: InputIndexer> PikeVMExecutor<'r, Input> {
+    #[allow(dead_code)]
+    pub(crate) fn new(input: Input, re: &'r CompiledRegex) -> Self {
+        Self {
+            input,
+            matcher: MatchAttempter::new(re),
+        }
+    }
+}
+
+#[cfg(all(test, feature = "utf16"))]
+mod tests {
+    use super::*;
+    use crate::classicalbacktrack::{BacktrackExecutor, MatchAttempter};
+    use crate::exec::MatchProducer;
+    use crate::indexing::{Ucs2Input, Utf16Input};
+
+    fn compile(pattern: &str) -> CompiledRegex {
+        let mut ire =
+            crate::parse::try_parse(pattern.chars().map(u32::from), crate::api::Flags::default())
+                .unwrap();
+        crate::optimizer::optimize(&mut ire);
+        crate::emit::emit(&ire).unwrap()
+    }
+
+    #[test]
+    fn test_pikevm_match_at_utf16_and_ucs2_matches_backtrack() {
+        let patterns = [
+            "a",
+            "abc",
+            "a(b+)c",
+            "a|b",
+            "a*",
+            "^abc",
+            "abc$",
+            r"(?<foo>\d+)",
+        ];
+        let texts = ["abc", "xabbcz", "", "12345", "a"];
+
+        for pattern in patterns {
+            let cr = compile(pattern);
+            for text_str in texts {
+                let utf16: Vec<u16> = text_str.encode_utf16().collect();
+                // Test UTF-16
+                for start in 0..=utf16.len() + 1 {
+                    let input = Utf16Input::new(&utf16, cr.flags.unicode_or_unicode_sets());
+                    let mut pike = PikeVMExecutor::new(input, &cr);
+                    let mut bt =
+                        BacktrackExecutor::new(input, MatchAttempter::new(&cr, input.left_end()));
+
+                    let pos_opt = pike.initial_position(start);
+                    assert_eq!(pos_opt, bt.initial_position(start));
+
+                    if let Some(pos) = pos_opt {
+                        let m_pike = pike.match_at(pos);
+                        let m_bt = bt.match_at(pos);
+
+                        assert_eq!(
+                            m_pike.as_ref().map(|m| (m.range(), m.captures.clone())),
+                            m_bt.as_ref().map(|m| (m.range(), m.captures.clone())),
+                            "UTF-16 mismatch for pattern {:?} against {:?} at start {}",
+                            pattern,
+                            text_str,
+                            start
+                        );
+                    }
+                }
+
+                // Test UCS-2
+                for start in 0..=utf16.len() + 1 {
+                    let input = Ucs2Input::new(&utf16, cr.flags.unicode_or_unicode_sets());
+                    let mut pike = PikeVMExecutor::new(input, &cr);
+                    let mut bt =
+                        BacktrackExecutor::new(input, MatchAttempter::new(&cr, input.left_end()));
+
+                    let pos_opt = pike.initial_position(start);
+                    assert_eq!(pos_opt, bt.initial_position(start));
+
+                    if let Some(pos) = pos_opt {
+                        let m_pike = pike.match_at(pos);
+                        let m_bt = bt.match_at(pos);
+
+                        assert_eq!(
+                            m_pike.as_ref().map(|m| (m.range(), m.captures.clone())),
+                            m_bt.as_ref().map(|m| (m.range(), m.captures.clone())),
+                            "UCS-2 mismatch for pattern {:?} against {:?} at start {}",
+                            pattern,
+                            text_str,
+                            start
+                        );
+                    }
+                }
+            }
+        }
     }
 }
