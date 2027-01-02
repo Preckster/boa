@@ -186,7 +186,9 @@ fn long_comma_lists_run() {
         assert_eq!(value_of(&format!("eval('1,'.repeat({DEEP}) + '2')")), "2");
         // The parameters of an arrow function are read from such a list.
         assert_eq!(
-            value_of("((a, b, c, d, e, f, g) => [a, b, c, d, e, f, g].join(''))(1, 2, 3, 4, 5, 6, 7)"),
+            value_of(
+                "((a, b, c, d, e, f, g) => [a, b, c, d, e, f, g].join(''))(1, 2, 3, 4, 5, 6, 7)"
+            ),
             "\"1234567\""
         );
         // The last item can still be what is called, without a `this`.
