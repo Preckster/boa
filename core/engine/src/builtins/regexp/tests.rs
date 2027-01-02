@@ -356,7 +356,7 @@ fn unicode_and_unicode_sets_flags_refuse_annex_b_patterns() {
 fn unicode_sets_flag_allows_two_different_signs_side_by_side() {
     // `v` reserves only the doubled signs of the standard's list (`&&`, `##` and so on).
     run_test_actions([
-        TestAction::assert(r#"/[#&?]/v.test("#") && /[#&?]/v.test("&") && /[#&?]/v.test("?")"#),
+        TestAction::assert(r##"/[#&?]/v.test("#") && /[#&?]/v.test("&") && /[#&?]/v.test("?")"##),
         TestAction::run(indoc! {r#"
             const signs = [..."&!#$%*+,.:;<=>?@^`~"];
             const wrong = [];
