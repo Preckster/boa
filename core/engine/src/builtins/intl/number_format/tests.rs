@@ -249,7 +249,56 @@ fn nf_format_range() {
             "3, 5",
             "3–5 km",
         ),
-        ("en-US", "notation: 'compact'", "3000, 5000", "3K–5K"),
+        // The name of a unit is written once and does not count for the spaces; a sign does.
+        (
+            "en-US",
+            "style: 'unit', unit: 'kilometer'",
+            "-5, -3",
+            "-5 – -3 km",
+        ),
+        (
+            "en-US",
+            "style: 'unit', unit: 'kilometer-per-hour', unitDisplay: 'long', signDisplay: 'always'",
+            "3, 5",
+            "+3 – +5 kilometers per hour",
+        ),
+        // The plural of the second end.
+        (
+            "en-US",
+            "style: 'unit', unit: 'day', unitDisplay: 'long'",
+            "1, 2",
+            "1–2 days",
+        ),
+        // A compact name goes with the sign and the currency, not with the number.
+        ("en-US", "notation: 'compact'", "3000, 5000", "3K – 5K"),
+        (
+            "en-US",
+            "notation: 'compact', compactDisplay: 'long'",
+            "1000, 2000",
+            "1–2 thousand",
+        ),
+        (
+            "en-US",
+            "notation: 'compact', style: 'currency', currency: 'EUR'",
+            "1000, 2000",
+            "€1–2K",
+        ),
+        (
+            "en-US",
+            "notation: 'compact', style: 'currency', currency: 'EUR'",
+            "-1000, -500",
+            "-€1K – -€500",
+        ),
+        // An exponent is written at both ends.
+        ("en-US", "notation: 'scientific'", "3, 5", "3E0 – 5E0"),
+        ("ja-JP", "", "3, 3", "約3"),
+        ("fr-FR", "", "3, 3", "≃3"),
+        (
+            "ja-JP",
+            "style: 'unit', unit: 'kilometer-per-hour', unitDisplay: 'long'",
+            "3, 3",
+            "時速 約3 キロメートル",
+        ),
         ("en-US", "", "-Infinity, 1", "-∞ – 1"),
         // Both ends are written the same.
         ("en-US", "maximumFractionDigits: 0", "2.9, 3.1", "~3"),
@@ -321,6 +370,9 @@ fn nf_accounting_sign() {
         // The data has no names of currencies: the symbol stands, without parentheses.
         ("en-US", "currencyDisplay: 'name'", "-1", "-$1.00"),
         ("ko-KR", "", "-987", "(US$987.00)"),
+        // No parentheses with a compact name.
+        ("en-US", "notation: 'compact'", "-999999", "-$1M"),
+        ("en-US", "notation: 'compact'", "-987", "($987)"),
         // German writes a minus sign also in the accounting format.
         ("de-DE", "", "-987", "-987,00\u{a0}$"),
     ];

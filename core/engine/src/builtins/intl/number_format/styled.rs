@@ -201,8 +201,8 @@ impl StyleFormatter {
             } => {
                 let code = CurrencyCode(currency.as_tiny_str());
                 // The name of the currency (`1,234.50 US dollars`) needs the extended data and the
-                // patterns of `LongCurrencyFormatter`, which the data of this fork does not have: it is
-                // the code that the name falls back to.
+                // patterns of `LongCurrencyFormatter`, which the data of this fork does not have: the
+                // symbol is written in its place.
                 let width = match display {
                     CurrencyDisplay::NarrowSymbol => CurrencyWidth::Narrow,
                     CurrencyDisplay::Symbol | CurrencyDisplay::Code | CurrencyDisplay::Name => {
@@ -348,14 +348,16 @@ impl StyleFormatter {
         let mut result = FormattedNumber::default();
 
         // The sign is the text that the sign adds to the plain number. The accounting format has
-        // parentheses around everything in the place of a minus sign.
+        // parentheses around everything in the place of a minus sign. CLDR has no such form of the
+        // compact patterns, so that a number with a compact name keeps its minus sign.
         let parentheses = matches!(
             self,
             Self::Currency {
                 parentheses: true,
                 ..
             }
-        ) && signed.sign() == Sign::Negative;
+        ) && signed.sign() == Sign::Negative
+            && number.parts.iter().all(|part| part.kind != "compact");
         let signed_text = plain.format(signed).write_to_string().into_owned();
         let sign_text = signed_text
             .strip_suffix(plain_text.as_str())

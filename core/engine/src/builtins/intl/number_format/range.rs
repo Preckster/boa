@@ -2,9 +2,10 @@
 //! `patterns.rs`.
 //!
 //! ICU4X has no number ranges. Both ends are formatted by themselves, and the range is put together
-//! the way ICU does it, so that the text is that of SpiderMonkey and V8: a currency, unit or sign
-//! that both ends have is written once where it is longer than one character (`3 - 5 €`, but
-//! `$3 – $5`), and there are spaces around the separator where something is written twice.
+//! the way ICU does it (`numrange_impl.cpp`), so that the text is that of SpiderMonkey and V8: the
+//! name of a unit is written once; a currency, sign or compact name that both ends have is written
+//! once where it is longer than one character (`3 - 5 €`, but `$3 – $5`), an exponent never; and
+//! there are spaces around the separator where something is written twice.
 
 use icu_locale::Locale;
 
@@ -74,32 +75,65 @@ impl FormattedRange {
     }
 }
 
-/// The parts from the first to the last that belong to the number itself; what is before and after
-/// them is the sign, the currency, the unit or the percent sign.
-fn number_of(formatted: &FormattedNumber) -> std::ops::Range<usize> {
-    let is_number = |kind: &str| {
+/// Where the layers of a formatted number are, as ICU has them. From the outside in: the name of a
+/// unit with its space, before `outer_end` and from `outer_start` on; the sign, parentheses,
+/// currency, percent sign and compact name, between that and `number`; the exponent, which ends
+/// `number`.
+struct Layers {
+    outer_end: usize,
+    number: std::ops::Range<usize>,
+    outer_start: usize,
+    exponent: bool,
+    /// Whether the digits were found; without them the whole text counts as the number.
+    has_digits: bool,
+}
+
+fn layers(formatted: &FormattedNumber) -> Layers {
+    let is_digits = |kind: &str| {
         matches!(
             kind,
-            "integer"
-                | "group"
-                | "decimal"
-                | "fraction"
-                | "infinity"
-                | "compact"
-                | "exponentSeparator"
-                | "exponentMinusSign"
-                | "exponentInteger"
+            "integer" | "group" | "decimal" | "fraction" | "infinity"
         )
     };
-    let len = formatted.parts.len();
-    let start = formatted.parts.iter().position(|part| is_number(part.kind));
-    let end = formatted
-        .parts
+    let parts = &formatted.parts;
+    let len = parts.len();
+    let first = parts.iter().position(|part| is_digits(part.kind));
+    let last = parts.iter().rposition(|part| is_digits(part.kind));
+    let (Some(start), Some(last)) = (first, last) else {
+        return Layers {
+            outer_end: 0,
+            number: 0..len,
+            outer_start: len,
+            exponent: false,
+            has_digits: false,
+        };
+    };
+    let end = parts
         .iter()
-        .rposition(|part| is_number(part.kind));
-    match (start, end) {
-        (Some(start), Some(end)) => start..end + 1,
-        _ => 0..len,
+        .rposition(|part| part.kind.starts_with("exponent"))
+        .map_or(last + 1, |at| at + 1);
+
+    let mut outer_end = 0;
+    if let Some(unit) = parts[..start].iter().rposition(|part| part.kind == "unit") {
+        outer_end = unit + 1;
+        while outer_end < start && parts[outer_end].kind == "literal" {
+            outer_end += 1;
+        }
+    }
+    let mut outer_start = len;
+    if let Some(unit) = parts[end..].iter().position(|part| part.kind == "unit") {
+        outer_start = end + unit;
+        while outer_start > end && parts[outer_start - 1].kind == "literal" {
+            outer_start -= 1;
+        }
+    }
+
+    Layers {
+        outer_end,
+        number: start..end,
+        outer_start,
+        exponent: end > last + 1,
+        has_digits: true,
     }
 }
 
@@ -127,45 +161,49 @@ impl NumberFormat {
         let patterns = patterns(&self.locale);
         let mut range = FormattedRange::default();
 
+        let (a, b) = (layers(&x), layers(&y));
+
         if x.text == y.text {
-            let sign = patterns.approximately.trim_end();
-            range.push(sign, "approximatelySign", "shared");
-            range.push(&patterns.approximately[sign.len()..], "literal", "shared");
-            range.extend(&x, 0..x.parts.len(), "shared");
+            // The sign stands inside the name of a unit.
+            range.extend(&x, 0..a.outer_end, "shared");
+            range.push(patterns.approximately, "approximatelySign", "shared");
+            range.extend(&x, a.outer_end..x.parts.len(), "shared");
             return range;
         }
 
-        let (of_x, of_y) = (number_of(&x), number_of(&y));
-        let has_affix = |number: &FormattedNumber, of: &std::ops::Range<usize>| {
-            of.start > 0 || of.end < number.parts.len()
-        };
-        let same_affixes = pieces(&x, 0..of_x.start).eq(pieces(&y, 0..of_y.start))
-            && pieces(&x, of_x.end..x.parts.len()).eq(pieces(&y, of_y.end..y.parts.len()));
-        let affix_length: usize = pieces(&x, 0..of_x.start)
-            .chain(pieces(&x, of_x.end..x.parts.len()))
+        // The middle layer is written once where both ends have the same and it is longer than one
+        // character.
+        let has_digits = a.has_digits && b.has_digits;
+        let same_middle = pieces(&x, a.outer_end..a.number.start)
+            .eq(pieces(&y, b.outer_end..b.number.start))
+            && pieces(&x, a.number.end..a.outer_start).eq(pieces(&y, b.number.end..b.outer_start));
+        let middle_length: usize = pieces(&x, a.outer_end..a.number.start)
+            .chain(pieces(&x, a.number.end..a.outer_start))
             .map(|(_, text)| text.chars().count())
             .sum();
-        let collapse = same_affixes && affix_length > 1;
+        let collapse = has_digits && same_middle && middle_length > 1;
 
+        // Spaces where something that the first end has is written twice, as an exponent always is.
+        let spaces = !has_digits || a.exponent || (!collapse && middle_length > 0);
         let mut separator = patterns.separator.to_owned();
-        if !collapse
-            && (has_affix(&x, &of_x) || has_affix(&y, &of_y))
-            && !separator.starts_with(char::is_whitespace)
-        {
+        if spaces && !separator.starts_with(char::is_whitespace) {
             separator = format!(" {separator} ");
         }
 
+        // The name of a unit is written once, with the plural of the second end.
+        range.extend(&y, 0..b.outer_end, "shared");
         if collapse {
-            range.extend(&x, 0..of_x.start, "shared");
-            range.extend(&x, of_x.clone(), "startRange");
+            range.extend(&x, a.outer_end..a.number.start, "shared");
+            range.extend(&x, a.number.clone(), "startRange");
             range.push(&separator, "literal", "shared");
-            range.extend(&y, of_y.clone(), "endRange");
-            range.extend(&x, of_x.end..x.parts.len(), "shared");
+            range.extend(&y, b.number.clone(), "endRange");
+            range.extend(&x, a.number.end..a.outer_start, "shared");
         } else {
-            range.extend(&x, 0..x.parts.len(), "startRange");
+            range.extend(&x, a.outer_end..a.outer_start, "startRange");
             range.push(&separator, "literal", "shared");
-            range.extend(&y, 0..y.parts.len(), "endRange");
+            range.extend(&y, b.outer_end..b.outer_start, "endRange");
         }
+        range.extend(&y, b.outer_start..y.parts.len(), "shared");
         range
     }
 }

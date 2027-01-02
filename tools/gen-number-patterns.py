@@ -8,8 +8,8 @@ The input is the CLDR JSON release 48.2 (https://github.com/unicode-org/cldr-jso
 `cldr-json/cldr-numbers-full/main/*/numbers.json` and `cldr-json/cldr-core/supplemental/likelySubtags.json`.
 
 For each locale: whether the accounting format puts a negative amount in parentheses (in Latin
-digits, and in the digits of the locale), the separator of a range, and what stands before an
-approximate number. Only the locales that differ from the one they fall back to are written.
+digits, and in the digits of the locale), the separator of a range, and the sign of an approximate
+number. Only the locales that differ from the one they fall back to are written.
 """
 
 import json
@@ -36,9 +36,9 @@ def main() -> None:
 
         misc = numbers[f"miscPatterns-numberSystem-{native}"]
         separator = re.fullmatch(r"\{0\}(.*)\{1\}", misc["range"]).group(1)
-        approximately = misc["approximately"]
-        assert approximately.endswith("{0}"), (name, approximately)
-        data[name] = (parentheses("latn"), parentheses(native), separator, approximately[:-3])
+        # The symbol, as ICU writes it, and not the pattern `miscPatterns.approximately`.
+        approximately = numbers[f"symbols-numberSystem-{native}"]["approximatelySign"]
+        data[name] = (parentheses("latn"), parentheses(native), separator, approximately)
 
     # `zh-TW` for `zh-Hant`: the name without the script where the region alone stands for it.
     path = os.path.join(base, "cldr-core", "supplemental", "likelySubtags.json")
