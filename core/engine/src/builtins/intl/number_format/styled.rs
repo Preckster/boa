@@ -29,7 +29,7 @@ use icu_locale::Locale;
 use icu_provider::{DataError, buf::BufferProvider};
 use writeable::Writeable;
 
-use super::{CurrencyDisplay, UnitDisplay, UnitFormatOptions};
+use super::{CurrencyDisplay, CurrencySign, UnitDisplay, UnitFormatOptions, range::patterns};
 
 /// A piece of a formatted number: the bytes `start..end` of the text, and the type that
 /// `formatToParts` gives it (`"integer"`, `"group"`, `"decimal"`, `"fraction"`, `"minusSign"`,
@@ -133,6 +133,8 @@ pub(super) enum StyleFormatter {
         code: CurrencyCode,
         display: CurrencyDisplay,
         plain: DecimalFormatter,
+        /// `currencySign: "accounting"` in a locale that writes a negative amount in parentheses.
+        parentheses: bool,
     },
     Unit {
         formatter: UnitKind,
@@ -193,12 +195,14 @@ impl StyleFormatter {
                 }
             }
             UnitFormatOptions::Currency {
-                currency, display, ..
+                currency,
+                display,
+                sign,
             } => {
                 let code = CurrencyCode(currency.as_tiny_str());
                 // The name of the currency (`1,234.50 US dollars`) needs the extended data and the
-                // patterns of `LongCurrencyFormatter`, which the data of this fork does not have: it is
-                // the code that the name falls back to.
+                // patterns of `LongCurrencyFormatter`, which the data of this fork does not have: the
+                // symbol is written in its place.
                 let width = match display {
                     CurrencyDisplay::NarrowSymbol => CurrencyWidth::Narrow,
                     CurrencyDisplay::Symbol | CurrencyDisplay::Code | CurrencyDisplay::Name => {
@@ -210,11 +214,27 @@ impl StyleFormatter {
                     locale.into(),
                     CurrencyFormatterOptions::from(width),
                 )?;
+                let plain = plain()?;
+                // The name of a currency has no accounting form.
+                let parentheses =
+                    *sign == CurrencySign::Accounting && *display != CurrencyDisplay::Name && {
+                        let zero = plain
+                            .format(&Decimal::from(0))
+                            .write_to_string()
+                            .into_owned();
+                        let patterns = patterns(locale);
+                        if zero == "0" {
+                            patterns.latin_parentheses
+                        } else {
+                            patterns.native_parentheses
+                        }
+                    };
                 Self::Currency {
                     formatter,
                     code,
                     display: *display,
-                    plain: plain()?,
+                    plain,
+                    parentheses,
                 }
             }
             UnitFormatOptions::Unit { unit, display } => {
@@ -327,21 +347,42 @@ impl StyleFormatter {
         let plain_text = plain.format(&abs).write_to_string().into_owned();
         let mut result = FormattedNumber::default();
 
-        // The sign is the text that the sign adds to the plain number.
+        // The sign is the text that the sign adds to the plain number. The accounting format has
+        // parentheses around everything in the place of a minus sign. CLDR has no such form of the
+        // compact patterns, so that a number with a compact name keeps its minus sign.
+        let parentheses = matches!(
+            self,
+            Self::Currency {
+                parentheses: true,
+                ..
+            }
+        ) && signed.sign() == Sign::Negative
+            && number.parts.iter().all(|part| part.kind != "compact");
         let signed_text = plain.format(signed).write_to_string().into_owned();
-        if let Some(sign_text) = signed_text.strip_suffix(plain_text.as_str()) {
-            result.push(
-                sign_text,
-                match signed.sign() {
-                    Sign::Negative => "minusSign",
-                    _ => "plusSign",
-                },
-            );
+        let sign_text = signed_text
+            .strip_suffix(plain_text.as_str())
+            .unwrap_or_default();
+        let sign_kind = match signed.sign() {
+            Sign::Negative => "minusSign",
+            _ => "plusSign",
+        };
+        // A unit's name can stand before the number, and the sign is the number's.
+        let sign_of_number = matches!(self, Self::Unit { .. });
+        if parentheses {
+            result.push("(", "literal");
+        } else if !sign_of_number {
+            result.push(sign_text, sign_kind);
         }
 
         let Some(at) = icu_text.find(&plain_text) else {
             // The number is not in the text, so that there is nothing to put the script's number in.
+            if sign_of_number {
+                result.push(sign_text, sign_kind);
+            }
             result.push(&icu_text, "literal");
+            if parentheses {
+                result.push(")", "literal");
+            }
             return result;
         };
         let mut prefix = icu_text[..at].to_owned();
@@ -368,8 +409,14 @@ impl StyleFormatter {
             suffix = with_percent_sign(&suffix, sign);
         }
         affix(&mut result, &prefix, kind);
+        if sign_of_number {
+            result.push(sign_text, sign_kind);
+        }
         result.extend(&number);
         affix(&mut result, &suffix, kind);
+        if parentheses {
+            result.push(")", "literal");
+        }
         result
     }
 }
