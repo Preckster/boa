@@ -1,12 +1,41 @@
-//! The disposal of the resources of `using` and `await using`, declared in a block or in the
-//! head of a `for` loop.
+//! The disposal of the resources of `using` and `await using`, declared in a block, in the body
+//! of a function, a module or a class static block, or in the head of a `for` loop.
 //!
-//! A block or a head declares a fixed number of names, so each resource has two registers of
+//! Each of these declares a fixed number of names, so each resource has two registers of
 //! its own and no stack is needed. The code that declares and uses them is compiled like the
 //! block of a `try` with a `finally`, so that `break`, `continue`, `return`, an error and the
 //! `return()` of a generator all run the disposal.
+//!
+//! There is no disposal without the code running on. A generator or an async function that is
+//! never resumed to the end of the scope, or a module whose `await` never settles, holds its
+//! resources for as long as it can be reached, and is then collected without disposing of them:
+//! the collector calls no method of the script, and the language asks for none. The registers
+//! hold a value also after its disposal, until the frame ends or the register is used again.
 
 use crate::bytecompiler::{ByteCompiler, Register, jump_control::JumpControlInfoFlags};
+use boa_ast::{Declaration, StatementListItem, declaration::LexicalDeclaration};
+
+/// One entry for each name that a `using` declaration directly in `items` declares: whether it
+/// is an `await using`.
+pub(crate) fn using_awaits<'a>(items: impl IntoIterator<Item = &'a StatementListItem>) -> Vec<bool> {
+    let mut awaits = Vec::new();
+    for item in items {
+        if let StatementListItem::Declaration(declaration) = item
+            && let Declaration::Lexical(lexical) = declaration.as_ref()
+        {
+            match lexical {
+                LexicalDeclaration::Using(names) => {
+                    awaits.extend(names.as_ref().iter().map(|_| false));
+                }
+                LexicalDeclaration::AwaitUsing(names) => {
+                    awaits.extend(names.as_ref().iter().map(|_| true));
+                }
+                LexicalDeclaration::Let(_) | LexicalDeclaration::Const(_) => {}
+            }
+        }
+    }
+    awaits
+}
 
 /// The registers of one resource.
 pub(crate) struct DisposableResource {
