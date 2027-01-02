@@ -110,17 +110,16 @@ impl Formatter {
                     decimal.clone(),
                     u8::try_from(exponent).unwrap_or(0),
                 );
-                let text = match inner.format_compact_decimal(&compact) {
-                    Ok(formatted) => formatted.write_to_string().into_owned(),
+                let text = if let Ok(formatted) = inner.format_compact_decimal(&compact) {
+                    formatted.write_to_string().into_owned()
+                } else {
                     // Rounding left a number that has another compact name.
-                    Err(_) => {
-                        let mut whole = decimal.clone();
-                        whole.multiply_pow10(exponent);
-                        inner
-                            .format_fixed_decimal(&whole)
-                            .write_to_string()
-                            .into_owned()
-                    }
+                    let mut whole = decimal.clone();
+                    whole.multiply_pow10(exponent);
+                    inner
+                        .format_fixed_decimal(&whole)
+                        .write_to_string()
+                        .into_owned()
                 };
                 let parts = compact_parts(&text, decimal);
                 FormattedNumber { text, parts }
