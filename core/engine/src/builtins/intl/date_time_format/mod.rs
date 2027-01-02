@@ -21,6 +21,7 @@ use crate::{
                 DateStyle, FormatMatcher, FormatOptions, SubsecondDigits, TimeStyle,
             },
             locale::{canonicalize_locale_list, filter_locales, resolve_locale},
+            number_format::NumberingSystemOption,
             options::{IntlOptions, coerce_options_to_object},
             parts::{ArrayPart, PartsBuffer, Span, parts_to_array},
         },
@@ -42,7 +43,10 @@ use crate::{
 };
 
 use boa_gc::{Finalize, Trace, custom_trace};
-use icu_calendar::{Iso, preferences::CalendarAlgorithm};
+use icu_calendar::{
+    Iso,
+    preferences::{CalendarAlgorithm, HijriCalendarAlgorithm},
+};
 use icu_datetime::{
     DateTimeFormatter, DateTimeFormatterPreferences,
     fieldsets::{
@@ -744,14 +748,12 @@ pub(crate) fn create_date_time_format(
     preferences.calendar_algorithm =
         get_option::<Value>(&options, js_string!("calendar"), context)?
             // A well-formed name of no calendar is as if none was given.
-            .and_then(|ca| CalendarAlgorithm::try_from(&ca).ok());
+            .and_then(|ca| calendar_from_value(&ca));
 
     // { [[Key]]: "nu", [[Property]]: "numberingSystem" }
     preferences.numbering_system =
-        get_option::<Value>(&options, js_string!("numberingSystem"), context)?
-            .map(NumberingSystem::try_from)
-            .transpose()
-            .map_err(|_icu4x_error| js_error!(RangeError: "unknown numbering system"))?;
+        get_option::<NumberingSystemOption>(&options, js_string!("numberingSystem"), context)?
+            .and_then(|nu| nu.0);
 
     // { [[Key]]: "hour12", [[Property]]: "hour12", [[Type]]: boolean }
     let hour_12 = get_option::<bool>(&options, js_string!("hour12"), context)?;
@@ -789,6 +791,19 @@ pub(crate) fn create_date_time_format(
         } else {
             IcuHourCycle::H23
         });
+    }
+
+    // `islamic` and `islamic-rgsa` name no calendar of their own: another of the family takes
+    // their place.
+    if matches!(
+        intl_options.preferences.calendar_algorithm,
+        Some(CalendarAlgorithm::Hijri(
+            None | Some(HijriCalendarAlgorithm::Rgsa)
+        ))
+    ) {
+        intl_options.preferences.calendar_algorithm = Some(CalendarAlgorithm::Hijri(Some(
+            HijriCalendarAlgorithm::Civil,
+        )));
     }
 
     // ICU4X has no getters for the calendar and the numbering system that a `DateTimeFormatter`
@@ -1066,6 +1081,14 @@ pub(crate) fn create_date_time_format(
         numeric_date,
         bound_format: None,
     })
+}
+
+/// The calendar of the `calendar` option, with the other name of `ethioaa`.
+fn calendar_from_value(value: &Value) -> Option<CalendarAlgorithm> {
+    if value.to_string() == "ethiopic-amete-alem" {
+        return Some(CalendarAlgorithm::Ethioaa);
+    }
+    CalendarAlgorithm::try_from(value).ok()
 }
 
 /// The calendar of a locale that names none: the first of `calendarPreferenceData` of CLDR for its

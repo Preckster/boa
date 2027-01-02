@@ -51,18 +51,29 @@ impl OptionType for SignedRoundingMode {
     }
 }
 
-impl OptionType for NumberingSystem {
+/// The `numberingSystem` option: `None` is a well-formed name of no numbering system, which is as if
+/// none was given.
+pub(in crate::builtins::intl) struct NumberingSystemOption(
+    pub(in crate::builtins::intl) Option<NumberingSystem>,
+);
+
+impl OptionType for NumberingSystemOption {
     fn from_value(value: JsValue, context: &mut Context) -> JsResult<Self> {
         let s = value.to_string(context)?.to_std_string_escaped();
-        Value::try_from_str(&s)
-            .ok()
-            .and_then(|v| NumberingSystem::try_from(v).ok())
-            .filter(|nu| nu.as_str().len() >= 3)
-            .ok_or_else(|| {
-                JsNativeError::range()
-                    .with_message(format!("provided numbering system `{s}` is invalid"))
-                    .into()
-            })
+        // The `type` nonterminal of a Unicode locale identifier.
+        let well_formed = s.split('-').all(|part| {
+            (3..=8).contains(&part.len()) && part.bytes().all(|b| b.is_ascii_alphanumeric())
+        });
+        if !well_formed {
+            return Err(JsNativeError::range()
+                .with_message(format!("provided numbering system `{s}` is invalid"))
+                .into());
+        }
+        Ok(Self(
+            Value::try_from_str(&s)
+                .ok()
+                .and_then(|v| NumberingSystem::try_from(v).ok()),
+        ))
     }
 }
 

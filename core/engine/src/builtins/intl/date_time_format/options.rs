@@ -675,7 +675,11 @@ impl ServicePreferences for DateTimeFormatterPreferences {
             CalendarAlgorithm::Dangi => {
                 has_calendar_data_for_locale::<KoreanTraditional>(id, provider)
             }
-            CalendarAlgorithm::Ethiopic => has_calendar_data_for_locale::<Ethiopian>(id, provider),
+            CalendarAlgorithm::Ethiopic | CalendarAlgorithm::Ethioaa => {
+                has_calendar_data_for_locale::<Ethiopian>(id, provider)
+            }
+            // ISO 8601 is written with the names of the Gregorian calendar.
+            CalendarAlgorithm::Iso8601 => true,
             CalendarAlgorithm::Gregory => has_calendar_data_for_locale::<Gregorian>(id, provider),
             CalendarAlgorithm::Hebrew => has_calendar_data_for_locale::<Hebrew>(id, provider),
             CalendarAlgorithm::Indian => has_calendar_data_for_locale::<Indian>(id, provider),

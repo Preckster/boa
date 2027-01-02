@@ -19,7 +19,7 @@ use icu_experimental::relativetime::{
     RelativeTimeFormatter, RelativeTimeFormatterOptions, RelativeTimeFormatterPreferences,
     options::Numeric, provider::LongDayRelativeV1,
 };
-use icu_locale::{Locale, preferences::extensions::unicode::keywords::NumberingSystem};
+use icu_locale::Locale;
 use icu_provider::{
     DataError, DataMarker, DataMarkerAttributes, DataMarkerInfo, DataRequest, DataResponse,
     DynamicDataProvider,
@@ -45,6 +45,7 @@ use crate::{
 use super::{
     Service,
     locale::{canonicalize_locale_list, filter_locales, resolve_locale},
+    number_format::NumberingSystemOption,
     options::{IntlOptions, coerce_options_to_object},
     parts::{ArrayPart, PartsBuffer, parts_to_array},
 };
@@ -292,7 +293,8 @@ impl BuiltInConstructor for RelativeTimeFormat {
         // 9. If numberingSystem is not undefined, then
         //     a. If numberingSystem cannot be matched by the type Unicode locale nonterminal, throw a RangeError exception.
         let numbering_system =
-            get_option::<NumberingSystem>(&options, js_string!("numberingSystem"), context)?;
+            get_option::<NumberingSystemOption>(&options, js_string!("numberingSystem"), context)?
+                .and_then(|nu| nu.0);
 
         // 11. Let r be ResolveLocale(%Intl.RelativeTimeFormat%.[[AvailableLocales]], requestedLocales, opt, %Intl.RelativeTimeFormat%.[[RelevantExtensionKeys]], localeData).
         let mut intl_options = IntlOptions {
