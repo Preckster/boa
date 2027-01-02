@@ -140,6 +140,11 @@ where
         Ok(())
     }
 
+    /// The height of what was parsed so far on this level, an upper bound.
+    pub(super) fn height(&self) -> usize {
+        self.deepest - self.depth
+    }
+
     /// Begins to measure the height of the tree that is parsed next. What it gives goes to
     /// [`Self::end_measuring`], also when the parser fails.
     pub(super) fn start_measuring(&mut self) -> usize {

@@ -204,11 +204,12 @@ fn long_comma_lists_run() {
 fn a_comma_list_of_deep_items_counts_its_own_levels() {
     on_a_small_thread(|| {
         let mut context = Context::default();
-        let item = "1+".repeat(stack::MAX_TREE_DEPTH - 12) + "1";
+        // The 31 links of the chain that a list begins with still fit above this item.
+        let item = "1+".repeat(stack::MAX_TREE_DEPTH - 40) + "1";
         if let Err(error) = eval(&mut context, &format!("{item}, 2")) {
             panic!("two items: {error}");
         }
-        let error = eval(&mut context, &format!("{item}{}", ",1".repeat(1 << 14)))
+        let error = eval(&mut context, &format!("{item}{}", ",1".repeat(1 << 16)))
             .expect_err("more levels than the limit");
         assert!(error.contains("too much recursion"), "{error}");
     });
