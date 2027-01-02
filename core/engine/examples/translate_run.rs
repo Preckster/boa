@@ -1,6 +1,6 @@
 //! TRIAL (issue 2678 of the browser): runs one script, with or without the translator. For measuring only.
 //!
-//! `translate_run FILE [pulley|native] [optimised] [print] [all] [after=N]`. Without `pulley` or `native` the translator is off.
+//! `translate_run FILE [pulley|native] [optimised] [anew] [print] [all] [after=N]`. Without `pulley` or `native` the translator is off.
 
 use boa_engine::{Context, JsValue, NativeFunction, Source, js_string, translate};
 
@@ -18,6 +18,7 @@ fn main() {
             native: has("native"),
             optimised: has("optimised"),
             print: has("print"),
+            fault: if has("anew") { 99 } else { 0 },
             ..translate::Settings::default()
         }));
     }

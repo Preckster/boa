@@ -351,7 +351,16 @@ struct Writer<'a, 'b> {
     /// Values that are another one shifted by a constant: which one, how it was read, and by how many bits it would
     /// have to be turned to the left. `true`: the upper part, from a shift to the left.
     shifted: FxHashMap<usize, (usize, Kind, i64, bool)>,
+    /// Values that are another whole number and a constant.
+    linear: FxHashMap<usize, (usize, i64)>,
+    /// For a value and an array the local with an address in it, and how far from the element with this index, in
+    /// bytes.
+    addresses: FxHashMap<(usize, usize), (u32, i64)>,
 }
+
+/// Before an address that is kept, for the elements a little before it. Pulley reads up to 255 bytes behind an address
+/// with one instruction, the check included.
+const BEFORE: i64 = 124;
 
 type Written = Result<(), Refused>;
 
@@ -554,8 +563,60 @@ impl Writer<'_, '_> {
         Ok(())
     }
 
-    /// Leaves the address of an element without the offset on the stack. It is there, or is added if `grow` says so.
-    fn element(&mut self, elements: usize, index: &Use, grow: bool) -> Written {
+    /// Leaves the address of an element that is surely there on the stack, without the offset that is returned.
+    fn address(&mut self, elements: usize, index: &Use) -> Result<u32, Refused> {
+        let start = self.layout.starts[elements];
+        let shift = size(self.layout.element_forms[elements]);
+        if let Kind::Int(range) = &index.kind
+            && range.lo == range.hi
+            && (0..i64::from(self.layout.capacities[elements])).contains(&range.lo)
+        {
+            self.code.i32(0);
+            return Ok(start + ((range.lo as u32) << shift));
+        }
+        if let (Some(value), Kind::Int(_)) = (self.values.get(index.at).copied(), &index.kind)
+            && super::fault() != 99
+        {
+            let (mut base, mut by) = self.linear.get(&value).copied().unwrap_or((value, 0));
+            by = (by + i64::from(super::fault() == 13)) << shift;
+            if let Some((local, from)) = self.addresses.get(&(base, elements))
+                && (0..=252).contains(&(by - from))
+            {
+                self.code.get(*local);
+                return Ok((by - from) as u32);
+            }
+            let mut holder = self.holder(base);
+            if holder.is_none() {
+                (holder, base, by) = (Some(index.at), value, 0);
+            }
+            // The address is right in 32 bits if the number is: what is added is known, and the sum is in the memory.
+            let from = by - BEFORE;
+            if let Some(holder) = holder
+                && let form @ (Form::I32 | Form::Low) = self.now[holder]
+                && let Ok(more) = i32::try_from(i64::from(start) + from)
+            {
+                let number = self.kept(holder, form)?;
+                let local = self.local(I32);
+                self.code.get(number).i32(shift as i32).op(0x74);
+                self.code.i32(more).op(0x6A).tee(local);
+                self.addresses.insert((base, elements), (local, from));
+                return Ok(BEFORE as u32);
+            }
+        }
+        self.push(index, Form::I32)?;
+        self.code.i32(shift as i32).op(0x74);
+        Ok(start)
+    }
+
+    /// A register that holds a value now.
+    fn holder(&self, value: usize) -> Option<usize> {
+        (0..self.values.len())
+            .find(|at| self.values[*at] == value && self.now.get(*at).is_some_and(|form| *form != Form::None))
+    }
+
+    /// Leaves the address of an element on the stack, without the offset that is returned. It is there, or is added if
+    /// `grow` says so.
+    fn element(&mut self, elements: usize, index: &Use, grow: bool) -> Result<u32, Refused> {
         let length = self.arrays[&elements];
         let shift = size(self.layout.element_forms[elements]);
         if self.is_quick
@@ -563,14 +624,10 @@ impl Writer<'_, '_> {
             && self.sure.get(&elements).is_some_and(|sure| bound <= *sure)
         {
             // No array gets shorter in a module.
-            self.push(index, Form::I32)?;
-            self.code.i32(shift as i32).op(0x74);
-            return Ok(());
+            return self.address(elements, index);
         }
         if self.inside.contains(&(elements, index.at)) {
-            self.push(index, Form::I32)?;
-            self.code.i32(shift as i32).op(0x74);
-            return Ok(());
+            return self.address(elements, index);
         }
         let label = self.flow.heap.elements[elements].label.clone();
         let [at, wide, double] = self.scratch;
@@ -607,7 +664,7 @@ impl Writer<'_, '_> {
             self.give_up_if(&reason);
         }
         self.code.get(at).i32(shift as i32).op(0x74);
-        Ok(())
+        Ok(self.layout.starts[elements])
     }
 
     /// Makes an array one element longer.
@@ -666,8 +723,26 @@ impl Writer<'_, '_> {
                 }),
             _ => None,
         };
+        let constant = |value: &Use| match &value.kind {
+            Kind::Int(range) if range.lo == range.hi && !range.minus_zero => Some(range.lo),
+            _ => None,
+        };
+        let is_whole = |value: &Use| matches!(value.kind, Kind::Int(_));
+        let linear = match op {
+            Op::Arith(_, Kind::Int(_), by @ (Arith::Add | Arith::Sub), a, b) if is_whole(a) => constant(b)
+                .zip(held(a))
+                .map(|(more, of)| (of, if *by == Arith::Add { more } else { -more })),
+            _ => None,
+        };
+        let linear = linear.map(|(of, more)| {
+            let (base, before) = self.linear.get(&of).copied().unwrap_or((of, 0));
+            (base, before + more)
+        });
         self.fresh += 1;
         self.values[to] = self.fresh;
+        if let Some(linear) = linear {
+            self.linear.insert(self.fresh, linear);
+        }
         if let Some(shifted) = shifted {
             self.shifted.insert(self.fresh, shifted);
         }
@@ -680,9 +755,7 @@ impl Writer<'_, '_> {
         if of != other || turn != same || left == right {
             return None;
         }
-        let at = (0..self.values.len()).find(|at| {
-            self.values[*at] == *of && self.now.get(*at).is_some_and(|form| *form != Form::None)
-        })?;
+        let at = self.holder(*of)?;
         let turn = *turn as i32 + i32::from(super::fault() == 12);
         Some((
             Use {
@@ -871,25 +944,25 @@ impl Writer<'_, '_> {
                 self.keep(*to, kind, Form::I32, after[*to])?;
             }
             Op::LoadElement(to, kind, elements, index) => {
-                self.element(*elements, index, false)?;
+                let offset = self.element(*elements, index, false)?;
                 let form = Form::of(kind, after[*to]);
                 self.now[*to] = form;
                 if form == Form::None {
                     self.code.op(0x1A);
                 } else {
                     let from = self.layout.element_forms[*elements];
-                    self.code.load(from, self.layout.starts[*elements]);
+                    self.code.load(from, offset);
                     self.keep(*to, kind, from, after[*to])?;
                 }
             }
             Op::StoreElement(elements, index, value) => {
-                self.element(*elements, index, true)?;
+                let offset = self.element(*elements, index, true)?;
                 let form = self.layout.element_forms[*elements];
                 if form == Form::None {
                     self.code.op(0x1A);
                 } else {
                     self.push(value, form)?;
-                    self.code.store(form, self.layout.starts[*elements]);
+                    self.code.store(form, offset);
                 }
             }
             Op::Push(to, kind, elements, value) => {
@@ -1122,6 +1195,8 @@ impl Writer<'_, '_> {
         self.values = (0..self.now.len()).collect();
         self.fresh = self.now.len();
         self.shifted.clear();
+        self.linear.clear();
+        self.addresses.clear();
         let flow = self.flow;
         let this = &flow.instances[self.index].blocks()[block];
         // What is read after each step.
@@ -1403,7 +1478,8 @@ pub(super) fn module(flow: &Flow<'_>, needs: &Needs, counts: &[u32]) -> Result<M
         .iter()
         .map(|elements| Form::of(&elements.class.kind(), elements.need))
         .collect();
-    let mut end = u64::from((texts + 8 * text_nodes.len() as u32).next_multiple_of(16));
+    // No array starts so early that an address a little before it would be below 0.
+    let mut end = u64::from((texts + 8 * text_nodes.len() as u32).next_multiple_of(16).max(256));
     let mut starts = Vec::new();
     for (count, form) in counts.iter().zip(&element_forms) {
         starts.push(end as u32);
@@ -1525,6 +1601,8 @@ pub(super) fn module(flow: &Flow<'_>, needs: &Needs, counts: &[u32]) -> Result<M
             values: Vec::new(),
             fresh: 0,
             shifted: FxHashMap::default(),
+            linear: FxHashMap::default(),
+            addresses: FxHashMap::default(),
         };
         let body = writer
             .function()
