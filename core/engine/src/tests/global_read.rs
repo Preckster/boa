@@ -74,6 +74,10 @@ fn global_names_from_a_warm_place() {
         &[
             "var v = 1; function outer(s) { function f() { var x = 0; (() => x); return v; } var a = f(); f(); eval(s); return a === 1 && f() === 2; } outer('var v = 2')",
         ],
+        // The scope of a generator is made before the `eval` runs, so the `eval` marks only the ones further out.
+        &[
+            "var v = 1; function outer(s) { function* f() { var x = 0; (() => x); for (;;) yield v; } var g = f(); var a = g.next().value; g.next(); eval(s); return a === 1 && g.next().value === 2; } outer('var v = 2')",
+        ],
         // A function that an `eval` made, whose own code has no `eval` above it, and a later `eval`.
         &[
             "var v = 1; function outer() { var g = eval('(function () { return v; })'); var a = g(); g(); eval('var v = 2'); return a === 1 && g() === 2; } outer()",
