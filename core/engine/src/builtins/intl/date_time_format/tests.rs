@@ -1412,3 +1412,68 @@ fn dtf_milliseconds_and_years_of_a_short_date_style() {
         ),
     ]);
 }
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_two_digit_months_have_their_zero() {
+    assert_texts(&[
+        (
+            "f('en-US', { weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit' }, \
+             new Date(Date.UTC(2019, 6, 4)))",
+            "Thu, 07/04/2019",
+        ),
+        (
+            "f('es', { weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit' }, \
+             new Date(Date.UTC(2019, 6, 4)))",
+            "jue, 04/07/2019",
+        ),
+        (
+            "f('en-US', { month: '2-digit' }, new Date(Date.UTC(2019, 6, 4)))",
+            "07",
+        ),
+        (
+            "o('en-US', { month: '2-digit' }).match(/month=(\\S+)/)[1]",
+            "2-digit",
+        ),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_a_day_period_alone_writes_no_hour_of_24() {
+    assert_texts(&[
+        (
+            "f('en', { dayPeriod: 'short', hour12: false })",
+            "in the afternoon",
+        ),
+        (
+            "f('en', { dayPeriod: 'short', hourCycle: 'h23' })",
+            "in the afternoon",
+        ),
+        (
+            "f('en', { weekday: 'long', dayPeriod: 'short', hourCycle: 'h23' })",
+            "Saturday in the afternoon",
+        ),
+        (
+            "f('en', { dayPeriod: 'short', minute: 'numeric', hourCycle: 'h23' })",
+            "6 in the afternoon",
+        ),
+    ]);
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_a_range_over_two_years_keeps_both_months() {
+    assert_texts(&[
+        (
+            "r('en-US', { month: 'long', day: 'numeric' }, \
+             Date.UTC(2019, 0, 3), Date.UTC(2019, 0, 4))",
+            "January 3\u{2009}\u{2013}\u{2009}4",
+        ),
+        (
+            "r('en-US', { month: 'long', day: 'numeric' }, \
+             Date.UTC(2019, 0, 3), Date.UTC(2119, 0, 4))",
+            "January 3\u{2009}\u{2013}\u{2009}January 4",
+        ),
+    ]);
+}

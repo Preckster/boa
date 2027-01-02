@@ -342,6 +342,10 @@ impl FormatOptions {
         self.second.is_some()
     }
 
+    pub(super) fn has_two_digit_month(&self) -> bool {
+        matches!(self.month, Some(Month::TwoDigit))
+    }
+
     pub(super) fn has_two_digit_day(&self) -> bool {
         matches!(self.day, Some(Day::TwoDigit))
     }
@@ -374,6 +378,7 @@ impl FormatOptions {
         let narrower = |two_digit: bool, width: usize| two_digit && width < 2;
         time_without_hour
             || self.day_period.is_some()
+            || narrower(self.has_two_digit_month(), widths.month)
             || narrower(self.has_two_digit_day(), widths.day)
             || narrower(self.has_two_digit_hour(), widths.hour)
             || narrower(self.has_two_digit_minute(), widths.minute)
@@ -427,7 +432,7 @@ impl FormatOptions {
         }
         if let Some(month) = self.month {
             let month = match widths.month {
-                1 => "numeric",
+                1 => digits(self.has_two_digit_month(), widths.month),
                 2 => "2-digit",
                 3 => "short",
                 4 => "long",

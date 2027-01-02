@@ -414,8 +414,9 @@ impl DateTimeFormat {
         // 4. Let x be ? ToNumber(startDate). 5. Let y be ? ToNumber(endDate).
         let x = start.to_number(context)?;
         let y = end.to_number(context)?;
-        let first = format_to_text_parts(dtf.borrow().data(), x, context)?;
-        let second = format_to_text_parts(dtf.borrow().data(), y, context)?;
+        let (first, first_year) = format_to_text_parts_and_year(dtf.borrow().data(), x, context)?;
+        let (second, second_year) =
+            format_to_text_parts_and_year(dtf.borrow().data(), y, context)?;
 
         let with_source = |parts: &[TextPart], source: &'static str| {
             parts
@@ -438,7 +439,14 @@ impl DateTimeFormat {
                         && !fields.has_era()
                         && !fields.has_more_than_date()
                 })
-                .and_then(|fields| fields::range_segment(&first, &second, fields.has_weekday()))
+                .and_then(|fields| {
+                    // The years of other calendars do not begin with these.
+                    let same_year = matches!(
+                        dtf.calendar_algorithm,
+                        Some(CalendarAlgorithm::Gregory | CalendarAlgorithm::Iso8601)
+                    ) && first_year == second_year;
+                    fields::range_segment(&first, &second, fields.has_weekday(), same_year)
+                })
         };
         let mut parts = Vec::new();
         if let Some((start, end)) = segment {
@@ -962,10 +970,7 @@ pub(crate) fn create_date_time_format(
 
     // A day period without an hour is written from a pattern of twelve hours.
     if format_options.day_period().is_some() && !format_options.has_hour() {
-        intl_options
-            .preferences
-            .hour_cycle
-            .get_or_insert(IcuHourCycle::H12);
+        intl_options.preferences.hour_cycle = Some(IcuHourCycle::H12);
     }
 
     // TODO: how should formatMatcher be used?
@@ -1343,8 +1348,18 @@ fn format_to_text_parts(
     timestamp: f64,
     context: &mut Context,
 ) -> JsResult<Vec<TextPart>> {
+    format_to_text_parts_and_year(dtf, timestamp, context).map(|(parts, _)| parts)
+}
+
+/// The parts, and the ISO year of the moment in the time zone.
+fn format_to_text_parts_and_year(
+    dtf: &DateTimeFormat,
+    timestamp: f64,
+    context: &mut Context,
+) -> JsResult<(Vec<TextPart>, i32)> {
     let (buffer, zdt) = format_timestamp_to_buffer(dtf, timestamp, context)?;
-    adjust_parts(dtf, &buffer, &zdt)
+    let parts = adjust_parts(dtf, &buffer, &zdt)?;
+    Ok((parts, zdt.date.extended_year()))
 }
 
 /// The text and parts that ICU4X gives for the timestamp, and the moment in the time zone.
@@ -1481,6 +1496,7 @@ fn adjust_parts(
         }
     }
     let clock = Clock {
+        month: zdt.date.month().ordinal,
         day: zdt.date.day_of_month().0,
         hour: zdt.time.hour.number(),
         minute: zdt.time.minute.number(),

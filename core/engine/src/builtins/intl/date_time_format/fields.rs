@@ -45,6 +45,7 @@ impl Widths {
 /// The moment that is formatted, as far as the parts need its numbers.
 #[derive(Debug, Clone, Copy)]
 pub(super) struct Clock {
+    pub(super) month: u8,
     pub(super) day: u8,
     pub(super) hour: u8,
     pub(super) minute: u8,
@@ -117,6 +118,7 @@ pub(super) fn set_widths(
     let alone = !(options.has_hour() || options.has_minute() && options.has_second());
     for (kind, text) in parts {
         let (value, two_digit, bare) = match *kind {
+            "month" if gregorian => (clock.month, options.has_two_digit_month(), false),
             "day" if gregorian => (clock.day, options.has_two_digit_day(), false),
             "hour" => {
                 let value = match hour_cycle {
@@ -178,10 +180,12 @@ pub(super) fn english_day_period(
 
 /// The shorter range of English dates with a written month (`Jan 3 – 5, 2019`,
 /// `Jan 3 – Mar 4, 2019`): where in the parts the two ends differ, if the rest is the same.
+/// Where the text names no year, the caller says whether both ends are in one.
 pub(super) fn range_segment(
     first: &[TextPart],
     second: &[TextPart],
     weekday: bool,
+    same_year: bool,
 ) -> Option<(usize, usize)> {
     if first.len() != second.len() {
         return None;
@@ -201,5 +205,6 @@ pub(super) fn range_segment(
         .enumerate()
         .all(|(i, (a, b))| (start..=end).contains(&i) || a == b);
     let year_inside = first[start..=end].iter().any(|(kind, _)| *kind == "year");
-    (same_outside && !year_inside).then_some((start, end))
+    let year_shown = first.iter().any(|(kind, _)| *kind == "year");
+    (same_outside && !year_inside && (year_shown || same_year)).then_some((start, end))
 }
