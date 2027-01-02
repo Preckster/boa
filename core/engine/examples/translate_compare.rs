@@ -755,9 +755,16 @@ fn run(text: &str, settings: Option<translate::Settings>) -> Ran {
             .register_global_builtin_callable(js_string!("print"), 1, print)
             .expect("a new name");
         let flag = context.interrupt_flag();
-        let most = if settings.is_some() { TRANSLATED } else { PLAIN };
+        let most = if settings.is_some() {
+            TRANSLATED
+        } else {
+            PLAIN
+        };
         let end = Instant::now() + most;
-        RUNNING.lock().expect("no thread has panicked").push((end, flag.clone()));
+        RUNNING
+            .lock()
+            .expect("no thread has panicked")
+            .push((end, flag.clone()));
         let result = context.eval(Source::from_bytes(text));
         RUNNING
             .lock()
