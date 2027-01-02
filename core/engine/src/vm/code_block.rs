@@ -16,11 +16,7 @@ use bitflags::bitflags;
 use boa_ast::scope::{BindingLocator, Scope};
 use boa_gc::{Finalize, Gc, Trace, empty_trace};
 use itertools::Itertools;
-use std::{
-    cell::{Cell, OnceCell},
-    fmt::Display,
-    fmt::Write as _,
-};
+use std::{cell::Cell, fmt::Display, fmt::Write as _};
 use thin_vec::ThinVec;
 
 use super::{
@@ -60,6 +56,10 @@ bitflags! {
         /// The code is inside a function with a direct `eval`, which can add variables that the
         /// compiler did not see.
         const BELOW_DIRECT_EVAL = 0b10_0000_0000;
+
+        /// The last of the inline caches is for the `prototype` that `new` reads of a function with this code.
+        /// While the code is compiled: it reads `this`.
+        const HAS_PROTOTYPE_CACHE = 0b100_0000_0000;
 
         /// Trace instruction execution to `stdout`.
         #[cfg(feature = "trace")]
@@ -249,10 +249,6 @@ pub struct CodeBlock {
     /// inline caching
     pub(crate) ic: Box<[InlineCache]>,
 
-    /// Where a function with this code had its `prototype` when `new` last read it. Made by the first `new` that
-    /// finds the property there.
-    pub(crate) prototype_ic: OnceCell<Box<InlineCache>>,
-
     /// Bytecode to source code mapping.
     pub(crate) source_info: SourceInfo,
 
@@ -287,7 +283,6 @@ impl CodeBlock {
             this_mode: ThisMode::Global,
             parameter_length: 0,
             ic: Box::default(),
-            prototype_ic: OnceCell::new(),
             source_info: SourceInfo::new(
                 SourceMap::new([], SourcePath::None),
                 name,

@@ -39,7 +39,9 @@ use crate::{
     string::StaticJsStrings,
     symbol::JsSymbol,
     value::IntegerOrInfinity,
-    vm::{ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock, InlineCache, OperatorBody},
+    vm::{
+        ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock, CodeBlockFlags, OperatorBody,
+    },
 };
 use boa_ast::{
     Position, Span, Spanned, StatementList,
@@ -1292,10 +1294,12 @@ fn prototype_for_new(
     let methods = &late_prototype::CONSTRUCTOR_METHODS;
     if let Some(function) = new_target.as_object()
         && std::ptr::eq(function.vtable(), methods)
+        && code
+            .flags
+            .get()
+            .contains(CodeBlockFlags::HAS_PROTOTYPE_CACHE)
+        && let Some(ic) = code.ic.last()
     {
-        let ic = code
-            .prototype_ic
-            .get_or_init(|| Box::new(InlineCache::new(PROTOTYPE)));
         let object = function.borrow();
         let slot = if let Some((_, slot)) = ic.get(methods, object.shape()) {
             Some(slot)

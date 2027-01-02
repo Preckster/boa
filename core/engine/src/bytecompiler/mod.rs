@@ -51,6 +51,7 @@ use crate::{
     JsBigInt, JsString, SourceText, SpannedSourceText,
     builtins::function::ThisMode,
     js_string,
+    object::PROTOTYPE,
     vm::{
         CallFrame, CodeBlock, CodeBlockFlags, Constant, GeneratorResumeKind, GlobalFunctionBinding,
         GlobalLexicalBinding, Globals, Handler, InlineCache, Rare,
@@ -1560,9 +1561,14 @@ impl<'ctx> ByteCompiler<'ctx> {
         identifier.to_js_string(self.interner())
     }
 
+    fn emit_this(&mut self, dst: &Register) {
+        self.code_block_flags |= CodeBlockFlags::HAS_PROTOTYPE_CACHE;
+        self.bytecode.emit_this(dst.variable());
+    }
+
     fn super_(&mut self, this: &Register, super_: &Register) {
         // Reuse super to avoid allocating a register just to get the function object.
-        self.bytecode.emit_this(this.variable());
+        self.emit_this(this);
         self.bytecode.emit_get_function_object(super_.variable());
         self.bytecode.emit_get_home_object(super_.variable());
 
@@ -1705,9 +1711,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 }
             },
             Access::Call { call } => self.throw_call_target(call),
-            Access::This => {
-                self.bytecode.emit_this(dst.variable());
-            }
+            Access::This => self.emit_this(dst),
         }
     }
 
@@ -2922,6 +2926,19 @@ impl<'ctx> ByteCompiler<'ctx> {
             self.lexical_scope.is_below_direct_eval(),
         );
 
+        // A function that reads `this` and can be called with `new` is taken for a constructor: it has a place
+        // for where its `prototype` is.
+        let flags = self.code_block_flags;
+        let constructor = flags.intersects(
+            CodeBlockFlags::HAS_PROTOTYPE_PROPERTY | CodeBlockFlags::IS_CLASS_CONSTRUCTOR,
+        ) && !flags.intersects(CodeBlockFlags::IS_ASYNC | CodeBlockFlags::IS_GENERATOR);
+        if constructor && flags.contains(CodeBlockFlags::HAS_PROTOTYPE_CACHE) {
+            self.ic.push(InlineCache::new(PROTOTYPE));
+        } else {
+            self.code_block_flags
+                .remove(CodeBlockFlags::HAS_PROTOTYPE_CACHE);
+        }
+
         let source_map_entries = self.source_map_builder.build(final_bytecode_len.as_u32());
 
         let global_names = self
@@ -2944,7 +2961,6 @@ impl<'ctx> ByteCompiler<'ctx> {
             global_names: vec![GlobalNameCache::default(); global_names].into_boxed_slice(),
             flags: Cell::new(self.code_block_flags),
             ic: self.ic.into_boxed_slice(),
-            prototype_ic: std::cell::OnceCell::new(),
             source_info: SourceInfo::new(
                 SourceMap::new(source_map_entries, self.source_path),
                 self.function_name,

@@ -496,7 +496,6 @@ impl Copier<'_> {
             bindings,
             global_names: vec![GlobalNameCache::default(); code.global_names].into_boxed_slice(),
             ic: code.caches.iter().cloned().map(InlineCache::new).collect(),
-            prototype_ic: std::cell::OnceCell::new(),
             source_info: SourceInfo::new(self.places(code)?, name.clone(), self.text(code.span)),
             rare: Rare::new(
                 code.mapped_arguments.clone(),

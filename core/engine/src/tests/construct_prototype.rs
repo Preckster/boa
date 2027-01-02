@@ -18,6 +18,10 @@ fn all_true(sources: &[&str]) {
 #[test]
 fn the_prototype_as_it_is_now() {
     all_true(&[
+        // A constructor that reads `this` keeps the place of `prototype`; one that does not looks it up.
+        "(function () { function F(x) { this.x = x; } var a = new F(1), b = new F(2), first = F.prototype; var other = {}; F.prototype = other; var c = new F(3); F.prototype = 1; return Object.getPrototypeOf(b) === first && Object.getPrototypeOf(c) === other && Object.getPrototypeOf(new F(4)) === Object.prototype; })()",
+        "(function () { var all = []; for (var i = 0; i < 12; i++) { var F = function () { this.x = 1; }; for (var j = 0; j < i; j++) F['k' + j] = j; all.push(F); } return [0, 1, 2].every(() => all.every(F => { F.prototype = {}; return Object.getPrototypeOf(new F()) === F.prototype; })); })()",
+        "(function () { class A { constructor() { this.a = 1; } } new A(); return Object.getPrototypeOf(new A()) === A.prototype; })()",
         "(function () { function F() {} var first = F.prototype; var a = new F(), b = new F(), c = new F(); var other = {}; F.prototype = other; return Object.getPrototypeOf(c) === first && Object.getPrototypeOf(new F()) === other; })()",
         // No object: the one of `Object`.
         "(function () { function F() {} new F(); new F(); F.prototype = 1; return Object.getPrototypeOf(new F()) === Object.prototype; })()",
