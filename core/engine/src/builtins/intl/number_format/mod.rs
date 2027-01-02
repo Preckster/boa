@@ -1,7 +1,10 @@
 use std::cell::Cell;
 
 use boa_gc::{Finalize, Trace, custom_trace};
-use fixed_decimal::{CompactDecimal, Decimal, FloatPrecision, Sign, SignDisplay};
+use fixed_decimal::{
+    CompactDecimal, Decimal, FloatPrecision, Sign, SignDisplay, SignedRoundingMode,
+    UnsignedRoundingMode,
+};
 use icu_decimal::{
     DecimalFormatter, DecimalFormatterPreferences,
     options::{DecimalFormatterOptions, GroupingStrategy},
@@ -55,6 +58,8 @@ mod tests;
 mod currency_digits;
 mod non_finite;
 pub(crate) use non_finite::NonFinite;
+mod patterns;
+mod range;
 mod styled;
 pub(crate) use styled::FormattedNumber;
 use styled::{NumberPart, StyleFormatter};
@@ -357,6 +362,12 @@ impl IntrinsicObject for NumberFormat {
             )
             .method(Self::resolved_options, js_string!("resolvedOptions"), 0)
             .method(Self::format_to_parts, js_string!("formatToParts"), 1)
+            .method(Self::format_range, js_string!("formatRange"), 2)
+            .method(
+                Self::format_range_to_parts,
+                js_string!("formatRangeToParts"),
+                2,
+            )
             .build();
     }
 
@@ -371,7 +382,7 @@ impl BuiltInObject for NumberFormat {
 
 impl BuiltInConstructor for NumberFormat {
     const CONSTRUCTOR_ARGUMENTS: usize = 0;
-    const PROTOTYPE_STORAGE_SLOTS: usize = 5;
+    const PROTOTYPE_STORAGE_SLOTS: usize = 7;
     const CONSTRUCTOR_STORAGE_SLOTS: usize = 1;
 
     const STANDARD_CONSTRUCTOR: fn(&StandardConstructors) -> &StandardConstructor =
@@ -826,7 +837,7 @@ impl NumberFormat {
                     nf_clone,
                 ),
             )
-            .length(2)
+            .length(1)
             .build();
 
             nf.data_mut().bound_format = Some(bound_format.clone());
@@ -874,6 +885,79 @@ impl NumberFormat {
                 .map(|part| ArrayPart::new(part.kind, &formatted.text[part.start..part.end])),
             context,
         )
+    }
+
+    /// [`Intl.NumberFormat.prototype.formatRange ( start, end )`][spec].
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-intl.numberformat.prototype.formatrange
+    fn format_range(this: &JsValue, args: &[JsValue], context: &mut Context) -> JsResult<JsValue> {
+        let range = Self::range_of_arguments(this, args, "formatRange", context)?;
+        Ok(js_string!(range.number.text).into())
+    }
+
+    /// [`Intl.NumberFormat.prototype.formatRangeToParts ( start, end )`][spec].
+    ///
+    /// [spec]: https://tc39.es/ecma402/#sec-intl.numberformat.prototype.formatrangetoparts
+    fn format_range_to_parts(
+        this: &JsValue,
+        args: &[JsValue],
+        context: &mut Context,
+    ) -> JsResult<JsValue> {
+        let range = Self::range_of_arguments(this, args, "formatRangeToParts", context)?;
+        let number = &range.number;
+        parts_to_array(
+            number
+                .parts
+                .iter()
+                .zip(&range.sources)
+                .map(|(part, source)| ArrayPart {
+                    kind: part.kind,
+                    value: &number.text[part.start..part.end],
+                    extra: Some(("source", *source)),
+                }),
+            context,
+        )
+    }
+
+    /// The steps that `formatRange` and `formatRangeToParts` have in common.
+    fn range_of_arguments(
+        this: &JsValue,
+        args: &[JsValue],
+        method: &str,
+        context: &mut Context,
+    ) -> JsResult<range::FormattedRange> {
+        // 1. Let nf be the this value.
+        // 2. Perform ? RequireInternalSlot(nf, [[InitializedNumberFormat]]).
+        let nf = this
+            .as_object()
+            .and_then(|object| object.downcast::<NumberFormat>().ok())
+            .ok_or_else(|| {
+                JsNativeError::typ().with_message(format!(
+                    "`{method}` can only be called on an `Intl.NumberFormat` object"
+                ))
+            })?;
+
+        // 3. If start is undefined or end is undefined, throw a TypeError exception.
+        let (start, end) = (args.get_or_undefined(0), args.get_or_undefined(1));
+        if start.is_undefined() || end.is_undefined() {
+            return Err(JsNativeError::typ()
+                .with_message(format!("`{method}` needs a start and an end"))
+                .into());
+        }
+
+        // 4. Let x be ? ToIntlMathematicalValue(start).
+        // 5. Let y be ? ToIntlMathematicalValue(end).
+        let mut x = to_intl_mathematical_value(start, context)?;
+        let mut y = to_intl_mathematical_value(end, context)?;
+        if matches!(x, IntlMathematicalValue::NonFinite(NonFinite::NaN))
+            || matches!(y, IntlMathematicalValue::NonFinite(NonFinite::NaN))
+        {
+            return Err(JsNativeError::range()
+                .with_message(format!("`{method}` cannot format a range of `NaN`"))
+                .into());
+        }
+
+        Ok(nf.borrow().data().format_range_of(&mut x, &mut y))
     }
 
     /// [`Intl.NumberFormat.prototype.resolvedOptions ( )`][spec].
@@ -1050,6 +1134,11 @@ impl NumberFormat {
                 Attribute::all(),
             )
             .property(
+                js_string!("roundingMode"),
+                rounding_mode_name(nf.digit_options.rounding_mode),
+                Attribute::all(),
+            )
+            .property(
                 js_string!("roundingPriority"),
                 nf.digit_options.rounding_priority.to_js_string(),
                 Attribute::all(),
@@ -1062,6 +1151,26 @@ impl NumberFormat {
 
         // 6. Return options.
         Ok(options.build().into())
+    }
+}
+
+/// The name of the rounding mode in the option `roundingMode`.
+fn rounding_mode_name(mode: SignedRoundingMode) -> JsString {
+    match mode {
+        SignedRoundingMode::Ceil => js_string!("ceil"),
+        SignedRoundingMode::Floor => js_string!("floor"),
+        SignedRoundingMode::HalfCeil => js_string!("halfCeil"),
+        SignedRoundingMode::HalfFloor => js_string!("halfFloor"),
+        SignedRoundingMode::Unsigned(mode) => match mode {
+            UnsignedRoundingMode::Trunc => js_string!("trunc"),
+            UnsignedRoundingMode::HalfExpand => js_string!("halfExpand"),
+            UnsignedRoundingMode::HalfTrunc => js_string!("halfTrunc"),
+            UnsignedRoundingMode::HalfEven => js_string!("halfEven"),
+            // `Expand`, the only other one that `from_value` makes.
+            _ => js_string!("expand"),
+        },
+        // `from_value` makes no other.
+        _ => js_string!("halfExpand"),
     }
 }
 
