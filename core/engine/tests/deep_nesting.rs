@@ -111,7 +111,6 @@ throws! {
     member_chain: "SyntaxError", format!("eval('a' + '.a'.repeat({DEEP}))");
     index_chain: "SyntaxError", format!("eval('a' + '[0]'.repeat({DEEP}))");
     call_chain: "SyntaxError", format!("eval('a' + '()'.repeat({DEEP}))");
-    comma_chain: "SyntaxError", format!("eval('1,'.repeat({DEEP}) + '1')");
     and_chain: "SyntaxError", format!("eval('1&&'.repeat({DEEP}) + '1')");
     or_chain: "SyntaxError", format!("eval('1||'.repeat({DEEP}) + '1')");
     coalesce_chain: "SyntaxError", format!("eval('1??'.repeat({DEEP}) + '1')");
@@ -164,6 +163,52 @@ fn accepted_nests_and_chains_run() {
                 panic!("{source}: {error}");
             }
         }
+    });
+}
+
+/// A list of expressions is not a deep tree: minified scripts hold lists of many thousands.
+#[test]
+fn long_comma_lists_run() {
+    on_a_small_thread(|| {
+        // As the exports of a module are written, in a function that is parsed when it is first
+        // called. The items run once each, from left to right.
+        let list = "o.n = o.n * 3 % 1000003 + 1,".repeat(DEEP);
+        let mut expected = 0_usize;
+        for _ in 0..DEEP {
+            expected = expected * 3 % 1_000_003 + 1;
+        }
+        assert_eq!(
+            value_of(&format!(
+                "function f(o) {{ return {list} o.n }} f({{ n: 0 }})"
+            )),
+            expected.to_string()
+        );
+        assert_eq!(value_of(&format!("eval('1,'.repeat({DEEP}) + '2')")), "2");
+        // The parameters of an arrow function are read from such a list.
+        assert_eq!(
+            value_of("((a, b, c, d, e, f, g) => [a, b, c, d, e, f, g].join(''))(1, 2, 3, 4, 5, 6, 7)"),
+            "\"1234567\""
+        );
+        // The last item can still be what is called, without a `this`.
+        assert_eq!(
+            value_of("var o = { f() { 'use strict'; return typeof this } }; (1, 2, 3, o.f)()"),
+            "\"undefined\""
+        );
+    });
+}
+
+/// The levels of a long list count with those of what is in it.
+#[test]
+fn a_comma_list_of_deep_items_counts_its_own_levels() {
+    on_a_small_thread(|| {
+        let mut context = Context::default();
+        let item = "1+".repeat(stack::MAX_TREE_DEPTH - 12) + "1";
+        if let Err(error) = eval(&mut context, &format!("{item}, 2")) {
+            panic!("two items: {error}");
+        }
+        let error = eval(&mut context, &format!("{item}{}", ",1".repeat(1 << 14)))
+            .expect_err("more levels than the limit");
+        assert!(error.contains("too much recursion"), "{error}");
     });
 }
 

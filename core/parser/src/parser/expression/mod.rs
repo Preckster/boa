@@ -90,46 +90,57 @@ where
     type Output = ast::Expression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        let mut lhs = AssignmentExpression::new(self.allow_in, self.allow_yield, self.allow_await)
-            .parse(cursor, interner)?;
+        let assignment =
+            AssignmentExpression::new(self.allow_in, self.allow_yield, self.allow_await);
+
+        // A list of many expressions (`a, b, c, …`, as minifiers write them) becomes a balanced
+        // tree, whose height grows with the logarithm of the length. A comma is associative, and
+        // a tree as high as the list is long could not be dropped. Each entry is a tree, its
+        // height and the number of items in it.
+        let (first, height) = cursor.measured(|cursor| assignment.parse(cursor, interner))?;
+        let mut trees = vec![(first, height, 1_usize)];
         while let Some(tok) = cursor.peek(0, interner)? {
-            match *tok.kind() {
-                TokenKind::Punctuator(Punctuator::Comma) => {
-                    if cursor.peek(1, interner).or_abrupt()?.kind()
-                        == &TokenKind::Punctuator(Punctuator::CloseParen)
-                    {
-                        return Ok(lhs);
-                    }
+            if tok.kind() != &TokenKind::Punctuator(Punctuator::Comma) {
+                break;
+            }
+            let next = cursor.peek(1, interner).or_abrupt()?.kind();
+            if matches!(
+                next,
+                TokenKind::Punctuator(Punctuator::CloseParen | Punctuator::Spread)
+            ) {
+                break;
+            }
+            cursor.advance(interner);
 
-                    if cursor.peek(1, interner).or_abrupt()?.kind()
-                        == &TokenKind::Punctuator(Punctuator::Spread)
-                    {
-                        return Ok(lhs);
-                    }
-
-                    cursor.advance(interner);
-                    cursor.chain_link()?;
-
-                    lhs = Binary::new(
-                        Punctuator::Comma
-                            .as_binary_op()
-                            .expect("Could not get binary operation."),
-                        lhs,
-                        AssignmentExpression::new(
-                            self.allow_in,
-                            self.allow_yield,
-                            self.allow_await,
-                        )
-                        .parse(cursor, interner)?,
-                    )
-                    .into();
-                }
-                _ => break,
+            let (item, height) = cursor.measured(|cursor| assignment.parse(cursor, interner))?;
+            trees.push((item, height, 1));
+            while let [.., (_, _, left), (_, _, right)] = trees.as_slice()
+                && left == right
+            {
+                join_last_two(cursor, &mut trees)?;
             }
         }
+        while trees.len() > 1 {
+            join_last_two(cursor, &mut trees)?;
+        }
+        let (expression, ..) = trees.pop().expect("there is at least the first");
 
-        Ok(lhs)
+        Ok(expression)
     }
+}
+
+/// Puts the last two trees of a comma list under one comma.
+fn join_last_two<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    trees: &mut Vec<(ast::Expression, usize, usize)>,
+) -> ParseResult<()> {
+    let (rhs, rhs_height, rhs_items) = trees.pop().expect("two trees");
+    let (lhs, lhs_height, lhs_items) = trees.pop().expect("two trees");
+    let height = lhs_height.max(rhs_height) + 1;
+    cursor.built(height)?;
+    let comma = Binary::new(BinaryOp::Comma, lhs, rhs).into();
+    trees.push((comma, height, lhs_items + rhs_items));
+    Ok(())
 }
 
 /// Parses a logical expression expression.

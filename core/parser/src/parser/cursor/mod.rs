@@ -140,6 +140,29 @@ where
         Ok(())
     }
 
+    /// Runs `parse` and also gives the height of the tree that it built, an upper bound.
+    pub(super) fn measured<T>(
+        &mut self,
+        parse: impl FnOnce(&mut Self) -> ParseResult<T>,
+    ) -> ParseResult<(T, usize)> {
+        let deepest = self.deepest;
+        self.deepest = self.depth;
+        let result = parse(self);
+        let height = self.deepest - self.depth;
+        self.deepest = self.deepest.max(deepest);
+        result.map(|tree| (tree, height))
+    }
+
+    /// Counts a tree of this height, put together here from what was measured.
+    pub(super) fn built(&mut self, height: usize) -> ParseResult<()> {
+        let bottom = self.depth + height;
+        if bottom > stack::MAX_TREE_DEPTH {
+            return Err(too_deep());
+        }
+        self.deepest = self.deepest.max(bottom);
+        Ok(())
+    }
+
     /// Notes that a `CoverInitializedName` was parsed.
     pub(super) fn set_cover_initialized(&mut self) {
         self.cover_initialized = true;
