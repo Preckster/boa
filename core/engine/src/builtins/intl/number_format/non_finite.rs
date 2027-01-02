@@ -127,7 +127,7 @@ impl NumberFormat {
 
         let number = FormattedNumber::symbol(symbol, kind);
         if self.style.is_decimal() {
-            return self.formatter.format(&signed).replace_digits(&number);
+            return self.formatter.format(&signed, 0).replace_digits(&number);
         }
         self.style.wrap(&signed, number)
     }

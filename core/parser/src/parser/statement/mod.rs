@@ -245,12 +245,10 @@ impl Statement {
     }
 }
 
-/// Refuses a `using` or `await using` declaration that stands directly in a script, a module, a
-/// function body or a class static block.
+/// Refuses a `using` or `await using` declaration where the language has none: directly in a
+/// script (also the text of an `eval`), in a clause of a `switch`, and after `export`.
 ///
-/// Nothing disposes of what such a declaration holds, and the byte-code compiler cannot bind its
-/// name in a script or a function. The language has no `using` directly in a script either. In a
-/// block the declaration is taken.
+/// In a block, a function body, a module and a class static block the declaration is taken.
 fn refuse_using(declaration: &ast::Declaration, position: Position) -> ParseResult<()> {
     use ast::declaration::LexicalDeclaration::{AwaitUsing, Using};
 
@@ -258,10 +256,7 @@ fn refuse_using(declaration: &ast::Declaration, position: Position) -> ParseResu
         declaration,
         ast::Declaration::Lexical(Using(_) | AwaitUsing(_))
     ) {
-        return Err(Error::general(
-            "`using` is only supported inside a block",
-            position,
-        ));
+        return Err(Error::general("`using` is not allowed here", position));
     }
     Ok(())
 }
@@ -284,7 +279,7 @@ pub(super) struct StatementList {
 }
 
 impl StatementList {
-    /// The list is all of a script, a function body or a static block: see [`refuse_using`].
+    /// The list is all of a script or of a clause of a `switch`: see [`refuse_using`].
     pub(super) const fn without_using(mut self) -> Self {
         self.takes_using = false;
         self
@@ -1171,16 +1166,10 @@ where
                 .map(Self::Output::StatementListItem),
         }?;
 
-        match &item {
-            Self::Output::StatementListItem(ast::StatementListItem::Declaration(declaration)) => {
-                refuse_using(declaration, position)?;
-            }
-            Self::Output::ExportDeclaration(export) => {
-                if let ast::declaration::ExportDeclaration::Declaration(declaration) = &**export {
-                    refuse_using(declaration, position)?;
-                }
-            }
-            _ => {}
+        if let Self::Output::ExportDeclaration(export) = &item
+            && let ast::declaration::ExportDeclaration::Declaration(declaration) = &**export
+        {
+            refuse_using(declaration, position)?;
         }
         Ok(item)
     }

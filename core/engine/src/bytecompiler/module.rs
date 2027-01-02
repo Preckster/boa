@@ -1,4 +1,4 @@
-use super::{ByteCompiler, Literal, ToJsString};
+use super::{ByteCompiler, Literal, ToJsString, statement::using::using_awaits};
 use crate::vm::opcode::BindingOpcode;
 use boa_ast::{ModuleItem, ModuleItemList, declaration::ExportDeclaration};
 use boa_interner::Sym;
@@ -7,8 +7,25 @@ impl ByteCompiler<'_> {
     /// Compiles a [`ModuleItemList`].
     #[inline]
     pub fn compile_module_item_list(&mut self, list: &ModuleItemList) {
-        for node in list.items() {
-            self.compile_module_item(node);
+        let awaits = using_awaits(list.items().iter().filter_map(|item| match item {
+            ModuleItem::StatementListItem(statement) => Some(statement),
+            ModuleItem::ImportDeclaration(_) | ModuleItem::ExportDeclaration(_) => None,
+        }));
+        if awaits.is_empty() {
+            for node in list.items() {
+                self.compile_module_item(node);
+            }
+        } else {
+            self.compile_disposal_scope(&awaits, false, |compiler, resources| {
+                let mut resources = resources.iter();
+                for node in list.items() {
+                    if let ModuleItem::StatementListItem(statement) = node {
+                        compiler.compile_stmt_list_item(statement, false, false, &mut resources);
+                    } else {
+                        compiler.compile_module_item(node);
+                    }
+                }
+            });
         }
     }
 
@@ -17,7 +34,7 @@ impl ByteCompiler<'_> {
     pub fn compile_module_item(&mut self, item: &ModuleItem) {
         match item {
             ModuleItem::StatementListItem(stmt) => {
-                // The parser refuses `using` here, so there are no registers for resources.
+                // A list with a `using` declaration is compiled by `compile_module_item_list`.
                 self.compile_stmt_list_item(stmt, false, false, &mut [].iter());
             }
             ModuleItem::ImportDeclaration(_) => {

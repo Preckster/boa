@@ -689,7 +689,6 @@ where
                     let position = cursor.peek(0, interner).or_abrupt()?.span().start();
                     let (statement_list, _end) =
                         StatementList::new(false, true, false, &FUNCTION_BREAK_TOKENS, false, true)
-                            .without_using()
                             .parse(cursor, interner)?;
 
                     let end = cursor

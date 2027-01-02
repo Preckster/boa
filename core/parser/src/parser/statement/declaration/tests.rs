@@ -932,18 +932,47 @@ fn check_in_block(source: &str, items: &[StatementListItem], interner: &mut Inte
     assert_eq!(block.statement_list().statements(), items);
 }
 
-/// Why `using` is refused where it stands directly in a script, a module or a body.
-const ONLY_IN_A_BLOCK: &str = "only supported inside a block";
+/// What the refusal of a `using` declaration says.
+const NOT_HERE: &str = "`using` is not allowed here";
 
-/// Nothing disposes of what `using` holds at the end of a script or a body, and the engine
-/// panicked there.
+/// The language has no `using` directly in a script, in a clause of a `switch` or after
+/// `export`.
 #[test]
-fn using_directly_in_a_script_or_a_body_is_refused() {
+fn using_directly_in_a_script_a_switch_or_an_export_is_refused() {
     let interner = &mut Interner::default();
     for source in [
         "using x = null",
         "0; using x = null",
         "'use strict'\nusing x = null",
+        "switch (0) { case 0: using x = null }",
+        "function f() { switch (0) { default: using x = null } }",
+        "(async function () { switch (0) { case 0: await using x = null } })",
+    ] {
+        let error = Parser::new(Source::from_bytes(source))
+            .parse_script(&boa_ast::scope::Scope::new_global(), interner)
+            .expect_err(source)
+            .to_string();
+        assert!(error.contains(NOT_HERE), "{source}: {error}");
+    }
+    for source in [
+        "export using x = null",
+        "export await using x = null",
+        "switch (0) { case 0: using x = null }",
+    ] {
+        let error = Parser::new(Source::from_bytes(source))
+            .parse_module(&boa_ast::scope::Scope::new_global(), interner)
+            .expect_err(source)
+            .to_string();
+        assert!(error.contains(NOT_HERE), "{source}: {error}");
+    }
+}
+
+/// Directly in a function body of any kind, a class static block or a module the declaration
+/// is taken.
+#[test]
+fn using_directly_in_a_body_or_a_module_is_taken() {
+    let interner = &mut Interner::default();
+    for source in [
         "(function () { using x = null })",
         "(function () { 0\n using x = null })",
         "function f() { using x = null }",
@@ -960,29 +989,20 @@ fn using_directly_in_a_script_or_a_body_is_refused() {
         "({ async m() { await using x = null } })",
         "(async function* () { await using x = null })",
         "(async function () { using x = null })",
-        "switch (0) { case 0: using x = null }",
-        "function f() { switch (0) { default: using x = null } }",
-        "(async function () { switch (0) { case 0: await using x = null } })",
     ] {
-        let error = Parser::new(Source::from_bytes(source))
+        Parser::new(Source::from_bytes(source))
             .parse_script(&boa_ast::scope::Scope::new_global(), interner)
-            .expect_err(source)
-            .to_string();
-        assert!(error.contains(ONLY_IN_A_BLOCK), "{source}: {error}");
+            .expect(source);
     }
     for source in [
         "using x = null",
         "await using x = null",
         "0\nusing x = null",
-        "export using x = null",
-        "export await using x = null",
         "function f() { using x = null }",
     ] {
-        let error = Parser::new(Source::from_bytes(source))
+        Parser::new(Source::from_bytes(source))
             .parse_module(&boa_ast::scope::Scope::new_global(), interner)
-            .expect_err(source)
-            .to_string();
-        assert!(error.contains(ONLY_IN_A_BLOCK), "{source}: {error}");
+            .expect(source);
     }
 }
 
