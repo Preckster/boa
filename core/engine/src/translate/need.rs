@@ -65,9 +65,7 @@ impl Needs {
             before: flow
                 .instances
                 .iter()
-                .map(|instance| {
-                    vec![vec![Need::Nothing; instance.size()]; instance.blocks().len()]
-                })
+                .map(|instance| vec![vec![Need::Nothing; instance.size()]; instance.blocks().len()])
                 .collect(),
             returned: vec![Need::Nothing; flow.instances.len()],
         };

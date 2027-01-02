@@ -56,7 +56,9 @@ fn only_valid_modules_are_compiled() {
     // A function of type () -> () whose body leaves a number behind.
     let wrong = [
         empty.as_slice(),
-        &[1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 10, 6, 1, 4, 0, 0x41, 0, 0x0B],
+        &[
+            1, 4, 1, 0x60, 0, 0, 3, 2, 1, 0, 10, 6, 1, 4, 0, 0x41, 0, 0x0B,
+        ],
     ]
     .concat();
     assert!(!translate::takes(&wrong));

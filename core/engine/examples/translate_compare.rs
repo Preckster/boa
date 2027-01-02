@@ -10,8 +10,8 @@ use std::{
     fmt::Write as _,
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
-        Mutex,
-        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::{Duration, Instant},
 };
@@ -44,12 +44,60 @@ impl Random {
 }
 
 const NUMBERS: &[&str] = &[
-    "0", "1", "2", "3", "7", "8", "15", "16", "31", "32", "33", "63", "64", "255", "256", "1023", "65535", "65536",
-    "-1", "-2", "-7", "-8", "0x7fffffff", "0x80000000", "0xffffffff", "-0x80000000", "4294967296", "-4294967296",
-    "9007199254740991", "9007199254740992", "-9007199254740992", "1e21", "0.5", "-0.5", "1.5", "-0", "0.1", "1e-7",
-    "3.7", "-2.5", "1e300", "NaN", "Infinity", "-Infinity", "2654435769", "1779033703", "5", "10", "100", "1000",
+    "0",
+    "1",
+    "2",
+    "3",
+    "7",
+    "8",
+    "15",
+    "16",
+    "31",
+    "32",
+    "33",
+    "63",
+    "64",
+    "255",
+    "256",
+    "1023",
+    "65535",
+    "65536",
+    "-1",
+    "-2",
+    "-7",
+    "-8",
+    "0x7fffffff",
+    "0x80000000",
+    "0xffffffff",
+    "-0x80000000",
+    "4294967296",
+    "-4294967296",
+    "9007199254740991",
+    "9007199254740992",
+    "-9007199254740992",
+    "1e21",
+    "0.5",
+    "-0.5",
+    "1.5",
+    "-0",
+    "0.1",
+    "1e-7",
+    "3.7",
+    "-2.5",
+    "1e300",
+    "NaN",
+    "Infinity",
+    "-Infinity",
+    "2654435769",
+    "1779033703",
+    "5",
+    "10",
+    "100",
+    "1000",
 ];
-const SMALL: &[&str] = &["0", "1", "2", "3", "4", "5", "7", "8", "11", "13", "16", "24", "31"];
+const SMALL: &[&str] = &[
+    "0", "1", "2", "3", "4", "5", "7", "8", "11", "13", "16", "24", "31",
+];
 const ARITH: &[&str] = &["+", "-", "*", "+", "-", "/", "%"];
 const BITS: &[&str] = &["&", "|", "^", "<<", ">>", ">>>"];
 const COMPARE: &[&str] = &["<", "<=", ">", ">=", "==", "!=", "===", "!=="];
@@ -108,10 +156,18 @@ impl Maker {
                 let value = self.number(depth + 1);
                 format!("(({value}) >>> 0) % {array}.length")
             }
-            6 => format!("{array}.length - {}", self.random.pick(&["1", "2", "1", "0"])),
+            6 => format!(
+                "{array}.length - {}",
+                self.random.pick(&["1", "2", "1", "0"])
+            ),
             7 if !self.counters.is_empty() => {
                 let at = self.random.below(self.counters.len());
-                format!("{} {} {}", self.counters[at], self.random.pick(&["+", "-", ">>"]), self.random.pick(SMALL))
+                format!(
+                    "{} {} {}",
+                    self.counters[at],
+                    self.random.pick(&["+", "-", ">>"]),
+                    self.random.pick(SMALL)
+                )
             }
             8 if self.random.one_in(4) => self.number(depth + 1),
             _ => self.random.pick(SMALL).into(),
@@ -138,7 +194,11 @@ impl Maker {
 
     fn number(&mut self, depth: usize) -> String {
         if depth > 4 {
-            return if self.random.one_in(3) { self.random.pick(NUMBERS).into() } else { self.name() };
+            return if self.random.one_in(3) {
+                self.random.pick(NUMBERS).into()
+            } else {
+                self.name()
+            };
         }
         let d = depth + 1;
         match self.random.below(36) {
@@ -154,7 +214,11 @@ impl Maker {
             }
             19..21 => {
                 let a = self.number(d);
-                format!("({a} {} {})", self.random.pick(BITS), self.random.pick(SMALL))
+                format!(
+                    "({a} {} {})",
+                    self.random.pick(BITS),
+                    self.random.pick(SMALL)
+                )
             }
             21 => {
                 let a = self.number(d);
@@ -163,7 +227,10 @@ impl Maker {
             22 => {
                 let a = self.name();
                 let (x, y) = (self.random.below(32), self.random.below(32));
-                format!("({a} >>> {x} | {a} << {})", if self.random.one_in(3) { y } else { 32 - x })
+                format!(
+                    "({a} >>> {x} | {a} << {})",
+                    if self.random.one_in(3) { y } else { 32 - x }
+                )
             }
             23..26 => self.place(d),
             26 => {
@@ -172,19 +239,28 @@ impl Maker {
             }
             27 => {
                 let a = self.number(d);
-                let f = self.random.pick(&["floor", "ceil", "trunc", "abs", "sqrt", "clz32"]);
+                let f = self
+                    .random
+                    .pick(&["floor", "ceil", "trunc", "abs", "sqrt", "clz32"]);
                 format!("Math.{f}({a})")
             }
             28 => {
                 let (a, b) = (self.number(d), self.number(d));
-                format!("Math.{}({a}, {b})", self.random.pick(&["min", "max", "imul"]))
+                format!(
+                    "Math.{}({a}, {b})",
+                    self.random.pick(&["min", "max", "imul"])
+                )
             }
             29 => {
                 let text = self.random.pick(&["S", "T", "t"]);
                 let index = self.index(text, d);
                 format!("{text}.charCodeAt({index})")
             }
-            30 => format!("{}.length", self.random.pick(&["A", "B", "S", "T", "this.list", "o.list", "t"])),
+            30 => format!(
+                "{}.length",
+                self.random
+                    .pick(&["A", "B", "S", "T", "this.list", "o.list", "t"])
+            ),
             31 if !self.names.is_empty() => {
                 let at = self.random.below(self.names.len());
                 let name = self.names[at].clone();
@@ -197,7 +273,12 @@ impl Maker {
                 let (name, value) = (self.names[at].clone(), self.number(d));
                 format!("({name} = {value})")
             }
-            33 | 34 if self.function + 1 < self.functions && (self.loops == 0 || self.random.one_in(4)) => self.call(d),
+            33 | 34
+                if self.function + 1 < self.functions
+                    && (self.loops == 0 || self.random.one_in(4)) =>
+            {
+                self.call(d)
+            }
             35 => {
                 let (a, b) = (self.number(d), self.number(d));
                 format!("({a} {} {b})", self.random.pick(&["&&", "||"]))
@@ -233,8 +314,13 @@ impl Maker {
             9 => format!("{}.on", self.random.pick(&["this", "o"])),
             10 => {
                 let value = self.place(d);
-                let kind = self.random.pick(&["number", "undefined", "string", "boolean"]);
-                format!("typeof {value} {} \"{kind}\"", self.random.pick(&["===", "!==", "=="]))
+                let kind = self
+                    .random
+                    .pick(&["number", "undefined", "string", "boolean"]);
+                format!(
+                    "typeof {value} {} \"{kind}\"",
+                    self.random.pick(&["===", "!==", "=="])
+                )
             }
             _ => self.number(d),
         }
@@ -257,15 +343,19 @@ impl Maker {
                 let name = format!("v{}", self.next);
                 self.next += 1;
                 let value = self.number(1);
-                let word = if depth == 0 && self.random.one_in(2) { "var" } else { "let" };
+                let word = if depth == 0 && self.random.one_in(2) {
+                    "var"
+                } else {
+                    "let"
+                };
                 self.line(&format!("{word} {name} = {value};"));
                 self.names.push(name);
             }
             3..11 => {
                 let (place, value) = (self.place(1), self.number(1));
-                let op = self
-                    .random
-                    .pick(&["=", "=", "=", "+=", "-=", "^=", "|=", "*=", ">>>=", "<<=", "&=", "%="]);
+                let op = self.random.pick(&[
+                    "=", "=", "=", "+=", "-=", "^=", "|=", "*=", ">>>=", "<<=", "&=", "%=",
+                ]);
                 self.line(&format!("{place} {op} {value};"));
             }
             11 | 12 if depth < 4 => {
@@ -339,14 +429,25 @@ impl Maker {
         self.loops += 1;
         let word = self.random.pick(&["var", "let", "let"]);
         let most = match self.random.below(6) {
-            0 => format!("{}.length", self.random.pick(&["A", "B", "S", "t", "this.list", "o.list"])),
+            0 => format!(
+                "{}.length",
+                self.random
+                    .pick(&["A", "B", "S", "t", "this.list", "o.list"])
+            ),
             1 => format!("Math.min({}, 12)", self.name()),
             _ => self.random.pick(&["3", "8", "16", "5", "20"]).into(),
         };
-        let by = self.random.pick(&["NAME++", "++NAME", "NAME += 2", "NAME += 1", "NAME += 4"]);
+        let by = self
+            .random
+            .pick(&["NAME++", "++NAME", "NAME += 2", "NAME += 1", "NAME += 4"]);
         // Arrays grow in loops, so the bound of a loop is never theirs alone.
         // With long arrays, loops in loops and calls in them would go on for hours otherwise.
-        let limit = self.random.pick(&["NAME < 12 && ", "NAME < 5 && ", "NAME < 12 && ", "NAME < 30 && "]);
+        let limit = self.random.pick(&[
+            "NAME < 12 && ",
+            "NAME < 5 && ",
+            "NAME < 12 && ",
+            "NAME < 30 && ",
+        ]);
         let kind = self.random.below(4);
         let limit = if most.ends_with("length") { limit } else { "" };
         let text = match kind {
@@ -368,7 +469,11 @@ impl Maker {
         let number = self.function;
         self.names = vec!["p".into(), "q".into()];
         self.counters.clear();
-        let strict = if self.random.one_in(3) { " \"use strict\";" } else { "" };
+        let strict = if self.random.one_in(3) {
+            " \"use strict\";"
+        } else {
+            ""
+        };
         self.line(&format!("function f{number}(p, q, o, t) {{{strict}"));
         self.indent = 1;
         for _ in 0..2 + self.random.below(7) {
@@ -377,7 +482,15 @@ impl Maker {
         if !self.random.one_in(6) {
             let value = if self.random.one_in(5) {
                 self.random
-                    .pick(&["this", "o", "\"text\"", "true", "null", "undefined", "o.list"])
+                    .pick(&[
+                        "this",
+                        "o",
+                        "\"text\"",
+                        "true",
+                        "null",
+                        "undefined",
+                        "o.list",
+                    ])
                     .to_owned()
             } else {
                 self.number(1)
@@ -404,7 +517,18 @@ impl Maker {
                 6 => format!("{}", self.random.next() as u32),
                 _ => self
                     .random
-                    .pick(&["1", "2", "3.5", "undefined", "true", "\"7\"", "null", "", "5", "6"])
+                    .pick(&[
+                        "1",
+                        "2",
+                        "3.5",
+                        "undefined",
+                        "true",
+                        "\"7\"",
+                        "null",
+                        "",
+                        "5",
+                        "6",
+                    ])
                     .to_owned(),
             });
         }
@@ -418,14 +542,20 @@ impl Maker {
                 continue;
             }
             let value = match self.random.below(16) {
-                0 => self.random.pick(&["undefined", "true", "\"3\"", "null"]).to_owned(),
+                0 => self
+                    .random
+                    .pick(&["undefined", "true", "\"3\"", "null"])
+                    .to_owned(),
                 1..4 => self.random.pick(NUMBERS).to_owned(),
                 _ => self.random.pick(SMALL).to_owned(),
             };
             let _ = write!(out, "{name}: {value}, ");
         }
         let list = self.list();
-        format!("{{ {out}on: {}, list: {list} }}", self.random.pick(&["true", "false", "true", "0"]))
+        format!(
+            "{{ {out}on: {}, list: {list} }}",
+            self.random.pick(&["true", "false", "true", "0"])
+        )
     }
 
     fn program(seed: u64) -> String {
@@ -445,11 +575,22 @@ impl Maker {
         };
         let (a, b, c) = (maker.list(), maker.list(), maker.list());
         let (x, y) = (maker.random.pick(NUMBERS), maker.random.pick(SMALL));
-        maker.line(&format!("var A = {a}, B = {b}, g0 = {x}; let C = {c}, g1 = {y}; const k0 = {x};"));
-        let same = maker.random.pick(&["A", "[1, 2, 3]", "[4, 5, 6, 7, 8, 9, 1, 2, 3]", "[0.5, 1.5, 2]"]);
-        maker.line(&format!("var D = {same}, S = \"hello, world\", T = \"\\u00e9\\u20ac\\ud83d\\ude00z\";"));
+        maker.line(&format!(
+            "var A = {a}, B = {b}, g0 = {x}; let C = {c}, g1 = {y}; const k0 = {x};"
+        ));
+        let same = maker.random.pick(&[
+            "A",
+            "[1, 2, 3]",
+            "[4, 5, 6, 7, 8, 9, 1, 2, 3]",
+            "[0.5, 1.5, 2]",
+        ]);
+        maker.line(&format!(
+            "var D = {same}, S = \"hello, world\", T = \"\\u00e9\\u20ac\\ud83d\\ude00z\";"
+        ));
         maker.line("function show(v, d) {");
-        maker.line(" if (typeof v === \"number\") return v === 0 && 1 / v < 0 ? \"-0\" : String(v);");
+        maker.line(
+            " if (typeof v === \"number\") return v === 0 && 1 / v < 0 ? \"-0\" : String(v);",
+        );
         maker.line(" if (typeof v === \"string\") return JSON.stringify(v);");
         maker.line(" if (typeof v === \"function\") return \"f\";");
         maker.line(" if (v === null || typeof v !== \"object\") return String(v);");
@@ -461,12 +602,20 @@ impl Maker {
         let (z, w) = (maker.random.pick(NUMBERS), maker.random.pick(SMALL));
         let closure = maker.random.one_in(2);
         if closure {
-            maker.line(&format!("var all = (function () {{ var h0 = {z}; let h1 = {w};"));
+            maker.line(&format!(
+                "var all = (function () {{ var h0 = {z}; let h1 = {w};"
+            ));
         } else {
-            maker.line(&format!("var h0 = {z}; let h1 = {w}; var all = (function () {{"));
+            maker.line(&format!(
+                "var h0 = {z}; let h1 = {w}; var all = (function () {{"
+            ));
         }
         maker.names = vec!["x".into(), "y".into()];
-        let g = maker.number(2).replace("this.", "O.").replace("o.", "O.").replace("t.", "S.");
+        let g = maker
+            .number(2)
+            .replace("this.", "O.")
+            .replace("o.", "O.")
+            .replace("t.", "S.");
         maker.line(&format!("function h(x, y) {{ h0 = x + {w}; return {g}; }}"));
         for function in 0..functions {
             maker.function = function;
@@ -480,7 +629,11 @@ impl Maker {
         let (o, p) = (maker.object(), maker.object());
         maker.line(&format!("var O = {o}, P = {p};"));
         for i in 0..functions {
-            let on = if maker.random.one_in(2) { "O" } else { "Object.prototype" };
+            let on = if maker.random.one_in(2) {
+                "O"
+            } else {
+                "Object.prototype"
+            };
             maker.line(&format!(
                 "Object.defineProperty({on}, \"f{i}\", {{ value: all.f{i}, writable: true, configurable: true }});"
             ));
@@ -512,7 +665,9 @@ impl Maker {
         }
         maker.line("function go(f, self, p, q, o, t) {");
         maker.line(" var r;");
-        maker.line(" try { r = show(f.call(self, p, q, o, t), 0); } catch (e) { r = e.name + e.message; }");
+        maker.line(
+            " try { r = show(f.call(self, p, q, o, t), 0); } catch (e) { r = e.name + e.message; }",
+        );
         maker.line(" print(r); print(show([A, B, C, D, g0, g1, O, P], 0) + all.state());");
         maker.line("}");
         for round in 0..3 {
@@ -521,11 +676,17 @@ impl Maker {
                     let pool: &[&str] = if round == 0 { SMALL } else { NUMBERS };
                     let (p, q) = (maker.random.pick(pool), maker.random.pick(pool));
                     let p = if maker.random.one_in(25) {
-                        maker.random.pick(&["undefined", "true", "\"4\"", "null", "{}"])
+                        maker
+                            .random
+                            .pick(&["undefined", "true", "\"4\"", "null", "{}"])
                     } else {
                         p
                     };
-                    let (this, o) = maker.random.pick(&["O, P", "O, P", "O, P", "P, O", "O, O"]).split_once(", ").unwrap_or(("O", "P"));
+                    let (this, o) = maker
+                        .random
+                        .pick(&["O, P", "O, P", "O, P", "P, O", "O, O"])
+                        .split_once(", ")
+                        .unwrap_or(("O", "P"));
                     let t = maker.random.pick(&["S", "S", "T", "\"\"", "\"x\" + S"]);
                     maker.line(&format!("go(all.f{i}, {this}, {p}, {q}, {o}, {t});"));
                 }
@@ -539,14 +700,46 @@ thread_local! {
     static PRINTED: std::cell::RefCell<String> = const { std::cell::RefCell::new(String::new()) };
 }
 
-fn run(text: &str, settings: Option<translate::Settings>) -> (String, translate::Statistics) {
+/// The scripts that run now: when each one has to be at its end, and how it is stopped.
+static RUNNING: Mutex<Vec<(Instant, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+
+/// Stops the scripts that take too long.
+fn watch() {
+    std::thread::spawn(|| {
+        loop {
+            std::thread::sleep(Duration::from_millis(50));
+            let now = Instant::now();
+            for (end, flag) in RUNNING.lock().expect("no thread has panicked").iter() {
+                if now > *end {
+                    flag.store(true, Ordering::SeqCst);
+                }
+            }
+        }
+    });
+}
+
+/// What the interpreter alone may take. A program that takes longer is not compared.
+const PLAIN: Duration = Duration::from_secs(2);
+/// After this the program does not end with the translator, which is a difference.
+const TRANSLATED: Duration = Duration::from_secs(120);
+
+struct Ran {
+    printed: String,
+    statistics: translate::Statistics,
+    stopped: bool,
+}
+
+fn run(text: &str, settings: Option<translate::Settings>) -> Ran {
+    let mut stopped = false;
     PRINTED.take();
     translate::switch(settings);
     {
         let mut context = Context::default();
         // Nonsense can make a loop endless.
         if settings.is_some_and(|settings| settings.scribble != 0) {
-            context.runtime_limits_mut().set_loop_iteration_limit(1_000_000);
+            context
+                .runtime_limits_mut()
+                .set_loop_iteration_limit(1_000_000);
         }
         let print = NativeFunction::from_fn_ptr(|_, arguments, context| {
             for argument in arguments {
@@ -561,7 +754,17 @@ fn run(text: &str, settings: Option<translate::Settings>) -> (String, translate:
         context
             .register_global_builtin_callable(js_string!("print"), 1, print)
             .expect("a new name");
-        if let Err(error) = context.eval(Source::from_bytes(text)) {
+        let flag = context.interrupt_flag();
+        let most = if settings.is_some() { TRANSLATED } else { PLAIN };
+        let end = Instant::now() + most;
+        RUNNING.lock().expect("no thread has panicked").push((end, flag.clone()));
+        let result = context.eval(Source::from_bytes(text));
+        RUNNING
+            .lock()
+            .expect("no thread has panicked")
+            .retain(|(_, other)| !Arc::ptr_eq(other, &flag));
+        stopped |= Instant::now() > end;
+        if let Err(error) = result {
             PRINTED.with_borrow_mut(|all| {
                 let _ = writeln!(all, "ERROR {error}");
             });
@@ -569,7 +772,11 @@ fn run(text: &str, settings: Option<translate::Settings>) -> (String, translate:
     }
     let statistics = translate::statistics();
     translate::switch(None);
-    (PRINTED.take(), statistics)
+    Ran {
+        printed: PRINTED.take(),
+        statistics,
+        stopped,
+    }
 }
 
 fn settings(seed: u64) -> translate::Settings {
@@ -596,6 +803,7 @@ struct Sum {
     unfit: u64,
     refused: u64,
     collections: u64,
+    skipped: u64,
     reasons: BTreeMap<String, u64>,
 }
 
@@ -619,18 +827,25 @@ fn compare(seed: u64, sum: &mut Sum) {
     let text = Maker::program(seed);
     let began = Instant::now();
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let (plain, _) = run(&text, None);
-        let (translated, statistics) = run(&text, Some(settings(seed)));
-        (plain, translated, statistics)
+        let plain = run(&text, None);
+        (!plain.stopped).then(|| (plain.printed, run(&text, Some(settings(seed)))))
     }));
     sum.programs += 1;
     if began.elapsed() > Duration::from_secs(20) {
         println!("SLOW {seed}: {:?}", began.elapsed());
     }
-    let Ok((plain, translated, statistics)) = result else {
+    let Ok(result) = result else {
         sum.wrong.push((seed, "a panic".into()));
         return;
     };
+    let Some((plain, translated)) = result else {
+        sum.skipped += 1;
+        return;
+    };
+    if translated.stopped {
+        sum.wrong.push((seed, "it does not end".into()));
+    }
+    let (translated, statistics) = (translated.printed, translated.statistics);
     if plain != translated {
         let line = plain
             .lines()
@@ -654,7 +869,13 @@ fn compare(seed: u64, sum: &mut Sum) {
     sum.refused += statistics.refused;
     for (reason, count) in statistics.reasons {
         // The translator's own faults: they are safe, but there should be none.
-        let own = ["WRONG MODULE", "is not kept", "cannot become", "nowhere", "do not come to rest"];
+        let own = [
+            "WRONG MODULE",
+            "is not kept",
+            "cannot become",
+            "nowhere",
+            "do not come to rest",
+        ];
         if own.iter().any(|own| reason.contains(own)) {
             sum.wrong.push((seed, reason.clone()));
         }
@@ -666,14 +887,19 @@ fn main() {
     let arguments: Vec<String> = std::env::args().skip(1).collect();
     let number = |at: usize| arguments.get(at).and_then(|text| text.parse::<u64>().ok());
     let seed = number(1).expect("a seed");
+    watch();
     match arguments[0].as_str() {
         "show" => print!("{}", Maker::program(seed)),
         "one" => {
             let text = Maker::program(seed);
             let mut settings = settings(seed);
             settings.print = true;
-            let (plain, _) = run(&text, None);
-            let (translated, statistics) = run(&text, Some(settings));
+            let plain = run(&text, None).printed;
+            let Ran {
+                printed: translated,
+                statistics,
+                ..
+            } = run(&text, Some(settings));
             println!("{statistics:#?}");
             for (i, (a, b)) in plain.lines().zip(translated.lines()).enumerate() {
                 if a != b {
@@ -694,7 +920,7 @@ fn main() {
                 let mut settings = settings(seed);
                 settings.scribble = seed | 1 << 40;
                 match catch_unwind(AssertUnwindSafe(|| run(&text, Some(settings)))) {
-                    Ok((_, statistics)) => {
+                    Ok(Ran { statistics, .. }) => {
                         runs += statistics.runs;
                         nonsense += statistics.nonsense;
                     }
@@ -718,14 +944,18 @@ fn main() {
                         let mut sum = Sum::default();
                         loop {
                             let seed = next.fetch_add(1, Ordering::Relaxed);
-                            let is_found = !found.lock().expect("no thread has panicked").is_empty();
+                            let is_found =
+                                !found.lock().expect("no thread has panicked").is_empty();
                             if seed >= arguments[1].parse::<u64>().unwrap_or(0) + most || is_found {
                                 break;
                             }
                             compare(seed, &mut sum);
                             done.fetch_add(1, Ordering::Relaxed);
                             if !sum.wrong.is_empty() {
-                                found.lock().expect("no thread has panicked").append(&mut sum.wrong);
+                                found
+                                    .lock()
+                                    .expect("no thread has panicked")
+                                    .append(&mut sum.wrong);
                             }
                         }
                     };
@@ -736,8 +966,15 @@ fn main() {
                 }
             });
             let done = done.into_inner();
-            match found.into_inner().expect("no thread has panicked").iter().min() {
-                Some((seed, what)) => println!("mistake {fault}: found within {done} programs ({seed}: {what})"),
+            match found
+                .into_inner()
+                .expect("no thread has panicked")
+                .iter()
+                .min()
+            {
+                Some((seed, what)) => {
+                    println!("mistake {fault}: found within {done} programs ({seed}: {what})")
+                }
                 None => println!("mistake {fault}: not found in {done} programs"),
             }
         }
@@ -769,6 +1006,7 @@ fn main() {
                         all.unfit += sum.unfit;
                         all.refused += sum.refused;
                         all.collections += sum.collections;
+                        all.skipped += sum.skipped;
                         for (reason, count) in sum.reasons {
                             *all.reasons.entry(reason).or_default() += count;
                         }
@@ -781,7 +1019,7 @@ fn main() {
             });
             let all = all.into_inner().expect("no thread has panicked");
             println!(
-                "programs {} wrong {} translations {} runs {} given-back {} quick {} unfit {} refused {} collections {}",
+                "programs {} wrong {} translations {} runs {} given-back {} quick {} unfit {} refused {} collections {} too-long {}",
                 all.programs,
                 all.wrong.len(),
                 all.translations,
@@ -790,7 +1028,8 @@ fn main() {
                 all.quick,
                 all.unfit,
                 all.refused,
-                all.collections
+                all.collections,
+                all.skipped
             );
             let mut reasons: Vec<_> = all.reasons.into_iter().collect();
             reasons.sort_by_key(|(_, count)| std::cmp::Reverse(*count));

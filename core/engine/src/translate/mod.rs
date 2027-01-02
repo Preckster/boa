@@ -411,9 +411,7 @@ impl Translator {
             })
             .map_err(wrong)?;
         let instance = linker.instantiate(&mut store, &module).map_err(wrong)?;
-        let run = instance
-            .get_typed_func(&mut store, "run")
-            .map_err(wrong)?;
+        let run = instance.get_typed_func(&mut store, "run").map_err(wrong)?;
         let memory = instance
             .get_memory(&mut store, "memory")
             .ok_or("no memory")?;
@@ -661,7 +659,13 @@ impl Made {
     fn examine(&self, reached: &Reached, starts: &[(u32, u32)]) -> Result<(), &'static str> {
         let memory = self.memory.data(&self.store);
         let layout = &self.layout;
-        for (i, place) in self.heap.places.iter().enumerate().filter(|(_, place)| place.written) {
+        for (i, place) in self
+            .heap
+            .places
+            .iter()
+            .enumerate()
+            .filter(|(_, place)| place.written)
+        {
             let order = take_i32(memory, layout.place(i) + 8);
             let fits = if reached.values[i].is_some() {
                 order == -1
@@ -672,7 +676,13 @@ impl Made {
                 return Err("the order of a property");
             }
         }
-        for (i, _) in self.heap.elements.iter().enumerate().filter(|(_, all)| all.written) {
+        for (i, _) in self
+            .heap
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(_, all)| all.written)
+        {
             let count = take_i32(memory, layout.elements(i) + 4) as u32;
             if count < starts[i].1 || count > layout.capacities[i] {
                 return Err("the length of an array");
@@ -766,7 +776,12 @@ impl Made {
                 .map_err(|error| error.to_string())?;
         }
         let memory = self.memory.data_mut(&mut self.store);
-        for (i, (value, form)) in entry.arguments.iter().zip(&layout.argument_forms).enumerate() {
+        for (i, (value, form)) in entry
+            .arguments
+            .iter()
+            .zip(&layout.argument_forms)
+            .enumerate()
+        {
             put_value(memory, emit::ARGUMENTS + 8 * i as u32, value, *form);
         }
         for (i, value) in reached.values.iter().enumerate() {
@@ -824,7 +839,11 @@ impl Made {
         }
         for (i, (start, text)) in texts.iter().enumerate() {
             put(memory, layout.text(i), &start.to_le_bytes());
-            put(memory, layout.text(i) + 4, &(text.len() as u32).to_le_bytes());
+            put(
+                memory,
+                layout.text(i) + 4,
+                &(text.len() as u32).to_le_bytes(),
+            );
             let to = &mut memory[*start as usize..];
             for (to, unit) in to.chunks_exact_mut(2).zip(text.iter()) {
                 to.copy_from_slice(&unit.to_le_bytes());
@@ -845,7 +864,13 @@ impl Made {
         let memory = self.memory.data(&self.store);
         let layout = &self.layout;
         let mut added = Vec::new();
-        for (i, place) in self.heap.places.iter().enumerate().filter(|(_, place)| place.written) {
+        for (i, place) in self
+            .heap
+            .places
+            .iter()
+            .enumerate()
+            .filter(|(_, place)| place.written)
+        {
             let Held::Scalar(class) = place.held else {
                 continue;
             };
@@ -875,7 +900,13 @@ impl Made {
                 .properties_mut()
                 .add_data_property(&name.clone().into(), &value);
         }
-        for (i, elements) in self.heap.elements.iter().enumerate().filter(|(_, all)| all.written) {
+        for (i, elements) in self
+            .heap
+            .elements
+            .iter()
+            .enumerate()
+            .filter(|(_, all)| all.written)
+        {
             let (start, before) = starts[i];
             let count = take_i32(memory, layout.elements(i) + 4) as u32;
             let form = layout.element_forms[i];
@@ -903,8 +934,7 @@ impl Made {
                     .map(|i| take_value(from, i * size as u32, elements.class, form))
                     .collect();
                 let whole: Option<ThinVec<i32>> = values.iter().map(JsValue::as_i32).collect();
-                let numbers: Option<ThinVec<f64>> =
-                    values.iter().map(JsValue::as_number).collect();
+                let numbers: Option<ThinVec<f64>> = values.iter().map(JsValue::as_number).collect();
                 properties.indexed_properties = match (whole, numbers) {
                     (Some(whole), _) => IndexedProperties::DenseI32(whole),
                     (None, Some(numbers)) => IndexedProperties::DenseF64(numbers),

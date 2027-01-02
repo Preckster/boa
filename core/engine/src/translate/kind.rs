@@ -40,7 +40,11 @@ impl Range {
 
     /// With a step: `lo` is one of the numbers, and the upper bound is taken down to the last one.
     pub(super) fn stepped(lo: i64, hi: i64, step: i64, minus_zero: bool) -> Self {
-        let hi = if step > 1 { lo + (hi - lo) / step * step } else { hi };
+        let hi = if step > 1 {
+            lo + (hi - lo) / step * step
+        } else {
+            hi
+        };
         Self {
             lo,
             hi,
@@ -267,9 +271,7 @@ impl Class {
             Kind::Null => Self::Null,
             Kind::Bool(..) => Self::Bool,
             Kind::Int(range) if !range.minus_zero && range.fits_i32() => Self::I32,
-            Kind::Int(range)
-                if !range.minus_zero && range.lo >= I32_MIN && range.hi <= U32_MAX =>
-            {
+            Kind::Int(range) if !range.minus_zero && range.lo >= I32_MIN && range.hi <= U32_MAX => {
                 Self::Word
             }
             Kind::Int(_) | Kind::Double => Self::Double,

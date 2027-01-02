@@ -344,9 +344,9 @@ pub(super) fn elements_of(array: &JsObject) -> Option<(Class, usize)> {
             values.len(),
         ),
         IndexedProperties::DenseF64(values) => (
-            values
-                .iter()
-                .fold(Class::Nothing, |class, value| class.join(Class::of_number(*value))),
+            values.iter().fold(Class::Nothing, |class, value| {
+                class.join(Class::of_number(*value))
+            }),
             values.len(),
         ),
         IndexedProperties::DenseElement(values) => (
@@ -426,12 +426,10 @@ fn follow(
 fn look(node: &Live, key: &Key, entry: &Entry<'_>) -> Result<Found, Refused> {
     match (node, key) {
         (Live::Object(object), Key::Name(name)) => Ok(find(object, name, entry)),
-        (Live::Text(_), Key::Name(name)) => {
-            Ok(match find(entry.string_prototype, name, entry) {
-                Found::Own(value, _) => Found::Inherited(value),
-                found => found,
-            })
-        }
+        (Live::Text(_), Key::Name(name)) => Ok(match find(entry.string_prototype, name, entry) {
+            Found::Own(value, _) => Found::Inherited(value),
+            found => found,
+        }),
         (Live::Variables(variables), Key::Variable(index)) => {
             if variables.is_deleted_binding(*index) || !variables.is_initialized(*index) {
                 return Err("a variable that is not there yet".into());

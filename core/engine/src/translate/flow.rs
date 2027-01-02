@@ -14,7 +14,9 @@ use boa_string::JsString;
 use rustc_hash::FxHashMap;
 
 use super::{
-    heap::{Builtin, Entry, Heap, Held, Key, Learned, Live, Reached, Refused, Route, What, class_of},
+    heap::{
+        Builtin, Entry, Heap, Held, Key, Learned, Live, Reached, Refused, Route, What, class_of,
+    },
     kind::{Class, EXACT, Facts, I32_MAX, I32_MIN, Kind, Range, U32_MAX},
 };
 use crate::{
@@ -335,7 +337,11 @@ impl<'a> Flow<'a> {
         above.push(index);
         let mut deepest = 0;
         let mut seen = Vec::new();
-        for op in self.instances[index].blocks.iter().flat_map(|block| &block.ops) {
+        for op in self.instances[index]
+            .blocks
+            .iter()
+            .flat_map(|block| &block.ops)
+        {
             if let Op::Call(_, _, called, _) = op
                 && !seen.contains(called)
             {
@@ -617,9 +623,7 @@ impl<'a> Flow<'a> {
         let locator = instance.code.bindings[binding].clone();
         let (route, label) = match locator.scope() {
             BindingLocatorScope::Stack(scope) if scope >= instance.outer => {
-                return Ok(Ok(
-                    instance.variables[&(scope, locator.binding_index())]
-                ));
+                return Ok(Ok(instance.variables[&(scope, locator.binding_index())]));
             }
             BindingLocatorScope::Stack(scope) => {
                 let function = instance.called.function;
@@ -967,9 +971,7 @@ impl<'a> Flow<'a> {
             ($dst:expr, $lhs:expr, $rhs:expr, $strict:expr, $not:expr) => {{
                 let (a, b) = (state.get(r($lhs)), state.get(r($rhs)));
                 match self.known_equal(&a.kind, &b.kind, $strict)? {
-                    Some(equal) => {
-                        constant(state, ops, r($dst), Kind::known_bool(equal != $not))
-                    }
+                    Some(equal) => constant(state, ops, r($dst), Kind::known_bool(equal != $not)),
                     None if $not => compare!(Compare::NotEqual, $dst, $lhs, $rhs),
                     None => compare!(Compare::Equal, $dst, $lhs, $rhs),
                 }
@@ -996,15 +998,24 @@ impl<'a> Flow<'a> {
             I::IncrementLoopIteration | I::CheckReturn => Ok(Next::Go),
             I::StoreZero { dst } => constant(state, ops, r(dst), Kind::int(0, 0)),
             I::StoreOne { dst } => constant(state, ops, r(dst), Kind::int(1, 1)),
-            I::StoreInt8 { dst, value } => {
-                constant(state, ops, r(dst), Kind::int((*value).into(), (*value).into()))
-            }
-            I::StoreInt16 { dst, value } => {
-                constant(state, ops, r(dst), Kind::int((*value).into(), (*value).into()))
-            }
-            I::StoreInt32 { dst, value } => {
-                constant(state, ops, r(dst), Kind::int((*value).into(), (*value).into()))
-            }
+            I::StoreInt8 { dst, value } => constant(
+                state,
+                ops,
+                r(dst),
+                Kind::int((*value).into(), (*value).into()),
+            ),
+            I::StoreInt16 { dst, value } => constant(
+                state,
+                ops,
+                r(dst),
+                Kind::int((*value).into(), (*value).into()),
+            ),
+            I::StoreInt32 { dst, value } => constant(
+                state,
+                ops,
+                r(dst),
+                Kind::int((*value).into(), (*value).into()),
+            ),
             I::StoreFloat { dst, value } => self.double(f64::from(*value), r(dst), state, ops),
             I::StoreDouble { dst, value } => self.double(*value, r(dst), state, ops),
             I::StoreNan { dst } => self.double(f64::NAN, r(dst), state, ops),
@@ -1350,14 +1361,13 @@ impl<'a> Flow<'a> {
                 Ok(Next::Go)
             }
 
-            I::Call { argument_count } => self.call(index, usize::from(*argument_count), state, ops),
+            I::Call { argument_count } => {
+                self.call(index, usize::from(*argument_count), state, ops)
+            }
 
             I::Jump { address } => {
                 let target = go(u32::from(*address));
-                Ok(Next::End(
-                    End::Jump(target),
-                    vec![(target, state.clone())],
-                ))
+                Ok(Next::End(End::Jump(target), vec![(target, state.clone())]))
             }
             I::JumpIfTrue { address, value } | I::LogicalOr { address, value } => {
                 let value = state.get(r(value));
@@ -1384,11 +1394,12 @@ impl<'a> Flow<'a> {
                     Kind::Unset | Kind::Mixed => return Err("several kinds".into()),
                     kind => kind == Kind::Undefined,
                 };
-                let target = if is { decoded.next } else { go(u32::from(*address)) };
-                Ok(Next::End(
-                    End::Jump(target),
-                    vec![(target, state.clone())],
-                ))
+                let target = if is {
+                    decoded.next
+                } else {
+                    go(u32::from(*address))
+                };
+                Ok(Next::End(End::Jump(target), vec![(target, state.clone())]))
             }
             I::JumpIfNullOrUndefined { address, value } | I::Coalesce { address, value } => {
                 let is = match state.get(r(value)).kind {
@@ -1401,11 +1412,12 @@ impl<'a> Flow<'a> {
                 } else {
                     is
                 };
-                let target = if jumps { go(u32::from(*address)) } else { decoded.next };
-                Ok(Next::End(
-                    End::Jump(target),
-                    vec![(target, state.clone())],
-                ))
+                let target = if jumps {
+                    go(u32::from(*address))
+                } else {
+                    decoded.next
+                };
+                Ok(Next::End(End::Jump(target), vec![(target, state.clone())]))
             }
             I::JumpIfNotLessThan { address, lhs, rhs } => {
                 jump_unless!(Compare::Less, address, lhs, rhs)
@@ -1436,10 +1448,7 @@ impl<'a> Flow<'a> {
                 match self.known_equal(&a.kind, &b.kind, true)? {
                     Some(equal) => {
                         let target = if equal { target } else { decoded.next };
-                        Ok(Next::End(
-                            End::Jump(target),
-                            vec![(target, state.clone())],
-                        ))
+                        Ok(Next::End(End::Jump(target), vec![(target, state.clone())]))
                     }
                     None => {
                         let (yes, no) = facts(Compare::Equal, &a, &b);
@@ -1524,13 +1533,7 @@ impl<'a> Flow<'a> {
     }
 
     #[allow(clippy::unused_self)]
-    fn double(
-        &self,
-        value: f64,
-        to: usize,
-        state: &mut State,
-        ops: &mut Vec<Op>,
-    ) -> Stepped {
+    fn double(&self, value: f64, to: usize, state: &mut State, ops: &mut Vec<Op>) -> Stepped {
         let kind = Kind::constant(value);
         let from = Use {
             at: usize::MAX,
@@ -1640,7 +1643,9 @@ impl<'a> Flow<'a> {
                 _ => Some(false),
             },
             _ if is_text(a) && is_text(b) => return Err("texts are compared".into()),
-            (Kind::Node(a), Kind::Node(b)) if strict || (!is_text(&Kind::Node(*a)) && !is_text(&Kind::Node(*b))) => {
+            (Kind::Node(a), Kind::Node(b))
+                if strict || (!is_text(&Kind::Node(*a)) && !is_text(&Kind::Node(*b))) =>
+            {
                 Some(a == b)
             }
             _ if strict => Some(false),

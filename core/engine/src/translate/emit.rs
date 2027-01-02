@@ -680,10 +680,17 @@ impl Writer<'_, '_> {
         if of != other || turn != same || left == right {
             return None;
         }
-        let at = (0..self.values.len())
-            .find(|at| self.values[*at] == *of && self.now.get(*at).is_some_and(|form| *form != Form::None))?;
+        let at = (0..self.values.len()).find(|at| {
+            self.values[*at] == *of && self.now.get(*at).is_some_and(|form| *form != Form::None)
+        })?;
         let turn = *turn as i32 + i32::from(super::fault() == 12);
-        Some((Use { at, kind: kind.clone() }, turn))
+        Some((
+            Use {
+                at,
+                kind: kind.clone(),
+            },
+            turn,
+        ))
     }
 
     #[allow(clippy::too_many_lines)]
@@ -771,7 +778,12 @@ impl Writer<'_, '_> {
                     self.code.op(0xAD);
                     from = Form::I64;
                 }
-                self.keep(*to, kind, if form == Form::Low { form } else { from }, after[*to])?;
+                self.keep(
+                    *to,
+                    kind,
+                    if form == Form::Low { form } else { from },
+                    after[*to],
+                )?;
             }
             Op::Compare(to, kind, op, a, b) => {
                 if Form::of(kind, after[*to]) == Form::None {
@@ -908,7 +920,9 @@ impl Writer<'_, '_> {
                 }
                 self.lengths(false);
             }
-            Op::Math(to, kind, builtin, arguments) => self.math(*to, kind, *builtin, arguments, after[*to])?,
+            Op::Math(to, kind, builtin, arguments) => {
+                self.math(*to, kind, *builtin, arguments, after[*to])?
+            }
             Op::Bail(reason) => self.give_up(reason.clone()),
         }
         Ok(())
@@ -985,7 +999,11 @@ impl Writer<'_, '_> {
                 Form::F64
             }
         };
-        let from = if form == Form::Low && from == Form::I32 { form } else { from };
+        let from = if form == Form::Low && from == Form::I32 {
+            form
+        } else {
+            from
+        };
         self.keep(to, kind, from, need)
     }
 
@@ -1120,7 +1138,8 @@ impl Writer<'_, '_> {
             if matches!(op, Op::Bail(_)) {
                 return Ok(());
             }
-            if let Op::LoadElement(_, _, elements, index) | Op::StoreElement(elements, index, _) = op
+            if let Op::LoadElement(_, _, elements, index) | Op::StoreElement(elements, index, _) =
+                op
                 && index.at != usize::MAX
                 && matches!(&index.kind, Kind::Int(range) if range.fits_i32())
             {
@@ -1334,7 +1353,10 @@ fn function_type(parameters: &[u8], results: &[u8]) -> Vec<u8> {
 fn low_bits() -> Vec<u8> {
     let mut code = Code::default();
     // Locals: 0 the double, 1 the bits, 2 the exponent.
-    code.get(0).op(0x99).f64(9_223_372_036_854_775_808.0).op(0x63);
+    code.get(0)
+        .op(0x99)
+        .f64(9_223_372_036_854_775_808.0)
+        .op(0x63);
     code.op(0x04).op(0x40);
     code.get(0).whole().op(0xA7).op(0x0F).end();
     code.get(0).op(0xBD).tee(1).i64(52).op(0x88).i64(0x7FF);
@@ -1342,7 +1364,11 @@ fn low_bits() -> Vec<u8> {
     // No bit of it is left in the low 32, or it is no number.
     code.i64(31).op(0x55);
     code.op(0x04).op(0x40).i32(0).op(0x0F).end();
-    code.get(1).i64(0xF_FFFF_FFFF_FFFF).op(0x83).i64(0x10_0000_0000_0000).op(0x84);
+    code.get(1)
+        .i64(0xF_FFFF_FFFF_FFFF)
+        .op(0x83)
+        .i64(0x10_0000_0000_0000)
+        .op(0x84);
     code.get(2).op(0x86).op(0xA7).set(3);
     code.i32(0).get(3).op(0x6B).get(3);
     code.get(1).i64(0).op(0x53).op(0x1B).end();
@@ -1352,11 +1378,7 @@ fn low_bits() -> Vec<u8> {
 }
 
 /// Writes the module for all functions that were looked at.
-pub(super) fn module(
-    flow: &Flow<'_>,
-    needs: &Needs,
-    counts: &[u32],
-) -> Result<Module, Refused> {
+pub(super) fn module(flow: &Flow<'_>, needs: &Needs, counts: &[u32]) -> Result<Module, Refused> {
     let count = flow.instances[0].argument_kinds().len() as u32;
     let first = needs.forms(flow, 0, 0);
     let argument_forms: Vec<Form> = (0..count as usize)
@@ -1548,11 +1570,7 @@ pub(super) fn module(
     section(&mut bytes, 5, &[pages]);
     let mut run = [name("run"), vec![0]].concat();
     unsigned(&mut run, u64::from(FIRST) + flow.instances.len() as u64);
-    section(
-        &mut bytes,
-        7,
-        &[[name("memory"), vec![2, 0]].concat(), run],
-    );
+    section(&mut bytes, 7, &[[name("memory"), vec![2, 0]].concat(), run]);
     let bodies: Vec<Vec<u8>> = bodies
         .into_iter()
         .map(|body| {
