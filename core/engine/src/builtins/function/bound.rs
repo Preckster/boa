@@ -167,6 +167,12 @@ fn bound_function_exotic_construct(
     // 3. Let boundArgs be F.[[BoundArguments]].
     let bound_args = bound_function.args();
 
+    // The frame of the call has to hold the target, as for `[[Call]]`.
+    context
+        .vm
+        .stack
+        .calling_convention_set_function(argument_count, target.clone().into());
+
     // 4. Let args be the list-concatenation of boundArgs and argumentsList.
     context
         .vm
