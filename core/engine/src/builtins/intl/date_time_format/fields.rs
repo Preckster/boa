@@ -64,6 +64,12 @@ pub(super) fn cut_time(parts: &mut Vec<TextPart>, options: &FormatOptions) {
     if options.has_hour() || !options.has_time_defaults() {
         return;
     }
+    if options.is_day_period_alone() {
+        if parts.iter().any(|(kind, _)| *kind == "dayPeriod") {
+            parts.retain(|(kind, _)| *kind == "dayPeriod");
+        }
+        return;
+    }
     let Some(first) = parts.iter().position(|(kind, _)| is_time_field(kind)) else {
         return;
     };

@@ -358,6 +358,16 @@ impl FormatOptions {
         matches!(self.second, Some(Second::TwoDigit))
     }
 
+    /// Whether the day period is all that is asked for.
+    pub(super) fn is_day_period_alone(&self) -> bool {
+        self.day_period.is_some()
+            && !self.has_date_defaults()
+            && self.minute.is_none()
+            && self.second.is_none()
+            && self.fractional_second_digits.is_none()
+            && self.time_zone_name.is_none()
+    }
+
     pub(super) fn day_period(&self) -> Option<DayPeriod> {
         self.day_period
     }

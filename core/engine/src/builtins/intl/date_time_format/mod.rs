@@ -834,6 +834,10 @@ pub(crate) fn create_date_time_format(
         });
     }
 
+    if locale_is_h24 && hour_12.is_none() && hour_cycle_option.is_none() {
+        intl_options.preferences.hour_cycle = Some(IcuHourCycle::H23);
+    }
+
     // `islamic` and `islamic-rgsa` name no calendar of their own: another of the family takes
     // their place.
     if matches!(
