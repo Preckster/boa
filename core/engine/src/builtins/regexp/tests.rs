@@ -362,6 +362,8 @@ fn unicode_sets_flag_allows_two_different_signs_side_by_side() {
             const wrong = [];
             for (const x of signs) {
                 for (const y of signs) {
+                    // `&&` is the operator for the common part, asserted below.
+                    if (x + y === "&&") continue;
                     const pattern = "^[a" + x + y + "b]$";
                     let compiled;
                     try {
@@ -379,6 +381,7 @@ fn unicode_sets_flag_allows_two_different_signs_side_by_side() {
         "#}),
         TestAction::assert_eq("signs.length", 19),
         TestAction::assert_eq("wrong.join(' ')", js_str!("")),
+        TestAction::assert(r#"![..."a&b"].some((c) => /^[a&&b]$/v.test(c))"#),
     ]);
 }
 
