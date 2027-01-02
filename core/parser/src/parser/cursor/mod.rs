@@ -140,17 +140,17 @@ where
         Ok(())
     }
 
-    /// Runs `parse` and also gives the height of the tree that it built, an upper bound.
-    pub(super) fn measured<T>(
-        &mut self,
-        parse: impl FnOnce(&mut Self) -> ParseResult<T>,
-    ) -> ParseResult<(T, usize)> {
-        let deepest = self.deepest;
-        self.deepest = self.depth;
-        let result = parse(self);
+    /// Begins to measure the height of the tree that is parsed next. What it gives goes to
+    /// [`Self::end_measuring`], also when the parser fails.
+    pub(super) fn start_measuring(&mut self) -> usize {
+        std::mem::replace(&mut self.deepest, self.depth)
+    }
+
+    /// The height of the tree that was parsed since `start_measuring`, an upper bound.
+    pub(super) fn end_measuring(&mut self, deepest: usize) -> usize {
         let height = self.deepest - self.depth;
         self.deepest = self.deepest.max(deepest);
-        result.map(|tree| (tree, height))
+        height
     }
 
     /// Counts a tree of this height, put together here from what was measured.

@@ -93,40 +93,65 @@ where
         let assignment =
             AssignmentExpression::new(self.allow_in, self.allow_yield, self.allow_await);
 
-        // A list of many expressions (`a, b, c, …`, as minifiers write them) becomes a balanced
-        // tree, whose height grows with the logarithm of the length. A comma is associative, and
-        // a tree as high as the list is long could not be dropped. Each entry is a tree, its
-        // height and the number of items in it.
-        let (first, height) = cursor.measured(|cursor| assignment.parse(cursor, interner))?;
-        let mut trees = vec![(first, height, 1_usize)];
-        while let Some(tok) = cursor.peek(0, interner)? {
-            if tok.kind() != &TokenKind::Punctuator(Punctuator::Comma) {
-                break;
-            }
-            let next = cursor.peek(1, interner).or_abrupt()?.kind();
-            if matches!(
-                next,
-                TokenKind::Punctuator(Punctuator::CloseParen | Punctuator::Spread)
-            ) {
-                break;
-            }
-            cursor.advance(interner);
+        let deepest = cursor.start_measuring();
+        let first = assignment.parse(cursor, interner);
+        let height = cursor.end_measuring(deepest);
+        let first = first?;
 
-            let (item, height) = cursor.measured(|cursor| assignment.parse(cursor, interner))?;
-            trees.push((item, height, 1));
-            while let [.., (_, _, left), (_, _, right)] = trees.as_slice()
-                && left == right
-            {
-                join_last_two(cursor, &mut trees)?;
-            }
+        // Hardly any expression is a list, and every level of nesting comes through here, so the
+        // list has a function, and a frame, of its own.
+        if goes_on(cursor, interner)? {
+            parse_list(assignment, (first, height, 1), cursor, interner)
+        } else {
+            Ok(first)
         }
-        while trees.len() > 1 {
+    }
+}
+
+/// Whether a comma follows that is followed by one more expression.
+fn goes_on<R: ReadChar>(cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<bool> {
+    let comma = cursor
+        .peek(0, interner)?
+        .is_some_and(|token| token.kind() == &TokenKind::Punctuator(Punctuator::Comma));
+    Ok(comma
+        && !matches!(
+            cursor.peek(1, interner).or_abrupt()?.kind(),
+            TokenKind::Punctuator(Punctuator::CloseParen | Punctuator::Spread)
+        ))
+}
+
+/// Parses what follows the first expression of a list (`a, b, c, …`, as minifiers write them).
+///
+/// It becomes a balanced tree, whose height grows with the logarithm of the length. A comma is
+/// associative, and a tree as high as the list is long could not be dropped. Each entry is a tree,
+/// its height and the number of items in it.
+#[inline(never)]
+fn parse_list<R: ReadChar>(
+    assignment: AssignmentExpression,
+    first: (ast::Expression, usize, usize),
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<ast::Expression> {
+    let mut trees = vec![first];
+    while goes_on(cursor, interner)? {
+        cursor.advance(interner);
+
+        let deepest = cursor.start_measuring();
+        let item = assignment.parse(cursor, interner);
+        let height = cursor.end_measuring(deepest);
+        trees.push((item?, height, 1));
+        while let [.., (_, _, left), (_, _, right)] = trees.as_slice()
+            && left == right
+        {
             join_last_two(cursor, &mut trees)?;
         }
-        let (expression, ..) = trees.pop().expect("there is at least the first");
-
-        Ok(expression)
     }
+    while trees.len() > 1 {
+        join_last_two(cursor, &mut trees)?;
+    }
+    let (expression, ..) = trees.pop().expect("there is at least the first");
+
+    Ok(expression)
 }
 
 /// Puts the last two trees of a comma list under one comma.
