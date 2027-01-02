@@ -368,6 +368,18 @@ impl FormatOptions {
             && self.time_zone_name.is_none()
     }
 
+    /// Whether a text in a pattern of these widths may not be what is asked for.
+    pub(super) fn changes_text(&self, widths: Widths) -> bool {
+        let time_without_hour = self.hour.is_none() && self.has_time_defaults();
+        let narrower = |two_digit: bool, width: usize| two_digit && width < 2;
+        time_without_hour
+            || self.day_period.is_some()
+            || narrower(self.has_two_digit_day(), widths.day)
+            || narrower(self.has_two_digit_hour(), widths.hour)
+            || narrower(self.has_two_digit_minute(), widths.minute)
+            || narrower(self.has_two_digit_second(), widths.second)
+    }
+
     pub(super) fn day_period(&self) -> Option<DayPeriod> {
         self.day_period
     }

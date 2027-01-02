@@ -70,7 +70,7 @@ use icu_provider::{
 };
 use icu_time::{
     TimeZoneInfo, ZonedDateTime,
-    zone::{IanaParser, models::Base},
+    zone::{IanaParser, models::{AtTime, Base}},
 };
 use timezone_provider::provider::TimeZoneId;
 use writeable::Writeable;
@@ -126,6 +126,8 @@ pub(crate) struct DateTimeFormat {
     fields: Option<FormatOptions>,
     /// The widths of the fields in the patterns.
     widths: Widths,
+    /// Whether `adjust_parts` may change the text of ICU4X.
+    adjusts: bool,
     /// A date with the weekday at its own width, where the other fields have another.
     weekday: Option<DateTimeFormatter<CompositeFieldSet>>,
     bound_format: Option<JsFunction>,
@@ -1165,6 +1167,16 @@ pub(crate) fn create_date_time_format(
         None
     };
 
+    let far_offset = matches!(
+        time_zone,
+        FormatTimeZone::UtcOffset(seconds) if seconds.unsigned_abs() > 18 * 3600
+    );
+    let short_year = matches!(date_style, Some(DateStyle::Short)) && shown.year == 2;
+    let adjusts = far_offset
+        || short_year
+        || weekday.is_some()
+        || (!has_style && format_options.changes_text(shown));
+
     Ok(DateTimeFormat {
         locale: resolved_locale,
         calendar_algorithm: intl_options.preferences.calendar_algorithm,
@@ -1181,6 +1193,7 @@ pub(crate) fn create_date_time_format(
         numeric_date,
         fields: (!has_style).then_some(format_options),
         widths: shown,
+        adjusts,
         weekday,
         bound_format: None,
     })
@@ -1312,7 +1325,11 @@ pub(crate) fn format_timestamp_with_dtf(
     timestamp: f64,
     context: &mut Context,
 ) -> JsResult<JsValue> {
-    let parts = format_to_text_parts(dtf, timestamp, context)?;
+    let (buffer, zdt) = format_timestamp_to_buffer(dtf, timestamp, context)?;
+    if !dtf.adjusts {
+        return Ok(JsString::from(buffer.text.as_str()).into());
+    }
+    let parts = adjust_parts(dtf, &buffer, &zdt)?;
     let text: String = parts.iter().map(|(_, value)| value.as_str()).collect();
     Ok(JsString::from(text.as_str()).into())
 }
@@ -1323,6 +1340,16 @@ fn format_to_text_parts(
     timestamp: f64,
     context: &mut Context,
 ) -> JsResult<Vec<TextPart>> {
+    let (buffer, zdt) = format_timestamp_to_buffer(dtf, timestamp, context)?;
+    adjust_parts(dtf, &buffer, &zdt)
+}
+
+/// The text and parts that ICU4X gives for the timestamp, and the moment in the time zone.
+fn format_timestamp_to_buffer(
+    dtf: &DateTimeFormat,
+    timestamp: f64,
+    context: &mut Context,
+) -> JsResult<(PartsBuffer, ZonedDateTime<Iso, TimeZoneInfo<AtTime>>)> {
     // PartitionDateTimePattern ( dtf, x ) step 1:
     // 1. Let x be TimeClip(x).
     let x = time_clip(timestamp);
@@ -1388,13 +1415,22 @@ fn format_to_text_parts(
     if dtf.midnight_is_24 && dt.time.hour.number() == 0 {
         write_midnight_as_24(&mut buffer);
     }
-    let mut parts: Vec<TextPart> = date_time_parts(&buffer)
+    Ok((buffer, zdt))
+}
+
+/// The parts, with what ICU4X's field sets cannot say (`fields.rs`).
+fn adjust_parts(
+    dtf: &DateTimeFormat,
+    buffer: &PartsBuffer,
+    zdt: &ZonedDateTime<Iso, TimeZoneInfo<AtTime>>,
+) -> JsResult<Vec<TextPart>> {
+    let mut parts: Vec<TextPart> = date_time_parts(buffer)
         .into_iter()
         .map(|(kind, start, end)| (kind, buffer.text[start..end].to_owned()))
         .collect();
 
     // ICU4X writes `GMT+?` for an offset of more than 18 hours.
-    if let FormatTimeZone::UtcOffset(seconds) = *time_zone
+    if let FormatTimeZone::UtcOffset(seconds) = dtf.time_zone
         && seconds.unsigned_abs() > 18 * 3600
     {
         for (kind, text) in &mut parts {
@@ -1426,7 +1462,7 @@ fn format_to_text_parts(
     if let Some(weekday) = &dtf.weekday {
         let mut own = PartsBuffer::default();
         weekday
-            .format(&zdt)
+            .format(zdt)
             .write_to_parts(&mut own)
             .map_err(|_| js_error!(RangeError: "unable to format the date"))?;
         let name = date_time_parts(&own)
@@ -1442,10 +1478,10 @@ fn format_to_text_parts(
         }
     }
     let clock = Clock {
-        day: fields.day,
-        hour: fields.hour,
-        minute: fields.minute,
-        second: fields.second,
+        day: zdt.date.day_of_month().0,
+        hour: zdt.time.hour.number(),
+        minute: zdt.time.minute.number(),
+        second: zdt.time.second.number(),
     };
     if let Some(width) = options.day_period()
         && dtf.locale.id.language.as_str() == "en"
