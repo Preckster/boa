@@ -111,7 +111,8 @@ fn inside_functions_that_catch() {
 fn regular_expressions() {
     let long = "var long = 'ab'.repeat(100000);";
     // Backtracking from each start position: minutes.
-    stops(long, "/(?:a|b)*c/.test(long)");
+    // The capture keeps it away from the linear matcher, which has this done in no time.
+    stops(long, "/(a|b)*c/.test(long)");
     stops(long, "/(?:a|b)*c/.exec(long + '\u{100}')");
     stops(long, "/(?:a|b)*c/u.exec(long + '\u{1F600}')");
     // Exponential from one start position.
@@ -125,8 +126,20 @@ fn regular_expressions() {
     );
     // A loop of empty matches never backtracks.
     stops("", "/(?:^){4000000000}/.test('')");
-    stops(long, "long.replace(/(?:a|b)*c/g, '')");
-    stops(long, "long.split(/(?:a|b)*c/)");
+    stops(long, "long.replace(/(a|b)*c/g, '')");
+    stops(long, "long.split(/(a|b)*c/)");
+}
+
+/// The linear matcher cannot be stopped, so a long text with a large automaton is not left to it.
+/// It would take a minute or more.
+#[test]
+fn a_large_automaton_on_a_long_text() {
+    stops(
+        "var s = 77, part = '', two = ['a', 'b'];
+         for (var i = 0; i < 4096; i++) { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; part += two[(s >>> 0) % 2]; }
+         var text = part.repeat(255);",
+        "/(?:[ab]*a[ab]{900}){4}c/.test(text)",
+    );
 }
 
 #[test]
