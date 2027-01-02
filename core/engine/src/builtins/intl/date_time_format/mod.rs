@@ -70,7 +70,10 @@ use icu_provider::{
 };
 use icu_time::{
     TimeZoneInfo, ZonedDateTime,
-    zone::{IanaParser, models::{AtTime, Base}},
+    zone::{
+        IanaParser,
+        models::{AtTime, Base},
+    },
 };
 use timezone_provider::provider::TimeZoneId;
 use writeable::Writeable;
