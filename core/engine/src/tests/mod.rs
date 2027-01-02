@@ -75,6 +75,7 @@ mod stack_height;
 mod stacks_after_errors;
 mod straight;
 mod string_length;
+mod string_method;
 mod super_write;
 mod switch_table;
 mod to_string;

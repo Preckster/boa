@@ -1,8 +1,9 @@
 use boa_string::StaticJsStrings;
 
 use crate::{
-    Context, JsResult, JsValue,
+    Context, JsObject, JsResult, JsValue,
     builtins::typed_array::typed_array_length_at_once,
+    context::intrinsics::Intrinsics,
     js_string,
     object::internal_methods::{InternalMethodPropertyContext, get_at_once, get_text_at_once},
     property::PropertyKey,
@@ -89,22 +90,40 @@ fn get_by_name<const LENGTH: bool>(
 }
 
 /// A read by name that the inline cache answers and that calls no getter. `None` for all others.
+///
+/// A method of a string (`"..".charCodeAt`) is read at the `String.prototype` of the running realm, as
+/// [`get_by_name`] does it, without a reference of its own to that object.
 #[allow(clippy::inline_always)]
 #[inline(always)]
-pub(crate) fn get_cached(object: &JsValue, ic: &InlineCache) -> Option<JsValue> {
-    object.with_object(|object| {
-        let methods = object.vtable();
-        let object = object.borrow();
-        let (prototype, slot) = ic.get(methods, object.shape())?;
-        if slot.attributes.is_accessor_descriptor() {
-            return None;
+pub(crate) fn get_cached(
+    value: &JsValue,
+    ic: &InlineCache,
+    intrinsics: &Intrinsics,
+) -> Option<JsValue> {
+    match value.with_object(|object| read_cached(object, ic)) {
+        Some(found) => found,
+        None if value.is_string() => {
+            read_cached(intrinsics.constructors().string().prototype_ref(), ic)
         }
-        let place = slot.index as usize;
-        Some(match prototype {
-            Some(prototype) => prototype.borrow().properties().storage[place].clone(),
-            None => object.properties().storage[place].clone(),
-        })
-    })?
+        None => None,
+    }
+}
+
+/// [`get_cached`] for the object at which the lookup starts.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+fn read_cached(object: &JsObject, ic: &InlineCache) -> Option<JsValue> {
+    let methods = object.vtable();
+    let object = object.borrow();
+    let (prototype, slot) = ic.get(methods, object.shape())?;
+    if slot.attributes.is_accessor_descriptor() {
+        return None;
+    }
+    let place = slot.index as usize;
+    Some(match prototype {
+        Some(prototype) => prototype.borrow().properties().storage[place].clone(),
+        None => object.properties().storage[place].clone(),
+    })
 }
 
 /// Most reads find a value without running a script: from the object and the key as they are in the registers.

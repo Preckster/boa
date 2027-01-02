@@ -267,8 +267,10 @@ impl Context {
                 // A read by name that the inline cache answers and that calls no getter.
                 Opcode::GetPropertyByName => {
                     let ([dst, object, index], next) = read::<[u32; 3]>(code, pc + 1);
-                    let ic = &self.vm.frame().code_block.ic[index as usize];
-                    let Some(value) = get_cached(self.vm.get_register(object as usize), ic) else {
+                    let frame = self.vm.frame();
+                    let ic = &frame.code_block.ic[index as usize];
+                    let object = self.vm.get_register(object as usize);
+                    let Some(value) = get_cached(object, ic, frame.realm.intrinsics()) else {
                         return Some((opcode, pc));
                     };
                     set!(dst, value);
