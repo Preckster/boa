@@ -1,7 +1,7 @@
 use boa_string::StaticJsStrings;
 
 use crate::{
-    Context, JsResult, JsValue,
+    Context, JsObject, JsResult, JsValue,
     builtins::typed_array::typed_array_length_at_once,
     js_string,
     object::internal_methods::{InternalMethodPropertyContext, get_at_once, get_text_at_once},
@@ -92,19 +92,24 @@ fn get_by_name<const LENGTH: bool>(
 #[allow(clippy::inline_always)]
 #[inline(always)]
 pub(crate) fn get_cached(object: &JsValue, ic: &InlineCache) -> Option<JsValue> {
-    object.with_object(|object| {
-        let methods = object.vtable();
-        let object = object.borrow();
-        let (prototype, slot) = ic.get(methods, object.shape())?;
-        if slot.attributes.is_accessor_descriptor() {
-            return None;
-        }
-        let place = slot.index as usize;
-        Some(match prototype {
-            Some(prototype) => prototype.borrow().properties().storage[place].clone(),
-            None => object.properties().storage[place].clone(),
-        })
-    })?
+    object.with_object(|object| read_cached(object, ic))?
+}
+
+/// [`get_cached`] for the object at which the lookup starts.
+#[allow(clippy::inline_always)]
+#[inline(always)]
+pub(crate) fn read_cached(object: &JsObject, ic: &InlineCache) -> Option<JsValue> {
+    let methods = object.vtable();
+    let object = object.borrow();
+    let (prototype, slot) = ic.get(methods, object.shape())?;
+    if slot.attributes.is_accessor_descriptor() {
+        return None;
+    }
+    let place = slot.index as usize;
+    Some(match prototype {
+        Some(prototype) => prototype.borrow().properties().storage[place].clone(),
+        None => object.properties().storage[place].clone(),
+    })
 }
 
 /// Most reads find a value without running a script: from the object and the key as they are in the registers.
