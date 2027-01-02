@@ -353,6 +353,39 @@ fn unicode_and_unicode_sets_flags_refuse_annex_b_patterns() {
 }
 
 #[test]
+fn unicode_sets_flag_allows_two_different_signs_side_by_side() {
+    // `v` reserves only the doubled signs of the standard's list (`&&`, `##` and so on).
+    run_test_actions([
+        TestAction::assert(r##"/[#&?]/v.test("#") && /[#&?]/v.test("&") && /[#&?]/v.test("?")"##),
+        TestAction::run(indoc! {r#"
+            const signs = [..."&!#$%*+,.:;<=>?@^`~"];
+            const wrong = [];
+            for (const x of signs) {
+                for (const y of signs) {
+                    // `&&` is the operator for the common part, asserted below.
+                    if (x + y === "&&") continue;
+                    const pattern = "^[a" + x + y + "b]$";
+                    let compiled;
+                    try {
+                        compiled = new RegExp(pattern, "v");
+                    } catch (e) {
+                        if (x !== y || !(e instanceof SyntaxError)) wrong.push(pattern);
+                        continue;
+                    }
+                    // A doubled sign must not compile; any other class matches all its members.
+                    if (x === y || ![..."a" + x + y + "b"].every((c) => compiled.test(c))) {
+                        wrong.push(pattern);
+                    }
+                }
+            }
+        "#}),
+        TestAction::assert_eq("signs.length", 19),
+        TestAction::assert_eq("wrong.join(' ')", js_str!("")),
+        TestAction::assert(r#"![..."a&b"].some((c) => /^[a&&b]$/v.test(c))"#),
+    ]);
+}
+
+#[test]
 fn unicode_sets_flag_replaces_and_splits_whole_code_points() {
     run_test_actions([
         TestAction::run(indoc! {r#"
