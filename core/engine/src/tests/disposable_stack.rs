@@ -73,7 +73,8 @@ fn async_disposable_stack_awaits_each_resource() {
             log.push("returned");
         "#}),
         TestAction::inspect_context(|ctx| ctx.run_jobs().unwrap()),
-        TestAction::assert_eq("log.join()", js_str!("returned,second,sync,first,rejected")),
+        // `disposeAsync` calls up to the first promise that it awaits before it returns.
+        TestAction::assert_eq("log.join()", js_str!("second,sync,returned,first,rejected")),
         TestAction::assert(
             "caught instanceof SuppressedError && caught.error === 'first' && \
              caught.suppressed === 'second'",
