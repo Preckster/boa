@@ -318,7 +318,8 @@ fn nf_accounting_sign() {
         ("en-US", "signDisplay: 'never'", "-987", "$987.00"),
         ("en-US", "signDisplay: 'negative'", "-0", "$0.00"),
         ("en-US", "", "-Infinity", "($∞)"),
-        ("en-US", "currencyDisplay: 'name'", "-1", "-USD\u{a0}1.00"),
+        // The data has no names of currencies: the symbol stands, without parentheses.
+        ("en-US", "currencyDisplay: 'name'", "-1", "-$1.00"),
         ("ko-KR", "", "-987", "(US$987.00)"),
         // German writes a minus sign also in the accounting format.
         ("de-DE", "", "-987", "-987,00\u{a0}$"),
