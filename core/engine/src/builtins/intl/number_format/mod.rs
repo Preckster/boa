@@ -45,6 +45,7 @@ use crate::{
 use crate::{js_error, value::JsVariant};
 
 mod options;
+pub(super) use options::SANCTIONED_UNITS;
 pub(crate) use options::*;
 
 #[cfg(test)]
