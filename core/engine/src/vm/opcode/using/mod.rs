@@ -42,7 +42,7 @@ impl Operation for AddDisposableResource {
     const COST: u8 = 4;
 }
 
-fn dispose_method(value: &JsValue, r#async: bool, context: &mut Context) -> JsResult<JsValue> {
+pub(crate) fn dispose_method(value: &JsValue, r#async: bool, context: &mut Context) -> JsResult<JsValue> {
     if value.is_null_or_undefined() {
         return Ok(if r#async {
             JsValue::null()
@@ -52,7 +52,7 @@ fn dispose_method(value: &JsValue, r#async: bool, context: &mut Context) -> JsRe
     }
     let Some(object) = value.as_object() else {
         return Err(JsNativeError::typ()
-            .with_message("the value of a `using` declaration must be an object")
+            .with_message("a disposable resource must be an object")
             .into());
     };
     if r#async {
@@ -66,7 +66,7 @@ fn dispose_method(value: &JsValue, r#async: bool, context: &mut Context) -> JsRe
         return Ok(method.into());
     }
     Err(JsNativeError::typ()
-        .with_message("the value of a `using` declaration has no dispose method")
+        .with_message("a disposable resource has no dispose method")
         .into())
 }
 

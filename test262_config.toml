@@ -7,7 +7,6 @@ flags = []
 features = [
     ### Unimplemented features:
 
-    "explicit-resource-management",
     "joint-iteration",
 
     ### Pending proposals
