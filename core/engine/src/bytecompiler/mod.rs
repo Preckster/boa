@@ -2944,6 +2944,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             global_names: vec![GlobalNameCache::default(); global_names].into_boxed_slice(),
             flags: Cell::new(self.code_block_flags),
             ic: self.ic.into_boxed_slice(),
+            prototype_ic: std::cell::OnceCell::new(),
             source_info: SourceInfo::new(
                 SourceMap::new(source_map_entries, self.source_path),
                 self.function_name,

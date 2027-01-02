@@ -26,7 +26,7 @@ use crate::{
     js_error, js_string,
     native_function::NativeFunctionObject,
     object::{
-        JsData, JsFunction, JsObject, PrivateElement, PrivateName,
+        JsData, JsFunction, JsObject, PROTOTYPE, PrivateElement, PrivateName,
         internal_methods::{
             CallValue, InternalMethodCallContext, InternalObjectMethods, ORDINARY_INTERNAL_METHODS,
             get_prototype_from_constructor,
@@ -39,7 +39,7 @@ use crate::{
     string::StaticJsStrings,
     symbol::JsSymbol,
     value::IntegerOrInfinity,
-    vm::{ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock, OperatorBody},
+    vm::{ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock, InlineCache, OperatorBody},
 };
 use boa_ast::{
     Position, Span, Spanned, StatementList,
@@ -1278,6 +1278,44 @@ fn finished_code(
     Ok(code)
 }
 
+/// `get_prototype_from_constructor` for `new`, without a look-up by name where it can.
+///
+/// A function with the methods [`late_prototype::CONSTRUCTOR_METHODS`] has its `prototype` as a data property of its
+/// own for good: it cannot be deleted or made an accessor, so reading it runs no script. The place of it is kept
+/// with `code`, the code of the constructor that runs, by the shape of `new_target`. After a `super` call that is
+/// another function than the one with this code, and with many subclasses the cache gives up.
+fn prototype_for_new(
+    new_target: &JsValue,
+    code: &CodeBlock,
+    context: &mut Context,
+) -> JsResult<JsObject> {
+    let methods = &late_prototype::CONSTRUCTOR_METHODS;
+    if let Some(function) = new_target.as_object()
+        && std::ptr::eq(function.vtable(), methods)
+    {
+        let ic = code
+            .prototype_ic
+            .get_or_init(|| Box::new(InlineCache::new(PROTOTYPE)));
+        let object = function.borrow();
+        let slot = if let Some((_, slot)) = ic.get(methods, object.shape()) {
+            Some(slot)
+        } else {
+            let slot = object.shape().lookup(&PROTOTYPE.into());
+            if let Some(slot) = slot {
+                ic.set(methods, &object, slot, ic.before(&object));
+            }
+            slot
+        };
+        if let Some(slot) = slot
+            && let Some(prototype) = object.properties().storage[slot.index as usize].as_object()
+        {
+            return Ok(prototype.clone());
+        }
+    }
+    // Any other `new_target`, and a `prototype` that is no object.
+    get_prototype_from_constructor(new_target, StandardConstructors::object, context)
+}
+
 /// Construct an instance of this object with the specified arguments.
 ///
 /// # Panics
@@ -1324,8 +1362,7 @@ fn function_construct(
         // prototype as prototype for the new object
         // see <https://tc39.es/ecma262/#sec-ordinarycreatefromconstructor>
         // see <https://tc39.es/ecma262/#sec-getprototypefromconstructor>
-        let prototype =
-            get_prototype_from_constructor(&new_target, StandardConstructors::object, context)?;
+        let prototype = prototype_for_new(&new_target, &code, context)?;
         let this = JsObject::from_proto_and_data_with_shared_shape(
             context.root_shape(),
             prototype,
