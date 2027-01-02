@@ -338,7 +338,7 @@ impl Maker {
     }
 
     fn statement(&mut self, depth: usize) {
-        match self.random.below(24) {
+        match self.random.below(26) {
             0..3 => {
                 let name = format!("v{}", self.next);
                 self.next += 1;
@@ -416,11 +416,37 @@ impl Maker {
                 let object = self.random.pick(&["this", "o"]);
                 self.line(&format!("{object}.{name} = {value};"));
             }
+            24 | 25 if depth < 4 => self.edge(depth),
             _ => {
                 let value = self.number(0);
                 self.line(&format!("{value};"));
             }
         }
+    }
+
+    /// A comparison with a constant, and on both sides of it a question for the last value that gets there.
+    fn edge(&mut self, depth: usize) {
+        let name = format!("v{}", self.next);
+        self.next += 1;
+        let value = self.number(2);
+        let mask = self.random.pick(&["7", "15"]);
+        self.line(&format!("let {name} = ({value}) & {mask};"));
+        let bound = 1 + self.random.below(6);
+        let (op, yes, no) = match self.random.below(4) {
+            0 => ("<", bound - 1, bound),
+            1 => ("<=", bound, bound + 1),
+            2 => (">", bound + 1, bound),
+            _ => (">=", bound, bound - 1),
+        };
+        let place = self.random.pick(&["g0", "g1", "this.a", "o.b"]);
+        self.names.push(name.clone());
+        self.line(&format!("if ({name} {op} {bound}) {{"));
+        self.line(&format!(" {place} = {name} === {yes} ? 3 : 4;"));
+        self.block(depth);
+        self.line("} else {");
+        self.line(&format!(" {place} = {name} === {no} ? 5 : 6;"));
+        self.block(depth);
+        self.line("}");
     }
 
     fn a_loop(&mut self, depth: usize) {
