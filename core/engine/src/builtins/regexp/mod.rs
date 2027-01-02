@@ -1299,12 +1299,18 @@ impl RegExp {
         // 13.c. Let r be matcher(input, inputIndex).
         let stop = &context.vm.interrupt;
         // A pattern that can hang `regress` goes to the linear matcher, if the text allows it.
-        let linear = match (&matcher.linear, input.as_str().variant()) {
-            (Some(linear), JsStrVariant::Latin1(units)) => {
-                linear.find(units, last_index as usize, sticky)
-            }
-            _ => None,
-        };
+        let linear = matcher
+            .linear
+            .as_ref()
+            .filter(|linear| linear.takes(input.len(), last_index as usize))
+            .and_then(|linear| match input.as_str().variant() {
+                JsStrVariant::Latin1(units) => linear.find(units, last_index as usize, sticky),
+                // Boa keeps many texts of Latin-1 characters with 16 bits each.
+                JsStrVariant::Utf16(units) => {
+                    let units = context.regexp_cache.narrow(input, units)?;
+                    linear.find(&units, last_index as usize, sticky)
+                }
+            });
         let r: Option<regress::Match> = match linear {
             Some(r) => r,
             None => match (full_unicode, input.as_str().variant()) {

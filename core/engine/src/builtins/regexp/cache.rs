@@ -7,7 +7,7 @@ use regress::Regex;
 use rustc_hash::FxHashMap;
 
 use super::linear::Linear;
-use crate::JsString;
+use crate::{JsString, string::JsStrVariant};
 
 /// What a pattern is matched with.
 #[derive(Debug)]
@@ -17,7 +17,8 @@ pub(super) struct Matcher {
     pub(super) linear: Option<Linear>,
 }
 
-/// The [`Regex`] of a pattern is made once, and the wide form of a long text once and not for each match.
+/// The [`Regex`] of a pattern is made once, and the wide or narrow form of a long text once and not
+/// for each match.
 #[derive(Debug, Default)]
 pub(crate) struct RegExpCache {
     matchers: FxHashMap<(JsString, u8), Rc<Matcher>>,
@@ -25,6 +26,8 @@ pub(crate) struct RegExpCache {
     pattern_units: usize,
     /// The last long text, and the same with 16 bits for each character. Until the end of the job.
     input: Option<(JsString, Rc<[u16]>)>,
+    /// The last long text of 16 bits for each character, and the same with 8 if all of it fits.
+    narrow_input: Option<(JsString, Option<Rc<[u8]>>)>,
 }
 
 impl RegExpCache {
@@ -94,9 +97,28 @@ impl RegExpCache {
         wide
     }
 
-    /// Lets go of the text.
+    /// `units`, which are the text of `input`, with 8 bits each, or `None` if one does not fit.
+    pub(super) fn narrow(&mut self, input: &JsString, units: &[u16]) -> Option<Rc<[u8]>> {
+        if let Some((known, narrow)) = &self.narrow_input
+            && matches!(known.as_str().variant(), JsStrVariant::Utf16(known) if std::ptr::eq(known, units))
+        {
+            return narrow.clone();
+        }
+        let narrow = units
+            .iter()
+            .map(|&unit| u8::try_from(unit).ok())
+            .collect::<Option<Vec<u8>>>()
+            .map(Rc::from);
+        if units.len() >= Self::INPUT_MIN {
+            self.narrow_input = Some((input.clone(), narrow.clone()));
+        }
+        narrow
+    }
+
+    /// Lets go of the texts.
     pub(crate) fn clear_input(&mut self) {
         self.input = None;
+        self.narrow_input = None;
     }
 }
 
@@ -127,6 +149,29 @@ mod tests {
         assert_eq!(&*wide(&mut cache, &part), part.to_vec().as_slice());
 
         let last = wide(&mut cache, &long);
+        cache.clear_input();
+        assert_eq!(Rc::strong_count(&last), 1);
+    }
+
+    #[test]
+    fn a_long_text_is_made_narrow_once() {
+        let mut cache = RegExpCache::default();
+        let mut narrow = |text: &JsString| {
+            let JsStrVariant::Utf16(units) = text.as_str().variant() else {
+                panic!("not a text of 16 bits");
+            };
+            cache.narrow(text, units)
+        };
+        let long = JsString::from(&[0x61u16, 0xFF].repeat(200)[..]);
+        let wide = JsString::from(&[0x61u16, 0x100].repeat(200)[..]);
+
+        let first = narrow(&long).expect("all fit");
+        assert_eq!(&*first, [0x61u8, 0xFF].repeat(200).as_slice());
+        assert!(Rc::ptr_eq(&first, &narrow(&long).expect("all fit")));
+        assert_eq!(narrow(&wide), None);
+        assert_eq!(narrow(&wide), None);
+
+        let last = narrow(&long).expect("all fit");
         cache.clear_input();
         assert_eq!(Rc::strong_count(&last), 1);
     }

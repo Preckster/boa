@@ -673,6 +673,28 @@ fn a_match_of_the_host_leaves_the_legacy_statics() {
 }
 
 #[test]
+fn nested_repetitions_do_not_hang_in_a_text_of_16_bits() {
+    run_test_actions([
+        TestAction::run("var text = 'A'.repeat(5000).toLowerCase() + '!';"),
+        TestAction::assert("!/^(?:a+)+$/.test(text)"),
+        TestAction::assert("!/(?:a+)+b/.test(('a'.repeat(5000) + '\\u0100').slice(0, -1))"),
+        // Every match of the loop is found in the same narrow copy.
+        TestAction::assert_eq(
+            "('aab-'.repeat(200) + '\\u0100').slice(0, -1).match(/(?:a+)+b/g).length",
+            200,
+        ),
+    ]);
+}
+
+#[test]
+fn a_long_everyday_text_is_searched_in_linear_time() {
+    run_test_actions([
+        TestAction::run("var text = 'ab'.repeat(500000) + '!';"),
+        TestAction::assert("!/^(?:\\w+\\s?)+$/.test(text)"),
+    ]);
+}
+
+#[test]
 fn nested_repetitions_do_not_hang() {
     run_test_actions([
         TestAction::run("var text = 'a'.repeat(5000);"),

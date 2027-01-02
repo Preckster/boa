@@ -130,6 +130,18 @@ fn regular_expressions() {
     stops(long, "long.split(/(a|b)*c/)");
 }
 
+/// The linear matcher cannot be stopped, so a long text with a large automaton is not left to it.
+/// It would take a minute or more.
+#[test]
+fn a_large_automaton_on_a_long_text() {
+    stops(
+        "var s = 77, part = '', two = ['a', 'b'];
+         for (var i = 0; i < 4096; i++) { s ^= s << 13; s ^= s >>> 17; s ^= s << 5; part += two[(s >>> 0) % 2]; }
+         var text = part.repeat(255);",
+        "/(?:[ab]*a[ab]{900}){4}c/.test(text)",
+    );
+}
+
 #[test]
 fn a_stopped_search_is_not_a_failed_one() {
     // `exec` reads `lastIndex` itself, so the flag is set after the check of its call.

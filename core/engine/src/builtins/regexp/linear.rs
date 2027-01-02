@@ -52,6 +52,12 @@ use regex_automata::{
 
 /// A longer text is left to `regress`, whose search can be stopped.
 const INPUT_MAX: usize = 1 << 20;
+/// A search here cannot be stopped, and its time can grow with the units to search times the size
+/// of the automaton in bytes. A larger product is left to `regress`. With this one the slowest
+/// pattern that was measured takes about half a second.
+const WORK_MAX: u64 = 3 << 30;
+/// Each capturing group adds to the time of a unit: this many count the automaton once more.
+const GROUPS_PER_SIZE: usize = 32;
 /// A larger automaton is not built, and no larger cache is kept for one.
 const SIZE_MAX: usize = 1 << 18;
 /// A larger count in `{n,m}` is not translated.
@@ -67,6 +73,8 @@ const SPACE: &str = "\\t\\n\\x0B\\x0C\\r \\xA0";
 pub(super) struct Linear {
     regex: Regex,
     groups: usize,
+    /// The bytes that the automaton takes, counted once more for each [`GROUPS_PER_SIZE`] groups.
+    cost: usize,
 }
 
 impl Linear {
@@ -99,10 +107,17 @@ impl Linear {
             )
             .build(&translated.out)
             .ok()?;
+        let cost = regex.memory_usage() * (1 + translated.groups / GROUPS_PER_SIZE);
         Some(Self {
             regex,
             groups: translated.groups,
+            cost,
         })
+    }
+
+    /// If a search from `start` in a text of `len` units is short enough for this matcher.
+    pub(super) fn takes(&self, len: usize, start: usize) -> bool {
+        len <= INPUT_MAX && len.saturating_sub(start) as u64 * self.cost as u64 <= WORK_MAX
     }
 
     /// The first match from `start` in the Latin-1 `text`, or only one at `start` with `sticky`.
@@ -114,7 +129,7 @@ impl Linear {
         start: usize,
         sticky: bool,
     ) -> Option<Option<regress::Match>> {
-        if text.len() > INPUT_MAX {
+        if !self.takes(text.len(), start) {
             return None;
         }
         let anchored = if sticky { Anchored::Yes } else { Anchored::No };
@@ -561,6 +576,18 @@ mod tests {
             );
         }
         assert!(Linear::new("^(?:a+)+$", flags("m")).is_none());
+    }
+
+    #[test]
+    fn many_groups_shorten_the_texts_that_are_taken() {
+        let few = Linear::new(r"(?:\w+\s?)+!", flags("")).expect("taken");
+        let pattern = format!(r"(?:\w+\s?)+{}!", "()".repeat(100));
+        let many = Linear::new(&pattern, flags("")).expect("taken");
+        assert!(few.takes(INPUT_MAX, 0));
+        assert!(many.takes(50_000, 0));
+        assert!(!many.takes(200_000, 0));
+        // Only what is still to search counts.
+        assert!(many.takes(200_000, 150_000));
     }
 
     /// A small generator of pseudo-random numbers (xorshift).
