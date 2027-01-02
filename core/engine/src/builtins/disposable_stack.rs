@@ -49,11 +49,7 @@ struct Stack {
 }
 
 /// Adds the error of a disposal to the errors that came before it.
-fn add_error(
-    errors: Option<JsError>,
-    error: JsError,
-    context: &mut Context,
-) -> JsResult<JsError> {
+fn add_error(errors: Option<JsError>, error: JsError, context: &mut Context) -> JsResult<JsError> {
     if !error.is_catchable() {
         return Err(error);
     }
@@ -356,11 +352,7 @@ fn dispose_async(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResu
                 needs_await: false,
                 has_awaited: false,
             };
-            start_coroutine(
-                dispose_step,
-                (resolvers, GcRefCell::new(disposal)),
-                context,
-            )?;
+            start_coroutine(dispose_step, (resolvers, GcRefCell::new(disposal)), context)?;
         }
         Err(error) => {
             let error = error.into_opaque(context)?;
@@ -373,10 +365,7 @@ fn dispose_async(this: &JsValue, _: &[JsValue], context: &mut Context) -> JsResu
 }
 
 /// The `DisposableStack` or, with `ASYNC`, the `AsyncDisposableStack` constructor.
-fn construct<const ASYNC: bool>(
-    new_target: &JsValue,
-    context: &mut Context,
-) -> JsResult<JsValue> {
+fn construct<const ASYNC: bool>(new_target: &JsValue, context: &mut Context) -> JsResult<JsValue> {
     if new_target.is_undefined() {
         return Err(js_error!(TypeError: "a disposable stack needs `new`"));
     }

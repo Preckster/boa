@@ -18,6 +18,7 @@ fn disposable_stack_disposes_the_last_first() {
             var moved = stack.move();
             stack.dispose();
         "#}),
+        TestAction::inspect_context(|ctx| ctx.run_jobs().unwrap()),
         TestAction::assert("stack.disposed && !moved.disposed && log.length === 0"),
         TestAction::run("moved[Symbol.dispose](); moved.dispose();"),
         TestAction::assert_eq("log.join()", js_str!("defer 0,adopt 7,use true")),
@@ -27,6 +28,7 @@ fn disposable_stack_disposes_the_last_first() {
                 return false;
             })
         "#}),
+        TestAction::inspect_context(|ctx| ctx.run_jobs().unwrap()),
         TestAction::assert(indoc! {r#"
             [() => new DisposableStack().use(1), () => new DisposableStack().use({}),
              () => new DisposableStack().defer(1), () => DisposableStack(),
@@ -35,6 +37,7 @@ fn disposable_stack_disposes_the_last_first() {
                 return false;
             })
         "#}),
+        TestAction::inspect_context(|ctx| ctx.run_jobs().unwrap()),
     ]);
 }
 
@@ -47,6 +50,7 @@ fn disposable_stack_keeps_every_error() {
             var caught;
             try { stack.dispose(); } catch (e) { caught = e; }
         "#}),
+        TestAction::inspect_context(|ctx| ctx.run_jobs().unwrap()),
         TestAction::assert(
             "caught instanceof SuppressedError && caught.error === 'a' && \
              caught.suppressed.error === 'b' && caught.suppressed.suppressed === 'c'",
@@ -68,10 +72,8 @@ fn async_disposable_stack_awaits_each_resource() {
             stack.disposeAsync().catch(e => { caught = e; log.push("rejected"); });
             log.push("returned");
         "#}),
-        TestAction::assert_eq(
-            "log.join()",
-            js_str!("returned,second,sync,first,rejected"),
-        ),
+        TestAction::inspect_context(|ctx| ctx.run_jobs().unwrap()),
+        TestAction::assert_eq("log.join()", js_str!("returned,second,sync,first,rejected")),
         TestAction::assert(
             "caught instanceof SuppressedError && caught.error === 'first' && \
              caught.suppressed === 'second'",
@@ -84,12 +86,14 @@ fn async_disposable_stack_awaits_each_resource() {
             Promise.resolve().then(() => order.push("1")).then(() => order.push("2"))
                 .then(() => order.push("3"));
         "#}),
+        TestAction::inspect_context(|ctx| ctx.run_jobs().unwrap()),
         // `use(null)` still owes one `await`.
         TestAction::assert_eq("order.join()", js_str!("1,disposed,2,3")),
         TestAction::run(indoc! {r#"
             var refused;
             AsyncDisposableStack.prototype.disposeAsync.call({}).catch(e => { refused = e; });
         "#}),
+        TestAction::inspect_context(|ctx| ctx.run_jobs().unwrap()),
         TestAction::assert("refused instanceof TypeError"),
     ]);
 }
@@ -110,6 +114,7 @@ fn iterators_are_disposed_of_by_their_return() {
             later[Symbol.asyncDispose]().then(v => log.push("done " + v));
             failing[Symbol.asyncDispose]().catch(e => log.push("caught " + e));
         "#}),
+        TestAction::inspect_context(|ctx| ctx.run_jobs().unwrap()),
         TestAction::assert_eq(
             "log.join()",
             js_str!("sync 0,async 0,done undefined,caught no"),

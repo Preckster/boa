@@ -42,7 +42,11 @@ impl Operation for AddDisposableResource {
     const COST: u8 = 4;
 }
 
-pub(crate) fn dispose_method(value: &JsValue, r#async: bool, context: &mut Context) -> JsResult<JsValue> {
+pub(crate) fn dispose_method(
+    value: &JsValue,
+    r#async: bool,
+    context: &mut Context,
+) -> JsResult<JsValue> {
     if value.is_null_or_undefined() {
         return Ok(if r#async {
             JsValue::null()
