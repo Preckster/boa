@@ -90,46 +90,105 @@ where
     type Output = ast::Expression;
 
     fn parse(self, cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<Self::Output> {
-        let mut lhs = AssignmentExpression::new(self.allow_in, self.allow_yield, self.allow_await)
-            .parse(cursor, interner)?;
-        while let Some(tok) = cursor.peek(0, interner)? {
-            match *tok.kind() {
-                TokenKind::Punctuator(Punctuator::Comma) => {
-                    if cursor.peek(1, interner).or_abrupt()?.kind()
-                        == &TokenKind::Punctuator(Punctuator::CloseParen)
-                    {
-                        return Ok(lhs);
-                    }
+        let assignment =
+            AssignmentExpression::new(self.allow_in, self.allow_yield, self.allow_await);
 
-                    if cursor.peek(1, interner).or_abrupt()?.kind()
-                        == &TokenKind::Punctuator(Punctuator::Spread)
-                    {
-                        return Ok(lhs);
-                    }
+        let first = assignment.parse(cursor, interner)?;
 
-                    cursor.advance(interner);
-                    cursor.chain_link()?;
-
-                    lhs = Binary::new(
-                        Punctuator::Comma
-                            .as_binary_op()
-                            .expect("Could not get binary operation."),
-                        lhs,
-                        AssignmentExpression::new(
-                            self.allow_in,
-                            self.allow_yield,
-                            self.allow_await,
-                        )
-                        .parse(cursor, interner)?,
-                    )
-                    .into();
-                }
-                _ => break,
-            }
+        // Hardly any expression is a list, and every level of nesting comes through here, so the
+        // list has a function, and a frame, of its own.
+        if goes_on(cursor, interner)? {
+            parse_list(assignment, first, cursor, interner)
+        } else {
+            Ok(first)
         }
-
-        Ok(lhs)
     }
+}
+
+/// How many items of a comma list make a chain from the left; a power of two.
+const SHORT_LIST: usize = 32;
+
+/// Whether a comma follows that is followed by one more expression.
+fn goes_on<R: ReadChar>(cursor: &mut Cursor<R>, interner: &mut Interner) -> ParseResult<bool> {
+    let comma = cursor
+        .peek(0, interner)?
+        .is_some_and(|token| token.kind() == &TokenKind::Punctuator(Punctuator::Comma));
+    Ok(comma
+        && !matches!(
+            cursor.peek(1, interner).or_abrupt()?.kind(),
+            TokenKind::Punctuator(Punctuator::CloseParen | Punctuator::Spread)
+        ))
+}
+
+/// Parses what follows the first expression of a list (`a, b, c, …`, as minifiers write them).
+///
+/// A short list, which almost every list is, is a chain from the left. Nothing is allocated for it.
+#[inline(never)]
+fn parse_list<R: ReadChar>(
+    assignment: AssignmentExpression,
+    first: ast::Expression,
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<ast::Expression> {
+    let mut chain = first;
+    for _ in 1..SHORT_LIST {
+        cursor.advance(interner);
+        cursor.chain_link()?;
+        let item = assignment.parse(cursor, interner)?;
+        chain = Binary::new(BinaryOp::Comma, chain, item).into();
+        if !goes_on(cursor, interner)? {
+            return Ok(chain);
+        }
+    }
+    parse_long_list(assignment, chain, cursor, interner)
+}
+
+/// Parses what follows the first [`SHORT_LIST`] items of a list.
+///
+/// The list becomes a balanced tree over the chain of those items, whose height grows with the
+/// logarithm of the length. A comma is associative, and a tree as high as the list is long could not
+/// be dropped. Each entry is a tree, its height and the number of items in it.
+#[inline(never)]
+fn parse_long_list<R: ReadChar>(
+    assignment: AssignmentExpression,
+    chain: ast::Expression,
+    cursor: &mut Cursor<R>,
+    interner: &mut Interner,
+) -> ParseResult<ast::Expression> {
+    let mut trees = vec![(chain, cursor.height(), SHORT_LIST)];
+    while goes_on(cursor, interner)? {
+        cursor.advance(interner);
+
+        let deepest = cursor.start_measuring();
+        let item = assignment.parse(cursor, interner);
+        let height = cursor.end_measuring(deepest);
+        trees.push((item?, height, 1));
+        while let [.., (_, _, left), (_, _, right)] = trees.as_slice()
+            && left == right
+        {
+            join_last_two(cursor, &mut trees)?;
+        }
+    }
+    while trees.len() > 1 {
+        join_last_two(cursor, &mut trees)?;
+    }
+    let (expression, ..) = trees.pop().expect("there is at least the chain");
+
+    Ok(expression)
+}
+
+/// Puts the last two trees of a comma list under one comma.
+fn join_last_two<R: ReadChar>(
+    cursor: &mut Cursor<R>,
+    trees: &mut Vec<(ast::Expression, usize, usize)>,
+) -> ParseResult<()> {
+    let (rhs, rhs_height, rhs_items) = trees.pop().expect("two trees");
+    let (lhs, lhs_height, lhs_items) = trees.pop().expect("two trees");
+    let height = lhs_height.max(rhs_height) + 1;
+    cursor.built(height)?;
+    let comma = Binary::new(BinaryOp::Comma, lhs, rhs).into();
+    trees.push((comma, height, lhs_items + rhs_items));
+    Ok(())
 }
 
 /// Parses a logical expression expression.
