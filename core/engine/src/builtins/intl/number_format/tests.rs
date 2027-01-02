@@ -375,7 +375,12 @@ fn nf_compact_rounding() {
         // The digit options of the script are kept.
         ("en-US", "maximumFractionDigits: 2", "1234", "1.23K"),
         ("en-US", "minimumFractionDigits: 1", "1000", "1.0K"),
-        ("en-US", "maximumSignificantDigits: 1, roundingMode: 'trunc'", "1999999", "1M"),
+        (
+            "en-US",
+            "maximumSignificantDigits: 1, roundingMode: 'trunc'",
+            "1999999",
+            "1M",
+        ),
         // A currency's own digits are for the standard notation only.
         ("en-US", "style: 'currency', currency: 'USD'", "1000", "$1K"),
         (
@@ -399,17 +404,9 @@ fn nf_compact_rounding() {
 #[test]
 fn nf_compact_parts_of_separators() {
     let cases = [
-        (
-            "en-US",
-            "0.159",
-            "integer:0|decimal:.|fraction:16",
-        ),
+        ("en-US", "0.159", "integer:0|decimal:.|fraction:16"),
         ("de-DE", "98765", "integer:98|group:.|integer:765"),
-        (
-            "de-DE",
-            "1.59",
-            "integer:1|decimal:,|fraction:6",
-        ),
+        ("de-DE", "1.59", "integer:1|decimal:,|fraction:6"),
     ];
     for (locale, value, expected) in cases {
         run_test_actions([TestAction::assert_eq(
