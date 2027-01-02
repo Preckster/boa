@@ -756,11 +756,13 @@ fn the_budget_is_set_by_the_embedder() {
     on_a_small_thread(|| {
         assert_eq!(stack::budget(), stack::DEFAULT_BUDGET);
         stack::set_budget(0);
-        // More levels than fit in the piece that parsing takes at its start, whatever the budget.
-        assert_eq!(caught(&nest_source("(", "1", ")", 4_900)), "SyntaxError");
+        // More levels than fit in the piece that parsing takes at its start, whatever the budget,
+        // and fewer than fit in the default budget where the frames are largest (about 4,700 in a
+        // release build for Windows).
+        assert_eq!(caught(&nest_source("(", "1", ")", 4_000)), "SyntaxError");
         assert_eq!(caught(&with_nested_array("String(a)")), "RangeError");
         stack::set_budget(stack::DEFAULT_BUDGET);
-        assert_eq!(caught(&nest_source("(", "1", ")", 4_900)), "ran");
+        assert_eq!(caught(&nest_source("(", "1", ")", 4_000)), "ran");
     });
 }
 
