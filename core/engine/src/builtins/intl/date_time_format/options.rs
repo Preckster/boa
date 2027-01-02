@@ -7,6 +7,7 @@ use crate::{
             ServicePreferences,
             date_time_format::{
                 FormatType,
+                fields::Widths,
                 numeric_date::{NumericSkeleton, NumericWidths},
             },
             locale::validate_extension,
@@ -158,6 +159,7 @@ impl OptionType for IcuHourCycle {
 // This section includes formatting options that act as an intermediary between
 // user space and ICU4X's datetimeformat composite fields.
 
+#[derive(Debug, Clone)]
 pub(super) struct FormatOptions {
     _hour_cycle: Option<IcuHourCycle>,                 // -> ???
     week_day: Option<WeekDay>,                         // e -> Maps to DateField
@@ -318,13 +320,164 @@ impl FormatOptions {
             (_h, _m, Some(_s), None) => Some(TimePrecision::Second),
             (_h, Some(_m), None, None) => Some(TimePrecision::Minute),
             (Some(_h), None, None, None) => Some(TimePrecision::Hour),
-            (None, None, None, None) => None,
+            // A day period alone comes with the hour, which `fields::cut_time` takes out.
+            (None, None, None, None) => self.day_period.map(|_| TimePrecision::Hour),
         }
     }
 
     /// Convert the current `FormatOptions` to a [`ZoneStyle`].
     pub(super) fn to_zone_style(&self) -> Option<ZoneStyle> {
         self.time_zone_name.map(TimeZoneName::to_zone_style)
+    }
+
+    pub(super) fn has_hour(&self) -> bool {
+        self.hour.is_some()
+    }
+
+    pub(super) fn has_minute(&self) -> bool {
+        self.minute.is_some()
+    }
+
+    pub(super) fn has_second(&self) -> bool {
+        self.second.is_some()
+    }
+
+    pub(super) fn has_two_digit_day(&self) -> bool {
+        matches!(self.day, Some(Day::TwoDigit))
+    }
+
+    pub(super) fn has_two_digit_hour(&self) -> bool {
+        matches!(self.hour, Some(Hour::TwoDigit))
+    }
+
+    pub(super) fn has_two_digit_minute(&self) -> bool {
+        matches!(self.minute, Some(Minute::TwoDigit))
+    }
+
+    pub(super) fn has_two_digit_second(&self) -> bool {
+        matches!(self.second, Some(Second::TwoDigit))
+    }
+
+    /// Whether the day period is all that is asked for.
+    pub(super) fn is_day_period_alone(&self) -> bool {
+        self.day_period.is_some()
+            && !self.has_date_defaults()
+            && self.minute.is_none()
+            && self.second.is_none()
+            && self.fractional_second_digits.is_none()
+            && self.time_zone_name.is_none()
+    }
+
+    /// Whether a text in a pattern of these widths may not be what is asked for.
+    pub(super) fn changes_text(&self, widths: Widths) -> bool {
+        let time_without_hour = self.hour.is_none() && self.has_time_defaults();
+        let narrower = |two_digit: bool, width: usize| two_digit && width < 2;
+        time_without_hour
+            || self.day_period.is_some()
+            || narrower(self.has_two_digit_day(), widths.day)
+            || narrower(self.has_two_digit_hour(), widths.hour)
+            || narrower(self.has_two_digit_minute(), widths.minute)
+            || narrower(self.has_two_digit_second(), widths.second)
+    }
+
+    pub(super) fn day_period(&self) -> Option<DayPeriod> {
+        self.day_period
+    }
+
+    /// The length of the weekday, where the field set, which has one length, takes another.
+    pub(super) fn own_weekday_length(&self) -> Option<Length> {
+        let length = self.week_day?.to_length();
+        (self.to_length() != Some(length)).then_some(length)
+    }
+
+    /// The fields that `resolvedOptions` gives, in the order of Table 16: those that are asked
+    /// for, with the widths of the pattern.
+    pub(super) fn resolved_fields(&self, widths: Widths) -> Vec<(&'static str, &'static str)> {
+        fn digits(two_digit: bool, width: usize) -> &'static str {
+            if two_digit || width == 2 {
+                "2-digit"
+            } else {
+                "numeric"
+            }
+        }
+        let alone = self.hour.is_none() && !(self.minute.is_some() && self.second.is_some());
+        let mut fields = Vec::new();
+        if let Some(week_day) = self.week_day {
+            fields.push((
+                "weekday",
+                match week_day {
+                    WeekDay::Narrow => "narrow",
+                    WeekDay::Short => "short",
+                    WeekDay::Long => "long",
+                },
+            ));
+        }
+        if let Some(era) = self.era {
+            fields.push((
+                "era",
+                match era {
+                    Era::Narrow => "narrow",
+                    Era::Short => "short",
+                    Era::Long => "long",
+                },
+            ));
+        }
+        if self.year.is_some() {
+            fields.push(("year", digits(self.has_two_digit_year(), widths.year)));
+        }
+        if let Some(month) = self.month {
+            let month = match widths.month {
+                1 => "numeric",
+                2 => "2-digit",
+                3 => "short",
+                4 => "long",
+                5 => "narrow",
+                _ => match month {
+                    Month::TwoDigit => "2-digit",
+                    Month::Numeric => "numeric",
+                    Month::Narrow => "narrow",
+                    Month::Short => "short",
+                    Month::Long => "long",
+                },
+            };
+            fields.push(("month", month));
+        }
+        if self.day.is_some() {
+            fields.push(("day", digits(self.has_two_digit_day(), widths.day)));
+        }
+        if let Some(day_period) = self.day_period {
+            fields.push((
+                "dayPeriod",
+                match day_period {
+                    DayPeriod::Narrow => "narrow",
+                    DayPeriod::Short => "short",
+                    DayPeriod::Long => "long",
+                },
+            ));
+        }
+        if self.hour.is_some() {
+            fields.push(("hour", digits(self.has_two_digit_hour(), widths.hour)));
+        }
+        if self.minute.is_some() {
+            let width = if alone { 1 } else { widths.minute };
+            fields.push(("minute", digits(self.has_two_digit_minute(), width)));
+        }
+        if self.second.is_some() {
+            let width = if alone { 1 } else { widths.second };
+            fields.push(("second", digits(self.has_two_digit_second(), width)));
+        }
+        fields
+    }
+
+    pub(super) fn time_zone_name(&self) -> Option<&'static str> {
+        self.time_zone_name.map(|name| match name {
+            TimeZoneName::Short => "short",
+            TimeZoneName::Long => "long",
+            TimeZoneName::ShortOffset => "shortOffset",
+            TimeZoneName::LongOffset => "longOffset",
+            TimeZoneName::ShortGeneric => "shortGeneric",
+            TimeZoneName::LongGeneric => "longGeneric",
+        })
     }
 
     /// Whether the year is asked for as `"numeric"`, which is the year in full.
@@ -339,6 +492,10 @@ impl FormatOptions {
 
     pub(super) fn has_year(&self) -> bool {
         self.year.is_some()
+    }
+
+    pub(super) fn has_weekday(&self) -> bool {
+        self.week_day.is_some()
     }
 
     pub(super) fn has_era(&self) -> bool {
