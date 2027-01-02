@@ -533,3 +533,18 @@ fn run_test_actions_with(actions: impl IntoIterator<Item = TestAction>, context:
         }
     }
 }
+
+/// For one measurement (never merged): code that nothing calls and that moves what comes after it.
+#[used]
+static LAYOUT_FILLER: fn(u64) -> u64 = layout_filler;
+
+#[inline(never)]
+fn layout_filler(mut x: u64) -> u64 {
+    for i in 0..64_u64 {
+        x = x.wrapping_mul(0x9E37_79B9_7F4A_7C15).rotate_left((i % 63) as u32) ^ i;
+        if x % 7 == 3 {
+            x = x.wrapping_add(x >> 11);
+        }
+    }
+    x
+}
