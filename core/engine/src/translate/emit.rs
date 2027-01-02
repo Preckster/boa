@@ -345,6 +345,12 @@ struct Writer<'a, 'b> {
     around: Vec<Around>,
     /// Which registers, as an index, were surely inside of which array since the start of the block.
     inside: Vec<(usize, usize)>,
+    /// Which value each register holds since the start of the block: equal numbers are equal values.
+    values: Vec<usize>,
+    fresh: usize,
+    /// Values that are another one shifted by a constant: which one, how it was read, and by how many bits it would
+    /// have to be turned to the left. `true`: the upper part, from a shift to the left.
+    shifted: FxHashMap<usize, (usize, Kind, i64, bool)>,
 }
 
 type Written = Result<(), Refused>;
@@ -635,6 +641,51 @@ impl Writer<'_, '_> {
             .ok_or_else(|| "an array without elements".into())
     }
 
+    /// Writes down which values are the same after a step, and which are shifted ones.
+    fn note(&mut self, op: &Op) {
+        let Some(to) = op.written() else {
+            return;
+        };
+        let held = |value: &Use| self.values.get(value.at).copied();
+        if let Op::Copy(_, _, from) = op
+            && let Some(same) = held(from)
+        {
+            self.values[to] = same;
+            return;
+        }
+        let shifted = match op {
+            Op::Bits(_, _, by @ (Bits::Shl | Bits::Ushr), a, b) => b
+                .kind
+                .as_range()
+                .filter(|range| range.lo == range.hi && (1..32).contains(&range.lo))
+                .zip(held(a))
+                .map(|(range, of)| {
+                    let left = *by == Bits::Shl;
+                    let turn = if left { range.lo } else { 32 - range.lo };
+                    (of, a.kind.clone(), turn, left)
+                }),
+            _ => None,
+        };
+        self.fresh += 1;
+        self.values[to] = self.fresh;
+        if let Some(shifted) = shifted {
+            self.shifted.insert(self.fresh, shifted);
+        }
+    }
+
+    /// If these are the two parts of one turned number: the number, and by how much it is turned to the left.
+    fn turned(&self, a: &Use, b: &Use) -> Option<(Use, i32)> {
+        let part = |value: &Use| self.shifted.get(self.values.get(value.at)?);
+        let ((of, kind, turn, left), (other, _, same, right)) = (part(a)?, part(b)?);
+        if of != other || turn != same || left == right {
+            return None;
+        }
+        let at = (0..self.values.len())
+            .find(|at| self.values[*at] == *of && self.now.get(*at).is_some_and(|form| *form != Form::None))?;
+        let turn = *turn as i32 + i32::from(super::fault() == 12);
+        Some((Use { at, kind: kind.clone() }, turn))
+    }
+
     #[allow(clippy::too_many_lines)]
     fn step(&mut self, op: &Op, after: &[Need]) -> Written {
         match op {
@@ -688,6 +739,14 @@ impl Writer<'_, '_> {
                 if form == Form::None {
                     self.now[*to] = form;
                     return Ok(());
+                }
+                if matches!(op, Bits::Or | Bits::Xor)
+                    && let Some((value, turn)) = self.turned(a, b)
+                {
+                    self.push(&value, Form::Low)?;
+                    self.code.i32(turn).op(0x77);
+                    let from = if form == Form::Low { form } else { Form::I32 };
+                    return self.keep(*to, kind, from, after[*to]);
                 }
                 self.push(a, Form::Low)?;
                 // Nothing is shifted by 0: `x << 0` only takes the low bits.
@@ -1042,6 +1101,9 @@ impl Writer<'_, '_> {
         }
         self.now = self.needs.forms(self.flow, self.index, block);
         self.inside.clear();
+        self.values = (0..self.now.len()).collect();
+        self.fresh = self.now.len();
+        self.shifted.clear();
         let flow = self.flow;
         let this = &flow.instances[self.index].blocks()[block];
         // What is read after each step.
@@ -1054,6 +1116,7 @@ impl Writer<'_, '_> {
         for op in &this.ops {
             let needs = after.pop().unwrap_or_default();
             self.step(op, &needs)?;
+            self.note(op);
             if matches!(op, Op::Bail(_)) {
                 return Ok(());
             }
@@ -1437,6 +1500,9 @@ pub(super) fn module(
             now: Vec::new(),
             around: Vec::new(),
             inside: Vec::new(),
+            values: Vec::new(),
+            fresh: 0,
+            shifted: FxHashMap::default(),
         };
         let body = writer
             .function()
