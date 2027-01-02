@@ -45,9 +45,9 @@ use crate::{
 use crate::{js_error, value::JsVariant};
 
 mod options;
+pub(super) use options::NumberingSystemOption;
 pub(super) use options::SANCTIONED_UNITS;
 pub(crate) use options::*;
-pub(super) use options::NumberingSystemOption;
 
 #[cfg(test)]
 mod tests;
