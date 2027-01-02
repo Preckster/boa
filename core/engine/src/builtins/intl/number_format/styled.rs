@@ -216,10 +216,12 @@ impl StyleFormatter {
                 )?;
                 let plain = plain()?;
                 // The name of a currency has no accounting form.
-                let parentheses = *sign == CurrencySign::Accounting
-                    && *display != CurrencyDisplay::Name
-                    && {
-                        let zero = plain.format(&Decimal::from(0)).write_to_string();
+                let parentheses =
+                    *sign == CurrencySign::Accounting && *display != CurrencyDisplay::Name && {
+                        let zero = plain
+                            .format(&Decimal::from(0))
+                            .write_to_string()
+                            .into_owned();
                         let patterns = patterns(locale);
                         if zero == "0" {
                             patterns.latin_parentheses

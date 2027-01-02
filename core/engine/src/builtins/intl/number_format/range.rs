@@ -93,7 +93,10 @@ fn number_of(formatted: &FormattedNumber) -> std::ops::Range<usize> {
     };
     let len = formatted.parts.len();
     let start = formatted.parts.iter().position(|part| is_number(part.kind));
-    let end = formatted.parts.iter().rposition(|part| is_number(part.kind));
+    let end = formatted
+        .parts
+        .iter()
+        .rposition(|part| is_number(part.kind));
     match (start, end) {
         (Some(start), Some(end)) => start..end + 1,
         _ => 0..len,

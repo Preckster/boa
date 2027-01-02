@@ -221,14 +221,34 @@ fn nf_format_range() {
     // The locale, the options, the two ends and the text.
     let cases = [
         // One character is written twice, more than one only once.
-        ("en-US", "style: 'currency', currency: 'USD', maximumFractionDigits: 0", "3, 5", "$3 – $5"),
-        ("en-US", "style: 'currency', currency: 'USD', signDisplay: 'always'", "2.9, 3.1", "+$2.90–3.10"),
-        ("pt-PT", "style: 'currency', currency: 'EUR', maximumFractionDigits: 0", "3, 5", "3 - 5\u{a0}€"),
+        (
+            "en-US",
+            "style: 'currency', currency: 'USD', maximumFractionDigits: 0",
+            "3, 5",
+            "$3 – $5",
+        ),
+        (
+            "en-US",
+            "style: 'currency', currency: 'USD', signDisplay: 'always'",
+            "2.9, 3.1",
+            "+$2.90–3.10",
+        ),
+        (
+            "pt-PT",
+            "style: 'currency', currency: 'EUR', maximumFractionDigits: 0",
+            "3, 5",
+            "3 - 5\u{a0}€",
+        ),
         ("en-US", "", "-5, -3", "-5 – -3"),
         ("en-US", "", "-3, 5", "-3 – 5"),
         ("en-US", "", "5, 3", "5–3"),
         ("en-US", "style: 'percent'", "0.03, 0.05", "3% – 5%"),
-        ("en-US", "style: 'unit', unit: 'kilometer'", "3, 5", "3–5 km"),
+        (
+            "en-US",
+            "style: 'unit', unit: 'kilometer'",
+            "3, 5",
+            "3–5 km",
+        ),
         ("en-US", "notation: 'compact'", "3000, 5000", "3K–5K"),
         ("en-US", "", "-Infinity, 1", "-∞ – 1"),
         // Both ends are written the same.
