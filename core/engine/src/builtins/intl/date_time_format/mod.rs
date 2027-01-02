@@ -1018,12 +1018,12 @@ pub(crate) fn create_date_time_format(
 
     // A date of numeric year, month and day takes the pattern of the skeleton that SpiderMonkey and V8
     // use, which ICU4X has no way to ask for (`numeric_date.rs`). Only for the Gregorian calendar, the
-    // one the patterns are for.
+    // one the patterns are for, and for `iso8601`, which has the same years and its own patterns.
     let numeric_date = if date_style.is_none()
         && time_style.is_none()
         && matches!(
             intl_options.preferences.calendar_algorithm,
-            Some(CalendarAlgorithm::Gregory)
+            Some(CalendarAlgorithm::Gregory | CalendarAlgorithm::Iso8601)
         ) {
         format_options
             .numeric_date()
@@ -1052,13 +1052,17 @@ pub(crate) fn create_date_time_format(
                     None
                 };
                 let expander = context.intl_provider().locale_expander().ok()?;
-                numeric_date::NumericDate::try_new(
-                    &resolved_locale,
-                    formatter_preferences,
+                let pattern = numeric_date::pattern_for(
+                    &resolved_locale.id,
                     expander,
-                    provider,
+                    intl_options.preferences.calendar_algorithm == Some(CalendarAlgorithm::Iso8601),
                     skeleton,
                     widths,
+                )?;
+                numeric_date::NumericDate::try_new(
+                    &pattern,
+                    formatter_preferences,
+                    provider,
                     icu_date,
                 )
             })

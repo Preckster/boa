@@ -15,7 +15,7 @@ use icu_datetime::{
     input::ZonedDateTime,
     pattern::{DateTimePattern, FixedCalendarDateTimeNames},
 };
-use icu_locale::{LanguageIdentifier, Locale, LocaleExpander};
+use icu_locale::{LanguageIdentifier, LocaleExpander};
 use icu_provider::buf::BufferProvider;
 use icu_time::{TimeZoneInfo, zone::models::AtTime};
 use std::sync::Arc;
@@ -55,18 +55,14 @@ pub(crate) struct NumericDate {
 }
 
 impl NumericDate {
-    /// The numeric date for the locale, or `None` if there is none (the text then stays what ICU4X
-    /// made).
+    /// The numeric date with the pattern of [`pattern_for`], or `None` if there is none (the text
+    /// then stays what ICU4X made).
     pub(super) fn try_new(
-        locale: &Locale,
+        pattern: &str,
         preferences: DateTimeFormatterPreferences,
-        expander: &LocaleExpander,
         provider: &(impl BufferProvider + ?Sized),
-        skeleton: NumericSkeleton,
-        widths: NumericWidths,
         icu_date: Option<DateTimeFormatter<CompositeFieldSet>>,
     ) -> Option<Self> {
-        let pattern = pattern_for(&locale.id, expander, skeleton, widths)?;
         let pattern: DateTimePattern = pattern.parse().ok()?;
         let names = FixedCalendarDateTimeNames::<Gregorian, YMD>::try_new_with_buffer_provider(
             provider,
@@ -114,10 +110,14 @@ impl NumericDate {
     }
 }
 
+/// The patterns of the `iso8601` calendar, the same in every locale, in the order of `PATTERNS`.
+const ISO8601_PATTERNS: [&str; 3] = ["y-MM-dd", "y-MM", "MM-dd"];
+
 /// The pattern for the skeleton in the locale, with the widths that the script asked for.
-fn pattern_for(
+pub(super) fn pattern_for(
     id: &LanguageIdentifier,
     expander: &LocaleExpander,
+    iso8601: bool,
     skeleton: NumericSkeleton,
     widths: NumericWidths,
 ) -> Option<String> {
@@ -136,12 +136,16 @@ fn pattern_for(
     candidates.push(id.language.to_string());
     candidates.push("und".to_owned());
 
-    let patterns = candidates.iter().find_map(|candidate| {
-        PATTERNS
-            .binary_search_by_key(&candidate.as_str(), |(locale, _)| locale)
-            .ok()
-            .map(|index| &PATTERNS[index].1)
-    })?;
+    let patterns = if iso8601 {
+        &ISO8601_PATTERNS
+    } else {
+        candidates.iter().find_map(|candidate| {
+            PATTERNS
+                .binary_search_by_key(&candidate.as_str(), |(locale, _)| locale)
+                .ok()
+                .map(|index| &PATTERNS[index].1)
+        })?
+    };
     let pattern = match skeleton {
         NumericSkeleton::YearMonthDay => patterns[0],
         NumericSkeleton::YearMonth => patterns[1],
