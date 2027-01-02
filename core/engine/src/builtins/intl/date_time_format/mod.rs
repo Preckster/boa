@@ -19,9 +19,7 @@ use crate::{
             Service,
             date_time_format::{
                 fields::{Clock, TextPart, Widths},
-                options::{
-                    DateStyle, FormatMatcher, FormatOptions, TimeStyle,
-                },
+                options::{DateStyle, FormatMatcher, FormatOptions, TimeStyle},
             },
             locale::{canonicalize_locale_list, filter_locales, resolve_locale},
             number_format::NumberingSystemOption,
@@ -74,7 +72,7 @@ use icu_time::{
     TimeZoneInfo, ZonedDateTime,
     zone::{IanaParser, models::Base},
 };
-use timezone_provider::provider::{TimeZoneId, TimeZoneProvider};
+use timezone_provider::provider::TimeZoneId;
 use writeable::Writeable;
 
 mod fields;
@@ -368,7 +366,9 @@ impl DateTimeFormat {
         // 5. Return ? FormatDateTimeToParts(dtf, x).
         let parts = format_to_text_parts(dtf.borrow().data(), x, context)?;
         parts_to_array(
-            parts.iter().map(|(kind, value)| ArrayPart::new(kind, value)),
+            parts
+                .iter()
+                .map(|(kind, value)| ArrayPart::new(kind, value)),
             context,
         )
     }
@@ -1075,7 +1075,7 @@ pub(crate) fn create_date_time_format(
         pattern = pattern_of(&formatter, &time_zone)?;
         hour_cycle = pattern_hour_cycle(&pattern);
     }
-    let mut widths = Widths::of_pattern(&pattern);
+    let mut shown = Widths::of_pattern(&pattern);
     let has_style = date_style.is_some() || time_style.is_some();
     // Without an hour in the format there is no hour cycle.
     if !has_style && !format_options.has_hour() {
@@ -1148,9 +1148,9 @@ pub(crate) fn create_date_time_format(
                     widths,
                 )?;
                 let date_widths = Widths::of_pattern(&pattern);
-                widths.year = date_widths.year;
-                widths.month = date_widths.month;
-                widths.day = date_widths.day;
+                shown.year = date_widths.year;
+                shown.month = date_widths.month;
+                shown.day = date_widths.day;
                 numeric_date::NumericDate::try_new(
                     &pattern,
                     formatter_preferences,
@@ -1177,7 +1177,7 @@ pub(crate) fn create_date_time_format(
         formatter,
         numeric_date,
         fields: (!has_style).then_some(format_options),
-        widths,
+        widths: shown,
         weekday,
         bound_format: None,
     })

@@ -1172,7 +1172,7 @@ fn dtf_numeric_date_of_iso8601() {
 
 /// Each line is an expression and the text that it must give.
 #[cfg(feature = "intl_bundled")]
-fn assert_texts(cases: &[(&str, &str)]) {
+fn assert_texts(cases: &[(&'static str, &str)]) {
     let mut actions = vec![TestAction::run(indoc! {r#"
         const at = new Date(Date.UTC(2022, 11, 24, 14, 6, 7, 89));
         function f(locale, options, date = at) {
@@ -1189,9 +1189,11 @@ fn assert_texts(cases: &[(&str, &str)]) {
             return new Date(Date.UTC(2022, 11, 24, hour, minute));
         }
     "#})];
-    actions.extend(cases.iter().map(|(expression, expected)| {
-        TestAction::assert_eq(*expression, js_string!(*expected))
-    }));
+    actions.extend(
+        cases.iter().map(|(expression, expected)| {
+            TestAction::assert_eq(*expression, js_string!(*expected))
+        }),
+    );
     run_test_actions(actions);
 }
 
@@ -1230,8 +1232,14 @@ fn dtf_minutes_and_seconds_without_the_hour() {
         ("f('en', { second: 'numeric' })", "7"),
         ("f('en', { second: '2-digit' })", "07"),
         ("f('en', { minute: 'numeric' })", "6"),
-        ("f('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }, h(2, 5))", "02:05 AM"),
-        ("f('en-US', { hour: '2-digit', hourCycle: 'h23' }, h(2))", "02"),
+        (
+            "f('en-US', { hour: '2-digit', minute: '2-digit', hour12: true }, h(2, 5))",
+            "02:05 AM",
+        ),
+        (
+            "f('en-US', { hour: '2-digit', hourCycle: 'h23' }, h(2))",
+            "02",
+        ),
     ]);
 }
 
@@ -1245,12 +1253,18 @@ fn dtf_day_periods() {
         ("f('en', { dayPeriod: 'narrow' }, h(12))", "n"),
         ("f('en', { dayPeriod: 'long' }, h(18))", "in the evening"),
         ("f('en', { dayPeriod: 'long' }, h(21))", "at night"),
-        ("f('en', { hour: 'numeric', dayPeriod: 'short' }, h(14))", "2 in the afternoon"),
+        (
+            "f('en', { hour: 'numeric', dayPeriod: 'short' }, h(14))",
+            "2 in the afternoon",
+        ),
         (
             "f('en', { hour: 'numeric', minute: 'numeric', dayPeriod: 'short' }, h(12, 30))",
             "12:30 in the afternoon",
         ),
-        ("f('en-GB', { dayPeriod: 'short' }, h(14))", "in the afternoon"),
+        (
+            "f('en-GB', { dayPeriod: 'short' }, h(14))",
+            "in the afternoon",
+        ),
     ]);
 }
 
@@ -1289,11 +1303,26 @@ fn dtf_ranges_of_english_dates_share_what_they_have_in_common() {
 #[test]
 fn dtf_offset_time_zones() {
     assert_texts(&[
-        ("o('en', { timeZone: '-00' }).match(/timeZone=(\\S+)/)[1]", "+00:00"),
-        ("o('en', { timeZone: '-00:30' }).match(/timeZone=(\\S+)/)[1]", "-00:30"),
-        ("o('en', { timeZone: '+2227' }).match(/timeZone=(\\S+)/)[1]", "+22:27"),
-        ("o('en', { timeZone: 'europe/BERLIN' }).match(/timeZone=(\\S+)/)[1]", "Europe/Berlin"),
-        ("o('en', { timeZone: 'utc' }).match(/timeZone=(\\S+)/)[1]", "UTC"),
+        (
+            "o('en', { timeZone: '-00' }).match(/timeZone=(\\S+)/)[1]",
+            "+00:00",
+        ),
+        (
+            "o('en', { timeZone: '-00:30' }).match(/timeZone=(\\S+)/)[1]",
+            "-00:30",
+        ),
+        (
+            "o('en', { timeZone: '+2227' }).match(/timeZone=(\\S+)/)[1]",
+            "+22:27",
+        ),
+        (
+            "o('en', { timeZone: 'europe/BERLIN' }).match(/timeZone=(\\S+)/)[1]",
+            "Europe/Berlin",
+        ),
+        (
+            "o('en', { timeZone: 'utc' }).match(/timeZone=(\\S+)/)[1]",
+            "UTC",
+        ),
         (
             "f('en-GB', { timeZone: '+23:00', hour: 'numeric', minute: 'numeric' })",
             "13:06",
