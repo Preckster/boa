@@ -256,10 +256,7 @@ fn refuse_using(declaration: &ast::Declaration, position: Position) -> ParseResu
         declaration,
         ast::Declaration::Lexical(Using(_) | AwaitUsing(_))
     ) {
-        return Err(Error::general(
-            "`using` is not allowed here",
-            position,
-        ));
+        return Err(Error::general("`using` is not allowed here", position));
     }
     Ok(())
 }

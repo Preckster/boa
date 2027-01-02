@@ -17,7 +17,9 @@ use boa_ast::{Declaration, StatementListItem, declaration::LexicalDeclaration};
 
 /// One entry for each name that a `using` declaration directly in `items` declares: whether it
 /// is an `await using`.
-pub(crate) fn using_awaits<'a>(items: impl IntoIterator<Item = &'a StatementListItem>) -> Vec<bool> {
+pub(crate) fn using_awaits<'a>(
+    items: impl IntoIterator<Item = &'a StatementListItem>,
+) -> Vec<bool> {
     let mut awaits = Vec::new();
     for item in items {
         if let StatementListItem::Declaration(declaration) = item

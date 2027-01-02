@@ -184,7 +184,10 @@ fn a_generator_disposes_when_it_ends() {
         ("it.next(); log.push('open')", "open"),
         // Not started: nothing was declared.
         ("it.return()", ""),
-        ("it.next(); it.next(); log.push('open'); it.next()", "open,a"),
+        (
+            "it.next(); it.next(); log.push('open'); it.next()",
+            "open,a",
+        ),
         ("it.next(); it.return(); log.push('after')", "a,after"),
         (
             "it.next(); try { it.throw('x') } catch (e) { log.push(e) }",
@@ -217,7 +220,9 @@ fn a_generator_that_is_never_finished_is_collected_without_disposal() {
     context.clear_kept_objects();
     boa_gc::force_collect();
     let seen = context
-        .eval(Source::from_bytes("[ref.deref() === undefined, log.length].join()"))
+        .eval(Source::from_bytes(
+            "[ref.deref() === undefined, log.length].join()",
+        ))
         .expect("what is left");
     assert_eq!(text(&seen, context), "true,0");
 }
