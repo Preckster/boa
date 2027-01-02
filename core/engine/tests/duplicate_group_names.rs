@@ -41,3 +41,20 @@ fn back_references_and_replacements_follow_it() {
     ";
     assert_eq!(eval(code), r#"[true,true,false,"<a><b>"]"#);
 }
+
+#[test]
+fn a_back_reference_is_not_empty_for_the_group_that_was_left_out() {
+    // Nothing after the reference makes the match try again.
+    let code = r"
+        JSON.stringify([
+            /(?:(?<x>a)|(?<x>b))\k<x>/.exec('bb'),
+            /(?:(?:(?<x>a)|(?<x>b))\k<x>){2}/.exec('aabb'),
+            /(?<=\k<x>(?:(?<x>a)|(?<x>b)))c/.test('bbc'),
+            /(?<=\k<x>(?:(?<x>a)|(?<x>b)))c/.test('abc'),
+        ]);
+    ";
+    assert_eq!(
+        eval(code),
+        r#"[["bb",null,"b"],["aabb",null,"b"],true,false]"#
+    );
+}
