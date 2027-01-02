@@ -3,7 +3,7 @@
 //!
 //! `translate_compare run FIRST_SEED SECONDS [THREADS]`, `translate_compare show SEED`, `translate_compare one SEED`,
 //! `translate_compare faults FIRST_SEED PROGRAMS MISTAKE`, `translate_compare scribble FIRST_SEED PROGRAMS [MISTAKE]`.
-//! The exit code is 1 if two runs differed.
+//! The exit code is 1 if two runs differed, and 3 if a module does not end.
 
 use std::{
     collections::BTreeMap,
@@ -727,7 +727,8 @@ thread_local! {
 }
 
 /// The scripts that run now: when each one has to be at its end, and how it is stopped.
-static RUNNING: Mutex<Vec<(Instant, Arc<AtomicBool>)>> = Mutex::new(Vec::new());
+/// For a run with the translator also its seed, because a module does not look at the flag.
+static RUNNING: Mutex<Vec<(Instant, Arc<AtomicBool>, Option<u64>)>> = Mutex::new(Vec::new());
 
 /// Stops the scripts that take too long.
 fn watch() {
@@ -735,9 +736,16 @@ fn watch() {
         loop {
             std::thread::sleep(Duration::from_millis(50));
             let now = Instant::now();
-            for (end, flag) in RUNNING.lock().expect("no thread has panicked").iter() {
+            for (end, flag, seed) in RUNNING.lock().expect("no thread has panicked").iter() {
                 if now > *end {
                     flag.store(true, Ordering::SeqCst);
+                }
+                // A module goes on all the same, and its thread would never come back to say so.
+                if let Some(seed) = seed
+                    && now > *end + GRACE
+                {
+                    println!("WRONG {seed}: it does not end");
+                    std::process::exit(3);
                 }
             }
         }
@@ -748,6 +756,8 @@ fn watch() {
 const PLAIN: Duration = Duration::from_secs(2);
 /// After this the program does not end with the translator, which is a difference.
 const TRANSLATED: Duration = Duration::from_secs(120);
+/// What the interpreter gets to hear the flag. After that it is a module that runs without an end.
+const GRACE: Duration = Duration::from_secs(10);
 
 struct Ran {
     printed: String,
@@ -755,7 +765,7 @@ struct Ran {
     stopped: bool,
 }
 
-fn run(text: &str, settings: Option<translate::Settings>) -> Ran {
+fn run(seed: u64, text: &str, settings: Option<translate::Settings>) -> Ran {
     let mut stopped = false;
     PRINTED.take();
     translate::switch(settings);
@@ -790,12 +800,12 @@ fn run(text: &str, settings: Option<translate::Settings>) -> Ran {
         RUNNING
             .lock()
             .expect("no thread has panicked")
-            .push((end, flag.clone()));
+            .push((end, flag.clone(), settings.map(|_| seed)));
         let result = context.eval(Source::from_bytes(text));
         RUNNING
             .lock()
             .expect("no thread has panicked")
-            .retain(|(_, other)| !Arc::ptr_eq(other, &flag));
+            .retain(|(_, other, _)| !Arc::ptr_eq(other, &flag));
         stopped |= Instant::now() > end;
         if let Err(error) = result {
             PRINTED.with_borrow_mut(|all| {
@@ -860,8 +870,8 @@ fn compare(seed: u64, sum: &mut Sum) {
     let text = Maker::program(seed);
     let began = Instant::now();
     let result = catch_unwind(AssertUnwindSafe(|| {
-        let plain = run(&text, None);
-        (!plain.stopped).then(|| (plain.printed, run(&text, Some(settings(seed)))))
+        let plain = run(seed, &text, None);
+        (!plain.stopped).then(|| (plain.printed, run(seed, &text, Some(settings(seed)))))
     }));
     sum.programs += 1;
     if began.elapsed() > Duration::from_secs(20) {
@@ -927,12 +937,12 @@ fn main() {
             let text = Maker::program(seed);
             let mut settings = settings(seed);
             settings.print = true;
-            let plain = run(&text, None).printed;
+            let plain = run(seed, &text, None).printed;
             let Ran {
                 printed: translated,
                 statistics,
                 ..
-            } = run(&text, Some(settings));
+            } = run(seed, &text, Some(settings));
             println!("{statistics:#?}");
             for (i, (a, b)) in plain.lines().zip(translated.lines()).enumerate() {
                 if a != b {
@@ -952,7 +962,7 @@ fn main() {
                 let text = Maker::program(seed);
                 let mut settings = settings(seed);
                 settings.scribble = seed | 1 << 40;
-                match catch_unwind(AssertUnwindSafe(|| run(&text, Some(settings)))) {
+                match catch_unwind(AssertUnwindSafe(|| run(seed, &text, Some(settings)))) {
                     Ok(Ran { statistics, .. }) => {
                         runs += statistics.runs;
                         nonsense += statistics.nonsense;
