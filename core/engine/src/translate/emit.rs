@@ -610,8 +610,9 @@ impl Writer<'_, '_> {
 
     /// A register that holds a value now.
     fn holder(&self, value: usize) -> Option<usize> {
-        (0..self.values.len())
-            .find(|at| self.values[*at] == value && self.now.get(*at).is_some_and(|form| *form != Form::None))
+        (0..self.values.len()).find(|at| {
+            self.values[*at] == value && self.now.get(*at).is_some_and(|form| *form != Form::None)
+        })
     }
 
     /// Leaves the address of an element on the stack, without the offset that is returned. It is there, or is added if
@@ -729,9 +730,11 @@ impl Writer<'_, '_> {
         };
         let is_whole = |value: &Use| matches!(value.kind, Kind::Int(_));
         let linear = match op {
-            Op::Arith(_, Kind::Int(_), by @ (Arith::Add | Arith::Sub), a, b) if is_whole(a) => constant(b)
-                .zip(held(a))
-                .map(|(more, of)| (of, if *by == Arith::Add { more } else { -more })),
+            Op::Arith(_, Kind::Int(_), by @ (Arith::Add | Arith::Sub), a, b) if is_whole(a) => {
+                constant(b)
+                    .zip(held(a))
+                    .map(|(more, of)| (of, if *by == Arith::Add { more } else { -more }))
+            }
             _ => None,
         };
         let linear = linear.map(|(of, more)| {
@@ -1479,7 +1482,11 @@ pub(super) fn module(flow: &Flow<'_>, needs: &Needs, counts: &[u32]) -> Result<M
         .map(|elements| Form::of(&elements.class.kind(), elements.need))
         .collect();
     // No array starts so early that an address a little before it would be below 0.
-    let mut end = u64::from((texts + 8 * text_nodes.len() as u32).next_multiple_of(16).max(256));
+    let mut end = u64::from(
+        (texts + 8 * text_nodes.len() as u32)
+            .next_multiple_of(16)
+            .max(256),
+    );
     let mut starts = Vec::new();
     for (count, form) in counts.iter().zip(&element_forms) {
         starts.push(end as u32);
