@@ -1874,14 +1874,22 @@ impl<'ctx> ByteCompiler<'ctx> {
         }
     }
 
-    /// Compile a [`StatementList`].
+    /// Compile a [`StatementList`], and the disposal of the resources that it declares with
+    /// `using` and `await using`.
     pub fn compile_statement_list(&mut self, list: &StatementList, use_expr: bool, block: bool) {
-        self.compile_statement_list_with(list, use_expr, block, &[]);
+        let awaits = statement::using::using_awaits(list.statements());
+        if awaits.is_empty() {
+            self.compile_statement_list_with(list, use_expr, block, &[]);
+        } else {
+            self.compile_disposal_scope(&awaits, use_expr, |compiler, resources| {
+                compiler.compile_statement_list_with(list, use_expr, block, resources);
+            });
+        }
     }
 
     /// [`Self::compile_statement_list`], with the registers for the resources of the `using`
     /// declarations in the list.
-    pub(crate) fn compile_statement_list_with(
+    fn compile_statement_list_with(
         &mut self,
         list: &StatementList,
         use_expr: bool,
@@ -2511,7 +2519,7 @@ impl<'ctx> ByteCompiler<'ctx> {
                 }
             }
             LexicalDeclaration::Using(_) | LexicalDeclaration::AwaitUsing(_) => {
-                unreachable!("compiled by its block or `for` loop, with the disposal scope")
+                unreachable!("compiled by its list or `for` loop, with the disposal scope")
             }
         }
     }
@@ -2535,7 +2543,7 @@ impl<'ctx> ByteCompiler<'ctx> {
             for variable in list.as_ref() {
                 let resource = resources
                     .next()
-                    .expect("the block counted the names of its `using` declarations");
+                    .expect("the list counted the names of its `using` declarations");
                 self.compile_using_variable(variable, resource);
             }
             return;
