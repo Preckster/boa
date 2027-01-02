@@ -1986,12 +1986,11 @@ where
 
                     if let Some(name) = group_name {
                         // Record this location.
-                        named_group_locations
-                            .entry(name.clone())
-                            .or_default()
-                            .push(AlternativePath {
+                        named_group_locations.entry(name.clone()).or_default().push(
+                            AlternativePath {
                                 segments: segments.clone(),
-                            });
+                            },
+                        );
 
                         // Store all occurrences in named_group_indices.
                         self.named_group_indices
