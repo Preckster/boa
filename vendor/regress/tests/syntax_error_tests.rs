@@ -92,6 +92,9 @@ fn test_syntax_errors() {
 
     test_1_error(r"\2(a)", "Invalid character escape");
     test_1_error("(?q:abc)", "Invalid group modifier");
+    test_1_error("(?ii:abc)", "Invalid group modifier");
+    test_1_error("(?m-m:abc)", "Invalid group modifier");
+    test_1_error("(?s--i:abc)", "Invalid group modifier");
 }
 
 #[test]
@@ -114,4 +117,53 @@ fn test_invalid_hex_escape() {
     // stray digit remains as a literal character.
     let re = regress::Regex::with_flags(r"\xg1", "").unwrap();
     assert!(re.find("xg1").is_some());
+}
+
+#[test]
+fn unicode_escapes_require_hex_digits() {
+    for pattern in [
+        r"\u+041",
+        r"\u{+41}",
+        r"\u{}",
+        r"\u{110000}",
+        r"\u{1000000000000000041}",
+        r"\u{41",
+    ] {
+        test_1_error(pattern, "Invalid unicode escape");
+    }
+
+    // Without u the malformed escape is an identity escape. The digits
+    // after it are still part of the pattern.
+    let re = regress::Regex::new(r"^\u123x\x4y$").unwrap();
+    assert!(re.find("u123xx4y").is_some());
+
+    // The plus is a quantifier on the identity escape.
+    let re = regress::Regex::new(r"^\u+041$").unwrap();
+    assert!(re.find("uu041").is_some());
+    assert!(re.find("A").is_none());
+}
+
+// Values above U+10FFFF are not code points, wherever they appear.
+#[test]
+fn out_of_range_code_point_is_error() {
+    const BIG: u32 = 0x11_0000;
+    let lit = |s: &str| s.chars().map(u32::from).collect::<Vec<_>>();
+    let mut cases = Vec::new();
+    for big in [BIG, u32::MAX] {
+        // A literal, an identity escape, a class range, a group name.
+        cases.push(vec![big]);
+        cases.push([lit("\\"), vec![big]].concat());
+        cases.push([lit("[a-"), vec![big], lit("]")].concat());
+        cases.push([lit("(?<a"), vec![big], lit(">x)")].concat());
+    }
+    for pattern in &cases {
+        for flags in ["", "u", "i", "ui"] {
+            let cps = pattern.iter().copied();
+            let e = regress::Regex::from_unicode(cps, flags).unwrap_err();
+            assert!(
+                e.text.contains("above the maximum code point"),
+                "{pattern:x?} /{flags}: {e}"
+            );
+        }
+    }
 }

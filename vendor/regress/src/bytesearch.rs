@@ -1,5 +1,6 @@
 use crate::insn::MAX_CHAR_SET_LENGTH;
 use core::fmt;
+use core::ops::RangeInclusive;
 extern crate memchr;
 
 /// Facilities for searching bytes.
@@ -123,6 +124,20 @@ pub fn charset_contains(set: &[u32; MAX_CHAR_SET_LENGTH], c: u32) -> bool {
     result
 }
 
+/// An array of byte ranges `[start, length]`, i.e. `start..=start + length`.
+impl<const N: usize> ByteSet for [[u8; 2]; N] {
+    #[inline(always)]
+    fn contains(&self, b: u8) -> bool {
+        let mut result = false;
+        for &[start, length] in self.iter() {
+            // A single unsigned compare: bytes below start wrap around to
+            // large numbers.
+            result |= u32::from(b).wrapping_sub(u32::from(start)) <= u32::from(length);
+        }
+        result
+    }
+}
+
 /// A helper function for formatting bitmaps, using - ranges.
 fn format_bitmap<Func>(name: &str, f: &mut fmt::Formatter<'_>, contains: Func) -> fmt::Result
 where
@@ -151,25 +166,36 @@ where
     Ok(())
 }
 
-/// A bitmap covering ASCII characters.
+/// A bitmap covering ASCII 0x08..=0x7f, packed into the 15 bytes following
+/// the opcode. Bit `v` of the full 128-bit ASCII bitmap lives at bit `v - 8`.
 #[derive(Default, Copy, Clone)]
-#[repr(align(4))]
-pub struct AsciiBitmap(pub [u8; 16]);
+pub struct TruncatedAsciiBitmap([u8; 15]);
 
-impl AsciiBitmap {
-    /// Set a byte val in this bitmap.
-    #[inline(always)]
+impl TruncatedAsciiBitmap {
+    /// The characters this bitmap can hold. ASCII 0 through 7 are dropped so
+    /// the remaining 120 bits fit in the 15 bytes after the opcode.
+    pub const VALID_RANGE: RangeInclusive<u8> = 0x08..=0x7F;
+
     pub fn set(&mut self, val: u8) {
-        debug_assert!(val <= 127, "Value should be ASCII");
-        self.0[(val >> 3) as usize] |= 1 << (val & 0x7);
+        debug_assert!(Self::VALID_RANGE.contains(&val), "Value out of range");
+        let bit = val - *Self::VALID_RANGE.start();
+        self.0[usize::from(bit >> 3)] |= 1 << (bit & 7);
+    }
+
+    /// Expand into a full aligned 128-bit ASCII bitmap, with ASCII 0 through 7
+    /// absent.
+    #[inline(always)]
+    pub fn unpack(&self) -> AsciiBitmap {
+        let mut result = AsciiBitmap([0; 16]);
+        result.0[1..].copy_from_slice(&self.0);
+        result
     }
 }
 
-impl fmt::Debug for AsciiBitmap {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        format_bitmap("AsciiBitmap", f, |v| self.contains(v))
-    }
-}
+/// A full bitmap of ASCII characters, expanded from a `TruncatedAsciiBitmap`.
+#[derive(Copy, Clone)]
+#[repr(align(16))]
+pub struct AsciiBitmap([u8; 16]);
 
 impl ByteSet for AsciiBitmap {
     /// \return whether this bitmap contains a given value.
@@ -190,6 +216,24 @@ impl ByteSet for AsciiBitmap {
 
         // Probe the bitmap. We expect the compiler to elide the bounds check.
         (self.0[byte as usize] & mask) != 0
+    }
+}
+
+impl ByteSet for TruncatedAsciiBitmap {
+    /// Look up directly in the truncated form, without unpacking.
+    #[inline(always)]
+    fn contains(&self, val: u8) -> bool {
+        // ASCII 0 through 7 wrap to an out-of-range index.
+        let idx = usize::from((val & 0x7F) >> 3).wrapping_sub(1);
+        let mask = ((val >> 7) ^ 1) << (val & 7);
+        self.0.get(idx).is_some_and(|b| b & mask != 0)
+    }
+}
+
+impl fmt::Debug for TruncatedAsciiBitmap {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let unpacked = self.unpack();
+        format_bitmap("TruncatedAsciiBitmap", f, |v| unpacked.contains(v))
     }
 }
 
@@ -329,6 +373,92 @@ impl fmt::Debug for ByteBitmap {
     }
 }
 
+/// Facilities for searching UTF-16 code units.
+#[cfg(feature = "utf16")]
+pub trait UnitSearcher {
+    /// Search for ourselves in a slice of code units.
+    /// The length of the slice is unspecified and may be 0.
+    /// \return the next index of ourselves in the slice, or None.
+    fn find_in_units(&self, rhs: &[u16]) -> Option<usize>;
+}
+
+/// Search for the first occurrence of a code unit.
+#[cfg(feature = "utf16")]
+impl UnitSearcher for [u16; 1] {
+    #[inline(always)]
+    fn find_in_units(&self, rhs: &[u16]) -> Option<usize> {
+        rhs.iter().position(|&u| u == self[0])
+    }
+}
+
+/// Search for the first occurrence of either of two code units.
+#[cfg(feature = "utf16")]
+impl UnitSearcher for [u16; 2] {
+    #[inline(always)]
+    fn find_in_units(&self, rhs: &[u16]) -> Option<usize> {
+        rhs.iter().position(|&u| u == self[0] || u == self[1])
+    }
+}
+
+/// Search for the first occurrence of any of three code units.
+#[cfg(feature = "utf16")]
+impl UnitSearcher for [u16; 3] {
+    #[inline(always)]
+    fn find_in_units(&self, rhs: &[u16]) -> Option<usize> {
+        rhs.iter()
+            .position(|&u| u == self[0] || u == self[1] || u == self[2])
+    }
+}
+
+/// Searches for a sequence of code units, in the manner of memmem::Finder.
+#[cfg(feature = "utf16")]
+#[derive(Debug, Copy, Clone)]
+pub struct UnitSequence<'n> {
+    needle: &'n [u16],
+}
+
+#[cfg(feature = "utf16")]
+impl<'n> UnitSequence<'n> {
+    /// Create a searcher for the given needle.
+    pub fn new(needle: &'n [u16]) -> Self {
+        Self { needle }
+    }
+
+    /// \return the index of the first occurrence of the needle in the
+    /// haystack, or None. An empty needle is found at index 0.
+    // TODO: optimize via Boyer-Moore or etc.
+    pub fn find(&self, haystack: &[u16]) -> Option<usize> {
+        let Some((&first, rest)) = self.needle.split_first() else {
+            return Some(0);
+        };
+        let mut from = 0;
+        loop {
+            let idx = from + haystack[from..].iter().position(|&u| u == first)?;
+            if haystack[idx + 1..].starts_with(rest) {
+                return Some(idx);
+            }
+            from = idx + 1;
+        }
+    }
+}
+
+#[cfg(feature = "utf16")]
+impl UnitSearcher for UnitSequence<'_> {
+    fn find_in_units(&self, rhs: &[u16]) -> Option<usize> {
+        self.find(rhs)
+    }
+}
+
+/// A bitmap over code units below 0x100; no code unit above that matches.
+#[cfg(feature = "utf16")]
+impl UnitSearcher for ByteBitmap {
+    #[inline(always)]
+    fn find_in_units(&self, rhs: &[u16]) -> Option<usize> {
+        rhs.iter()
+            .position(|&u| u <= 0xFF && self.contains(u as u8))
+    }
+}
+
 /// A trivial ByteSearcher corresponding to the empty string.
 #[derive(Debug, Copy, Clone)]
 pub struct EmptyString {}
@@ -350,6 +480,42 @@ mod tests {
             bm.set(b)
         }
         bm
+    }
+
+    #[test]
+    fn unpack_ascii_bitmap() {
+        for member in TruncatedAsciiBitmap::VALID_RANGE {
+            let mut truncated = TruncatedAsciiBitmap::default();
+            truncated.set(member);
+            let full = truncated.unpack();
+            for byte in 0..=255 {
+                assert_eq!(full.contains(byte), byte == member);
+                assert_eq!(truncated.contains(byte), byte == member);
+            }
+        }
+    }
+
+    #[test]
+    fn byte_ranges() {
+        // Inclusive [first, last] pairs. Cases with fewer than three ranges
+        // repeat their last one, which doesn't change membership.
+        let cases: [[[u8; 2]; 3]; 8] = [
+            [[0, 0]; 3],
+            [[0x7F, 0x7F]; 3],
+            [*b"az"; 3],
+            [*b"AZ", *b"az", *b"az"],
+            [*b"09", *b"AF", *b"af"],
+            [[0, 0x7F]; 3],
+            [[0, 0xFF]; 3],
+            [[0xFF, 0xFF]; 3],
+        ];
+        for ranges in cases {
+            let encoded = ranges.map(|[first, last]| [first, last - first]);
+            for byte in 0..=255 {
+                let expected = ranges.iter().any(|r| (r[0]..=r[1]).contains(&byte));
+                assert_eq!(encoded.contains(byte), expected, "{:?} {}", ranges, byte);
+            }
+        }
     }
 
     #[test]

@@ -3172,6 +3172,21 @@ fn unicode_sets_qstring_icase() {
     });
 }
 
+#[test]
+fn unicode_sets_qstring_operations_icase() {
+    test_with_configs(|tc| {
+        // MaybeSimpleCaseFolding maps both operands to k before intersection.
+        // CharacterSetMatcher also canonicalizes the input, so K matches.
+        tc.test_match_succeeds(r"^[k&&\q{K|ab}]$", "vi", "K");
+        tc.test_match_fails(r"^[k--\q{K|ab}]$", "vi", "K");
+        tc.test_match_succeeds(r"^[\q{K}&&\q{K}]$", "vi", "k");
+        // Longer strings are compared by their folded spelling too.
+        tc.test_match_succeeds(r"^[\q{ab|c}&&\q{Ab}]$", "vi", "aB");
+        tc.test_match_fails(r"^[\q{ab|c}--\q{Ab}]$", "vi", "ab");
+        tc.test_match_fails(r"^[\q{ab|c}&&\q{Ab}]$", "v", "ab");
+    });
+}
+
 /// `v`-mode string-set alternatives are matched longest-first,
 /// regardless of the order in which they are written. So both `[\q{a|abc}]` and
 /// `[\q{abc|a}]` must match the full "abc", not just the leading "a".
@@ -3180,7 +3195,11 @@ fn unicode_sets_qstring_longest_first() {
     test_with_configs(|tc| {
         assert_eq!(tc.compilef(r"[\q{a|abc}]", "v").match1f("abc"), "abc");
         assert_eq!(tc.compilef(r"[\q{abc|a}]", "v").match1f("abc"), "abc");
-        // Equal-length alternatives keep source-order priority.
+        assert_eq!(
+            tc.compilef(r"[\q{|ab|x|abcd|abc}]", "v").match1f("abcd"),
+            "abcd"
+        );
+        // Equal-length alternatives match in either order.
         assert_eq!(tc.compilef(r"[\q{ab|ba}]", "v").match1f("ab"), "ab");
     });
 }
@@ -3210,5 +3229,368 @@ fn unicode_sets_negated_nested_class() {
         test_parse_fails_flags(r"[\w&&[^_]]", "u");
         test_parse_fails_flags("[a[^b]]", "u");
         test_parse_fails_flags("[[a-z]--[^aeiou]]", "u");
+    });
+}
+
+/// A single `&` is a class set character, not an operator.
+#[test]
+fn unicode_sets_single_ampersand_after_first_operand() {
+    test_with_configs(|tc| {
+        test_unicode_sets_matches(tc, "[a&]", &["a", "&"], &["b"]);
+        test_unicode_sets_matches(tc, "[a&bc]", &["a", "&", "b", "c"], &["d"]);
+        test_unicode_sets_matches(tc, "[[ab]&]", &["a", "b", "&"], &["c"]);
+        test_unicode_sets_matches(tc, r"[\d&]", &["1", "&"], &["a"]);
+        test_unicode_sets_matches(tc, "[a&-z]", &["a", "&", "m", "z"], &["%"]);
+        assert_eq!(tc.compilef(r"[\q{ab|cd}&]", "v").match1f("cd"), "cd");
+        assert_eq!(tc.compilef("[a&]", "vi").match1f("A"), "A");
+        assert_eq!(tc.compilef("[^a&]", "v").match1f("ab"), "b");
+    });
+}
+
+/// A negated class inverts the single code points of a `\q{}` string disjunction.
+#[test]
+fn unicode_sets_negated_string_disjunction() {
+    test_with_configs(|tc| {
+        test_unicode_sets_matches(tc, r"[^\q{a}]", &["b", "&", "\u{1F600}"], &["a"]);
+        test_unicode_sets_matches(tc, r"[^\q{a|b}]", &["c", "A", "!"], &["a", "b"]);
+        test_unicode_sets_matches(tc, r"[[^\q{a}]]", &["b", "&"], &["a"]);
+        test_unicode_sets_matches(tc, r"[^[^\q{a}]]", &["a"], &["b", "&"]);
+        assert_eq!(tc.compilef(r"[^\q{a}]", "v").match1f("ab"), "b");
+        tc.test_match_fails(r"[^\q{a|b}]", "vi", "A");
+        tc.test_match_succeeds(r"[^\q{a|b}]", "vi", "c");
+        // A subtraction can remove the strings, so this class is valid.
+        test_unicode_sets_matches(tc, r"[^a--\p{RGI_Emoji}]", &["b", "&"], &["a"]);
+        // An intersection with a single-character operand removes the strings, so
+        // these classes are valid. The first intersection is empty, so its negation
+        // matches any character.
+        test_unicode_sets_matches(tc, r"[^\q{ab}&&a]", &["a", "b"], &[]);
+        test_unicode_sets_matches(tc, r"[^\q{a|}&&\q{a}]", &["b"], &["a"]);
+    });
+}
+
+/// The empty string in a `\q{}` string disjunction matches the empty string.
+#[test]
+fn unicode_sets_empty_string_disjunction() {
+    test_with_configs(|tc| {
+        assert_eq!(tc.compilef(r"[\q{}]", "v").match1f("a"), "");
+        assert_eq!(tc.compilef(r"[\q{|a}]", "v").match1f("b"), "");
+        assert_eq!(tc.compilef(r"[\q{|a}]", "v").match1f("a"), "a");
+        assert_eq!(tc.compilef(r"[\q{a|}b]", "v").match1f("b"), "b");
+        assert_eq!(tc.compilef(r"[\q{a|}b]", "v").match1f("c"), "");
+        assert_eq!(tc.compilef(r"[\q{a|ab|}]", "v").match1f("ab"), "ab");
+        // Set operations keep or remove the empty string.
+        assert_eq!(tc.compilef(r"[\q{}&&\q{|a}]", "v").match1f("a"), "");
+        assert_eq!(tc.compilef(r"[\q{|a}--\q{}]", "v").match1f("a"), "a");
+        tc.test_match_fails(r"[\q{|a}--\q{}]", "v", "b");
+        // Quantifiers and lookbehind.
+        assert_eq!(tc.compilef(r"[\q{}]*", "v").match1f("a"), "");
+        assert_eq!(tc.compilef(r"[\q{|a}]+", "v").match1f("aab"), "aa");
+        assert_eq!(tc.compilef(r"[\q{|a}]*?b", "v").match1f("aab"), "aab");
+        assert_eq!(tc.compilef(r"(?<=[\q{|a}])b", "v").match1f("ab"), "b");
+        assert_eq!(tc.compilef(r"x[\q{}]y", "v").match1f("xy"), "xy");
+    });
+}
+
+/// A negated class must not contain strings (MayContainStrings).
+#[test]
+fn unicode_sets_negated_class_may_contain_strings() {
+    test_parse_fails_flags(r"[^\q{ab}]", "v");
+    test_parse_fails_flags(r"[^\q{}]", "v");
+    test_parse_fails_flags(r"[^\q{a|}]", "v");
+    test_parse_fails_flags(r"[^[\q{ab}]--[\q{ab}]]", "v");
+    // Only "a" remains, but the first operand of the subtraction may contain strings.
+    test_parse_fails_flags(r"[^\q{a|ab}--\q{ab}]", "v");
+    test_parse_fails_flags(r"[^[\q{ab}]&&[\q{cd}]]", "v");
+    test_parse_fails_flags(r"[^[^\q{ab}]&&[a]]", "v");
+    test_parse_fails_flags(r"[^[\q{}]--[a]]", "v");
+    test_parse_fails_flags(r"[[^\q{ab}]]", "v");
+    test_parse_fails_flags(r"[^\p{RGI_Emoji}]", "v");
+}
+
+/// With the i flag, the complement of a nested class is computed after case
+/// folding. So `[[^a]]` excludes both `a` and `A`.
+#[test]
+fn unicode_sets_negated_nested_class_icase() {
+    test_with_configs(|tc| {
+        tc.compilef("[[^a]]", "vi").test_fails("a");
+        tc.compilef("[[^a]]", "vi").test_fails("A");
+        tc.compilef("[[^a]]", "vi").test_succeeds("b");
+        tc.compilef("[^[^a]&&[A]]", "vi").test_succeeds("a");
+        tc.compilef("[^[^a]&&[A]]", "vi").test_succeeds("A");
+        tc.compilef(r"[^[^\q{a}]&&[A]]", "vi").test_succeeds("a");
+    });
+}
+
+/// Under the i flag with unicode sets, set operations (intersection and subtraction)
+/// operate on case-folded operands.
+#[test]
+fn unicode_sets_operations_icase() {
+    test_with_configs(|tc| {
+        tc.compilef("^[s[^a]]$", "vi").test_fails("a");
+        tc.compilef("^[s[^a]]$", "vi").test_fails("A");
+        tc.compilef("^[s[^a]]$", "vi").test_succeeds("s");
+        tc.compilef("^[s[^a]]$", "vi").test_succeeds("S");
+        tc.compilef("[[A-Z]&&[a]]", "vi").test_succeeds("a");
+        tc.compilef("[[A-Z]&&[a]]", "vi").test_succeeds("A");
+        tc.compilef("[[A-Z]&&[a]]", "vi").test_fails("b");
+        tc.compilef("[[A-Z]--[a]]", "vi").test_fails("a");
+        tc.compilef("[[A-Z]--[a]]", "vi").test_fails("A");
+        tc.compilef("[[A-Z]--[a]]", "vi").test_succeeds("b");
+        tc.compilef("[[A-Z]--[a]]", "vi").test_succeeds("B");
+        tc.compilef(r"^[\W]$", "vi").test_fails("a");
+        tc.compilef(r"^[\W]$", "vi").test_fails("A");
+        tc.compilef(r"^[\W]$", "vi").test_succeeds("!");
+        tc.compilef(r"^[\P{Uppercase_Letter}]$", "vi")
+            .test_fails("a");
+        tc.compilef(r"^[\P{Uppercase_Letter}]$", "vi")
+            .test_fails("A");
+        tc.compilef(r"^[\P{Uppercase_Letter}]$", "vi")
+            .test_succeeds("1");
+
+        // Non-ASCII folds.
+        tc.compilef("^[k]$", "vi").test_succeeds("\u{212A}");
+        tc.compilef(r"^[\w--k]$", "vi").test_fails("\u{212A}");
+        tc.compilef(r"^[\w--k]$", "vi").test_succeeds("j");
+        tc.compilef(r"^[\W]$", "vi").test_fails("\u{212A}");
+        tc.compilef(r"^[\W]$", "vi").test_fails("\u{17F}");
+        tc.compilef(r"^[^\W]$", "vi").test_succeeds("\u{17F}");
+        tc.compilef(r"^[[a-z]--s]$", "vi").test_fails("\u{17F}");
+        tc.compilef(r"^[\P{Lowercase_Letter}]$", "vi")
+            .test_fails("\u{212A}");
+
+        // Ranges.
+        tc.compilef("^[[a-c]--B]$", "vi").test_fails("b");
+        tc.compilef("^[[a-c]--B]$", "vi").test_fails("B");
+        tc.compilef("^[[a-c]--B]$", "vi").test_succeeds("a");
+        tc.compilef("^[[a-c]--B]$", "vi").test_succeeds("C");
+        tc.compilef("^[[a-c]&&[B]]$", "vi").test_succeeds("b");
+        tc.compilef("^[[a-c]&&[B]]$", "vi").test_fails("c");
+
+        // Property escapes.
+        tc.compilef(r"^[\p{Lowercase_Letter}&&[A]]$", "vi")
+            .test_succeeds("a");
+        tc.compilef(r"^[\p{Lowercase_Letter}&&[A]]$", "vi")
+            .test_succeeds("A");
+        tc.compilef(r"^[\p{Lowercase_Letter}&&[A]]$", "vi")
+            .test_fails("b");
+        tc.compilef(r"^[\p{Lowercase_Letter}--[a]]$", "vi")
+            .test_fails("A");
+        tc.compilef(r"^[\p{Lowercase_Letter}--[a]]$", "vi")
+            .test_succeeds("B");
+        tc.compilef(r"^[\P{Lowercase_Letter}]$", "vi")
+            .test_fails("A");
+        tc.compilef(r"^[\P{Lowercase_Letter}]$", "vi")
+            .test_succeeds("1");
+
+        // Single code point strings in a negated class.
+        tc.compilef(r"^[^\q{a}]$", "vi").test_fails("a");
+        tc.compilef(r"^[^\q{a}]$", "vi").test_fails("A");
+        tc.compilef(r"^[^\q{a}]$", "vi").test_succeeds("b");
+        tc.compilef(r"^[^\q{a|b}]$", "vi").test_fails("B");
+        tc.compilef(r"^[^[\q{a}]]$", "vi").test_fails("A");
+        tc.compilef(r"^[^\q{k}]$", "vi").test_fails("\u{212A}");
+    });
+}
+
+/// The v flag selects Unicode mode, like the u flag: Unicode case folding and
+/// the Unicode syntax rules outside classes.
+#[test]
+fn unicode_sets_unicode_mode() {
+    test_with_configs(|tc| {
+        // Simple case folding: U+212A KELVIN SIGN folds to k, and U+1E9E to U+00DF.
+        // U+0131 has no simple case folding, so it does not match I.
+        tc.test_match_succeeds("\u{212A}", "vi", "k");
+        tc.test_match_succeeds("K", "vi", "\u{212A}");
+        tc.test_match_succeeds("\u{DF}", "vi", "\u{1E9E}");
+        tc.test_match_succeeds("\u{1E9E}", "vi", "\u{DF}");
+        tc.test_match_fails("\u{131}", "vi", "I");
+        tc.test_match_fails("I", "vi", "\u{131}");
+        // With the i flag, U+017F is a word character, because it folds to s.
+        tc.test_match_succeeds(r"\b", "vi", "\u{17F}");
+        tc.test_match_fails(r"\B", "vi", "\u{17F}");
+        // An escaped class set punctuator is valid only inside a class.
+        for c in [
+            '-', '&', '!', '#', '%', ',', ':', ';', '<', '=', '>', '@', '`', '~',
+        ] {
+            test_parse_fails_flags(&format!(r"\{c}"), "v");
+            tc.test_match_succeeds(&format!(r"[\{c}]"), "v", &c.to_string());
+        }
+    });
+}
+
+/// A property of strings outside a class matches its longest string first, the same as
+/// inside a class. The unanchored match must take the whole ZWJ sequence, not just its
+/// first emoji (which is also in RGI_Emoji, through Basic_Emoji). Checked against V8.
+#[test]
+fn unicode_sets_property_of_strings_longest_first() {
+    const FAMILY: &str = "\u{1F468}\u{200D}\u{1F469}\u{200D}\u{1F467}";
+    const KEYCAP: &str = "#\u{FE0F}\u{20E3}";
+    test_with_configs(|tc| {
+        for flags in ["v", "vi"] {
+            for pattern in [r"\p{RGI_Emoji}", r"[\p{RGI_Emoji}]"] {
+                assert_eq!(tc.compilef(pattern, flags).match1f(FAMILY), FAMILY);
+                assert_eq!(tc.compilef(pattern, flags).match1f(KEYCAP), KEYCAP);
+            }
+            assert_eq!(
+                tc.compilef(r"\p{RGI_Emoji_ZWJ_Sequence}", flags)
+                    .match1f(FAMILY),
+                FAMILY
+            );
+            assert_eq!(
+                tc.compilef(r"x\p{RGI_Emoji}", flags)
+                    .match1f(&format!("x{FAMILY}")),
+                format!("x{FAMILY}")
+            );
+        }
+    });
+}
+
+/// The properties of strings are disjoint, and need the `v` flag. The strings of each
+/// property are tested in unicode_property_escapes.rs.
+#[test]
+fn unicode_sets_properties_of_strings_are_disjoint() {
+    const SAMPLES: [(&str, &str); 6] = [
+        ("Basic_Emoji", "\u{A9}\u{FE0F}"),
+        ("Emoji_Keycap_Sequence", "#\u{FE0F}\u{20E3}"),
+        // Zimbabwe, from the regional indicators "ZW".
+        ("RGI_Emoji_Flag_Sequence", "\u{1F1FF}\u{1F1FC}"),
+        // Index pointing up, with light skin tone.
+        ("RGI_Emoji_Modifier_Sequence", "\u{261D}\u{1F3FB}"),
+        // England, from a black flag, the tags "gbeng", and a cancel tag.
+        (
+            "RGI_Emoji_Tag_Sequence",
+            "\u{1F3F4}\u{E0067}\u{E0062}\u{E0065}\u{E006E}\u{E0067}\u{E007F}",
+        ),
+        // Broken chain, from a chain and a collision.
+        (
+            "RGI_Emoji_ZWJ_Sequence",
+            "\u{26D3}\u{FE0F}\u{200D}\u{1F4A5}",
+        ),
+    ];
+    test_with_configs(|tc| {
+        for (property, _) in SAMPLES {
+            let regex = tc.compilef(&format!(r"^\p{{{property}}}$"), "v");
+            for (owner, sample) in SAMPLES {
+                if property == owner {
+                    regex.test_succeeds(sample);
+                } else {
+                    regex.test_fails(sample);
+                }
+            }
+        }
+    });
+    for (property, _) in SAMPLES {
+        test_parse_fails_flags(&format!(r"\p{{{property}}}"), "u");
+    }
+    test_parse_fails_flags(r"\p{RGI_Emoji}", "u");
+}
+
+/// `\b` in a class is backspace.
+#[test]
+fn unicode_sets_class_backspace() {
+    test_with_configs(|tc| {
+        let regex = tc.compilef(r"^[\b]$", "v");
+        regex.test_succeeds("\x08");
+        regex.test_fails("b");
+
+        let regex = tc.compilef(r"^[^\b]$", "v");
+        regex.test_succeeds("b");
+        regex.test_fails("\x08");
+
+        let regex = tc.compilef(r"^[a\b]$", "v");
+        regex.test_succeeds("\x08");
+        regex.test_fails("b");
+
+        let regex = tc.compilef(r"^[\b-\n]$", "v");
+        regex.test_succeeds("\t");
+        regex.test_fails("b");
+
+        let regex = tc.compilef(r"^[[\0-\x1f]--\b]$", "v");
+        regex.test_succeeds("\t");
+        regex.test_fails("\x08");
+
+        let regex = tc.compilef(r"^[[\0-\x1f]&&\b]$", "v");
+        regex.test_succeeds("\x08");
+        regex.test_fails("\t");
+
+        let regex = tc.compilef(r"^[\q{\b|x\by}]$", "v");
+        regex.test_succeeds("\x08");
+        regex.test_succeeds("x\x08y");
+        regex.test_fails("b");
+        regex.test_fails("xby");
+    });
+}
+
+/// A reserved double punctuator is one character repeated; different punctuators may be adjacent.
+#[test]
+fn unicode_sets_adjacent_punctuators() {
+    const PUNCTUATORS: &str = "&!#$%*+,.:;<=>?@^`~";
+    test_with_configs(|tc| {
+        for a in PUNCTUATORS.chars() {
+            for b in PUNCTUATORS.chars().filter(|&b| b != a) {
+                // A leading `^` negates the class.
+                let regex = tc.compilef(&format!("^[x{a}{b}]$"), "v");
+                regex.test_succeeds(&a.to_string());
+                regex.test_succeeds(&b.to_string());
+                regex.test_fails("y");
+            }
+        }
+        tc.compilef(r"^[\q{,;}]$", "v").test_succeeds(",;");
+    });
+    for c in PUNCTUATORS.chars() {
+        test_parse_fails_flags(&format!("[x{c}{c}]"), "v");
+        test_parse_fails_flags(&format!(r"[\q{{{c}{c}}}]"), "v");
+    }
+}
+
+/// `[` and `]` must be escaped to be class members.
+#[test]
+fn unicode_sets_unescaped_brackets() {
+    for pattern in [
+        "[a--]]", "[a&&]]", "[a-]]", "[+--]]", r"[\q{[}]", r"[\q{]}]",
+    ] {
+        test_parse_fails_flags(pattern, "v");
+    }
+    test_with_configs(|tc| {
+        let regex = tc.compilef(r"^[\[\]\q{\[\]}]$", "v");
+        regex.test_succeeds("[");
+        regex.test_succeeds("]");
+        regex.test_succeeds("[]");
+    });
+}
+
+/// `&&` may not be followed by a third `&`, unless it is escaped.
+#[test]
+fn unicode_sets_triple_ampersand() {
+    for pattern in ["[a&&&]", "[a&&&b]", "[a&&b&&&]", "[&&&a]"] {
+        test_parse_fails_flags(pattern, "v");
+    }
+    test_with_configs(|tc| {
+        let regex = tc.compilef(r"^[[a\&]&&\&]$", "v");
+        regex.test_succeeds("&");
+        regex.test_fails("a");
+    });
+}
+
+#[test]
+fn unicode_sets_negated_property_ignore_case() {
+    test_with_configs_no_ascii(|tc| {
+        for property in ["Lowercase_Letter", "Ll", "Uppercase_Letter"] {
+            for pattern in [format!(r"\P{{{property}}}"), format!(r"[\P{{{property}}}]")] {
+                let unicode = tc.compilef(&pattern, "iu");
+                let sets = tc.compilef(&pattern, "iv");
+                for letter in ["a", "A", "é", "É", "ſ", "S", "K", "k"] {
+                    unicode.test_succeeds(letter);
+                    sets.test_fails(letter);
+                }
+                for other in ["1", "!", "😀"] {
+                    sets.test_succeeds(other);
+                }
+            }
+        }
+        tc.compilef(r"[^\P{Lowercase_Letter}]", "iv")
+            .test_succeeds("a");
+        tc.compilef(r"\P{Lowercase_Letter}", "v").test_fails("a");
+        tc.compilef(r"\P{Lowercase_Letter}", "v").test_succeeds("A");
     });
 }
