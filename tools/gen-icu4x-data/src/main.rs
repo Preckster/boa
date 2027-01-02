@@ -513,8 +513,7 @@ const SERVICES: &[(&str, &[DataMarkerInfo])] = &[
     ),
 ];
 
-/// The units of `Intl.NumberFormat`: `SANCTIONED_UNITS` of `core/engine/src/builtins/intl/number_format/options.rs`.
-// The digits of the numbering systems with ten digits, from `numberingSystems.json` of CLDR 48.2.1.
+/// The digits of the numbering systems with ten digits, from `numberingSystems.json` of CLDR 48.2.1.
 const DIGITS: &[(&str, &str)] = &[
     ("adlm", "\u{1e950}\u{1e951}\u{1e952}\u{1e953}\u{1e954}\u{1e955}\u{1e956}\u{1e957}\u{1e958}\u{1e959}"),
     ("ahom", "\u{11730}\u{11731}\u{11732}\u{11733}\u{11734}\u{11735}\u{11736}\u{11737}\u{11738}\u{11739}"),
@@ -655,6 +654,7 @@ impl<E: DataExporter> DataExporter for AllDigitsExporter<E> {
     }
 }
 
+/// The units of `Intl.NumberFormat`: `SANCTIONED_UNITS` of `core/engine/src/builtins/intl/number_format/options.rs`.
 const SANCTIONED_UNITS: [&str; 45] = [
     "acre",
     "bit",
