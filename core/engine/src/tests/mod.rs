@@ -15,6 +15,7 @@ mod class;
 mod collections_while_walked;
 mod constant_operands;
 mod constant_texts;
+mod construct_prototype;
 mod control_flow;
 mod derived_return;
 mod direct_iteration;

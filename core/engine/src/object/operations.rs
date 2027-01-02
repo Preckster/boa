@@ -1360,6 +1360,12 @@ impl JsObject {
             let constructor_function = constructor
                 .downcast_ref::<OrdinaryFunction>()
                 .js_expect("class constructor must be function object")?;
+            // Most classes have neither.
+            if constructor_function.get_private_methods().is_empty()
+                && constructor_function.get_fields().is_empty()
+            {
+                return Ok(());
+            }
             (
                 constructor_function.get_private_methods().to_vec(),
                 constructor_function.get_fields().to_vec(),
