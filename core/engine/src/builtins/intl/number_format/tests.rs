@@ -573,3 +573,38 @@ fn nf_percent_sign_of_arabic_digits() {
         )]);
     }
 }
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_every_numbering_system_of_the_list() {
+    let cases = [
+        // Every formatter takes every system of the list.
+        (
+            "['NumberFormat', 'DateTimeFormat', 'RelativeTimeFormat', 'DurationFormat'].flatMap(name =>\
+             Intl.supportedValuesOf('numberingSystem').filter(numberingSystem =>\
+             new Intl[name]('en', { numberingSystem }).resolvedOptions().numberingSystem\
+             !== numberingSystem).map(system => name + ' ' + system)).join()",
+            "",
+        ),
+        // Digits that no locale of the data uses, one set beyond the first plane.
+        (
+            "['fullwide', 'limb', 'mathbold'].map(numberingSystem =>\
+             new Intl.NumberFormat('en', { numberingSystem }).format(1029)).join(' ')",
+            "\u{ff11},\u{ff10}\u{ff12}\u{ff19} \u{1947},\u{1946}\u{1948}\u{194f} \
+             \u{1d7cf},\u{1d7ce}\u{1d7d0}\u{1d7d7}",
+        ),
+        // A well-formed name of no system is as if none was given.
+        (
+            "['NumberFormat', 'DateTimeFormat', 'RelativeTimeFormat', 'DurationFormat'].map(name =>\
+             new Intl[name]('en', { numberingSystem: '1234abcd-abc123' }).resolvedOptions()\
+             .numberingSystem).join()",
+            "latn,latn,latn,latn",
+        ),
+    ];
+    for (script, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            script,
+            crate::JsString::from(expected),
+        )]);
+    }
+}

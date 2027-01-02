@@ -1107,3 +1107,65 @@ fn dtf_hour_cycle_h24() {
         ),
     ]);
 }
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_every_calendar_of_the_list() {
+    run_test_actions([
+        TestAction::assert_eq(
+            "Intl.supportedValuesOf('calendar')\
+             .filter(c => new Intl.DateTimeFormat('en', { calendar: c }).resolvedOptions().calendar !== c)\
+             .join()",
+            crate::js_string!(""),
+        ),
+        TestAction::assert_eq(
+            "['ethiopic-amete-alem', 'islamicc', 'islamic', 'islamic-rgsa', 'ISO8601']\
+             .map(c => new Intl.DateTimeFormat('en', { calendar: c }).resolvedOptions().calendar)\
+             .join()",
+            crate::js_string!("ethioaa,islamic-civil,islamic-civil,islamic-civil,iso8601"),
+        ),
+        TestAction::assert_eq(
+            "['en-u-ca-islamic', 'en-u-ca-islamic-rgsa']\
+             .map(l => new Intl.DateTimeFormat(l).resolvedOptions().calendar).join()",
+            crate::js_string!("islamic-civil,islamic-civil"),
+        ),
+        // Each of them also writes a date.
+        TestAction::assert(
+            "Intl.supportedValuesOf('calendar').every(c =>\
+             new Intl.DateTimeFormat('en', { calendar: c, era: 'short' }).format(0).length > 0)",
+        ),
+    ]);
+}
+
+/// `iso8601` writes a numeric date as `y-MM-dd` in every locale, as `node` 22 does.
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn dtf_numeric_date_of_iso8601() {
+    let cases = [
+        ("{}", "2001-09-09"),
+        (
+            "{ year: 'numeric', month: '2-digit', day: '2-digit' }",
+            "2001-09-09",
+        ),
+        ("{ year: 'numeric', month: 'numeric' }", "2001-09"),
+        ("{ month: 'numeric', day: 'numeric' }", "09-09"),
+        ("{ month: '2-digit', day: '2-digit' }", "09-09"),
+        (
+            "{ year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', \
+             minute: '2-digit', second: '2-digit', hourCycle: 'h23' }",
+            "2001-09-09, 01:46:40",
+        ),
+    ];
+    for locale in ["en", "de"] {
+        for (options, expected) in cases {
+            let script = format!(
+                "new Intl.DateTimeFormat('{locale}', Object.assign(\
+                 {{ calendar: 'iso8601', timeZone: 'UTC' }}, {options})).format(1e12)"
+            );
+            run_test_actions([TestAction::assert_eq(
+                script,
+                crate::JsString::from(expected),
+            )]);
+        }
+    }
+}

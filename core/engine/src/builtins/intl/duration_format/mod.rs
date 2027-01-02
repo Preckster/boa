@@ -16,7 +16,6 @@ use boa_gc::{Finalize, Trace};
 use fixed_decimal::Decimal;
 use icu_decimal::{
     DecimalFormatter, DecimalFormatterPreferences, options::DecimalFormatterOptions,
-    preferences::NumberingSystem,
 };
 use icu_list::options::ListLength;
 use icu_list::{ListFormatter, ListFormatterPreferences, options::ListFormatterOptions};
@@ -40,7 +39,7 @@ use crate::{
 use super::{
     NumberFormat, Service,
     locale::{canonicalize_locale_list, filter_locales, resolve_locale},
-    number_format::IntlMathematicalValue,
+    number_format::{IntlMathematicalValue, NumberingSystemOption},
     options::IntlOptions,
     parts::{ArrayPart, parts_to_array},
     relative_time_format::RequestInspector,
@@ -437,7 +436,8 @@ impl BuiltInConstructor for DurationFormat {
         let matcher =
             get_option(&options, js_string!("localeMatcher"), context)?.unwrap_or_default();
         let numbering_system =
-            get_option::<NumberingSystem>(&options, js_string!("numberingSystem"), context)?;
+            get_option::<NumberingSystemOption>(&options, js_string!("numberingSystem"), context)?
+                .and_then(|nu| nu.0);
         let mut intl_options = IntlOptions {
             matcher,
             preferences: {

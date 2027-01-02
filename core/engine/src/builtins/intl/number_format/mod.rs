@@ -45,6 +45,7 @@ use crate::{
 use crate::{js_error, value::JsVariant};
 
 mod options;
+pub(super) use options::NumberingSystemOption;
 pub(super) use options::SANCTIONED_UNITS;
 pub(crate) use options::*;
 
@@ -471,7 +472,8 @@ impl NumberFormat {
         //     a. If numberingSystem cannot be matched by the type Unicode locale nonterminal, throw a RangeError exception.
         // 8. Set opt.[[nu]] to numberingSystem.
         let numbering_system =
-            get_option::<NumberingSystem>(&options, js_string!("numberingSystem"), context)?;
+            get_option::<NumberingSystemOption>(&options, js_string!("numberingSystem"), context)?
+                .and_then(|nu| nu.0);
 
         let mut intl_options = IntlOptions {
             matcher,
