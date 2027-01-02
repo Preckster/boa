@@ -126,7 +126,7 @@ pub(crate) struct DateTimeFormat {
     fields: Option<FormatOptions>,
     /// The widths of the fields in the patterns.
     widths: Widths,
-    /// The weekday alone, where its width is not that of the other fields.
+    /// A date with the weekday at its own width, where the other fields have another.
     weekday: Option<DateTimeFormatter<CompositeFieldSet>>,
     bound_format: Option<JsFunction>,
 }
@@ -426,6 +426,7 @@ impl DateTimeFormat {
             let dtf = dtf.borrow();
             let dtf = dtf.data();
             dtf.fields
+                .as_ref()
                 .filter(|fields| {
                     dtf.locale.id.language.as_str() == "en"
                         && dtf.widths.month >= 3
@@ -1086,7 +1087,9 @@ pub(crate) fn create_date_time_format(
         Some(length) if !has_style => {
             let mut builder = FieldSetBuilder::default();
             builder.length = Some(length);
-            builder.date_fields = Some(DateFields::E);
+            // With a month and a day beside it, for the names that stand in a date
+            // (German `Sa.`, which is `Sa` alone).
+            builder.date_fields = Some(DateFields::MDE);
             let fieldset = builder
                 .build_composite()
                 .map_err(|e| JsNativeError::range().with_message(e.to_string()))?;
@@ -1410,9 +1413,15 @@ fn format_to_text_parts(
             .format(&zdt)
             .write_to_parts(&mut own)
             .map_err(|_| js_error!(RangeError: "unable to format the date"))?;
-        for (kind, text) in &mut parts {
-            if *kind == "weekday" {
-                text.clone_from(&own.text);
+        let name = date_time_parts(&own)
+            .into_iter()
+            .find(|(kind, _, _)| *kind == "weekday")
+            .map(|(_, start, end)| &own.text[start..end]);
+        if let Some(name) = name {
+            for (kind, text) in &mut parts {
+                if *kind == "weekday" {
+                    name.clone_into(text);
+                }
             }
         }
     }

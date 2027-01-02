@@ -159,7 +159,7 @@ impl OptionType for IcuHourCycle {
 // This section includes formatting options that act as an intermediary between
 // user space and ICU4X's datetimeformat composite fields.
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(super) struct FormatOptions {
     _hour_cycle: Option<IcuHourCycle>,                 // -> ???
     week_day: Option<WeekDay>,                         // e -> Maps to DateField

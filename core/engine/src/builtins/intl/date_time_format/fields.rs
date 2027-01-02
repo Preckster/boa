@@ -108,7 +108,7 @@ pub(super) fn set_widths(
     hour_cycle: Option<IcuHourCycle>,
     gregorian: bool,
 ) {
-    let alone = !options.has_hour() && !(options.has_minute() && options.has_second());
+    let alone = !(options.has_hour() || options.has_minute() && options.has_second());
     for (kind, text) in parts {
         let (value, two_digit, bare) = match *kind {
             "day" if gregorian => (clock.day, options.has_two_digit_day(), false),

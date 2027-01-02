@@ -66,7 +66,7 @@ fn dtf_basic() {
             });
             let result = formatter.format(date);
         "}),
-        TestAction::assert_eq("result === 'Sunday, 20 December 2020 at 03:23:16'", true),
+        TestAction::assert_eq("result === 'Sunday, 20 December 2020 at 03:23:16 UTC'", true),
     ]);
     run_test_actions([
         TestAction::run(indoc! {"
@@ -80,7 +80,7 @@ fn dtf_basic() {
             });
             let result = formatter.format(date);
         "}),
-        TestAction::assert_eq("result === 'Sunday, 20 December 2020 at 14:23:16'", true),
+        TestAction::assert_eq("result === 'Sunday, 20 December 2020 at 14:23:16 GMT+11'", true),
     ]);
 }
 
