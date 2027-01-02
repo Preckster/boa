@@ -587,7 +587,7 @@ fn module_case(r: &mut Rng) -> String {
     let mut s = String::from("const F = [], L = [];\n");
     for i in 0..=r.below(3) {
         let d = format!("m{i}");
-        // Now and then directly at the top of the module or exported, which refuses the whole module.
+        // Now and then directly at the top of the module, or exported, which refuses the whole module.
         let code = if r.one_in(10) {
             let export = r.pick(&["", "export "]);
             let decl = r.pick(&["using", "await using"]);
