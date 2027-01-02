@@ -217,6 +217,74 @@ fn nf_format_to_parts() {
 
 #[cfg(feature = "intl_bundled")]
 #[test]
+fn nf_compact_rounding() {
+    // The locale, the options, the value and the text.
+    let cases = [
+        // Two significant digits where the integer part would have fewer, else none of a fraction.
+        ("en-US", "", "0.16", "0.16"),
+        ("en-US", "", "0.00159", "0.0016"),
+        ("en-US", "", "-0.16", "-0.16"),
+        ("en-US", "", "1.59", "1.6"),
+        ("en-US", "", "15.9", "16"),
+        ("en-US", "", "9876", "9.9K"),
+        ("en-US", "", "98765", "99K"),
+        ("en-US", "", "987654321", "988M"),
+        // Rounding reaches the next name.
+        ("en-US", "", "999.9", "1K"),
+        ("en-US", "", "999999", "1M"),
+        ("en-US", "compactDisplay: 'long'", "999999", "1 million"),
+        // German has no short name for a thousand.
+        ("de-DE", "", "98765", "98.765"),
+        ("de-DE", "", "9876", "9876"),
+        // The digit options of the script are kept.
+        ("en-US", "maximumFractionDigits: 2", "1234", "1.23K"),
+        ("en-US", "minimumFractionDigits: 1", "1000", "1.0K"),
+        (
+            "en-US",
+            "maximumSignificantDigits: 1, roundingMode: 'trunc'",
+            "1999999",
+            "1M",
+        ),
+        // A currency's own digits are for the standard notation only.
+        ("en-US", "style: 'currency', currency: 'USD'", "1000", "$1K"),
+        (
+            "en-US",
+            "style: 'currency', currency: 'USD', maximumFractionDigits: 1",
+            "1000",
+            "$1K",
+        ),
+    ];
+    for (locale, options, value, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "new Intl.NumberFormat('{locale}', {{ notation: 'compact', {options} }}).format({value})"
+            ),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
+fn nf_compact_parts_of_separators() {
+    let cases = [
+        ("en-US", "0.159", "integer:0|decimal:.|fraction:16"),
+        ("de-DE", "98765", "integer:98|group:.|integer:765"),
+        ("de-DE", "1.59", "integer:1|decimal:,|fraction:6"),
+    ];
+    for (locale, value, expected) in cases {
+        run_test_actions([TestAction::assert_eq(
+            format!(
+                "new Intl.NumberFormat('{locale}', {{ notation: 'compact' }}).formatToParts({value})\
+                 .map(p => p.type + ':' + p.value).join('|')"
+            ),
+            crate::JsString::from(expected),
+        )]);
+    }
+}
+
+#[cfg(feature = "intl_bundled")]
+#[test]
 fn nf_nan_and_infinity() {
     // The locale, the options, and the texts of NaN, Infinity and -Infinity.
     let cases = [

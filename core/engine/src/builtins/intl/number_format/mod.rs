@@ -1,7 +1,7 @@
 use std::cell::Cell;
 
 use boa_gc::{Finalize, Trace, custom_trace};
-use fixed_decimal::{Decimal, FloatPrecision, Sign, SignDisplay};
+use fixed_decimal::{CompactDecimal, Decimal, FloatPrecision, Sign, SignDisplay};
 use icu_decimal::{
     DecimalFormatter, DecimalFormatterPreferences,
     options::{DecimalFormatterOptions, GroupingStrategy},
@@ -72,8 +72,9 @@ enum Formatter {
 }
 
 impl Formatter {
-    /// The number as text and parts.
-    fn format(&self, decimal: &Decimal) -> FormattedNumber {
+    /// The number as text and parts. `exponent` is the power of ten that [`Self::exponent`] took
+    /// out of the number; the compact notation writes its name.
+    fn format(&self, decimal: &Decimal, exponent: i16) -> FormattedNumber {
         match self {
             Formatter::Standard(fmt) | Formatter::Scientific(fmt) | Formatter::Engineering(fmt) => {
                 let mut buffer = PartsBuffer {
@@ -98,10 +99,23 @@ impl Formatter {
             }
             Formatter::Compact { inner, .. } => {
                 // ICU4X does not annotate the parts of the compact notation.
-                let text = inner
-                    .format_fixed_decimal(decimal)
-                    .write_to_string()
-                    .into_owned();
+                // The number is rounded already: `format_fixed_decimal` would round it again, in
+                // its own way (`0.16` to `0`).
+                let compact = CompactDecimal::from_significand_and_exponent(
+                    decimal.clone(),
+                    u8::try_from(exponent).unwrap_or(0),
+                );
+                let text = if let Ok(formatted) = inner.format_compact_decimal(&compact) {
+                    formatted.write_to_string().into_owned()
+                } else {
+                    // Rounding left a number that has another compact name.
+                    let mut whole = decimal.clone();
+                    whole.multiply_pow10(exponent);
+                    inner
+                        .format_fixed_decimal(&whole)
+                        .write_to_string()
+                        .into_owned()
+                };
                 let parts = compact_parts(&text, decimal);
                 FormattedNumber { text, parts }
             }
@@ -110,22 +124,27 @@ impl Formatter {
 }
 
 impl Formatter {
-    /// The power of ten that `scientific` and `engineering` notation take out of the number:
-    /// [`ComputeExponent ( numberFormat, x )`][spec].
+    /// The power of ten that `scientific`, `engineering` and `compact` notation take out of the
+    /// number: [`ComputeExponent ( numberFormat, x )`][spec].
     ///
-    /// `None` in the other notations.
+    /// `None` in the standard notation.
     ///
     /// [spec]: https://tc39.es/ecma402/#sec-computeexponent
     fn exponent(&self, number: &Decimal, digit_options: &DigitFormatOptions) -> Option<i16> {
-        let step: i16 = match self {
-            Formatter::Scientific(_) => 1,
-            Formatter::Engineering(_) => 3,
-            Formatter::Standard(_) | Formatter::Compact { .. } => return None,
-        };
+        if matches!(self, Formatter::Standard(_)) {
+            return None;
+        }
         if number.is_zero() {
             return Some(0);
         }
-        let of_magnitude = |magnitude: i16| magnitude.div_euclid(step).saturating_mul(step);
+        let of_magnitude = |magnitude: i16| match self {
+            Formatter::Standard(_) => 0,
+            Formatter::Scientific(_) => magnitude,
+            Formatter::Engineering(_) => magnitude.div_euclid(3).saturating_mul(3),
+            Formatter::Compact { inner, .. } => {
+                i16::from(inner.compact_exponent_for_magnitude(magnitude))
+            }
+        };
         let magnitude = number.nonzero_magnitude_start();
         let exponent = of_magnitude(magnitude);
 
@@ -147,7 +166,7 @@ impl Formatter {
     fn exponent_suffix(&self, exponent: i16) -> FormattedNumber {
         let mut suffix = FormattedNumber::symbol("E", "exponentSeparator");
         // The digits and the minus sign are those of the locale, without grouping.
-        let formatted = self.format(&Decimal::from(exponent));
+        let formatted = self.format(&Decimal::from(exponent), 0);
         let mut digits = String::new();
         for part in &formatted.parts {
             let text = &formatted.text[part.start..part.end];
@@ -170,9 +189,8 @@ fn is_digit(c: char) -> bool {
     c.is_numeric() || "一二三四五六七八九".contains(c)
 }
 
-/// The parts of a number in the compact notation, `-1.2K`: the sign, the digits (the first separator
-/// that has a digit after it is the decimal separator), and the rest, which is the compact name
-/// (`K`, ` thousand`).
+/// The parts of a number in the compact notation, `-1.2K`: the sign, the digits of `decimal` with
+/// their separators, and the rest, which is the compact name (`K`, ` thousand`).
 fn compact_parts(text: &str, decimal: &Decimal) -> Vec<NumberPart> {
     let part = |start, end, kind| NumberPart { start, end, kind };
     let mut parts = Vec::new();
@@ -185,6 +203,11 @@ fn compact_parts(text: &str, decimal: &Decimal) -> Vec<NumberPart> {
         };
         parts.push(part(0, first_digit, sign));
     }
+    // Which separators group the digits and which one is the decimal separator follows from the
+    // number: German writes `98.765`, as it has no short name for a thousand.
+    let magnitudes = decimal.absolute.magnitude_range();
+    let mut integer_digits = usize::try_from(*magnitudes.end()).map_or(1, |end| end + 1);
+    let mut has_fraction = *magnitudes.start() < 0;
     let mut at = first_digit;
     let mut kind = "integer";
     while at < text.len() {
@@ -195,27 +218,28 @@ fn compact_parts(text: &str, decimal: &Decimal) -> Vec<NumberPart> {
             break;
         }
         parts.push(part(at, at + run, kind));
+        if kind == "integer" {
+            integer_digits = integer_digits.saturating_sub(text[at..at + run].chars().count());
+        }
         at += run;
         let mut next = text[at..].chars();
-        match (next.next(), next.next()) {
-            (Some(separator), Some(digit))
-                if is_digit(digit) && !separator.is_alphabetic() && !separator.is_whitespace() =>
-            {
-                let end = at + separator.len_utf8();
-                parts.push(part(
-                    at,
-                    end,
-                    if kind == "integer" {
-                        "decimal"
-                    } else {
-                        "group"
-                    },
-                ));
-                at = end;
-                kind = "fraction";
-            }
-            _ => break,
+        let (Some(separator), Some(digit)) = (next.next(), next.next()) else {
+            break;
+        };
+        if !is_digit(digit) || separator.is_alphabetic() {
+            break;
         }
+        let end = at + separator.len_utf8();
+        if integer_digits > 0 {
+            parts.push(part(at, end, "group"));
+        } else if has_fraction {
+            parts.push(part(at, end, "decimal"));
+            has_fraction = false;
+            kind = "fraction";
+        } else {
+            break;
+        }
+        at = end;
     }
     if at < text.len() {
         let name = text[at..]
@@ -287,9 +311,11 @@ impl NumberFormat {
         if !self.style.is_decimal() {
             number.set_sign(Sign::None);
         }
-        let mut formatted = self.formatter.format(&number);
+        let mut formatted = self.formatter.format(&number, exponent.unwrap_or(0));
         if let Some(exponent) = exponent {
-            formatted.extend(&self.formatter.exponent_suffix(exponent));
+            if !matches!(self.formatter, Formatter::Compact { .. }) {
+                formatted.extend(&self.formatter.exponent_suffix(exponent));
+            }
             // The style picks the form of its name by the whole value: `1E4 bits`.
             value.multiply_pow10(exponent);
         }
@@ -530,10 +556,10 @@ impl NumberFormat {
         // 19. Set numberFormat.[[Notation]] to notation.
         let notation = get_option(&options, js_string!("notation"), context)?.unwrap_or_default();
 
-        // A currency's own number of digits is not that of a mantissa: `$1.234E3`.
+        // A currency's own number of digits is for the standard notation only: `$1.234E3`, `$1K`.
         let (min_fractional, max_fractional) = match (notation, &unit_options) {
             (
-                NotationKind::Scientific | NotationKind::Engineering,
+                NotationKind::Scientific | NotationKind::Engineering | NotationKind::Compact,
                 UnitFormatOptions::Currency { .. },
             ) => (0, 3),
             _ => (min_fractional, max_fractional),
