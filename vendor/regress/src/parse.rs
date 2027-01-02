@@ -378,24 +378,30 @@ struct LookaroundParams {
 /// Represents an alternative path in a regex pattern.
 /// For example, in `/(?<a>x)|(?<a>y)/`, the two occurrences of 'a' are in different
 /// alternative paths (separated by |), so they don't conflict.
-/// Each element in the vector is (depth, alternative_index) where:
-/// - depth: parenthesis nesting level (0 = top level)
-/// - alternative_index: which alternative at that depth (0 = first, 1 = second after |, etc.)
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct AlternativePath {
-    /// Vector of (depth, alternative_index) pairs representing the path through alternatives
+    /// The disjunctions around a position, outermost first, each as its number
+    /// in the pattern and the index of the alternative in it.
     segments: Vec<(usize, usize)>,
 }
 
 impl AlternativePath {
-    /// Check if two alternative paths conflict (i.e., are in the same alternative branch).
-    /// Two paths conflict if they share the same alternative indices at all common depth levels.
+    /// Whether groups at the two paths can both take part in one match. They
+    /// cannot only if some disjunction holds them in different alternatives.
     /// Example:
-    ///   - [(0, 0)] and [(0, 0), (1, 0)] conflict (second is nested within first)
-    ///   - [(0, 0)] and [(0, 1)] don't conflict (different alternatives at depth 0)
+    ///   - `(?<a>x)(?:(?<a>y))` conflicts (the second is nested within the first path)
+    ///   - `(?<a>x)|(?<a>y)` does not (different alternatives of one disjunction)
+    ///   - `(?:(?<a>x)|b)(?:c|(?<a>y))` conflicts (two different disjunctions)
     fn conflicts_with(&self, other: &AlternativePath) -> bool {
-        let min_len = self.segments.len().min(other.segments.len());
-        self.segments[..min_len] == other.segments[..min_len]
+        match self
+            .segments
+            .iter()
+            .zip(&other.segments)
+            .find(|(a, b)| a != b)
+        {
+            Some((a, b)) => a.0 != b.0,
+            None => true,
+        }
     }
 }
 
@@ -1919,11 +1925,9 @@ where
     fn collect_named_group_locations(
         &mut self,
     ) -> Result<HashMap<String, Vec<AlternativePath>>, Error> {
-        // Track parenthesis depth and alternative index at each depth
-        let mut paren_depth: usize = 0;
-        // Map from depth to current alternative index at that depth
-        let mut alt_indices: HashMap<usize, usize> = HashMap::new();
-        alt_indices.insert(0, 0);
+        // The disjunctions around the position, as `AlternativePath` holds them.
+        let mut segments: Vec<(usize, usize)> = vec![(0, 0)];
+        let mut disjunctions: usize = 1;
 
         // Map from group name to all alternative paths where it appears
         let mut named_group_locations: HashMap<String, Vec<AlternativePath>> = HashMap::new();
@@ -1981,17 +1985,13 @@ where
                     }
 
                     if let Some(name) = group_name {
-                        // Build current alternative path from depth 0 to current depth.
-                        let mut segments = Vec::new();
-                        for d in 0..=paren_depth {
-                            segments.push((d, *alt_indices.get(&d).unwrap_or(&0)));
-                        }
-
                         // Record this location.
                         named_group_locations
                             .entry(name.clone())
                             .or_default()
-                            .push(AlternativePath { segments });
+                            .push(AlternativePath {
+                                segments: segments.clone(),
+                            });
 
                         // Store all occurrences in named_group_indices.
                         self.named_group_indices
@@ -2010,19 +2010,20 @@ where
                     }
 
                     // Entering a new group.
-                    paren_depth += 1;
-                    alt_indices.insert(paren_depth, 0);
+                    segments.push((disjunctions, 0));
+                    disjunctions += 1;
                 }
                 Some(')') => {
                     // Exiting a group
-                    if paren_depth > 0 {
-                        alt_indices.remove(&paren_depth);
-                        paren_depth -= 1;
+                    if segments.len() > 1 {
+                        segments.pop();
                     }
                 }
                 Some('|') => {
                     // Moving to next alternative at current depth
-                    *alt_indices.entry(paren_depth).or_insert(0) += 1;
+                    if let Some((_, alternative)) = segments.last_mut() {
+                        *alternative += 1;
+                    }
                 }
                 Some(_) => continue,
                 None => break,

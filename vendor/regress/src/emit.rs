@@ -349,7 +349,13 @@ impl Emitter {
                     Node::CaptureGroup { id, contents, name } => {
                         let group = *id;
                         self.result.groups += 1;
-                        self.group_names.push(name.as_deref().unwrap_or("").into());
+                        // A name stands at the number of its group: a lookbehind
+                        // is emitted from the right.
+                        let index = group as usize;
+                        if self.group_names.len() <= index {
+                            self.group_names.resize(index + 1, "".into());
+                        }
+                        self.group_names[index] = name.as_deref().unwrap_or("").into();
                         self.emit_insn(Insn::BeginCaptureGroup(group));
                         stack.push(Emitter::EndCaptureGroup { group });
                         stack.push(Emitter::Node(contents));
