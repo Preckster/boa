@@ -1386,7 +1386,10 @@ fn dtf_long_time_styles_name_the_zone() {
         ),
         ("f('en-US', { timeStyle: 'medium' })", "2:06:07 PM"),
         ("f('en-US-u-hc-h24', { timeStyle: 'short' })", "14:06"),
-        ("f('en-US-u-hc-h24', { timeStyle: 'short' }, h(0, 5))", "24:05"),
+        (
+            "f('en-US-u-hc-h24', { timeStyle: 'short' }, h(0, 5))",
+            "24:05",
+        ),
     ]);
 }
 
