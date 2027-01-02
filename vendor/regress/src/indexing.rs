@@ -120,6 +120,17 @@ where
         search: &Search,
     ) -> Option<Self::Position>;
 
+    /// Find the next position at or after \p pos which a code unit searcher
+    /// accepts, and at which matching could start.
+    /// \return the new position, or None on failure.
+    /// This panics if CODE_UNITS_ARE_BYTES is true.
+    #[cfg(feature = "utf16")]
+    fn find_units<Search: bytesearch::UnitSearcher>(
+        &self,
+        pos: Self::Position,
+        search: &Search,
+    ) -> Option<Self::Position>;
+
     /// Peek at the char to the right of a position, without changing that position.
     #[inline(always)]
     fn peek_right(&self, mut pos: Self::Position) -> Option<Self::Element> {
@@ -149,6 +160,15 @@ where
         dir: Dir,
         pos: &mut Self::Position,
         bytes: &[u8; N],
+    ) -> bool;
+
+    /// Return whether we match some literal bytes, whose length is known only at runtime.
+    /// If so, update the position. If not, the position is unspecified.
+    fn match_byte_slice<Dir: Direction>(
+        &self,
+        dir: Dir,
+        pos: &mut Self::Position,
+        bytes: &[u8],
     ) -> bool;
 }
 
@@ -487,6 +507,15 @@ impl<'a> InputIndexer for Utf8Input<'a> {
         Some(pos + idx)
     }
 
+    #[cfg(feature = "utf16")]
+    fn find_units<Search: bytesearch::UnitSearcher>(
+        &self,
+        _pos: Self::Position,
+        _search: &Search,
+    ) -> Option<Self::Position> {
+        panic!("Should never be finding code units for bytes");
+    }
+
     fn subrange_eq<Dir: Direction>(
         &self,
         _dir: Dir,
@@ -539,6 +568,41 @@ impl<'a> InputIndexer for Utf8Input<'a> {
         bytes: &[u8; N],
     ) -> bool {
         let len = N;
+        let (start, end) = if Dir::FORWARD {
+            if let Some(end) = self.try_move_right(*pos, len) {
+                let start = *pos;
+                *pos = end;
+                (start, end)
+            } else {
+                return false;
+            }
+        } else if let Some(start) = self.try_move_left(*pos, len) {
+            let end = *pos;
+            *pos = start;
+            (start, end)
+        } else {
+            return false;
+        };
+
+        #[cfg(any(feature = "index-positions", feature = "prohibit-unsafe"))]
+        let new_range = &self.contents()[core::ops::Range {
+            start: self.pos_to_offset(start),
+            end: self.pos_to_offset(end),
+        }];
+
+        #[cfg(all(not(feature = "index-positions"), not(feature = "prohibit-unsafe")))]
+        let new_range = unsafe { core::slice::from_raw_parts(start.ptr(), end - start) };
+
+        bytes == new_range
+    }
+
+    fn match_byte_slice<Dir: Direction>(
+        &self,
+        _dir: Dir,
+        pos: &mut Self::Position,
+        bytes: &[u8],
+    ) -> bool {
+        let len = bytes.len();
         let (start, end) = if Dir::FORWARD {
             if let Some(end) = self.try_move_right(*pos, len) {
                 let start = *pos;
@@ -771,6 +835,15 @@ impl<'a> InputIndexer for AsciiInput<'a> {
         Some(pos + idx)
     }
 
+    #[cfg(feature = "utf16")]
+    fn find_units<Search: bytesearch::UnitSearcher>(
+        &self,
+        _pos: Self::Position,
+        _search: &Search,
+    ) -> Option<Self::Position> {
+        panic!("Should never be finding code units for bytes");
+    }
+
     fn subrange_eq<Dir: Direction>(
         &self,
         _dir: Dir,
@@ -850,6 +923,41 @@ impl<'a> InputIndexer for AsciiInput<'a> {
 
         bytes == new_range
     }
+
+    fn match_byte_slice<Dir: Direction>(
+        &self,
+        _dir: Dir,
+        pos: &mut Self::Position,
+        bytes: &[u8],
+    ) -> bool {
+        let len = bytes.len();
+        let (start, end) = if Dir::FORWARD {
+            if let Some(end) = self.try_move_right(*pos, len) {
+                let start = *pos;
+                *pos = end;
+                (start, end)
+            } else {
+                return false;
+            }
+        } else if let Some(start) = self.try_move_left(*pos, len) {
+            let end = *pos;
+            *pos = start;
+            (start, end)
+        } else {
+            return false;
+        };
+
+        #[cfg(any(feature = "index-positions", feature = "prohibit-unsafe"))]
+        let new_range = &self.contents()[core::ops::Range {
+            start: self.pos_to_offset(start),
+            end: self.pos_to_offset(end),
+        }];
+
+        #[cfg(all(not(feature = "index-positions"), not(feature = "prohibit-unsafe")))]
+        let new_range = unsafe { core::slice::from_raw_parts(start.ptr(), end - start) };
+
+        bytes == new_range
+    }
 }
 
 #[cfg(feature = "utf16")]
@@ -889,6 +997,36 @@ impl<'a> Utf16Input<'a> {
     #[inline(always)]
     fn code_point_from_surrogates(high: u16, low: u16) -> u32 {
         (((high & 0x3ff) as u32) << 10 | (low & 0x3ff) as u32) + 0x1_0000
+    }
+
+    /// \return whether the code unit at \p idx is the low surrogate of a
+    /// surrogate pair.
+    #[inline(always)]
+    fn is_inside_surrogate_pair(&self, idx: usize) -> bool {
+        idx > 0
+            && idx < self.input.len()
+            && Self::is_low_surrogate(self.input[idx])
+            && Self::is_high_surrogate(self.input[idx - 1])
+    }
+
+    /// \return the code unit offset at which to begin matching, for a match
+    /// requested to start at \p offset.
+    ///
+    /// ECMA-262 RegExpBuiltinExec says "If fullUnicode is true, let input be
+    /// StringToCodePoints(string)" and "Let inputIndex be the index into input
+    /// of the character that was obtained from element lastIndex of string."
+    /// If \p offset is the low surrogate of a pair, that character is the
+    /// whole pair, so matching begins at its high surrogate.
+    ///
+    /// Callers report matches at their actual start, including empty matches.
+    /// This follows established engine behavior and the proposed correction to
+    /// RegExpBuiltinExec in <https://github.com/tc39/ecma262/issues/128>.
+    pub(crate) fn match_start(&self, offset: usize) -> usize {
+        if self.is_inside_surrogate_pair(offset) {
+            offset - 1
+        } else {
+            offset
+        }
     }
 }
 
@@ -1079,6 +1217,25 @@ impl<'a> InputIndexer for Utf16Input<'a> {
         panic!("Should never be finding bytes for utf16");
     }
 
+    fn find_units<Search: bytesearch::UnitSearcher>(
+        &self,
+        pos: Self::Position,
+        search: &Search,
+    ) -> Option<Self::Position> {
+        let start = self.pos_to_offset(pos);
+        let mut from = start;
+        loop {
+            let idx = from + search.find_in_units(&self.input[from..])?;
+            // Past the starting position, matching steps over whole surrogate
+            // pairs, so a unit between a high and a low surrogate is never a
+            // position it would try.
+            if idx == start || !self.is_inside_surrogate_pair(idx) {
+                return Some(pos + (idx - start));
+            }
+            from = idx + 1;
+        }
+    }
+
     fn subrange_eq<Dir: Direction>(
         &self,
         _dir: Dir,
@@ -1105,7 +1262,8 @@ impl<'a> InputIndexer for Utf16Input<'a> {
         let new_range = &self.input[self.pos_to_offset(start)..self.pos_to_offset(end)];
         let old_range = &self.input[self.pos_to_offset(range.start)..self.pos_to_offset(range.end)];
 
-        new_range == old_range
+        // Matching is by code point, so don't stop in the middle of a surrogate pair.
+        new_range == old_range && !self.is_inside_surrogate_pair(self.pos_to_offset(*pos))
     }
 
     fn match_bytes<const N: usize, Dir: Direction>(
@@ -1113,6 +1271,15 @@ impl<'a> InputIndexer for Utf16Input<'a> {
         _dir: Dir,
         _pos: &mut Self::Position,
         _bytes: &[u8; N],
+    ) -> bool {
+        panic!("Should never be matching bytes for utf16");
+    }
+
+    fn match_byte_slice<Dir: Direction>(
+        &self,
+        _dir: Dir,
+        _pos: &mut Self::Position,
+        _bytes: &[u8],
     ) -> bool {
         panic!("Should never be matching bytes for utf16");
     }
@@ -1252,6 +1419,16 @@ impl<'a> InputIndexer for Ucs2Input<'a> {
         panic!("Should never be finding bytes for ucs2");
     }
 
+    fn find_units<Search: bytesearch::UnitSearcher>(
+        &self,
+        pos: Self::Position,
+        search: &Search,
+    ) -> Option<Self::Position> {
+        let rem = &self.input[self.pos_to_offset(pos)..];
+        let idx = search.find_in_units(rem)?;
+        Some(pos + idx)
+    }
+
     fn subrange_eq<Dir: Direction>(
         &self,
         _dir: Dir,
@@ -1286,6 +1463,15 @@ impl<'a> InputIndexer for Ucs2Input<'a> {
         _dir: Dir,
         _pos: &mut Self::Position,
         _bytes: &[u8; N],
+    ) -> bool {
+        panic!("Should never be matching bytes for ucs2");
+    }
+
+    fn match_byte_slice<Dir: Direction>(
+        &self,
+        _dir: Dir,
+        _pos: &mut Self::Position,
+        _bytes: &[u8],
     ) -> bool {
         panic!("Should never be matching bytes for ucs2");
     }

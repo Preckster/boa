@@ -1,6 +1,7 @@
 //! Intermediate representation for a regex
 
 use crate::api;
+use crate::codepointset::CodePointString;
 use crate::types::{BracketContents, CaptureGroupID, CaptureGroupName};
 #[cfg(not(feature = "std"))]
 use alloc::{boxed::Box, vec::Vec};
@@ -84,7 +85,7 @@ pub enum Node {
     /// Indices are 1-based. That is, it matches JS syntax: \1 is the first capture group,
     /// not everything.
     /// A backreference that logically may match multiple capture groups (through shared names)
-    /// are emitted as one backreference after the other: all but one match the empty string.
+    /// is emitted as a concatenation of backreferences.
     BackRef { group: u32, icase: bool },
 
     /// A bracket.
@@ -93,7 +94,7 @@ pub enum Node {
     /// A priority ordered list of alternative strings, each as a sequence of code points,
     /// and whether case-insensitive matching is enabled.
     StringSet {
-        alternatives: Vec<Box<[u32]>>,
+        alternatives: Vec<CodePointString>,
         icase: bool,
     },
 
@@ -603,7 +604,7 @@ impl fmt::Display for Regex {
         let mut result = Ok(());
         walk(
             false,
-            self.flags.unicode,
+            self.flags.unicode_or_unicode_sets(),
             &self.node,
             &mut |node: &Node, walk: &mut Walk| {
                 if result.is_ok() {
