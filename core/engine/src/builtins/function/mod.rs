@@ -39,9 +39,7 @@ use crate::{
     string::StaticJsStrings,
     symbol::JsSymbol,
     value::IntegerOrInfinity,
-    vm::{
-        ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock, CodeBlockFlags, OperatorBody,
-    },
+    vm::{ActiveRunnable, CallFrame, CallFrameFlags, CodeBlock, CodeBlockFlags, OperatorBody},
 };
 use boa_ast::{
     Position, Span, Spanned, StatementList,

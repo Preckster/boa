@@ -32,9 +32,9 @@ fn the_prototype_as_it_is_now() {
         "(function () { var all = []; for (var i = 0; i < 12; i++) { var F = function () {}; for (var j = 0; j < i; j++) F['k' + j] = j; all.push(F); } return [0, 1, 2].every(() => all.every(F => { F.prototype = {}; return Object.getPrototypeOf(new F()) === F.prototype; })); })()",
         // The `new.target` of a base class is the subclass.
         "(function () { class A {} class B extends A {} class C extends A {} return [0, 1, 2].every(() => [A, B, C].every(K => Object.getPrototypeOf(new K()) === K.prototype)); })()",
-        // Another `new.target`: a getter and a proxy run each time.
-        "(function () { function F() {} var n = 0, p = {}; var t = new Proxy(F, { get(o, k) { if (k === 'prototype') { n++; return p; } return o[k]; } }); new F(); new F(); var ok = [0, 1].every(() => Object.getPrototypeOf(Reflect.construct(F, [], t)) === p); return ok && n === 2; })()",
-        "(function () { function F() {} var n = 0, p = {}; var bound = F.bind(null); Object.defineProperty(bound, 'prototype', { get() { n++; return p; }, configurable: true }); new F(); new F(); return Object.getPrototypeOf(Reflect.construct(F, [], bound)) === p && n === 1; })()",
+        // Another `new.target`: a getter and a proxy run each time. `F` reads `this`, so it keeps a place.
+        "(function () { function F() { this.x = 1; } var n = 0, p = {}; var t = new Proxy(F, { get(o, k) { if (k === 'prototype') { n++; return p; } return o[k]; } }); new F(); new F(); var ok = [0, 1].every(() => Object.getPrototypeOf(Reflect.construct(F, [], t)) === p); return ok && n === 2; })()",
+        "(function () { function F() { this.x = 1; } var n = 0, p = {}; var bound = F.bind(null); Object.defineProperty(bound, 'prototype', { get() { n++; return p; }, configurable: true }); new F(); new F(); return Object.getPrototypeOf(Reflect.construct(F, [], bound)) === p && n === 1; })()",
     ]);
 }
 

@@ -2931,7 +2931,8 @@ impl<'ctx> ByteCompiler<'ctx> {
         let flags = self.code_block_flags;
         let constructor = flags.intersects(
             CodeBlockFlags::HAS_PROTOTYPE_PROPERTY | CodeBlockFlags::IS_CLASS_CONSTRUCTOR,
-        ) && !flags.intersects(CodeBlockFlags::IS_ASYNC | CodeBlockFlags::IS_GENERATOR);
+        ) && !flags
+            .intersects(CodeBlockFlags::IS_ASYNC | CodeBlockFlags::IS_GENERATOR);
         if constructor && flags.contains(CodeBlockFlags::HAS_PROTOTYPE_CACHE) {
             self.ic.push(InlineCache::new(PROTOTYPE));
         } else {
